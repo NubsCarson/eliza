@@ -643,6 +643,60 @@ describe("post-turn evaluation detachment", () => {
     ).toHaveLength(1);
   });
 
+  it("queues context indexing, never memory extraction, after a plain reply in a progressive room", async () => {
+    const { runtime } = makeRuntime();
+    const enqueue = vi.fn(async () => ({
+      skipped: true,
+      activeEvaluators: [],
+      processedEvaluators: [],
+      results: [],
+      errors: [],
+    }));
+    (
+      runtime as unknown as { getServiceLoadPromise: unknown }
+    ).getServiceLoadPromise = vi.fn(async () => ({ enqueue }));
+    const service = new DefaultMessageService();
+    const turn = async (
+      id: number,
+      text: string,
+      channelType: string | undefined,
+    ) => {
+      const input = userMessage(text);
+      input.id =
+        `00000000-0000-0000-0000-0000000001${String(id).padStart(2, "0")}` as UUID;
+      if (channelType) input.content.channelType = channelType;
+      else delete input.content.channelType;
+      enqueue.mockClear();
+      await service.handleMessage(runtime, input);
+      await drainPostDeliveryTasks(runtime);
+      return enqueue.mock.calls.map((call) => (call as unknown[])[2]);
+    };
+    for (const [id, channelType] of [
+      [1, "DM"],
+      [2, "GROUP"],
+    ] as const) {
+      expect(await turn(id, "capital of latvia", channelType)).toEqual([
+        expect.objectContaining({
+          phase: "post_turn",
+          semanticSignal: false,
+          contextIndexOnly: true,
+        }),
+      ]);
+    }
+    // A semantic turn keeps its complete post-turn extraction.
+    const semantic = await turn(3, "remember that I prefer tea", "DM");
+    expect(semantic).toEqual([
+      expect.objectContaining({ semanticSignal: true }),
+    ]);
+    expect(semantic[0]).not.toHaveProperty("contextIndexOnly");
+    // Without a progressive-context channel, nothing is queued.
+    runtime.getRoom = vi.fn(
+      async () =>
+        ({ id: ROOM_ID, source: "client_chat", worldId: WORLD_ID }) as Room,
+    );
+    expect(await turn(4, "capital of latvia", undefined)).toEqual([]);
+  });
+
   it("terminalizes after failed post-turn work settles", async () => {
     const postTurnError = new Error("ALWAYS_AFTER failed");
     const trajectoryLogger = {

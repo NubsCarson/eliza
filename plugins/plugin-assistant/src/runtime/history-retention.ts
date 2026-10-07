@@ -156,6 +156,10 @@ export function historyRetentionRejection(
   return null;
 }
 
+/** Rejections already reported at warn level, keyed by room and gate. */
+const reportedRejections = new Set<string>();
+const MAX_REPORTED_REJECTIONS = 1024;
+
 export function validateHistoryRetention(
   context: ContextObject,
   scope: HistoryRetentionScope,
@@ -164,11 +168,26 @@ export function validateHistoryRetention(
   const rejection = historyRetentionRejection(context, scope, raw);
   if (rejection === null)
     return structuredClone(raw as HistoryRetentionCheckpoint);
-  if (rejection !== "absent")
-    logger.debug(
-      { src: "history-retention", roomId: scope.roomId, rejection },
-      "Stored history checkpoint rejected; complete originals stay inline",
-    );
+  if (rejection !== "absent") {
+    // A rejected checkpoint renders the room's complete transcript on every
+    // turn until a new review binds. Warn once per room and gate: default
+    // host log filters drop debug/info, which hid this state in production.
+    const key = `${scope.roomId}:${rejection}`;
+    const fields = {
+      src: "history-retention",
+      roomId: scope.roomId,
+      rejection,
+    };
+    const text =
+      "Stored history checkpoint rejected; complete originals stay inline";
+    if (reportedRejections.has(key)) logger.debug(fields, text);
+    else {
+      if (reportedRejections.size >= MAX_REPORTED_REJECTIONS)
+        reportedRejections.clear();
+      reportedRejections.add(key);
+      logger.warn(fields, text);
+    }
+  }
   return null;
 }
 

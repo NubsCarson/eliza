@@ -778,6 +778,8 @@ export class EvaluatorService extends BaseService {
   ): Promise<EvaluatorRunResult> {
     if (options.phase !== "post_turn") return this.run(message, state, options);
     await this.enqueueBackground(message, state, options);
+    // Context indexing only: legacy evaluators never ran on such turns.
+    if (options.contextIndexOnly === true) return this.skippedResult();
     return this.runSelected(
       this.runtime.evaluators.filter((entry) => !this.isBackground(entry)),
       message,
@@ -804,8 +806,11 @@ export class EvaluatorService extends BaseService {
     state: State | undefined,
     options: EvaluatorRunOptions,
   ): Promise<void> {
-    const background = this.runtime.evaluators.filter((entry) =>
-      this.isBackground(entry),
+    const contextIndexOnly = options.contextIndexOnly === true;
+    const background = this.runtime.evaluators.filter(
+      (entry) =>
+        this.isBackground(entry) &&
+        (!contextIndexOnly || entry.contextIndex === true),
     );
     if (background.length) {
       if (!message.id)
@@ -818,6 +823,9 @@ export class EvaluatorService extends BaseService {
       );
       {
         const existing = await this.runtime.getTask(id);
+        // Any pending job for this source already runs the index lanes. An
+        // index-only request must never narrow pending semantic extraction.
+        if (existing && contextIndexOnly) return;
         const task: Task = {
           id,
           name: "POST_TURN_MEMORY",
@@ -831,7 +839,10 @@ export class EvaluatorService extends BaseService {
               .map((response) => response.id)
               .filter(Boolean),
             didRespond: options.didRespond === true,
-            semanticSignal: options.semanticSignal !== false,
+            semanticSignal:
+              !contextIndexOnly && options.semanticSignal !== false,
+            // Explicit so a coalesced full job replaces an index-only one.
+            contextIndexOnly,
             // Server-owned durable receipts only; provider/private prompt state is recomposed.
             actionResults: projectCompleteToolValueForModel(
               state?.data.actionResults ?? [],
@@ -957,6 +968,8 @@ export class EvaluatorService extends BaseService {
                 reconciliationRevision: uuidv4(),
                 messageId: trigger.id,
                 semanticSignal: true,
+                // Changed sources re-extract every lane, never only the index.
+                contextIndexOnly: false,
               },
             };
             const existing = await this.runtime.getTask(id);
@@ -1108,9 +1121,14 @@ export class EvaluatorService extends BaseService {
                 )
                   responses.push(response);
               }
+            // An index-only job runs only context-index lanes; memory
+            // extraction keeps its own pending evidence for a semantic turn.
+            const contextIndexOnly = task.metadata?.contextIndexOnly === true;
             const result = await this.runSelected(
-              this.runtime.evaluators.filter((entry) =>
-                this.isBackground(entry),
+              this.runtime.evaluators.filter(
+                (entry) =>
+                  this.isBackground(entry) &&
+                  (!contextIndexOnly || entry.contextIndex === true),
               ),
               message,
               {
