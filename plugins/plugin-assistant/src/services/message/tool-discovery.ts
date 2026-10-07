@@ -244,11 +244,18 @@ export function createPlannerToolDiscoveryAction(
           query = currentTask;
           names = undefined;
         } else if (!(catalogIndex && Array.isArray(names))) {
+          // Argument coaching is deterministic: the identical call fails the
+          // same way, so the loop skips a repeat instead of re-running it
+          // into the repeated-failure limit (live 2026-10-07, 2lciqv).
           return {
             success: false,
             error:
               "Supply an intent query or exact names to load tools; use mode=describe,names=[] only to read the complete authorized catalog. No tools were loaded.",
-            data: { readOnlyOperation: true, coachingFailure: true },
+            data: {
+              readOnlyOperation: true,
+              coachingFailure: true,
+              retryable: false,
+            },
           };
         }
       }
@@ -271,7 +278,11 @@ export function createPlannerToolDiscoveryAction(
             success: false,
             error:
               "Use query and/or contexts, or exact names, not both. No tools were loaded.",
-            data: { readOnlyOperation: true, coachingFailure: true },
+            data: {
+              readOnlyOperation: true,
+              coachingFailure: true,
+              retryable: false,
+            },
           };
         }
         const freshActions = resolveAdditionalActions
@@ -446,7 +457,11 @@ export function createPlannerToolDiscoveryAction(
           success: false,
           error:
             "Select exact names from the authorized discovery catalog. No tools were loaded.",
-          data: { readOnlyOperation: true, coachingFailure: true },
+          data: {
+            readOnlyOperation: true,
+            coachingFailure: true,
+            retryable: false,
+          },
         };
       }
       if (names.length === 0 || mode === "describe") {
