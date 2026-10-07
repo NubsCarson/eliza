@@ -762,7 +762,7 @@ export const notesAction: Action = {
     {
       name: "changes",
       description:
-        "Requested title/body replacements. Use [] with textEdit for exact substring substitution; otherwise supply at least one entry. Never combine nonempty changes with textEdit. Preserve exact wording.",
+        "Requested title/body replacements. Use [] with textEdit for exact substring substitution; otherwise supply at least one entry. Never combine nonempty changes with textEdit. Preserve exact wording. A one-line note's text is both its title and body, so a body value replaces that line.",
       required: false,
       subactions: ["patch"],
       requiredForSubactions: ["patch"],

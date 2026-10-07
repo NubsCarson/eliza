@@ -2216,6 +2216,79 @@ describe("structured Notes field patches", () => {
       color: "yellow",
     });
   });
+  it("re-derives a one-line note's label from its replaced body", async () => {
+    const runtime = await executorHarness();
+    const service = getNotesService(runtime);
+    const created = await execute(runtime, {
+      name: "NOTES_CREATE",
+      params: { content: "buy bike lights saturday" },
+    });
+    const note = created.data?.note as StickyNote;
+    expect(note).toMatchObject({ title: "buy bike lights saturday", body: "" });
+    const result = await execute(runtime, {
+      name: "NOTES_PATCH",
+      params: {
+        expectedRevision: service.snapshot().revision,
+        target: { kind: "text", value: "buy bike lights saturday" },
+        changes: [{ field: "body", value: "buy bike lights sunday" }],
+      },
+    });
+    expect(result.success, JSON.stringify(result)).toBe(true);
+    expect(service.getNote(note.id)).toMatchObject({
+      title: "buy bike lights sunday",
+      body: "",
+    });
+    expect(service.listNotes().map(reconstructNoteContent)).toEqual([
+      "buy bike lights sunday",
+    ]);
+  });
+  it.each([
+    ["a legacy label copied from its body", "gm guys", "gm all", "gm all"],
+    ["an explicit label", "Errands", "buy bike lights", "Errands"],
+  ])(
+    "keeps %s in sync with a body replacement",
+    async (_, title, body, expected) => {
+      const runtime = await executorHarness();
+      const service = getNotesService(runtime);
+      const note = await service.createNote({ title, body: "gm guys" });
+      const result = await execute(runtime, {
+        name: "NOTES_PATCH",
+        params: {
+          expectedRevision: service.snapshot().revision,
+          target: { kind: "id", value: note.id },
+          changes: [{ field: "body", value: body }],
+        },
+      });
+      expect(result.success, JSON.stringify(result)).toBe(true);
+      expect(service.getNote(note.id)).toMatchObject({
+        title: expected,
+        body: `\n${body}`,
+      });
+    },
+  );
+  it("keeps a title set alongside a one-line note's body", async () => {
+    const runtime = await executorHarness();
+    const service = getNotesService(runtime);
+    const note = await service.createNote({
+      content: "buy bike lights saturday",
+    });
+    const result = await execute(runtime, {
+      name: "NOTES_PATCH",
+      params: {
+        expectedRevision: service.snapshot().revision,
+        target: { kind: "id", value: note.id },
+        changes: [
+          { field: "title", value: "Errands" },
+          { field: "body", value: "buy bike lights sunday" },
+        ],
+      },
+    });
+    expect(result.success, JSON.stringify(result)).toBe(true);
+    expect(service.getNote(note.id)).toMatchObject({
+      title: "Errands",
+      body: "\nbuy bike lights sunday",
+    });
+  });
   it.each(
     [
       [],
