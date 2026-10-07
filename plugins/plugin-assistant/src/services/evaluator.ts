@@ -21,6 +21,8 @@ import {
   EventType,
   hashStableJson,
   type IAgentRuntime,
+  isAuthError,
+  isInsufficientCreditsError,
   isObjectRecord as isRecord,
   type JSONSchema,
   type JsonValue,
@@ -103,6 +105,9 @@ const EMPTY_STATE: State = {
   data: {},
   text: "",
 };
+const BACKGROUND_JOB_INTERVAL_MS = 1000;
+/** Poll cadence while the provider rejects credits or credentials. */
+const PROVIDER_UNAVAILABLE_INTERVAL_MS = 900_000;
 function stringifyForPrompt(value: unknown): string {
   if (typeof value === "string") return value;
   return stringifyForModel(value);
@@ -844,8 +849,8 @@ export class EvaluatorService extends BaseService {
             // Scheduling defaults belong to creation only. Delivery replay
             // must preserve the scheduler's retry delay and operator policy.
             metadata: {
-              updateInterval: 1000,
-              baseInterval: 1000,
+              updateInterval: BACKGROUND_JOB_INTERVAL_MS,
+              baseInterval: BACKGROUND_JOB_INTERVAL_MS,
               maxFailures: 5,
               ...task.metadata,
             },
@@ -1020,12 +1025,9 @@ export class EvaluatorService extends BaseService {
       );
     }
   }
-  private async executeBackgroundTask(task: Task): Promise<
-    | {
-        preserveTask: boolean;
-      }
-    | undefined
-  > {
+  private async executeBackgroundTask(
+    task: Task,
+  ): Promise<{ preserveTask: boolean } | { nextInterval: number }> {
     if (
       this.backgroundRunning ||
       this.runtime.roomHandlerQueue.pendingTotal() > 0
@@ -1127,6 +1129,23 @@ export class EvaluatorService extends BaseService {
               },
               true,
             );
+            // Exhausted credits or rejected credentials outlast exponential
+            // backoff and would auto-pause the job, dropping its extraction.
+            // Keep the job pending at a slow cadence until the provider answers.
+            if (
+              result.errors.length &&
+              result.errors.every((entry) => entry.providerUnavailable)
+            ) {
+              this.runtime.logger.info(
+                {
+                  src: "service:evaluator",
+                  taskId: task.id,
+                  retryInMs: PROVIDER_UNAVAILABLE_INTERVAL_MS,
+                },
+                "Background memory waits for the model provider",
+              );
+              return { nextInterval: PROVIDER_UNAVAILABLE_INTERVAL_MS };
+            }
             if (result.errors.length)
               throw new ElizaError("Background memory remains pending", {
                 code: "EVALUATOR_JOB_PENDING",
@@ -1136,7 +1155,9 @@ export class EvaluatorService extends BaseService {
                   ...result.errors.map((entry) => entry.retryAt ?? 0),
                 ),
               });
-            if (result.hasMoreEvidence) return undefined;
+            // Name the cadence: a provider wait cleared the scheduler's base interval.
+            if (result.hasMoreEvidence)
+              return { nextInterval: BACKGROUND_JOB_INTERVAL_MS };
             return this.finishBackgroundTask(task);
           },
         ),
@@ -1392,6 +1413,7 @@ export class EvaluatorService extends BaseService {
     output: Record<string, unknown> | null;
     error?: string;
     retryAt?: number;
+    providerUnavailable?: true;
   }> {
     const { evaluatorId, rendered, schema } = params;
     try {
@@ -1425,7 +1447,13 @@ export class EvaluatorService extends BaseService {
         // owner recovery work after the chat/action already completed.
         diagnosticOnly: true,
       });
-      return { output: null, error: messageText, retryAt };
+      return {
+        output: null,
+        error: messageText,
+        retryAt,
+        providerUnavailable:
+          isInsufficientCreditsError(error) || isAuthError(error) || undefined,
+      };
     }
   }
   private async processPreparedEntries(params: {
@@ -1658,6 +1686,7 @@ export class EvaluatorService extends BaseService {
     errors: EvaluatorRunResult["errors"];
     error: string;
     retryAt?: number;
+    providerUnavailable?: true;
   }): EvaluatorRunResult {
     return {
       skipped: false,
@@ -1672,6 +1701,7 @@ export class EvaluatorService extends BaseService {
           evaluatorName: "post_turn",
           error: params.error,
           retryAt: params.retryAt,
+          providerUnavailable: params.providerUnavailable,
         },
       ],
     };
@@ -2074,13 +2104,18 @@ ${JSON.stringify(references.map(evaluatorEvidenceRecord))}`
           evaluatorId,
         }),
       );
-    let { output, error, retryAt } = rendered
+    let { output, error, retryAt, providerUnavailable } = rendered
       ? await this.readEvaluatorOutput({
           evaluatorId,
           rendered,
           schema,
         })
-      : { output: {}, error: undefined, retryAt: undefined };
+      : {
+          output: {},
+          error: undefined,
+          retryAt: undefined,
+          providerUnavailable: undefined,
+        };
     while (
       background &&
       output &&
@@ -2179,11 +2214,12 @@ ${JSON.stringify(references.map(evaluatorEvidenceRecord))}`
         options,
         schema,
       });
-      ({ output, error, retryAt } = await this.readEvaluatorOutput({
-        evaluatorId,
-        rendered,
-        schema,
-      }));
+      ({ output, error, retryAt, providerUnavailable } =
+        await this.readEvaluatorOutput({
+          evaluatorId,
+          rendered,
+          schema,
+        }));
     }
     if (
       !output &&
@@ -2198,6 +2234,7 @@ ${JSON.stringify(references.map(evaluatorEvidenceRecord))}`
         errors,
         error: error ?? "Evaluator model returned no output",
         retryAt,
+        providerUnavailable,
       });
     }
     if (!output)
@@ -2205,6 +2242,7 @@ ${JSON.stringify(references.map(evaluatorEvidenceRecord))}`
         evaluatorName: "post_turn",
         error: error ?? "Evaluator model returned no output",
         retryAt,
+        providerUnavailable,
       });
     const { processedEvaluators, results } = await this.inRoom(
       message,
