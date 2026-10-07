@@ -1809,6 +1809,32 @@ export async function runV5MessageRuntimeStage1(
       ) === true;
     const requireNonTerminalToolCall =
       stageOneNamedAToolForThisTurn && plannerTools.length > 0;
+    // The planner spent a whole round loading Stage-1 operations it already
+    // held (live 2026-10-07: DISCOVER_ACTIONS names=[TASKS_SPAWN_AGENT] in
+    // joasgc and 2wysn3, NOTES_CREATE in 7m33fa and 2w1tly; ~1.3 s and 11K
+    // tokens each). Name them where the planner reads the Stage-1 hint.
+    const stageOneCandidateKeys = (
+      messageHandler.plan.candidateActions ?? []
+    ).map((name) => normalizeActionIdentifier(String(name)));
+    const callableStageOneTools = plannerTools.flatMap((tool) =>
+      !isDiscoveryActionName(tool.name) &&
+      stageOneCandidateKeys.some((key) =>
+        exposedActionMatches(
+          [
+            resolveRuntimeAction(stageOneActionLookup, tool.name) ?? {
+              name: tool.name,
+            },
+          ],
+          key,
+        ),
+      )
+        ? [tool.name]
+        : [],
+    );
+    const callableStageOneToolsHint =
+      callableStageOneTools.length > 0
+        ? ` Already in your tool list with complete schemas: ${callableStageOneTools.join(", ")}. Loading them through DISCOVER_ACTIONS changes nothing.`
+        : "";
     const effectivePlannerContext = requireNonTerminalToolCall
       ? appendContextEvent(budgetedPlannerContextWithDecision, {
           id: `tool-required:${messageHandlerEndedAt}`,
@@ -1820,11 +1846,13 @@ export async function runV5MessageRuntimeStage1(
             messageHandler.plan.intents?.some((intent) => intent.trim())
               ? "Stage 1 named candidate tools for the current request. " +
                 "Candidate names are not authorization. Honor the complete request and its constraints. " +
-                "If only a preview, confirmation question, or terminal answer is appropriate, propose REPLY without executing an effect; completion evaluation will check outstanding intents."
+                "If only a preview, confirmation question, or terminal answer is appropriate, propose REPLY without executing an effect; completion evaluation will check outstanding intents." +
+                callableStageOneToolsHint
               : "The Stage 1 router marked this current turn as requiring a tool. " +
                 "prior_dialogue_policy: " +
                 "Do not answer directly from memory, chat history, prior attachments, or prior tool output. " +
-                "Call at least one exposed non-terminal tool that can attempt the current request.",
+                "Call at least one exposed non-terminal tool that can attempt the current request." +
+                callableStageOneToolsHint,
         })
       : budgetedPlannerContextWithDecision;
     const plannerContextAfterEarlyReply = earlyReplySent
