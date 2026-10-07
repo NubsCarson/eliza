@@ -1096,6 +1096,7 @@ describe("durable background memory", () => {
     expect(prompts.at(-1)).toContain(
       "No new evidence records: the job trigger and its turn receipts were already processed.",
     );
+    expect(prompts.at(-1)).not.toContain("restoreContextBefore");
     expect(schemas.at(-1)).toMatchObject({
       properties: { historyRetention: expect.any(Object) },
     });
@@ -1227,6 +1228,213 @@ describe("durable background memory", () => {
     await runtime.deleteMemory(stringToUuid("capped-turn-3"));
     expect(await execute(runtime, continuing)).toEqual({ preserveTask: true });
     expect(await runtime.getTask(continuing.id)).toBeNull();
+  });
+
+  it("ignores a restoration cursor an index continuation round did not offer, and still rejects an invalid offered one", async () => {
+    const { runtime, service, message } = await setup();
+    vi.spyOn(runtime, "getSetting").mockImplementation((key) =>
+      key === "MEMORY_EVIDENCE_BATCH_BYTES" ? String(64 * 1024 * 1024) : null,
+    );
+    runtime.registerEvaluator(historyRetentionEvaluator);
+    const backlog = HISTORY_RETENTION_REVIEW_WINDOW + 30;
+    for (let i = 0; i < backlog; i++)
+      await runtime.upsertMemory(
+        {
+          ...message,
+          id: stringToUuid(`cursor-backlog-${i}`),
+          entityId: i % 2 ? runtime.agentId : message.entityId,
+          createdAt: 100 + i,
+          content: { text: `backlog line ${i}.` },
+        },
+        "messages",
+      );
+    const trigger: Memory = {
+      ...message,
+      id: stringToUuid("cursor-trigger"),
+      createdAt: 1_000,
+      content: { text: "capital of latvia" },
+    };
+    await runtime.upsertMemory(trigger, "messages");
+    const warn = vi.spyOn(runtime.logger, "warn");
+    const ignored = () =>
+      warn.mock.calls.filter((call) =>
+        call.some(
+          (arg) => typeof arg === "string" && arg.includes("did not offer"),
+        ),
+      ).length;
+    const prompts: string[] = [];
+    let cursor: string | undefined;
+    runtime.useModel = vi.fn(async (_type, params) => {
+      const prompt = retentionPrompt(params);
+      prompts.push(prompt);
+      return JSON.stringify({
+        // The JSON-object fallback shape: an unenforced extra cursor beside a
+        // complete section.
+        ...(cursor ? { restoreContextBefore: cursor } : {}),
+        ...JSON.parse(retentionAnswer(prompt, ["h1"])),
+      });
+    }) as AgentRuntime["useModel"];
+    await service.enqueue(trigger, state, {
+      phase: "post_turn",
+      semanticSignal: false,
+      contextIndexOnly: true,
+    });
+    const task = await job(runtime);
+    // A round with visible evidence offers restoration in the schema, the
+    // shared protocol and the retention section, and still rejects a cursor
+    // that names no visible record.
+    cursor = stringToUuid("cursor-not-a-source");
+    await expect(execute(runtime, task)).rejects.toMatchObject({
+      code: "EVALUATOR_REFERENCE_CURSOR_INVALID",
+    });
+    expect(prompts[0]).toContain(
+      "request restoreContextBefore using a visible message ID",
+    );
+    expect(prompts[0]).toContain(
+      "request restoreContextBefore using a visible original message ID",
+    );
+    expect(
+      await getEvaluatorProgressState(
+        runtime,
+        trigger,
+        historyRetentionEvaluator.name,
+      ),
+    ).toBeUndefined();
+    cursor = undefined;
+    expect(await execute(runtime, task)).toEqual({
+      nextInterval: CONTEXT_INDEX_CONTINUATION_INTERVAL_MS,
+    });
+    expect(
+      await getEvaluatorProgressState(
+        runtime,
+        trigger,
+        historyRetentionEvaluator.name,
+      ),
+    ).toMatchObject({ reviewedCount: HISTORY_RETENTION_REVIEW_WINDOW });
+    // The continuation round has no evidence record to page before. Its
+    // prompt asks for no restoration; a cursor emitted anyway (here a
+    // candidate ID the retention section shows) is logged and ignored, and
+    // the complete review commits instead of failing the job.
+    cursor = String(trigger.id);
+    expect(await execute(runtime, await job(runtime))).toEqual({
+      nextInterval: CONTEXT_INDEX_CONTINUATION_INTERVAL_MS,
+    });
+    expect(prompts.at(-1)).toContain(`original message ${trigger.id}`);
+    expect(prompts.at(-1)).not.toContain("restoreContextBefore");
+    expect(ignored()).toBe(1);
+    expect(
+      await getEvaluatorProgressState(
+        runtime,
+        trigger,
+        historyRetentionEvaluator.name,
+      ),
+    ).toMatchObject({ reviewedCount: backlog + 2 });
+    // Caught up through the trigger: the next round declines and finishes.
+    expect(await drain(runtime)).toEqual([{ preserveTask: true }]);
+    expect(runtime.useModel).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps the index riding along non-paced while another lane has pages, then paces only the index", async () => {
+    const { runtime, service, message } = await setup();
+    // One source per evidence page: every round but the last leaves the
+    // memory lane more pages, so the index continues inside its merged calls.
+    const pages = CONTEXT_INDEX_CONTINUATION_LIMIT + 2;
+    for (let i = 1; i < pages; i++)
+      await runtime.upsertMemory(
+        {
+          ...message,
+          id: stringToUuid(`ride-along-${i}`),
+          // The last source, the job trigger, is the owner's.
+          entityId: (pages - 1 - i) % 2 ? runtime.agentId : message.entityId,
+          createdAt: 100 + i,
+          content: { text: `ride-along line ${i}.` },
+        },
+        "messages",
+      );
+    const stored = await runtime.getMemories({
+      tableName: "messages",
+      roomId: message.roomId,
+      unique: false,
+      includeEmbedding: false,
+      orderDirection: "asc",
+    });
+    expect(stored).toHaveLength(pages);
+    const budget =
+      Math.max(
+        ...stored.map(
+          (row) => new TextEncoder().encode(JSON.stringify(row)).byteLength,
+        ),
+      ) + 1;
+    vi.spyOn(runtime, "getSetting").mockImplementation((key) =>
+      key === "MEMORY_EVIDENCE_BATCH_BYTES" ? String(budget) : null,
+    );
+    runtime.registerEvaluator(historyRetentionEvaluator);
+    const observed: unknown[] = [];
+    const memory = evaluator();
+    memory.processors = [
+      {
+        process: async ({ options }) => {
+          observed.push(
+            ...(options.extraction?.messages ?? []).map((row) => row.id),
+          );
+          return undefined;
+        },
+      },
+    ];
+    runtime.registerEvaluator(memory);
+    const warn = vi.spyOn(runtime.logger, "warn");
+    const capped = () =>
+      warn.mock.calls.filter((call) =>
+        call.some(
+          (arg) =>
+            typeof arg === "string" &&
+            arg.includes("Context index continuation limit reached"),
+        ),
+      ).length;
+    runtime.useModel = vi.fn(async (_type, params) => {
+      const prompt = retentionPrompt(params);
+      return JSON.stringify({
+        ...(prompt.includes("### historyRetention")
+          ? JSON.parse(retentionAnswer(prompt, ["h1"]))
+          : {}),
+        ...(prompt.includes("### memory") ? { memory: { ok: true } } : {}),
+      });
+    }) as AgentRuntime["useModel"];
+    const trigger = stored.at(-1);
+    if (!trigger) throw new Error("Trigger source is missing");
+    await service.enqueue(trigger, state, { phase: "post_turn" });
+    const task = await job(runtime);
+    // The first window commits while the memory lane still has pages: the
+    // job keeps both lanes, marks the continuation and keeps the job cadence.
+    const first = await execute(runtime, task);
+    expect(first).toEqual({ nextInterval: expect.any(Number) });
+    expect((first as { nextInterval: number }).nextInterval).toBeLessThan(
+      CONTEXT_INDEX_CONTINUATION_INTERVAL_MS,
+    );
+    expect((await runtime.getTask(task.id))?.metadata).toMatchObject({
+      contextIndexContinuation: true,
+      contextIndexOnly: false,
+    });
+    const results = [first, ...(await drain(runtime))];
+    // More ride-along rounds than the paced cap: they spend none of it. Only
+    // the last page's commit paces an index-only round, which declines.
+    expect(results.slice(0, pages - 1)).toEqual(
+      Array.from({ length: pages - 1 }, () => first),
+    );
+    expect(results.slice(pages - 1)).toEqual([
+      { nextInterval: CONTEXT_INDEX_CONTINUATION_INTERVAL_MS },
+      { preserveTask: true },
+    ]);
+    expect(capped()).toBe(0);
+    expect(observed).toEqual(stored.map((row) => row.id));
+    expect(
+      await getEvaluatorProgressState(
+        runtime,
+        trigger,
+        historyRetentionEvaluator.name,
+      ),
+    ).toMatchObject({ reviewedCount: pages });
+    expect(runtime.useModel).toHaveBeenCalledTimes(pages);
   });
 
   it.each([

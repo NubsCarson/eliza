@@ -2196,7 +2196,10 @@ export class EvaluatorService extends BaseService {
     const schema = buildMergedSchema(freshEntries);
     // A restoration cursor must be a visible evidence record. A round with no
     // new evidence (index continuation) has none, so it offers no request.
-    if (background && freshEntries.length && roomTranscript?.length)
+    const restoration = Boolean(
+      background && freshEntries.length && roomTranscript?.length,
+    );
+    if (restoration)
       schema.properties = {
         ...schema.properties,
         restoreContextBefore: {
@@ -2215,12 +2218,16 @@ export class EvaluatorService extends BaseService {
     const hasEarlier = freshEntries.some(
       (entry) => entry.progress?.hasEarlierEvidence,
     );
+    const pagination = `Historical context is available through explicit ordered pagination. Selected evidence is one complete pending page per evaluator; later pages remain durable work: ${JSON.stringify(Object.fromEntries(freshEntries.map((entry) => [entry.evaluator.name, entry.progress?.remainingSourceCount ?? 0])))}. Earlier history available: ${hasEarlier}.`;
+    // The restoration protocol is described only when the schema offers it.
     const referenceContext = () =>
-      background
-        ? `Historical context is available through explicit ordered pagination. Selected evidence is one complete pending page per evaluator; later pages remain durable work: ${JSON.stringify(Object.fromEntries(freshEntries.map((entry) => [entry.evaluator.name, entry.progress?.remainingSourceCount ?? 0])))}. Earlier history available: ${hasEarlier}. If a pronoun, correction, or claim needs earlier evidence, request restoreContextBefore using a visible message ID immediately after the missing historical range; all output sections will be ignored until those complete records are restored. Never guess missing context or treat reference records as new personal statements. Restored ranges: ${JSON.stringify(restoredRanges)}.
+      !background
+        ? ""
+        : restoration
+          ? `${pagination} If a pronoun, correction, or claim needs earlier evidence, request restoreContextBefore using a visible message ID immediately after the missing historical range; all output sections will be ignored until those complete records are restored. Never guess missing context or treat reference records as new personal statements. Restored ranges: ${JSON.stringify(restoredRanges)}.
 Historical reference records (context only; do not cite as newly selected evidence):
 ${JSON.stringify(references.map(evaluatorEvidenceRecord))}`
-        : "";
+          : `${pagination} Never guess missing context.`;
     let rendered =
       freshEntries.length > 0
         ? buildPrompt({
@@ -2263,6 +2270,29 @@ ${JSON.stringify(references.map(evaluatorEvidenceRecord))}`
           retryAt: undefined,
           providerUnavailable: undefined,
         };
+    // A JSON-object fallback does not enforce the schema, so a model may emit a
+    // cursor this call never offered. With no visible record to page before,
+    // it is not a request: drop it and judge the sections on their own. Failing
+    // the job would re-run the same review on every retry until it pauses.
+    if (
+      background &&
+      !restoration &&
+      output &&
+      Object.hasOwn(output, "restoreContextBefore")
+    ) {
+      const cursor = output.restoreContextBefore;
+      delete output.restoreContextBefore;
+      if (cursor !== "" && cursor !== null)
+        this.runtime.logger.warn(
+          {
+            src: "service:evaluator",
+            agentId: this.runtime.agentId,
+            roomId: message.roomId,
+            evaluators: freshEntries.map((entry) => entry.evaluator.name),
+          },
+          "Ignored a context restoration request this evaluator call did not offer",
+        );
+    }
     while (
       background &&
       output &&
