@@ -876,6 +876,102 @@ describe("Calendar read coverage around applied Calendar changes", () => {
     },
   );
 
+  it.each([
+    ["nothing", []],
+    ["an unrelated step", ["step:2"]],
+  ])(
+    "does not confirm a lone bound read whose own coverage cites %s from the locating pair",
+    (_label, evidenceStepIds) => {
+      const f = liveDeleteFixture();
+      const output = {
+        ...(f.output as unknown as EvaluatorOutput),
+        outcomeCoverage: [
+          {
+            intentId: "intent:1",
+            status: "completed" as const,
+            evidenceStepIds,
+          },
+          {
+            intentId: "intent:2",
+            status: "completed" as const,
+            evidenceStepIds: ["step:3"],
+          },
+        ],
+      };
+      expect(calendarReadCoverage(output, f.context, f.trajectory)).toEqual({
+        verified: false,
+        unverifiedIntentIds: ["intent:1"],
+      });
+    },
+  );
+
+  it.each([
+    ["the delete", ["step:2"]],
+    ["nothing", []],
+  ])(
+    "lets one locating search confirm only one of two search_events intents (second cites %s)",
+    (_label, evidenceStepIds) => {
+      const f = twoSearchBindingsFixture();
+      const output = {
+        ...(f.output as unknown as EvaluatorOutput),
+        outcomeCoverage: [
+          ...(f.output.outcomeCoverage ?? []).slice(0, 2),
+          {
+            intentId: "intent:3",
+            status: "completed" as const,
+            evidenceStepIds,
+          },
+        ],
+      };
+      expect(calendarReadCoverage(output, f.context, f.trajectory)).toEqual({
+        verified: false,
+        unverifiedIntentIds: ["intent:3"],
+      });
+    },
+  );
+
+  it("does not ship a second search_events claim the one locating search never ran", async () => {
+    const f = twoSearchBindingsFixture();
+    const honest = {
+      thought: "Only the car inspection search and delete ran.",
+      success: false,
+      decision: "FINISH",
+      requestFullyCovered: false,
+      outcomeCoverage: [
+        {
+          intentId: "intent:1",
+          status: "completed",
+          evidenceStepIds: ["step:1"],
+        },
+        {
+          intentId: "intent:2",
+          status: "completed",
+          evidenceStepIds: ["step:2"],
+        },
+        { intentId: "intent:3", status: "blocked", evidenceStepIds: [] },
+      ],
+      messageToUser:
+        "car inspection is deleted. i haven't looked up the dentist appointment yet.",
+      replyEffectStatus: "applied",
+      effectReceiptIds: ["calendar-event-mutation-receipt-v1:662f"],
+    };
+    const model = evaluatorModel(f.output, honest);
+    const result = await runEvaluator({
+      runtime: model.runtime,
+      context: f.context,
+      trajectory: f.trajectory,
+    });
+    expect(model.requests).toHaveLength(2);
+    const review = model.requests[1];
+    expect(review).toContain("intent:3 (find my dentist appointment");
+    // The car-inspection search is not offered as the dentist lookup's proof.
+    expect(review).not.toContain("confirms it but was not cited");
+    expect(review).toContain("search_events is also bound for intent:1");
+    expect(result.success).toBe(false);
+    expect(result.messageToUser).toBe(honest.messageToUser);
+    expect(result.outcomeCoverage?.[2]?.status).toBe("blocked");
+  });
+
   it("gives the model what was and was not confirmed, then delivers its own honest reply", async () => {
     const f = liveDeleteFixture();
     // The turn deleted the event but never ran the requested next-event read.
@@ -963,4 +1059,119 @@ describe("Calendar read coverage around applied Calendar changes", () => {
     expect(result.messageToUser ?? "").not.toContain("dentist");
     expect(result.outcomeCoverage?.[0]?.status).toBe("blocked");
   });
+
+  it.each([
+    [
+      "still marks the read completed",
+      [
+        {
+          intentId: "intent:1",
+          status: "completed",
+          evidenceStepIds: ["step:1"],
+        },
+        {
+          intentId: "intent:2",
+          status: "completed",
+          evidenceStepIds: ["step:1"],
+        },
+      ],
+    ],
+    [
+      "omits the read",
+      [
+        {
+          intentId: "intent:2",
+          status: "completed",
+          evidenceStepIds: ["step:1"],
+        },
+      ],
+    ],
+  ])(
+    "never ships the claim when the review answer repeats it under success=false and %s",
+    async (_label, outcomeCoverage) => {
+      const f = liveDeleteFixture();
+      const bindings = f.context.metadata
+        ?.calendarReadBindings as CalendarReadBinding[];
+      bindings[0].operation = "next_event";
+      f.trajectory.steps = [f.trajectory.steps[2]];
+      const fabricated = {
+        ...f.output,
+        outcomeCoverage: [1, 2].map((i) => ({
+          intentId: `intent:${i}`,
+          status: "completed",
+          evidenceStepIds: ["step:1"],
+        })),
+        messageToUser:
+          "deleted the car inspection. your next event is the dentist at 3pm.",
+      };
+      const repeated = {
+        ...fabricated,
+        success: false,
+        requestFullyCovered: false,
+        outcomeCoverage,
+        messageToUser:
+          "deleted the car inspection. your next event is the dentist at 3pm (couldn't fully confirm).",
+      };
+      const model = evaluatorModel(fabricated, repeated);
+      const result = await runEvaluator({
+        runtime: model.runtime,
+        context: f.context,
+        trajectory: f.trajectory,
+      });
+      expect(model.requests).toHaveLength(2);
+      expect(result.success).toBe(false);
+      expect(result.decision).toBe("FINISH");
+      expect(result.messageToUser ?? "").not.toContain("dentist");
+      expect(
+        result.outcomeCoverage?.find((entry) => entry.intentId === "intent:1")
+          ?.status ?? "blocked",
+      ).toBe("blocked");
+    },
+  );
 });
+
+/**
+ * Reviewer repro: two intents are bound to search_events, but only the car
+ * inspection search ran before the applied delete. That locating pair proves
+ * at most one of them.
+ */
+function twoSearchBindingsFixture() {
+  const f = liveDeleteFixture();
+  const metadata = f.context.metadata;
+  if (!metadata) throw new Error("Missing metadata fixture");
+  const [binding] = metadata.calendarReadBindings as CalendarReadBinding[];
+  if (!binding) throw new Error("Missing binding fixture");
+  metadata.calendarReadBindings = [
+    binding,
+    { ...binding, intentId: "intent:3" },
+  ];
+  f.trajectory.outcomeIntents = [
+    "find the car inspection event",
+    "delete the car inspection event",
+    "find my dentist appointment and tell me when it is",
+  ];
+  f.trajectory.steps = [f.trajectory.steps[0], f.trajectory.steps[2]];
+  const output = {
+    ...f.output,
+    outcomeCoverage: [
+      {
+        intentId: "intent:1",
+        status: "completed" as const,
+        evidenceStepIds: ["step:1"],
+      },
+      {
+        intentId: "intent:2",
+        status: "completed" as const,
+        evidenceStepIds: ["step:2"],
+      },
+      {
+        intentId: "intent:3",
+        status: "completed" as const,
+        evidenceStepIds: [] as string[],
+      },
+    ],
+    messageToUser:
+      "car inspection deleted. your dentist appointment is tuesday at 3pm.",
+  };
+  return { ...f, output };
+}
