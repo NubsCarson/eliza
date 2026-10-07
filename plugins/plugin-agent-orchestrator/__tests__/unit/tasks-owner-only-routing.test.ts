@@ -12,6 +12,7 @@ import {
   sendToAgentAction,
   spawnAgentAction,
 } from "../../src/actions/tasks.js";
+import { sharedSubAgentEntityId } from "../../src/services/sub-agent-entity.js";
 import {
   callback,
   serviceMock,
@@ -143,6 +144,28 @@ describe("TASKS create: owner-only backends", () => {
     },
   );
 
+  it("drops a non-owner's model, which was picked for the refused backend", async () => {
+    const { svc, result } = await create(STRANGER, {
+      requestedBackend: "claude",
+      model: "claude-opus-5-5",
+    });
+    expect(spawnedWith(svc)).toMatchObject({ agentType: "elizaos" });
+    expect(spawnedWith(svc).model).toBeUndefined();
+    expect(svc.sendPrompt).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ model: undefined }),
+    );
+    expect(result?.text).toContain(
+      "The requested claude backend runs only tasks the owner asks for, so this one runs on elizaos with its default model instead of the requested claude-opus-5-5.",
+    );
+    expect(result?.data?.ownerOnlyFallback).toEqual({
+      requested: "claude",
+      agentType: "elizaos",
+      droppedModel: "claude-opus-5-5",
+    });
+  });
+
   it("holds a per-part `claude:` prefix to the same rule", async () => {
     const { svc, result } = await create(STRANGER, {
       task: undefined,
@@ -209,37 +232,66 @@ describe("TASKS spawn_agent: owner-only backends", () => {
     });
   });
 
+  it("drops a guest's model along with the refused backend", async () => {
+    const { svc, result } = await spawn(
+      discordMessage(STRANGER, {
+        task: "build a dice roller",
+        requestedBackend: "claude",
+        model: "claude-fable-5-1",
+      }),
+    );
+    expect(spawnedWith(svc).agentType).toBe("elizaos");
+    expect(spawnedWith(svc).model).toBeUndefined();
+    expect(result?.text).toContain(
+      "so this one runs on elizaos with its default model instead of the requested claude-fable-5-1.",
+    );
+    expect(result?.data?.ownerOnlyFallback).toEqual({
+      requested: "claude",
+      agentType: "elizaos",
+      droppedModel: "claude-fable-5-1",
+    });
+  });
+
+  function reinjection(entityId: string, predecessorId: string): Memory {
+    return {
+      ...discordMessage(entityId, {}),
+      content: {
+        source: "sub_agent",
+        text: "verification failed; retry",
+        task: "build a dice roller",
+        requestedBackend: "claude",
+        metadata: {
+          subAgent: true,
+          subAgentSessionId: predecessorId,
+          subAgentEvent: "task_complete",
+        },
+      },
+    } as Memory;
+  }
+
+  function withPredecessor(stamped: string) {
+    const predecessor = session({
+      id: "prev-session",
+      agentType: "claude",
+      metadata: { label: "demo", originSenderRole: stamped },
+    });
+    const svc = serviceMock({
+      getSession: vi.fn((id: string) =>
+        id === predecessor.id ? predecessor : undefined,
+      ),
+    });
+    return { predecessor, svc };
+  }
+
   it.each([
     ["OWNER", "claude"],
     ["GUEST", "elizaos"],
   ])(
     "gives a router re-spawn the role stamped on its predecessor (%s → %s)",
     async (stamped, expected) => {
-      const predecessor = session({
-        id: "prev-session",
-        agentType: "claude",
-        metadata: { label: "demo", originSenderRole: stamped },
-      });
-      const svc = serviceMock({
-        getSession: vi.fn((id: string) =>
-          id === predecessor.id ? predecessor : undefined,
-        ),
-      });
+      const { predecessor, svc } = withPredecessor(stamped);
       await spawn(
-        {
-          ...discordMessage("55555555-5555-4555-8555-555555555555", {}),
-          content: {
-            source: "sub_agent",
-            text: "verification failed; retry",
-            task: "build a dice roller",
-            requestedBackend: "claude",
-            metadata: {
-              subAgent: true,
-              subAgentSessionId: predecessor.id,
-              subAgentEvent: "task_complete",
-            },
-          },
-        } as Memory,
+        reinjection(sharedSubAgentEntityId("agent1"), predecessor.id),
         svc,
       );
       expect(spawnedWith(svc)).toMatchObject({
@@ -248,6 +300,17 @@ describe("TASKS spawn_agent: owner-only backends", () => {
       });
     },
   );
+
+  it("gives a sub_agent-sourced message from another sender its own role", async () => {
+    // The conversations API stores a client's `source` and `metadata` in the
+    // content verbatim; only the router's shared entity speaks for a session.
+    const { predecessor, svc } = withPredecessor("OWNER");
+    await spawn(reinjection(MEMBER, predecessor.id), svc);
+    expect(spawnedWith(svc)).toMatchObject({
+      agentType: "elizaos",
+      metadata: expect.objectContaining({ originSenderRole: "USER" }),
+    });
+  });
 });
 
 describe("TASKS send: input to an owner-only session", () => {

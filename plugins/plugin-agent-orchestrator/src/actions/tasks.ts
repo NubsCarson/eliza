@@ -71,6 +71,7 @@ import {
   shouldUseSmithersTaskRunner,
   smithersDurableRunMetadata,
 } from "../services/smithers-task-integration";
+import { sharedSubAgentEntityId } from "../services/sub-agent-entity.js";
 import {
   KNOWN_ADAPTER_TYPES,
   normalizeTaskAgentAdapter,
@@ -506,6 +507,12 @@ export function subscriptionAuthorizationForMessage(
  * routed sub-agent event speaks for no user, so it inherits the role stamped on
  * the session that produced it; the agent's own turns and triggers have no
  * sender to vouch for them. Anything unresolved is a non-owner.
+ *
+ * Only the router's own post inherits: the conversations API stores a client's
+ * `source` and `metadata` in the message content verbatim, so a `sub_agent`
+ * source with a session id is a router post only when the memory is attributed
+ * to the router's shared entity, which no inbound transport mints. Any other
+ * message speaks for its own sender.
  */
 async function resolveOriginSenderRole(
   runtime: IAgentRuntime,
@@ -513,7 +520,10 @@ async function resolveOriginSenderRole(
   content: Record<string, unknown>,
 ): Promise<RoleName> {
   try {
-    if (content.source === MESSAGE_SOURCE_SUB_AGENT) {
+    if (
+      content.source === MESSAGE_SOURCE_SUB_AGENT &&
+      message.entityId === sharedSubAgentEntityId(runtime.agentId)
+    ) {
       const sessionId = plainString(
         objectValue(content.metadata)?.subAgentSessionId,
       );
@@ -547,8 +557,16 @@ async function resolveOriginSenderRole(
 }
 
 /** The fact a planner reads when an owner-only backend ask was not honoured. */
-function ownerOnlyFallbackNote(requested: string, used: string): string {
-  return ` The requested ${requested} backend runs only tasks the owner asks for, so this one runs on ${used}.`;
+function ownerOnlyFallbackNote(
+  requested: string,
+  used: string,
+  droppedModel: string | undefined,
+): string {
+  return ` The requested ${requested} backend runs only tasks the owner asks for, so this one runs on ${used}${
+    droppedModel
+      ? ` with its default model instead of the requested ${droppedModel}`
+      : ""
+  }.`;
 }
 
 function pickRoutingString(
@@ -979,6 +997,11 @@ async function runCreateLegacy(
   const explicitWorkdir = pickString(params, content, "workdir");
   const fallbackWorkdir = explicitWorkdir ?? process.cwd();
   const model = pickString(params, content, "model");
+  // A model picked for a refused owner-only backend does not apply to the
+  // backend that runs instead. The ACP boundary drops it only when it makes
+  // that downgrade itself; here routing already made it.
+  const modelFor = (part: { ownerOnlyDenied?: string }) =>
+    routedBase?.ownerOnlyDenied || part.ownerOnlyDenied ? undefined : model;
   const memoryContent = pickString(params, content, "memoryContent");
   const approvalPreset = parseApproval(
     pickString(params, content, "approvalPreset"),
@@ -1195,6 +1218,7 @@ async function runCreateLegacy(
       const parsed = parsePart(part);
       const task = parsed.task;
       const agentType = parsed.agentType as AgentType;
+      const partModel = modelFor(parsed);
       const label = baseLabel ?? labelFrom(task, index);
       // A matching workdir route outranks a planner-guessed workdir; a
       // scaffold-aware caller opts out with lockWorkdir — see runSpawnAgent.
@@ -1228,7 +1252,7 @@ async function runCreateLegacy(
               state: "pending",
               keepAliveAfterComplete,
               ...(timeoutMs === undefined ? {} : { timeoutMs }),
-              ...(model === undefined ? {} : { model }),
+              ...(partModel === undefined ? {} : { model: partModel }),
               ...(approvalPreset === undefined ? {} : { approvalPreset }),
               ...(maxSmithersTurns === undefined
                 ? {}
@@ -1245,7 +1269,7 @@ async function runCreateLegacy(
         isolateWorkdir,
         memoryContent,
         approvalPreset,
-        model,
+        model: partModel,
         timeoutMs,
         metadata: {
           ...extraMetadata,
@@ -1308,7 +1332,7 @@ async function runCreateLegacy(
             ...(session.metadata ? { metadata: session.metadata } : {}),
             label,
             originalTask: taskWithRouteHints,
-            ...(model ? { model } : {}),
+            ...(partModel ? { model: partModel } : {}),
             ...(durableRun ? { durableRun } : {}),
           });
           if (!attached && durableRun) {
@@ -1374,7 +1398,7 @@ async function runCreateLegacy(
             taskWithRouteHints,
             runningRun,
             timeoutMs,
-            model,
+            partModel,
             keepAliveAfterComplete,
           ).then(async () => {
             const completedRun: SmithersDurableRunLink = {
@@ -1405,7 +1429,7 @@ async function runCreateLegacy(
             session,
             taskWithRouteHints,
             timeoutMs,
-            model,
+            partModel,
             keepAliveAfterComplete,
           );
       if (lane) {
@@ -1488,6 +1512,7 @@ async function runCreateLegacy(
     ? {
         requested: ownerOnlyDenied,
         agentType: String(results[0]?.agentType ?? baseAgentType),
+        ...(model ? { droppedModel: model } : {}),
       }
     : undefined;
 
@@ -1511,6 +1536,7 @@ async function runCreateLegacy(
         ? ownerOnlyFallbackNote(
             ownerOnlyFallback.requested,
             ownerOnlyFallback.agentType,
+            ownerOnlyFallback.droppedModel,
           )
         : ""
     }`,
@@ -2009,6 +2035,10 @@ async function runSpawnAgent(
         workdir: pickString(params, content, "workdir"),
       })) ??
       "codex") as AgentType;
+    // A model picked for a refused owner-only backend does not apply to the
+    // backend that runs instead (see runCreateLegacy).
+    const requestedModel = pickString(params, content, "model");
+    const droppedModel = routed?.ownerOnlyDenied ? requestedModel : undefined;
     // Resolve the spawn workdir. A matching `TASK_AGENT_WORKDIR_ROUTES`
     // route outranks the planner-supplied workdir — the planner just
     // guesses a path-shaped string from context, while a route is
@@ -2225,7 +2255,7 @@ async function runSpawnAgent(
       monetized: pickBoolean(params, content, "appMonetized") === true,
       memoryContent,
       approvalPreset,
-      model: pickString(params, content, "model"),
+      model: droppedModel ? undefined : requestedModel,
       metadata: {
         ...extraMetadata,
         ...(originConnectorMessageId ? { originConnectorMessageId } : {}),
@@ -2361,7 +2391,11 @@ async function runSpawnAgent(
       success: true,
       text: `Spawned coding sub-agent "${label}" (${session.agentType}). It is working asynchronously — its result is not available yet and will arrive as a follow-up message.${
         routed?.ownerOnlyDenied
-          ? ownerOnlyFallbackNote(routed.ownerOnlyDenied, session.agentType)
+          ? ownerOnlyFallbackNote(
+              routed.ownerOnlyDenied,
+              session.agentType,
+              droppedModel,
+            )
           : ""
       }`,
       // Terminate the planner loop after the first spawn fires.
@@ -2396,6 +2430,7 @@ async function runSpawnAgent(
               ownerOnlyFallback: {
                 requested: routed.ownerOnlyDenied,
                 agentType: session.agentType,
+                ...(droppedModel ? { droppedModel } : {}),
               },
             }
           : {}),
