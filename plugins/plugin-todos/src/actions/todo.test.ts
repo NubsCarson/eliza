@@ -1025,6 +1025,11 @@ describe("TODO action", () => {
       });
       expect(result.success).toBe(false);
       expect(result.text).toContain("not_found");
+      // A miss changed nothing, so it never owns the turn's failure verdict.
+      expect(result.data).toEqual({
+        actionName: "TODO",
+        readOnlyOperation: true,
+      });
       expect(service.rows[0]?.content).toBe("other agent");
     });
 
@@ -1122,6 +1127,7 @@ describe("TODO action", () => {
       expect(result.text).toContain('OWNER_REMINDERS item "call the bank"');
       expect(result.data).toEqual({
         actionName: "TODO",
+        readOnlyOperation: true,
         ownerItems: [{ family: "OWNER_REMINDERS", title: "call the bank" }],
       });
       expect(lookups).toEqual([[ENTITY, "call the bank"]]);

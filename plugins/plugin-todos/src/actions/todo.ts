@@ -471,6 +471,10 @@ async function missResult(
     const held = ownerItems
       .map((item) => `${item.family} item ${quotedContent(item.title)}`)
       .join(", ");
+    // Nothing was changed by a miss, so the failure never outranks a later
+    // successful call's reply (readOnlyOperation), same as a TRIGGER miss:
+    // the planner keys failures by tool and arguments, so an OWNER_* success
+    // cannot resolve a TODO miss and the turn otherwise ends as failed.
     return {
       ...failure(
         "not_found",
@@ -479,9 +483,11 @@ async function missResult(
           : notFoundMessage(locator),
       ),
       modelReplyRequired: true,
-      ...(ownerItems.length > 0
-        ? { data: { actionName: "TODO", ownerItems } }
-        : {}),
+      data: {
+        actionName: "TODO",
+        readOnlyOperation: true,
+        ...(ownerItems.length > 0 ? { ownerItems } : {}),
+      },
     };
   }
   const candidates = await Promise.all(

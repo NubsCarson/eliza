@@ -99,6 +99,7 @@ it("names the owner reminder that a TODO delete miss was looking for", async () 
   expect(result).toMatchObject({
     success: false,
     data: {
+      readOnlyOperation: true,
       ownerItems: [{ family: "OWNER_REMINDERS", title: "call the bank" }],
     },
   });
