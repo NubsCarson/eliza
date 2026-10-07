@@ -1363,7 +1363,7 @@ describe("EvaluatorService", () => {
     expect(state.data.actionResults[0]?.data).toEqual(actionResult.data);
   });
 
-  it("keeps oversized action JSON complete", async () => {
+  it("excerpts oversized action fields with an explicit reference and keeps receipts exact", async () => {
     const runtime = makeRuntime();
     runtime.registerEvaluator({
       name: "bounded-data",
@@ -1376,37 +1376,52 @@ describe("EvaluatorService", () => {
         { name: "storeBoundedData", process: async () => ({ success: true }) },
       ],
     });
-    const oversizedMarker = "OVERSIZED_PRIVATE_DETAIL".repeat(2_000);
+    runtime.registerEvaluator({ ...successEvaluator, processors: [] });
+    // Live: a WEB_FETCH body of ~275K chars made one call 80K tokens.
+    const body = `BODY_HEAD${"x".repeat(300_000)}BODY_TAIL`;
+    const message = makeMessage();
+    const actionResult = {
+      success: true,
+      text: body,
+      effectReceipts: [{ receiptId: "fetch-receipt-1" }],
+      data: {
+        actionName: "WEB_FETCH",
+        status: 200,
+        awaitingUserInput: true,
+        slug: "demo-skill",
+      },
+    };
+    const original = structuredClone(actionResult);
+    let prompt = "";
     const useModel = vi.fn(async (_modelType, params) => {
-      const prompt = String(params.messages?.[0]?.content ?? "");
-      expect(prompt).toContain('"actionName":"UNINSTALL_SKILL"');
-      expect(prompt).toContain('"awaitingUserInput":true');
-      expect(prompt).toContain('"slug":"demo-skill"');
-      expect(prompt).not.toContain('"__truncated":true');
-      expect(prompt).toContain(oversizedMarker);
-      return { "bounded-data": { ok: true } };
+      prompt = String(params.messages?.[0]?.content ?? "");
+      return {
+        "bounded-data": { ok: true },
+        success: { completed: true, reason: "Fetched." },
+      };
     });
     runtime.useModel = useModel as AgentRuntime["useModel"];
 
-    await new EvaluatorService(runtime).run(makeMessage(), {
+    await new EvaluatorService(runtime).run(message, {
       values: {},
-      data: {
-        actionResults: [
-          {
-            success: true,
-            data: {
-              actionName: "UNINSTALL_SKILL",
-              awaitingUserInput: true,
-              slug: "demo-skill",
-              details: oversizedMarker,
-            },
-          },
-        ],
-      },
+      data: { actionResults: [actionResult] },
       text: "",
     });
 
     expect(useModel).toHaveBeenCalledTimes(1);
+    expect(prompt).toContain('"actionName":"WEB_FETCH"');
+    expect(prompt).toContain('"status":200');
+    expect(prompt).toContain('"slug":"demo-skill"');
+    expect(prompt).toContain("fetch-receipt-1");
+    expect(prompt).toContain("BODY_HEAD");
+    expect(prompt).toContain("BODY_TAIL");
+    expect(prompt).toContain(
+      `characters omitted from this excerpt; the complete value stays in the stored action results of message ${message.id}`,
+    );
+    // The success section refers to the one shared excerpt.
+    expect(prompt).toContain('Action results: see "Action results"');
+    expect(prompt.length).toBeLessThan(30_000);
+    expect(actionResult).toEqual(original);
   });
 
   it("keeps oversized shared provider context complete", async () => {

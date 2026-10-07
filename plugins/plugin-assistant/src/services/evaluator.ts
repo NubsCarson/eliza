@@ -50,6 +50,7 @@ import { isMobilePlatform } from "@elizaos/host/protocol";
 import { v4 as uuidv4 } from "uuid";
 import { renderActionResultsForModel } from "../runtime/planner-rendering.ts";
 import { buildProviderCachePlan } from "../runtime/provider-cache-plan";
+import { boundEvaluatorActionResults } from "./evaluator-action-results.ts";
 import {
   DEFAULT_MEMORY_EVIDENCE_BATCH_BYTES,
   evaluatorEvidenceRecord,
@@ -317,8 +318,8 @@ function buildPrompt(params: {
   // second, plainer copy (live 2026-09-06: three copies per call, 107K tokens,
   // the provider limit reachable as the room grows).
   const providerConversationRendered = hasProviderConversationBlock(state);
-  // The merged evaluator prompt uses complete model projections while the
-  // complete ActionResults remain available on state for evaluator code.
+  // The merged evaluator prompt excerpts long action-result fields with a
+  // marker; the complete ActionResults remain on state for evaluator code.
   const sharedParts = {
     referenceContext: params.referenceContext ?? "",
     evidenceMode: incremental
@@ -327,7 +328,12 @@ function buildPrompt(params: {
     latestMessage,
     responseTexts,
     actionResults: Array.isArray(actionResults)
-      ? renderActionResultsForModel(actionResults as ActionResult[]).text
+      ? renderActionResultsForModel(
+          boundEvaluatorActionResults(
+            actionResults as ActionResult[],
+            message.id,
+          ),
+        ).text
       : stringifyForPrompt(actionResults ?? []),
     providerContext,
     // Rendered once here; sections refer to it instead of embedding their
