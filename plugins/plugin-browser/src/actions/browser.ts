@@ -874,6 +874,10 @@ export const browserAction: Action = {
         success: false,
         transcriptVisibility: "internal",
         text: "BROWSER action=get reads an element on the current page and does not accept url. No read was dispatched. First use action=navigate with the requested url, wait for its result, then use action=get with selector and no url.",
+        // A rejected read is a read miss, like the dispatch-failure path
+        // below: without this marker it held failure authority over a later
+        // successful WEB_FETCH answer (live 2026-10-07).
+        data: { actionName: "BROWSER", readOnlyOperation: true },
       };
     }
 

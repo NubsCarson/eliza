@@ -422,7 +422,11 @@ describe("BROWSER action", () => {
       success: false,
       transcriptVisibility: "internal",
       text: expect.stringContaining("navigate"),
+      // Same read-miss classification as a failed dispatched read: the
+      // rejection must not own the turn's failure authority.
+      data: { actionName: "BROWSER", readOnlyOperation: true },
     });
+    expect(result?.failureProvenance).toBeUndefined();
     expect(service?.execute).not.toHaveBeenCalled();
     expect(callback).not.toHaveBeenCalled();
   });
