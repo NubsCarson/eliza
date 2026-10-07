@@ -6546,7 +6546,8 @@ export function extractUsageUpdate(
 
 /**
  * A tool call's output with every inline image's base64 bytes replaced by a
- * note of what was omitted and where the original is. A worker reading its
+ * note of what was omitted and where the image comes from (the tool call's
+ * own input, e.g. the file a Read named). A worker reading its
  * own screenshot gets back an ACP image block: live 2026-10-07 (bubble-pop)
  * four reads put 0.5 MB each into the task timeline's tool_running events
  * and, through the captured transcript, 1.8 MB into one task_complete reply.
@@ -6564,7 +6565,7 @@ function withoutInlineImageBytes(value: unknown, depth = 0): unknown {
       typeof record.mimeType === "string" ? record.mimeType : "image";
     return {
       ...record,
-      data: `[${mime} data omitted: ${record.data.length} base64 chars; the original is this tool call's source and the session's raw ACP stdout log]`,
+      data: `[${mime} data omitted: ${record.data.length} base64 chars; the image is this tool call's source, named in its input]`,
     };
   }
   const out: Record<string, unknown> = {};

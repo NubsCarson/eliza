@@ -2161,6 +2161,11 @@ describe("AcpService", () => {
 
     const omitted = `[image/png data omitted: ${bytes.length} base64 chars;`;
     expect(toolOutputs.at(-1)).toContain(omitted);
+    // Native-transport sessions keep no raw stdout log, so the note points at
+    // the tool call's own input (the file a Read named).
+    expect(toolOutputs.at(-1)).toContain(
+      "the image is this tool call's source, named in its input",
+    );
     expect(toolOutputs.join("")).not.toContain("iVBORw0KGgoiVBORw0KGgo");
     expect(result.response).toContain("[tool output: Read shot.png]");
     expect(result.response).toContain(omitted);
