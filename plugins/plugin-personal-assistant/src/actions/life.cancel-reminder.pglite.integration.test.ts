@@ -385,6 +385,53 @@ it("does not offer a reminder with nothing left to fire as a cancel candidate un
     ).toBe("archived");
   }));
 
+it("hands an ambiguous cancellation to the reply as candidates, not a fixed question", async () => {
+  const render = captureReplyGrounding();
+  const before = await seed("Call Elena before the flight");
+  const after = await seed("Call Elena after landing");
+  try {
+    const result = await invoke(
+      { action: "cancel", target: "elena call" },
+      "cancel my elena call reminder",
+    );
+    expect(result.success).toBe(false);
+    // Live P5c2-retry shipped "Multiple items match — which one?" verbatim
+    // (verifiedUserFacing, turnComplete). The persona now asks from the data.
+    expect(result.transcriptVisibility).toBe("internal");
+    expect(result.turnComplete).toBe(false);
+    expect(result.userFacingText).toBeUndefined();
+    expect(result.verifiedUserFacing).not.toBe(true);
+    expect(render).toHaveBeenCalledOnce();
+    expect(result.data?.ambiguousCandidates).toHaveLength(2);
+    const candidates = expect.arrayContaining([
+      expect.stringContaining("Call Elena before the flight"),
+      expect.stringContaining("Call Elena after landing"),
+    ]);
+    expect(result.data).toMatchObject({
+      error: "LIFEOPS_TARGET_AMBIGUOUS",
+      target: "elena call",
+      ambiguousCandidates: candidates,
+    });
+    expect(JSON.parse(String(result.data?.replyGrounding))).toMatchObject({
+      scenario: "reply_only",
+      context: { reason: "ambiguous_target", target: "elena call", candidates },
+    });
+    expect(result.effectReceipts).toEqual([
+      expect.objectContaining({
+        outcome: "failed",
+        failure: expect.objectContaining({ code: "LIFEOPS_TARGET_AMBIGUOUS" }),
+      }),
+    ]);
+    for (const untouched of [before, after])
+      expect(
+        (await service.getDefinition(untouched.definition.id)).definition,
+      ).toEqual(untouched.definition);
+  } finally {
+    for (const entry of [before, after])
+      await service.deleteDefinition(entry.definition.id);
+  }
+});
+
 it("keeps canonical cancel separate from the recent-save delete/undo path", async () => {
   const selected = await seed("Selected cancellation reminder");
   const recent = await seed("Unrelated recent save");
@@ -533,7 +580,12 @@ it("rejects an ambiguous definition without completing either occurrence", async
     "done",
   );
   expect(result.success).toBe(false);
-  expect(result.text).toContain("Multiple items match");
+  // The which-one question is evidence for the planner's reply, not a line.
+  expect(result.userFacingText).toBeUndefined();
+  expect(result.data).toMatchObject({
+    error: "LIFEOPS_TARGET_AMBIGUOUS",
+    ambiguousCandidates: [expect.any(String), expect.any(String)],
+  });
   for (const selected of [occurrence, second]) {
     expect(
       (

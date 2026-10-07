@@ -6299,6 +6299,41 @@ async function runLifeOperationHandlerInner(
       };
     };
 
+    // Likewise a which-one question: the persona asks it from the candidates
+    // carried here as data. Live 2026-10-07 (P5c2-retry) shipped the
+    // sentence-case "Multiple items match — which one?" literal verbatim.
+    const ambiguousTarget = async (
+      ambiguousCandidates: string[],
+      question = "which one?",
+      context: Record<string, unknown> = {},
+    ): Promise<PendingLifeActionResult> => ({
+      success: false,
+      text: await renderLifeActionReply({
+        runtime,
+        message,
+        state,
+        intent,
+        scenario: "reply_only",
+        fallback: `Multiple items match — ${question}\n${ambiguousCandidates.map((title) => `  - ${title}`).join("\n")}`,
+        context: {
+          reason: "ambiguous_target",
+          target: targetName ?? null,
+          candidates: ambiguousCandidates,
+          ...context,
+        },
+      }),
+      values: {
+        success: false,
+        error: "LIFEOPS_TARGET_AMBIGUOUS",
+      },
+      data: {
+        actionName: ownerSurfaceActionName,
+        error: "LIFEOPS_TARGET_AMBIGUOUS",
+        target: targetName ?? null,
+        ambiguousCandidates,
+      },
+    });
+
     if (internalOp === "update_definition") {
       const requestedTime = detailString(details, "time");
       const requestedTimeZone = normalizeLifeTimeZoneToken(
@@ -6317,19 +6352,19 @@ async function runLifeOperationHandlerInner(
         return updateTargetNotFound("definition");
       }
       if (!target)
-        return {
-          success: false,
-          text:
-            ambiguousCandidates.some((title) =>
-              /\b(?:landing|arrival|outbound|departure|flight|trip|travel)\b/i.test(
-                title,
-              ),
-            ) &&
-            requestedTime !== undefined &&
-            requestedTimeZone === null
-              ? `Multiple items match — which reminder do you mean, and what timezone should I use for ${requestedTime}?\n${ambiguousCandidates.map((title) => `  - ${title}`).join("\n")}`
-              : `Multiple items match — which one?\n${ambiguousCandidates.map((title) => `  - ${title}`).join("\n")}`,
-        };
+        return ambiguousCandidates.some((title) =>
+          /\b(?:landing|arrival|outbound|departure|flight|trip|travel)\b/i.test(
+            title,
+          ),
+        ) &&
+          requestedTime !== undefined &&
+          requestedTimeZone === null
+          ? ambiguousTarget(
+              ambiguousCandidates,
+              `which reminder do you mean, and what timezone should I use for ${requestedTime}?`,
+              { timeZoneNeededFor: requestedTime },
+            )
+          : ambiguousTarget(ambiguousCandidates);
       if (archiveOnlyReminder) {
         const updated = await service.updateDefinition(target.definition.id, {
           ownership,
@@ -6837,10 +6872,7 @@ async function runLifeOperationHandlerInner(
           domain,
         );
       if (ambiguousCandidates.length > 0)
-        return {
-          success: false,
-          text: `Multiple items match — which one?\n${ambiguousCandidates.join("\n")}`,
-        };
+        return ambiguousTarget(ambiguousCandidates);
       if (target?.definition.cadence.kind === "unscheduled") {
         const transition =
           internalOp === "reopen_definition"
@@ -6883,10 +6915,7 @@ async function runLifeOperationHandlerInner(
           });
         if (!target) {
           if (ambiguousCandidates.length > 0) {
-            return {
-              success: false,
-              text: `Multiple items match — which one?\n${ambiguousCandidates.map((t) => `  - ${t}`).join("\n")}`,
-            };
+            return ambiguousTarget(ambiguousCandidates);
           }
           return {
             success: false,
@@ -6982,10 +7011,7 @@ async function runLifeOperationHandlerInner(
         });
       if (!target) {
         if (ambiguousCandidates.length > 0) {
-          return {
-            success: false,
-            text: `Multiple items match — which one?\n${ambiguousCandidates.map((t) => `  - ${t}`).join("\n")}`,
-          };
+          return ambiguousTarget(ambiguousCandidates);
         }
         return {
           success: false,
@@ -7033,10 +7059,7 @@ async function runLifeOperationHandlerInner(
           });
         if (!target) {
           if (ambiguousCandidates.length > 0) {
-            return {
-              success: false,
-              text: `Multiple items match — which one?\n${ambiguousCandidates.map((t) => `  - ${t}`).join("\n")}`,
-            };
+            return ambiguousTarget(ambiguousCandidates);
           }
           return {
             success: false,
