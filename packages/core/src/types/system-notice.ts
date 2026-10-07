@@ -19,11 +19,12 @@ export function readSystemNotice(value: unknown): SystemNotice | undefined {
  */
 export function systemNoticeText(
 	notice: SystemNotice,
-	agentName: string,
+	agentName: string | undefined,
 ): string {
 	if (notice === "model-and-runtime-error")
 		return `${systemNoticeText("model-unavailable", agentName)}\n---\n${systemNoticeText("runtime-error", agentName)}`;
+	const subject = agentName?.trim() || "This agent";
 	return notice === "model-unavailable"
-		? `${agentName} cannot respond yet. Configure a model provider on the connected host in Settings.`
-		: `${agentName} needs attention. Check the connected host's diagnostics before trying again.`;
+		? `${subject} cannot respond yet. Configure a model provider on the connected host in Settings.`
+		: `${subject} needs attention. Check the connected host's diagnostics before trying again.`;
 }

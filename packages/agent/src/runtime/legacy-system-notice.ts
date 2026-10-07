@@ -4,7 +4,7 @@ import { type SystemNotice, systemNoticeText } from "@elizaos/core";
 /** The caller must first establish that this is an escalation owned by the host. */
 export function projectLegacySystemNotice(
   text: string,
-  agentName: string,
+  agentName: string | undefined,
 ):
   | {
       text: string;
