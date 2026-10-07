@@ -6610,7 +6610,14 @@ export class OrchestratorTaskService extends Service {
     });
     await this.store.updateSession(sessionId, { lastInputSentAt: Date.now() });
     try {
-      await acp.sendToSession(sessionId, followUp);
+      // Only a user's message is user input. The verifier's corrective and
+      // resume prompts are the orchestrator's own: a result the router already
+      // relayed is not relayed again for them (live 2026-10-07, cat-dice).
+      await acp.sendToSession(
+        sessionId,
+        followUp,
+        reason === "user_message" ? undefined : { internal: true },
+      );
     } catch (err) {
       // error-policy:J2 mark the session send_failed for observability, then
       // rethrow the original failure so the caller sees it.

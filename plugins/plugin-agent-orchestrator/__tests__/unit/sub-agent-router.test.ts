@@ -3597,3 +3597,138 @@ describe("SubAgentRouter parent-agent dispatch", () => {
     }
   });
 });
+
+describe("SubAgentRouter — one relay per user input", () => {
+  // Live 2026-10-07 (Discord e2e): cat-dice was relayed at 08:22, then again
+  // at 08:26 from the goal verifier's inconclusive-retry turn that a runtime
+  // restart resumed; a codex auth failure reached the owner as two
+  // contradictory "Couldn't finish" lines.
+  let session: SessionInfo;
+  let acp: ReturnType<typeof makeAcpService>;
+
+  beforeEach(() => {
+    session = makeSession({
+      metadata: {
+        label: "cat dice roller web app",
+        roomId: ROOM,
+        worldId: WORLD,
+        userId: USER,
+        messageId: PARENT_MSG,
+        originConnectorMessageId: CONNECTOR_MSG,
+        source: "telegram",
+        initialTask: "build the cat dice app",
+        lastUserInputAt: 1_000,
+      },
+    });
+    acp = makeAcpService(session);
+  });
+
+  async function settle(): Promise<void> {
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  }
+
+  function delivering(
+    handleMessage: ReturnType<typeof makeRuntime>["handleMessage"],
+  ) {
+    handleMessage.mockImplementation(async (_runtime, _memory, callback) => {
+      await callback?.({ text: "cat dice is live" });
+      return {};
+    });
+  }
+
+  it("relays a session's result once until the user sends new input", async () => {
+    const { runtime, handleMessage, sendMessageToTarget } = makeRuntime({
+      acp: acp.service,
+    });
+    delivering(handleMessage);
+    const router = await SubAgentRouter.start(runtime);
+    try {
+      acp.emit(SESSION_ID, "task_complete", { response: "built cat dice" });
+      await settle();
+      expect(sendMessageToTarget).toHaveBeenCalledTimes(1);
+      expect(typeof session.metadata?.resultRelayedAt).toBe("number");
+
+      // A verifier re-engage turn completes: internal input, no new user input.
+      acp.emit(SESSION_ID, "task_complete", {
+        response: "built cat dice, re-verified",
+      });
+      await settle();
+      expect(handleMessage).toHaveBeenCalledTimes(1);
+
+      // The user follows up; the follow-up's result is relayed.
+      session.metadata = {
+        ...session.metadata,
+        lastUserInputAt: (session.metadata?.resultRelayedAt as number) + 1,
+      };
+      acp.emit(SESSION_ID, "task_complete", { response: "made it blue" });
+      await settle();
+      expect(handleMessage).toHaveBeenCalledTimes(2);
+    } finally {
+      await router.stop();
+    }
+  });
+
+  it("keeps the rule across a runtime restart", async () => {
+    session.metadata = { ...session.metadata, resultRelayedAt: 2_000 };
+    const { runtime, handleMessage } = makeRuntime({ acp: acp.service });
+    const router = await SubAgentRouter.start(runtime);
+    try {
+      acp.emit(SESSION_ID, "task_complete", { response: "resumed turn done" });
+      acp.emit(SESSION_ID, "error", { message: "verifier turn crashed" });
+      await settle();
+      expect(handleMessage).not.toHaveBeenCalled();
+    } finally {
+      await router.stop();
+    }
+  });
+
+  it("relays one failure for a task, not one per failed session or event", async () => {
+    const { runtime, handleMessage } = makeRuntime({ acp: acp.service });
+    const router = await SubAgentRouter.start(runtime);
+    const successor = makeSession({
+      id: "fedcba98-7654-3210-fedc-ba9876543210",
+      metadata: {
+        ...session.metadata,
+        retryOfSessionId: SESSION_ID,
+      },
+    });
+    acp.service.getSession.mockImplementation(async (id: string) =>
+      id === SESSION_ID ? session : id === successor.id ? successor : null,
+    );
+    try {
+      acp.emit(SESSION_ID, "error", {
+        message: "Authentication required",
+        failureKind: "auth",
+      });
+      acp.emit(SESSION_ID, "error", {
+        message: "Authentication required: token could not be refreshed",
+        failureKind: "auth",
+      });
+      acp.emit(successor.id, "error", { message: "Authentication required" });
+      await settle();
+      expect(handleMessage).toHaveBeenCalledTimes(1);
+    } finally {
+      await router.stop();
+    }
+  });
+
+  it("names the owner's re-login step in an auth failure", async () => {
+    const { runtime, handleMessage } = makeRuntime({ acp: acp.service });
+    const router = await SubAgentRouter.start(runtime);
+    try {
+      acp.emit(SESSION_ID, "error", {
+        message:
+          "Your access token could not be refreshed. Please log out and sign in again.",
+        failureKind: "auth",
+      });
+      await settle();
+      const posted = handleMessage.mock.calls[0]?.[1];
+      expect(posted?.content?.text).toContain("codex login --device-auth");
+      expect(posted?.content?.text).toContain(
+        "a retry or another codex spawn cannot succeed",
+      );
+    } finally {
+      await router.stop();
+    }
+  });
+});

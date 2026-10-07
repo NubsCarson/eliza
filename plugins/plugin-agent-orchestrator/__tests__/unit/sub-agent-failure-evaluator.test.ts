@@ -56,17 +56,39 @@ function makeContext(overrides: {
 }
 
 describe("subAgentFailureResponseEvaluator", () => {
-  it("relays one honest failure message on a terminal error synthetic (no silence)", () => {
-    const context = makeContext({});
+  it("ships the model's own failure reply instead of a canned retry offer", () => {
+    // Live 2026-10-07: "Couldn't finish the "haiku wall web app" task —
+    // Authentication required. Want me to retry?" replaced the model's reply.
+    const modelReply =
+      "the haiku wall didn't build: codex's login on the box expired. run codex login --device-auth and i'll pick it back up.";
+    const context = makeContext({
+      messageHandler: {
+        plan: { contexts: ["general"], reply: modelReply, requiresTool: true },
+      } as Partial<MessageHandlerResult>,
+    });
     expect(subAgentFailureResponseEvaluator.shouldRun(context)).toBe(true);
     const result = subAgentFailureResponseEvaluator.evaluate(context);
-    expect(result.reply).toBe(
-      `Couldn't finish the "text-my-ex" task — ACP session failed: registration request timed out. Want me to retry?`,
-    );
+    expect(result.reply).toBeUndefined();
+    expect(result.clearReply).toBeUndefined();
+    expect(result.processMessage).toBe("RESPOND");
     expect(result.requiresTool).toBe(false);
     expect(result.setContexts).toEqual([SIMPLE_CONTEXT_ID]);
     expect(result.clearCandidateActions).toBe(true);
     expect(result.clearParentActionHints).toBe(true);
+  });
+
+  it("lets the planner phrase the failure when Stage 1 chose silence", () => {
+    // Live 2026-10-07: Stage 1 answered the first auth error with IGNORE.
+    const context = makeContext({
+      messageHandler: { processMessage: "IGNORE" },
+    });
+    expect(subAgentFailureResponseEvaluator.shouldRun(context)).toBe(true);
+    const result = subAgentFailureResponseEvaluator.evaluate(context);
+    expect(result.reply).toBeUndefined();
+    expect(result.processMessage).toBe("RESPOND");
+    expect(result.requiresTool).toBe(false);
+    expect(result.setContexts).toEqual(["general"]);
+    expect(result.clearCandidateActions).toBe(true);
   });
 
   it("also fires for state_lost_exhausted and round_trip_cap_exceeded", () => {
@@ -96,7 +118,7 @@ describe("subAgentFailureResponseEvaluator", () => {
     });
     expect(subAgentFailureResponseEvaluator.shouldRun(context)).toBe(true);
     const result = subAgentFailureResponseEvaluator.evaluate(context);
-    expect(result.reply).toContain(`Couldn't finish the "bean-bar" task`);
+    expect(result.reply).toBeUndefined();
   });
 
   it("does NOT fire for a verify-failed task_complete that still has a live URL", () => {
@@ -174,14 +196,5 @@ describe("subAgentFailureResponseEvaluator", () => {
       messageHandler: { processMessage: "STOP" },
     });
     expect(subAgentFailureResponseEvaluator.shouldRun(context)).toBe(false);
-  });
-
-  it("uses a generic subject and omits the reason for label-less, noise-only narration", () => {
-    const context = makeContext({
-      text: "[internal-code-9931]",
-      metadata: { subAgentLabel: undefined },
-    });
-    const result = subAgentFailureResponseEvaluator.evaluate(context);
-    expect(result.reply).toBe("Couldn't finish that task. Want me to retry?");
   });
 });

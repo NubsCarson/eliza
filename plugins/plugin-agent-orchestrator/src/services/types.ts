@@ -332,7 +332,23 @@ export interface SendOptions {
   silent?: boolean;
   env?: Record<string, string>;
   model?: string;
+  /**
+   * The orchestrator sends this prompt on its own behalf (a verifier
+   * re-engage, a stall prod, a restart resume), not for the user. Its turn
+   * does not count as user input, so a result already relayed for the
+   * session is not relayed again (see SESSION_LAST_USER_INPUT_AT_KEY).
+   */
+  internal?: boolean;
 }
+
+/**
+ * Session-metadata stamps behind the router's one-relay-per-input rule.
+ * AcpService stamps the last-user-input time on every prompt that is not
+ * `internal`; the router stamps the relayed time when a completion or failure
+ * reply reaches the user. A later relay needs user input after it.
+ */
+export const SESSION_LAST_USER_INPUT_AT_KEY = "lastUserInputAt";
+export const SESSION_RESULT_RELAYED_AT_KEY = "resultRelayedAt";
 
 /** Authoritative failed-turn receipt carried by an ACP prompt result. */
 export interface AcpTerminalFailure {
@@ -342,10 +358,52 @@ export interface AcpTerminalFailure {
   message: string;
 }
 
+function plainRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
 /**
- * Read the elizaOS terminal-failure extension from an ACP prompt result.
- * Presence is authoritative: malformed receipts fail the protocol boundary
- * instead of being dropped and allowing surrounding prose to imply success.
+ * The JetBrains AIR `sessionFailure` the native client advertises. codex-acp
+ * ends a failed turn with `stopReason: "end_turn"` and the failure under
+ * `_meta.jetbrains.air.sessionFailure`; read as success, a turn that died on
+ * an expired login reached the router as an empty completion and was
+ * verify-retried on the same dead login (live 2026-10-07, "haiku wall": three
+ * codex sessions). An error-severity failure is the turn's terminal failure;
+ * its `access` category is an auth failure.
+ */
+function readAirSessionFailure(
+  metadata: Record<string, unknown>,
+): AcpTerminalFailure | undefined {
+  const failure = plainRecord(
+    plainRecord(plainRecord(metadata.jetbrains)?.air)?.sessionFailure,
+  );
+  if (
+    failure?.severity !== "error" ||
+    typeof failure.title !== "string" ||
+    !failure.title.trim()
+  ) {
+    return undefined;
+  }
+  const category =
+    typeof failure.category === "string" && failure.category.trim()
+      ? failure.category.trim()
+      : "unknown";
+  return {
+    kind: category === "access" ? "auth" : category,
+    transient: Array.isArray(failure.actions)
+      ? failure.actions.includes("retry")
+      : false,
+    message: failure.title,
+  };
+}
+
+/**
+ * Read the elizaOS terminal-failure extension (or an error-severity AIR
+ * session failure) from an ACP prompt result. Presence is authoritative:
+ * malformed receipts fail the protocol boundary instead of being dropped and
+ * allowing surrounding prose to imply success.
  */
 export function readAcpTerminalFailure(
   promptResult: unknown,
@@ -362,7 +420,9 @@ export function readAcpTerminalFailure(
     return undefined;
   }
   const candidate = (metadata as Record<string, unknown>).terminalFailure;
-  if (candidate === undefined) return undefined;
+  if (candidate === undefined) {
+    return readAirSessionFailure(metadata as Record<string, unknown>);
+  }
   if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
     throw new TypeError("ACP terminalFailure must be an object");
   }

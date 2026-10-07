@@ -56,9 +56,11 @@ describe("AcpService orphan busy-session resume", () => {
 
     expect(result).toEqual({ resumed: 1, skipped: 0 });
     expect(sendPrompt).toHaveBeenCalledTimes(1);
+    // The resume continues the interrupted turn; it is not new user input.
     expect(sendPrompt).toHaveBeenCalledWith(
       "orphan-native",
       expect.stringContaining("runtime restart"),
+      { internal: true },
     );
   });
 

@@ -167,6 +167,7 @@ import {
   type AvailableAgentInfo,
   type PromptResult,
   readAcpTerminalFailure,
+  SESSION_LAST_USER_INPUT_AT_KEY,
   type SendOptions,
   SessionCapError,
   type SessionEventCallback,
@@ -897,6 +898,14 @@ const ORPHAN_RESUME_STATUSES: ReadonlySet<string> = new Set([
 ]);
 const ORPHAN_RESUME_PROMPT =
   "[System] Your previous turn was interrupted by a runtime restart. Continue where you left off on the original task and report results as usual.";
+/** A session spawned for a task (its metadata carries the task) whose process
+ *  is not kept alive for a validator once that task's turn finishes. */
+function closesAfterTaskWork(session: SessionInfo): boolean {
+  return (
+    typeof session.metadata?.initialTask === "string" &&
+    session.metadata.keepAliveAfterComplete !== true
+  );
+}
 // Background sub-agent initial tasks are fire-and-forget from the originating
 // chat turn. When no action-level timeout is explicit, do not bind the
 // session/prompt request to the ACP service default (often configured to the
@@ -996,6 +1005,11 @@ export class AcpService extends Service {
     }
   >();
   private readonly reclaimingSessionIds = new Set<string>();
+  // Task sessions a prompt reopened after they were closed (a verifier
+  // re-engage, a follow-up send) or resumed after a restart. The process
+  // lives only for that work: the last such turn closes the session again
+  // (see closeReopenedTaskSessionAfterTurn).
+  private readonly reopenedTaskSessionIds = new Set<string>();
   private readonly acpCallbacks: AcpEventCallback[] = [];
   private readonly activeProcesses = new Map<string, ProcessRecord>();
   private readonly nativeClients = new Map<string, NativeAcpClient>();
@@ -2549,14 +2563,56 @@ export class AcpService extends Service {
       resolveCancellationRequested,
     };
     this.promptTurns.set(sessionId, turn);
+    if (
+      TERMINAL_SESSION_STATUSES.has(session.status) &&
+      closesAfterTaskWork(session)
+    ) {
+      this.reopenedTaskSessionIds.add(sessionId);
+    }
     try {
+      if (!opts.internal) {
+        await this.updateSessionMetadata(sessionId, {
+          [SESSION_LAST_USER_INPUT_AT_KEY]: Date.now(),
+        });
+      }
       return await this.sendPromptTurn(session, text, opts);
     } finally {
       turn.resolveSettled();
       if (this.promptTurns.get(sessionId)?.id === turn.id) {
         this.promptTurns.delete(sessionId);
       }
+      await this.closeReopenedTaskSessionAfterTurn(sessionId);
     }
+  }
+
+  /**
+   * A non-keep-alive task session is closed once its initial task finishes.
+   * A prompt that reopens it later (the goal verifier's corrective turns, a
+   * follow-up send) or resumes it after a restart used to leave the process
+   * running: live 2026-10-07 a finished cat-dice session sat "tool_running"
+   * and a frog-flip session "ready" with a live acp.js for 35+ min, blocking
+   * deploys and inflating ACTIVE_SUB_AGENTS. The last such turn closes it
+   * again; a turn already in flight keeps it open and closes it when it ends.
+   * A later follow-up reopens it the same way (session/load), so reuse holds.
+   */
+  private async closeReopenedTaskSessionAfterTurn(
+    sessionId: string,
+  ): Promise<void> {
+    if (
+      !this.reopenedTaskSessionIds.has(sessionId) ||
+      this.promptTurns.has(sessionId)
+    ) {
+      return;
+    }
+    this.reopenedTaskSessionIds.delete(sessionId);
+    await this.stopPromptableSession(sessionId).catch((err: unknown) => {
+      // error-policy:J6 best-effort teardown after a finished turn; a close
+      // failure must not turn the completed prompt into an error.
+      this.log("warn", "reopened task session close failed", {
+        sessionId,
+        error: errorMessage(err),
+      });
+    });
   }
 
   private async sendPromptTurn(
@@ -3065,14 +3121,21 @@ export class AcpService extends Service {
             ? session.metadata.label
             : undefined,
       });
+      // The resumed turn continues the interrupted one, whose own close died
+      // with the old process, and it answers whatever that turn answered, not
+      // a new user input.
+      if (closesAfterTaskWork(session)) {
+        this.reopenedTaskSessionIds.add(session.id);
+      }
       // error-policy:J5 fire-and-forget resume; the real failure is surfaced by
       // sendPrompt (errored status + error event), this only logs the rejection.
-      void this.sendPrompt(session.id, ORPHAN_RESUME_PROMPT).catch(
-        (err: unknown) =>
-          this.log("warn", "orphan resume sendPrompt failed", {
-            sessionId: session.id,
-            err: err instanceof Error ? err.message : String(err),
-          }),
+      void this.sendPrompt(session.id, ORPHAN_RESUME_PROMPT, {
+        internal: true,
+      }).catch((err: unknown) =>
+        this.log("warn", "orphan resume sendPrompt failed", {
+          sessionId: session.id,
+          err: err instanceof Error ? err.message : String(err),
+        }),
       );
       resumed += 1;
     }
@@ -3246,8 +3309,12 @@ export class AcpService extends Service {
     return String(this.defaultAgent);
   }
 
-  async sendToSession(sessionId: string, input: string): Promise<PromptResult> {
-    return this.sendPrompt(sessionId, input);
+  async sendToSession(
+    sessionId: string,
+    input: string,
+    opts?: SendOptions,
+  ): Promise<PromptResult> {
+    return this.sendPrompt(sessionId, input, opts);
   }
 
   async sendKeysToSession(sessionId: string): Promise<void> {

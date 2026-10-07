@@ -83,7 +83,16 @@ import {
   safeFetch,
 } from "./ssrf-guard.js";
 import { sharedSubAgentEntityId } from "./sub-agent-entity.js";
-import type { SessionEventName, SessionInfo } from "./types.js";
+import {
+  isSubscriptionCodingAdapter,
+  SUBSCRIPTION_CODING_ADAPTERS,
+} from "./subscription-coding-adapters.js";
+import {
+  SESSION_LAST_USER_INPUT_AT_KEY,
+  SESSION_RESULT_RELAYED_AT_KEY,
+  type SessionEventName,
+  type SessionInfo,
+} from "./types.js";
 import {
   captureChangeSet,
   getWorkspaceBranch,
@@ -664,6 +673,12 @@ export class SubAgentRouter extends Service {
   // drops its room from the memo so the next event in that room retries.
   private readonly sweptLegacyEntityRooms = new Set<string>();
   private readonly legacySweepProbedSessions = new Set<string>();
+  // Completion lineage → when its one failure relay was posted. A burst of
+  // failures for one task (a verify-retry successor that dies at spawn, the
+  // predecessor failure the router then surfaces, a session's repeated error
+  // events) reaches the user once (live 2026-10-07: two contradictory
+  // "Couldn't finish" lines for one codex task, 2 s apart).
+  private readonly failureRelayedLineages = new Map<string, number>();
   // Deterministic shared entityId, constant per runtime (agentId-derived).
   private sharedEntityIdMemo: UUID | undefined;
   // The two runaway-loop backstops (per-session round-trip cap + per-lineage
@@ -918,6 +933,7 @@ export class SubAgentRouter extends Service {
     this.verifyRetryClaimedSessions.clear();
     this.sweptLegacyEntityRooms.clear();
     this.legacySweepProbedSessions.clear();
+    this.failureRelayedLineages.clear();
     this.loopState = createRouterLoopState({
       roundTripCap: this.loopState.roundTripCap,
       stateLostRespawnCap: this.loopState.stateLostRespawnCap,
@@ -1051,6 +1067,9 @@ export class SubAgentRouter extends Service {
       }
     }
     if (!shouldInject(event)) return;
+    // A relay stamps this time, so user input sent after the event counts as a
+    // new request even while the relay is still being composed.
+    const eventAt = Date.now();
     const acp = this.acp;
     if (!acp) return;
     const session =
@@ -1342,6 +1361,26 @@ export class SubAgentRouter extends Service {
       }
     }
 
+    // One relay per user input. After a session's result reached the user, a
+    // completion or failure of a turn the orchestrator started itself (a
+    // verifier re-engage, the restart resume of one) answers the
+    // orchestrator, not the user (live 2026-10-07: cat-dice was relayed again
+    // at 08:26 from the goal verifier's inconclusive-retry turn, resumed after
+    // a restart). The stamps live in session metadata, so this holds across a
+    // runtime restart; a user's follow-up re-arms it.
+    const relayMeta = (await acp.getSession(sessionId))?.metadata;
+    const isStatusRelay =
+      (event === "task_complete" || event === "error") &&
+      routingKindForEvent(event, data, false) === "TASK_STATUS";
+    if (isStatusRelay && relayedSinceUserInput(relayMeta)) {
+      this.log(
+        "info",
+        "suppressing relay: this session's result already reached the user and no user input followed",
+        { sessionId, event },
+      );
+      return;
+    }
+
     const roundTrip = routerLoopTransition(this.loopState, {
       type: "round_trip",
       sessionId,
@@ -1574,6 +1613,35 @@ export class SubAgentRouter extends Service {
         rollbackRoundTrip();
         return;
       }
+    }
+    // One failure relay per task lineage (see failureRelayedLineages); a
+    // user's follow-up after it may fail and be reported again.
+    const failureKey =
+      event === "error" ||
+      (event === "task_complete" &&
+        deadUrls.length > 0 &&
+        verifiedUrls.length === 0)
+        ? completionLineageKey(session, origin)
+        : null;
+    if (failureKey) {
+      const relayedAt = this.failureRelayedLineages.get(failureKey);
+      if (
+        relayedAt !== undefined &&
+        !(lastUserInputAt(relayMeta) > relayedAt)
+      ) {
+        this.log(
+          "info",
+          "suppressing failure relay: this task already reported a failure",
+          { sessionId, event },
+        );
+        rollbackRoundTrip();
+        return;
+      }
+      this.failureRelayedLineages.set(failureKey, eventAt);
+      pruneOldestTracked(
+        this.failureRelayedLineages,
+        PARENT_AGENT_TRACKING_CAP,
+      );
     }
     // Origin-message dedupe: if a DIFFERENT sub-agent session for the
     // SAME user prompt has already posted a task_complete to the user,
@@ -1850,6 +1918,16 @@ export class SubAgentRouter extends Service {
         createdAt: Date.now(),
       };
       const replyCallback = this.buildReplyCallback(origin, sessionId, target);
+      const relayCallback: HandlerCallback | undefined =
+        replyCallback && isStatusRelay
+          ? async (...args) => {
+              const delivered = await replyCallback(...args);
+              if (delivered.length > 0) {
+                await this.noteResultRelayed(sessionId, eventAt);
+              }
+              return delivered;
+            }
+          : replyCallback;
       // messageService.handleMessage saves the memory itself ("Saving message
       // to memory" inside SERVICE:MESSAGE). When that path is available, skip
       // the explicit createMemory — otherwise we double-save with the same
@@ -1857,7 +1935,7 @@ export class SubAgentRouter extends Service {
       // violation, killing the planner trip and dropping the sub-agent answer.
       if (this.runtime.messageService?.handleMessage) {
         await this.runtime.messageService
-          .handleMessage(this.runtime, memory, replyCallback)
+          .handleMessage(this.runtime, memory, relayCallback)
           .catch((err) => {
             // error-policy:J7 per-target delivery: logs the failure at error level
             // and continues the target loop; the subscription .catch is the boundary.
@@ -2090,6 +2168,25 @@ export class SubAgentRouter extends Service {
       }
       return [...disposition.memories];
     };
+  }
+
+  /** Stamp the event time a session's result reached the user. */
+  private async noteResultRelayed(
+    sessionId: string,
+    relayedAt: number,
+  ): Promise<void> {
+    await this.acp
+      ?.updateSessionMetadata(sessionId, {
+        [SESSION_RESULT_RELAYED_AT_KEY]: relayedAt,
+      })
+      .catch((err: unknown) => {
+        // error-policy:J7 the stamp only prevents a later duplicate relay;
+        // the delivered reply stands, so the failure is warned, not thrown.
+        this.log("warn", "failed to stamp relayed result", {
+          sessionId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
   }
 
   /**
@@ -3168,6 +3265,22 @@ function completionLineageKey(
   });
 }
 
+/** Epoch ms of the session's latest user input (AcpService stamps every
+ *  prompt that is not orchestrator-internal), or 0 when none is recorded. */
+function lastUserInputAt(meta: Record<string, unknown> | undefined): number {
+  const at = meta?.[SESSION_LAST_USER_INPUT_AT_KEY];
+  return typeof at === "number" ? at : 0;
+}
+
+/** The session's result already reached the user and no user input followed:
+ *  a further completion or failure answers the orchestrator, not the user. */
+function relayedSinceUserInput(
+  meta: Record<string, unknown> | undefined,
+): boolean {
+  const relayedAt = meta?.[SESSION_RESULT_RELAYED_AT_KEY];
+  return typeof relayedAt === "number" && !(lastUserInputAt(meta) > relayedAt);
+}
+
 function sessionTimeMs(value: Date | string | number | undefined): number {
   if (value instanceof Date) return value.getTime();
   if (typeof value === "number") return value;
@@ -3579,6 +3692,23 @@ export function extractToolDeliverables(data: unknown): string | undefined {
   return bodies.length > 0 ? bodies.join("\n") : undefined;
 }
 
+/** The host command that restores a backend's login: codex device auth for a
+ *  headless host, or the device login a subscription adapter declares. */
+function ownerLoginCommand(agentType: string): string | undefined {
+  if (agentType === "codex") return "codex login --device-auth";
+  if (!isSubscriptionCodingAdapter(agentType)) return undefined;
+  const commands = SUBSCRIPTION_CODING_ADAPTERS[agentType].loginCommands;
+  return (commands.find((entry) => entry.mode === "device") ?? commands[0])
+    ?.command;
+}
+
+/** Facts for the model about an auth failure: it is the host's login, it is
+ *  terminal for the backend, and the owner's step that clears it. */
+function authFailureFacts(agentType: string): string {
+  const command = ownerLoginCommand(agentType);
+  return `Auth failure: the ${agentType} login on this host was rejected. Every ${agentType} sub-agent fails the same way, so a retry or another ${agentType} spawn cannot succeed until the owner signs in again on the host${command ? ` by running \`${command}\`` : ""}.`;
+}
+
 function composeNarration(
   event: SessionEventName,
   label: string,
@@ -3633,7 +3763,11 @@ function composeNarration(
   if (event === "error") {
     const message =
       pickPayloadString(data, "message") ?? "sub-agent reported an error";
-    return `${header}\n${stripRoutingKindBanner(message)}`;
+    const authFacts =
+      pickPayloadString(data, "failureKind") === "auth"
+        ? `\n${authFailureFacts(session.agentType)}`
+        : "";
+    return `${header}\n${stripRoutingKindBanner(message)}${authFacts}`;
   }
   if (event === "blocked") {
     const message =

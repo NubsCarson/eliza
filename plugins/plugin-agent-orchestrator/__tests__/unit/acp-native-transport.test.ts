@@ -388,6 +388,81 @@ describe("NativeAcpClient JSON-RPC lifecycle", () => {
     });
   });
 
+  it("reads an error-severity AIR session failure as the turn's terminal failure", async () => {
+    // codex-acp's shape for a turn that died on an expired ChatGPT login
+    // (live 2026-10-07): end_turn, no text, the failure only in AIR metadata.
+    const { client, p } = await startClient();
+    const prompted = client.prompt("session-1", "build the haiku wall");
+    await waitForWrites(p, 2);
+
+    emitJson(p, {
+      jsonrpc: "2.0",
+      id: 2,
+      result: {
+        stopReason: "end_turn",
+        usage: null,
+        _meta: {
+          quota: { token_count: null, model_usage: [] },
+          jetbrains: {
+            air: {
+              version: 1,
+              sessionFailure: {
+                id: "turn-1:error",
+                revision: 1,
+                category: "access",
+                severity: "error",
+                title:
+                  "Your access token could not be refreshed. Please log out and sign in again.",
+                actions: ["login"],
+              },
+            },
+          },
+        },
+      },
+    });
+
+    await expect(prompted).resolves.toEqual({
+      stopReason: "end_turn",
+      terminalFailure: {
+        kind: "auth",
+        transient: false,
+        message:
+          "Your access token could not be refreshed. Please log out and sign in again.",
+      },
+    });
+  });
+
+  it("does not fail a turn on an AIR warning", async () => {
+    const { client, p } = await startClient();
+    const prompted = client.prompt("session-1", "build the haiku wall");
+    await waitForWrites(p, 2);
+
+    emitJson(p, {
+      jsonrpc: "2.0",
+      id: 2,
+      result: {
+        stopReason: "end_turn",
+        _meta: {
+          jetbrains: {
+            air: {
+              version: 1,
+              sessionFailure: {
+                id: "turn-1:error",
+                revision: 1,
+                category: "connection",
+                severity: "warning",
+                title: "Reconnecting...",
+                actions: [],
+              },
+            },
+          },
+        },
+      },
+    });
+
+    await expect(prompted).resolves.toEqual({ stopReason: "end_turn" });
+  });
+
   it("rejects malformed terminal failure metadata instead of dropping it", async () => {
     const { client, p } = await startClient();
     const prompted = client.prompt("session-1", "change and verify it");

@@ -3215,6 +3215,55 @@ describe("AcpService", () => {
     expect(spawnMock).toHaveBeenCalledTimes(3);
   });
 
+  it("closes a finished task session again after a turn reopens it", async () => {
+    // Live 2026-10-07: the goal verifier re-engaged a closed cat-dice session
+    // twice; after those turns its process kept running for 15+ minutes.
+    const service = new AcpService(runtime({ ELIZA_ACP_TRANSPORT: "native" }));
+    await service.start();
+    const { sessionId } = await service.spawnSession({
+      name: "reopened-task",
+      agentType: "codex",
+      workdir: "/tmp/acp-test",
+      initialTask: "write the app",
+      metadata: { initialTask: "write the app", keepAliveAfterComplete: false },
+    });
+    await waitForSessionStatus(service, sessionId, "stopped");
+    expect(nativeClientMock.instances[0]?.close).toHaveBeenCalled();
+    const spawnInputAt = (await service.getSession(sessionId))?.metadata
+      ?.lastUserInputAt;
+    expect(typeof spawnInputAt).toBe("number");
+
+    // The verifier's corrective prompt reattaches the closed session.
+    await service.sendToSession(sessionId, "close the verification gaps", {
+      internal: true,
+    });
+
+    expect(nativeClientMock.instances).toHaveLength(2);
+    expect(nativeClientMock.instances[1]?.prompt).toHaveBeenCalledOnce();
+    expect(nativeClientMock.instances[1]?.close).toHaveBeenCalled();
+    const after = await service.getSession(sessionId);
+    expect(after?.status).toBe("stopped");
+    // An orchestrator-internal prompt is not user input.
+    expect(after?.metadata?.lastUserInputAt).toBe(spawnInputAt);
+  });
+
+  it("stamps user input on a follow-up send and keeps a live session open", async () => {
+    const service = new AcpService(runtime({ ELIZA_ACP_TRANSPORT: "native" }));
+    await service.start();
+    const { sessionId } = await service.spawnSession({
+      name: "live-session",
+      agentType: "codex",
+      workdir: "/tmp/acp-test",
+    });
+
+    await service.sendToSession(sessionId, "make it blue");
+
+    const after = await service.getSession(sessionId);
+    expect(after?.status).toBe("ready");
+    expect(typeof after?.metadata?.lastUserInputAt).toBe("number");
+    expect(nativeClientMock.instances[0]?.close).not.toHaveBeenCalled();
+  });
+
   it("keeps initialTask sessions open when keepAliveAfterComplete is true", async () => {
     const create = nextProc();
     const prompt = nextProc();
@@ -4276,6 +4325,8 @@ describe("AcpService.runHealthCheck state_lost guards", () => {
     await expect(
       service.sendPrompt(spawned.sessionId, "second"),
     ).rejects.toThrow(/busy/i);
+    // The claimed turn stamps the session's user input before it prompts.
+    await vi.waitFor(() => expect(release).toBeDefined());
     release?.();
     await p1;
   });

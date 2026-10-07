@@ -110,7 +110,9 @@ describe("TaskWatchdogService.runOnce (#8901)", () => {
     const stalled = await svc.runOnce(NOW);
     expect(stalled.map((s) => s.id)).toEqual(["stuck"]);
     expect(sendToSession).toHaveBeenCalledTimes(1);
-    expect(sendToSession).toHaveBeenCalledWith("stuck", STALL_GRILL_PROMPT);
+    expect(sendToSession).toHaveBeenCalledWith("stuck", STALL_GRILL_PROMPT, {
+      internal: true,
+    });
     expect(svc.getStalledSessionIds()).toEqual(["stuck"]);
 
     // Second tick, still stalled → does NOT re-prod (grill once).
@@ -425,7 +427,9 @@ describe("TaskWatchdogService cap warnings (#8901)", () => {
     const svc = new TaskWatchdogService(capRuntime({ acp, posts })); // no router, spend off
     const stalled = await svc.runOnce(NOW);
     expect(stalled.map((s) => s.id)).toEqual(["idle-1"]);
-    expect(sendToSession).toHaveBeenCalledWith("idle-1", STALL_GRILL_PROMPT);
+    expect(sendToSession).toHaveBeenCalledWith("idle-1", STALL_GRILL_PROMPT, {
+      internal: true,
+    });
     expect(posts).toHaveLength(0);
     expect(svc.getApproachingCapSessionIds()).toEqual([]);
   });
@@ -455,7 +459,9 @@ describe("TaskWatchdogService cap warnings (#8901)", () => {
 
     const stalled = await svc.runOnce(NOW);
     expect(stalled.map((s) => s.id)).toEqual(["idle-1"]);
-    expect(sendToSession).toHaveBeenCalledWith("idle-1", STALL_GRILL_PROMPT);
+    expect(sendToSession).toHaveBeenCalledWith("idle-1", STALL_GRILL_PROMPT, {
+      internal: true,
+    });
     expect(svc.getStalledSessionIds()).toEqual(["idle-1"]);
     // idle-1 has 0 round-trips and 0 spend → no cap warning; only loop-1 warns.
     expect(posts.every((p) => p.roomId === "room-b")).toBe(true);
