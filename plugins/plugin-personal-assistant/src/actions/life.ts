@@ -1267,12 +1267,27 @@ async function resolveEnumeratedDeleteTargets(
   return targets.length > 1 ? targets : [];
 }
 
+/** An archived or completed reminder, or a one-off whose time has passed, has
+ * nothing left to stop firing. */
+function definitionHasNothingToCancel(
+  entry: LifeOpsDefinitionRecord,
+  now: number,
+): boolean {
+  const { status, cadence } = entry.definition;
+  return (
+    status === "archived" ||
+    status === "completed" ||
+    (cadence.kind === "once" && Date.parse(cadence.dueAt) <= now)
+  );
+}
+
 async function resolveDefinitionForMutation(
   service: LifeOpsService,
   target: string | undefined,
   ownerText: string,
   domain?: LifeOpsDomain,
   destructive = false,
+  archiveOnly = false,
 ): Promise<DefinitionResult> {
   const allDefinitions = await listCallerDefinitions(service, domain);
   const normalizedOwnerText = normalizeTitle(ownerText);
@@ -1363,13 +1378,44 @@ async function resolveDefinitionForMutation(
   }
 
   const ownerTokens = new Set(tokenizeTitle(ownerText));
-  const scored = defs
-    .map((entry) => ({
-      entry,
-      score: tokenizeTitle(entry.definition.title).filter((token) =>
-        ownerTokens.has(token),
-      ).length,
-    }))
+  // A cancel only stops a reminder from firing. One with nothing left to stop
+  // is selected by its ID or an exactly named title, never by word overlap
+  // (live 2026-10-07: two already-fired one-offs joined "pls cancel the jordan
+  // reminder" as candidates through the word "the").
+  const now = Date.now();
+  const candidates = archiveOnly
+    ? defs.filter((entry) => !definitionHasNothingToCancel(entry, now))
+    : defs;
+  const ownerWordsIn = (entry: LifeOpsDefinitionRecord) =>
+    tokenizeTitle(entry.definition.title).filter((token) =>
+      ownerTokens.has(token),
+    );
+  // The planner's exact title selects its item when the owner's words support
+  // it and point no more strongly at another candidate. A title sharing only
+  // other request words ("the") is not a competing reading. One sharing a
+  // supporting word keeps the request ambiguous: the planner's pick between
+  // them may be a guess.
+  const exactTargets = exactTitleTargets.filter((entry) =>
+    defs.includes(entry),
+  );
+  if (exactTargets.length === 1) {
+    const [exactTarget] = exactTargets;
+    const support = ownerWordsIn(exactTarget);
+    if (
+      support.length > 0 &&
+      candidates.every((entry) => {
+        if (entry === exactTarget) return true;
+        const words = ownerWordsIn(entry);
+        return (
+          words.length <= support.length &&
+          !words.some((token) => support.includes(token))
+        );
+      })
+    )
+      return { match: exactTarget, ambiguousCandidates: [] };
+  }
+  const scored = candidates
+    .map((entry) => ({ entry, score: ownerWordsIn(entry).length }))
     .filter(({ score }) => score > 0);
   const bestScore = Math.max(0, ...scored.map(({ score }) => score));
   const bestMatches = scored
@@ -6264,6 +6310,8 @@ async function runLifeOperationHandlerInner(
           targetName,
           messageText(message) || intent,
           domain,
+          false,
+          archiveOnlyReminder,
         );
       if (!target && ambiguousCandidates.length === 0) {
         return updateTargetNotFound("definition");

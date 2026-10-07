@@ -280,6 +280,111 @@ it("hands a missing cancellation target to the reply as evidence, not a fixed li
   ]);
 });
 
+/**
+ * Live battery 2026-10-07 P5c2-retry (step-1791354487154-12x6ni): two one-offs
+ * that had already fired and the just-set "Text jordan back". The owner said
+ * "pls cancel the jordan reminder" and the planner named the exact title, yet
+ * the cancel asked "which one?" over all three because "the" overlapped.
+ */
+async function withJordanReminders(
+  run: (seeded: {
+    basil: Awaited<ReturnType<typeof seed>>;
+    bins: Awaited<ReturnType<typeof seed>>;
+    jordan: Awaited<ReturnType<typeof seed>>;
+  }) => Promise<void>,
+  othersDueInMinutes: readonly [number, number] = [-180, -2],
+) {
+  const once = (title: string, offsetMinutes: number) =>
+    service.createDefinition({
+      title,
+      kind: "habit",
+      timezone: "America/New_York",
+      cadence: {
+        kind: "once",
+        dueAt: new Date(Date.now() + offsetMinutes * 60_000).toISOString(),
+      },
+      metadata: {
+        ownerSurface: "OWNER_REMINDERS",
+        nativeProjection: "in_app_only",
+      },
+    });
+  const seeded = {
+    basil: await once("water the basil", othersDueInMinutes[0]),
+    bins: await once("Take the bins out", othersDueInMinutes[1]),
+    jordan: await once("Text jordan back", 19),
+  };
+  try {
+    await run(seeded);
+  } finally {
+    for (const entry of Object.values(seeded))
+      await service.deleteDefinition(entry.definition.id);
+  }
+}
+
+it.each([
+  ["have already fired", [-180, -2]],
+  ["are still upcoming", [180, 240]],
+] as const)(
+  "cancels the planner's exact title when items sharing only other request words %s",
+  (_state, othersDueInMinutes) =>
+    withJordanReminders(async ({ basil, bins, jordan }) => {
+      const result = await invoke(
+        { action: "cancel", kind: "definition", title: "text jordan back" },
+        "pls cancel the jordan reminder",
+      );
+      expect(result.success, JSON.stringify(result)).toBe(true);
+      expect(
+        (await service.getDefinition(jordan.definition.id)).definition.status,
+      ).toBe("archived");
+      for (const untouched of [basil, bins])
+        expect(
+          (await service.getDefinition(untouched.definition.id)).definition,
+        ).toEqual(untouched.definition);
+    }, othersDueInMinutes),
+);
+
+it("does not take the planner's exact title over an item the owner's words name more fully", () =>
+  withJordanReminders(
+    async ({ basil, jordan }) => {
+      const result = await invoke(
+        { action: "cancel", title: "water the basil" },
+        "cancel the jordan back reminder",
+      );
+      expect(result.success, JSON.stringify(result)).toBe(true);
+      expect(
+        (await service.getDefinition(jordan.definition.id)).definition.status,
+      ).toBe("archived");
+      expect(
+        (await service.getDefinition(basil.definition.id)).definition,
+      ).toEqual(basil.definition);
+    },
+    [180, -2],
+  ));
+
+it("does not offer a reminder with nothing left to fire as a cancel candidate unless it is named", () =>
+  withJordanReminders(async ({ basil, bins, jordan }) => {
+    const result = await invoke(
+      { action: "cancel", target: "jordan reminder" },
+      "pls cancel the jordan reminder",
+    );
+    expect(result.success, JSON.stringify(result)).toBe(true);
+    expect(
+      (await service.getDefinition(jordan.definition.id)).definition.status,
+    ).toBe("archived");
+    expect(
+      (await service.getDefinition(bins.definition.id)).definition,
+    ).toEqual(bins.definition);
+    // Named, an already-fired one-off can still be cancelled.
+    const named = await invoke(
+      { action: "cancel", title: "water the basil" },
+      "actually cancel the basil one too",
+    );
+    expect(named.success, JSON.stringify(named)).toBe(true);
+    expect(
+      (await service.getDefinition(basil.definition.id)).definition.status,
+    ).toBe("archived");
+  }));
+
 it("keeps canonical cancel separate from the recent-save delete/undo path", async () => {
   const selected = await seed("Selected cancellation reminder");
   const recent = await seed("Unrelated recent save");
