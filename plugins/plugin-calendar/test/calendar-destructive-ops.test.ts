@@ -356,6 +356,64 @@ describe("CALENDAR delete_event disambiguation", () => {
     },
   );
 
+  // Live 2026-10-07: "can you move the chimney thing to 4 instead" arrived as
+  // target "chimney sweep Oct 7" (today) for the only Chimney sweep, on Oct 9,
+  // and the move answered not found.
+  it.each([
+    ["update_event", "can you move the grandma lunch to 9:15 instead"],
+    ["delete_event", "go ahead and delete the grandma lunch"],
+  ] as const)(
+    "%s reaches the only title match when the target's date is the planner's alone",
+    async (subaction, text) => {
+      const result = await runHandler({
+        service,
+        text,
+        parameters: {
+          subaction,
+          targetKind: "query",
+          target: "Lunch with Grandma July 9, 2026",
+        },
+        extractedUpdate: {
+          startAt: "2026-07-08T09:15:00",
+          endAt: "2026-07-08T09:30:00",
+          timeZone: "UTC",
+        },
+      });
+      expect(result.success).toBe(true);
+      expect(
+        subaction === "update_event"
+          ? service.modifyApproval
+          : service.cancelApproval,
+      ).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ targetEvent: LUNCH_GRANDMA }),
+      );
+    },
+  );
+
+  it("keeps a planner-dated target unresolved among several title matches", async () => {
+    service = stubService([
+      LUNCH_GRANDMA,
+      event({
+        externalId: "duplicate-grandma",
+        title: LUNCH_GRANDMA.title,
+        startAt: "2026-07-10T17:00:00.000Z",
+      }),
+    ]);
+    const result = await runHandler({
+      service,
+      text: "can you move the grandma lunch to 9:15 instead",
+      parameters: {
+        subaction: "update_event",
+        targetKind: "query",
+        target: "Lunch with Grandma July 9, 2026",
+      },
+    });
+    expect(result.success).toBe(false);
+    expect(service.modifyApproval).not.toHaveBeenCalled();
+    expect(service.updateCalendarEvent).not.toHaveBeenCalled();
+    expect(result.effectReceipts?.[0]).toMatchObject({ outcome: "noop" });
+  });
+
   it.each(["query", "details.oldTitle"])(
     "uses the explicit update target in %s without treating the replacement as its identity",
     async (field) => {

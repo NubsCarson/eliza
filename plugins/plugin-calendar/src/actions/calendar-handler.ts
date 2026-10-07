@@ -2051,6 +2051,8 @@ export function resolveCalendarMutationCandidates(args: {
   timeZone: string;
   /** Model-authored `details.date`, so a contradiction only it causes can be told apart from one the user stated. */
   explicitDate?: string;
+  /** `titleHint` is a typed `targetKind: "query"` target; a date in it is model-authored too. */
+  plannerTarget?: boolean;
   /** Target text with the planner's date field excluded by provenance. */
   nonPlannerDateTexts?: (string | undefined)[];
 }): LifeOpsCalendarEvent[] {
@@ -2106,14 +2108,16 @@ export function resolveCalendarMutationCandidates(args: {
     onDate.length === 0 &&
     byTitle.length === 1 &&
     titleHint?.trim() &&
-    args.explicitDate &&
+    (args.explicitDate || args.plannerTarget) &&
     args.nonPlannerDateTexts
   ) {
-    // The only date came from the planner's `details.date` and it contradicts
-    // the single event carrying the requested title. The user's own words name
-    // no day, so the title identifies the target and the detail was a
-    // mis-resolved weekday. A day the user
-    // stated, or several title matches, still take the strict paths above.
+    // The only date came from the planner — its `details.date`, or a day it
+    // folded into a typed query target — and it contradicts the single event
+    // carrying the requested title. The user's own words name no day, so the
+    // title identifies the target and the planner's day was a mis-resolved
+    // preference (live 2026-10-07: "move the chimney thing to 4" arrived as
+    // target "chimney sweep Oct 7", today, for the friday Oct 9 event). A day
+    // the user stated, or several title matches, still take the strict paths.
     const userStatedDate = resolveStatedTargetLocalDate({
       action: args.action,
       texts: args.nonPlannerDateTexts.map(dateText),
@@ -6135,6 +6139,7 @@ const calendarAction: CalendarHandlerAction = {
             explicitDate: explicitSourceQuery
               ? undefined
               : detailString(details, "date"),
+            plannerTarget: explicitSourceQuery !== undefined,
             nonPlannerDateTexts: mutationTargetTexts({
               details,
               currentMessage: messageText(message),
@@ -6650,6 +6655,9 @@ const calendarAction: CalendarHandlerAction = {
               timeZone: planningTimeZone,
             }),
             explicitDate: detailString(details, "date"),
+            plannerTarget:
+              suppliedParams.targetKind === "query" &&
+              typeof suppliedParams.target === "string",
             nonPlannerDateTexts: mutationTargetTexts({
               details,
               currentMessage: messageText(message),

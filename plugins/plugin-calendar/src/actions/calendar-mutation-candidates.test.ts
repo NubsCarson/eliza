@@ -138,6 +138,57 @@ describe("resolveCalendarMutationCandidates with a planner-authored date", () =>
   });
 });
 
+describe("resolveCalendarMutationCandidates with a typed query target", () => {
+  // Live 2026-10-07: "can you move the chimney thing to 4 instead" arrived as
+  // targetKind=query target "chimney sweep Oct 7" (today); the only Chimney
+  // sweep was on Friday Oct 9.
+  const chimney = event("c1", "Chimney sweep", "2026-10-09T22:00:00.000Z");
+  const resolve = (
+    action: "update" | "delete",
+    events: LifeOpsCalendarEvent[],
+    userText: string,
+  ) =>
+    resolveCalendarMutationCandidates({
+      action,
+      events,
+      titleHint: "chimney sweep Oct 7",
+      texts: action === "update" ? ["chimney sweep Oct 7"] : [userText],
+      plannerTarget: true,
+      nonPlannerDateTexts: [userText],
+      timeZone: TZ,
+    });
+
+  it("keeps the only title match when the target's date alone contradicts it", () => {
+    expect(
+      resolve("update", [chimney, gym], "can you move the chimney thing to 4"),
+    ).toEqual([chimney]);
+    expect(
+      resolve(
+        "delete",
+        [chimney, gym],
+        "go ahead and delete the chimney visit",
+      ),
+    ).toEqual([chimney]);
+  });
+
+  it("does not pick among several title matches on the target's date", () => {
+    const later = event("c2", "Chimney sweep", "2026-10-16T22:00:00.000Z");
+    expect(
+      resolve(
+        "update",
+        [chimney, later],
+        "can you move the chimney thing to 4",
+      ),
+    ).toEqual([]);
+  });
+
+  it("still honours a day the user stated in their own words", () => {
+    expect(
+      resolve("update", [chimney], "move the october 7 chimney sweep to 4pm"),
+    ).toEqual([]);
+  });
+});
+
 describe("resolveCalendarMutationCandidates with all-day events", () => {
   // All-day events carry their civil date in the date part of startAt (UTC
   // midnight, as Google and ICS store them); the feed's zone must not shift it.
