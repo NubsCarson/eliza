@@ -24,7 +24,14 @@ const properties = {
     ],
   },
   title: { type: "string" as const, minLength: 1 },
-  description: { type: "string" as const, minLength: 1 },
+  description: {
+    description:
+      "For reminders, copy the owner-requested alert body verbatim; use null when no separate body was requested. Do not put delivery or scheduling instructions in the body. For other task kinds, retain brief owner-provided context.",
+    anyOf: [
+      { type: "string" as const, minLength: 1 },
+      { type: "null" as const },
+    ],
+  },
   cadenceKind: {
     type: "string" as const,
     enum: [
@@ -98,6 +105,7 @@ const schema = {
         "multiStep",
         "requestKind",
         "title",
+        "description",
         "cadenceKind",
         "nativeProjection",
         "dueDate",
@@ -134,7 +142,10 @@ export const TASK_CREATE_PLAN_PARAMETER: ActionParameter = {
     "Semantic plan for this definition create from the whole current owner request, any language; recent conversation only resolves short follow-ups. The owner's full request goes in intent, not duplicated in title/details. The umbrella may omit createPlan when context is unavailable.",
     'mode=create whenever what to track and when are given, even for "preview the plan" or "don\'t save yet": the plan never grants permission to save or confirm a pending draft; the handler applies consent and draft rules. mode=respond (a short clarifying response; omit cadenceKind and every due/time field) only when what or when is missing or the owner says not to guess it; never invent a task or schedule. Omit other unknown fields.',
     "- requestKind: alarm or reminder only when explicitly requested; otherwise unspecified. title: 2-5 words.",
-    `- nativeProjection: ${nativeProjectionGuidance("use null for mode=create")}`,
+    // Required and nullable in the schema. Stated here as well because the
+    // body must stay independent of title, which the field text does not say.
+    "- description: always include it for mode=create. Copy an explicit requested reminder body exactly, independently of the title; use null when no separate alert body was requested. Do not silently reduce an explicit body to the title or put delivery instructions in it.",
+    `- nativeProjection: ${nativeProjectionGuidance()}`,
     '- cadenceKind: once = a single date and/or clock time without a recurrence word; a deadline ("by the 20th", "before Friday") is once on that date, never a reason to ask for a time. weekly = named weekdays; times_per_day = only explicitly named clock times; count_per_day = a count quota without invented clock slots.',
     UNDATED_TODO_EXTRACTION_GUIDANCE,
     "- windows: wake up/before work -> morning, lunch -> afternoon, after work/dinner -> evening, before bed -> night. weekdays and dueWeekday: 0=Sun..6=Sat. timeZone: only an IANA zone the owner names.",

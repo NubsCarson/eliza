@@ -31,13 +31,19 @@ it.each([ChannelType.DM, ChannelType.VOICE_DM])(
     expect(wire).toContain("Never change my records");
     expect(wire).not.toContain("blueberry");
     expect(wire).toContain("history:all");
+    expect(wire).toContain("For a specific saved-fact lookup, first");
+    expect(wire).toContain("inspect matched originals and their corrections");
+    expect(wire).toContain("before claiming something was never discussed");
+    expect(JSON.stringify(params.tools)).toContain(
+      "advertised stored-memory reference",
+    );
     expect(JSON.stringify(params.tools)).not.toContain('"completionContext"');
     expect(rows).toEqual(before);
   },
 );
 
 it.each(["history:all", "history:h2", "history:search-user:blueberry"])(
-  "restores background-reviewed originals through native reads without a completion field: %s",
+  "offers foreground selection only after full native restoration: %s",
   async (reference) => {
     const { runtime, message, rows, state } = await reviewedHistoryFixture();
     const before = structuredClone(rows);
@@ -59,6 +65,19 @@ it.each(["history:all", "history:h2", "history:search-user:blueberry"])(
         };
       }
       expect(wire).toContain("blueberry");
+      const tools = params.tools as Array<{
+        name: string;
+        parameters: { properties?: Record<string, unknown> };
+      }>;
+      expect(
+        Boolean(
+          tools.find((tool) => tool.name === "HANDLE_RESPONSE")?.parameters
+            .properties?.completionContext,
+        ),
+      ).toBe(reference === "history:all");
+      expect(wire.includes("History selection:")).toBe(
+        reference === "history:all",
+      );
       return stage1Response({
         contexts: ["simple"],
         replyParts: true,

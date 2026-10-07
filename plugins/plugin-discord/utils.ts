@@ -179,15 +179,25 @@ export function cleanUrl(url: string): string {
 		}
 	}
 
-	let prev = "";
-	while (prev !== clean) {
-		prev = clean;
-		clean = clean.replace(/[)\]>.,;!*_]+$/, "");
-		clean = clean.replace(
-			/[（）［］【】｛｝《》〈〉「」『』、。，．；：！？~～]+$/,
-			"",
-		);
+	// Track the last retained character once: unmatched closers and punctuation
+	// are trimmed only at the end, without rescanning long closing suffixes.
+	let depth = 0;
+	let end = 0;
+	for (let i = 0; i < clean.length; i++) {
+		const char = clean[i];
+		if (char === "(") depth++;
+		else if (char === ")") {
+			if (depth === 0) continue;
+			depth--;
+		} else if (
+			/[\]>.,;!*_（）［］【】｛｝《》〈〉「」『』、。，．；：！？~～]/.test(
+				char,
+			)
+		)
+			continue;
+		end = i + 1;
 	}
+	clean = clean.slice(0, end);
 
 	return clean;
 }

@@ -16,6 +16,7 @@ import type {
   ContextEvent,
   ContextObject,
   ContextObjectTool,
+  ContextProviderEvent,
   EffectReceipt,
   EvaluatorOutput,
   ModelAttemptContext,
@@ -76,10 +77,12 @@ import {
   isProviderContextOverflowError,
   isProviderContextOverflowFailure,
   type JSONSchema,
+  MODEL_CANONICAL_CONTEXT,
   ModelType,
   mergeChainingLoopConfig,
   modelProviderErrorDetail,
   normalizePromptSegments,
+  OWNED_CONTEXT_SOURCE_SCOPE,
   PROVIDER_CONTEXT_OVERFLOW,
   type PromptSegment,
   parseCompletionContextSelection,
@@ -554,8 +557,9 @@ async function runPlannerLoopIterations(
         type: "instruction",
         source: "planner-loop",
         createdAt: Date.now(),
-        content:
-          "The tool result in this turn is already settled and complete. Write the final user-facing reply in the agent's natural voice from that result. Do not describe the work as starting, opening now, pending, or still in progress. If the result provides a link object, include it as a Markdown link using its label and href. Include internal IDs or raw tool data only when explicitly requested and safe to disclose; never expose secrets or internal reasoning.",
+        content: hasAwaitingDeviceExecutionMarker(postToolReplySeed.result)
+          ? "The durable request is still pending on the external device. Write an honest partial reply; do not claim it applied or ask for manual confirmation without a native request. Do not call or repeat any tool."
+          : "The tool result in this turn is already settled and complete. Write the final user-facing reply in the agent's natural voice from that result. Do not describe the work as starting, opening now, pending, or still in progress. If the result provides a link object, include it as a Markdown link using its label and href. Include internal IDs or raw tool data only when explicitly requested and safe to disclose; never expose secrets or internal reasoning.",
       }
     : undefined;
   const trajectoryContext = postToolReplyEvent
@@ -888,23 +892,46 @@ async function runPlannerLoopIterations(
     iteration: number,
     source: "evaluator" | "terminal" = "evaluator",
   ): EvaluatorOutput | null => {
+    const latestResult = [...trajectory.archivedSteps, ...trajectory.steps]
+      .reverse()
+      .find((step) => step.toolCall && step.result)?.result;
+    if (hasAwaitingDeviceExecutionMarker(latestResult)) {
+      // A model's claimed completion or continuation cannot settle this effect.
+      // Preserve an explicit typed partial reply; otherwise use the producer's
+      // separate, authoritative pending projection, never its internal text.
+      let partialReply =
+        evaluator.requestFullyCovered === false &&
+        evaluator.replyEffectStatus === "non_applied"
+          ? userSafeRescueReply(evaluator.messageToUser, trajectory)
+          : undefined;
+      if (
+        partialReply &&
+        (parseInteractionBlocks(partialReply).blocks.length > 0 ||
+          (latestResult?.transcriptVisibility === "internal" &&
+            partialReply === getNonEmptyString(latestResult.text)))
+      )
+        partialReply = undefined;
+      return {
+        ...evaluator,
+        decision: "FINISH",
+        success: false,
+        requestFullyCovered: false,
+        replyEffectStatus: "non_applied",
+        messageToUser:
+          partialReply ?? getNonEmptyString(latestResult?.userFacingText),
+      };
+    }
     if (
       lastPlannerExplicitCompleted !== false ||
       evaluator.decision !== "FINISH" ||
       evaluator.success !== true
-    ) {
+    )
       return null;
-    }
-    const latestResult = [...trajectory.archivedSteps, ...trajectory.steps]
-      .reverse()
-      .find((step) => step.toolCall && step.result)?.result;
     // A failed operation or a user-owned prerequisite may legitimately stop
     // the chain. Do not turn confirmation/input pauses into automatic retries.
     if (
       latestResult &&
-      (latestResult.success === false ||
-        hasAwaitingUserInputMarker(latestResult) ||
-        hasRequiresConfirmationMarker(latestResult))
+      (latestResult.success === false || hasExecutionPrerequisite(latestResult))
     ) {
       return { ...evaluator, success: false };
     }
@@ -1820,7 +1847,7 @@ async function runPlannerLoopIterations(
           iteration,
           message: finalMessage,
         });
-        const gated: EvaluatorOutput = {
+        let gated: EvaluatorOutput = {
           success: true,
           decision: "FINISH",
           thought: MODEL_REPLY_GATED_EVALUATOR_THOUGHT,
@@ -1832,6 +1859,28 @@ async function runPlannerLoopIterations(
               }
             : {}),
         };
+        if (
+          hasAwaitingDeviceExecutionMarker(
+            [...trajectory.archivedSteps, ...trajectory.steps]
+              .reverse()
+              .find((step) => step.toolCall && step.result)?.result,
+          )
+        ) {
+          gated =
+            correctPendingSuccessfulFinish(
+              {
+                ...gated,
+                ...(plannerOutput.completed === false
+                  ? {
+                      requestFullyCovered: false,
+                      replyEffectStatus: "non_applied" as const,
+                    }
+                  : {}),
+              },
+              iteration,
+              "terminal",
+            ) ?? gated;
+        }
         trajectory.evaluatorOutputs.push(
           projectToolDiagnosticValue(
             gated,
@@ -1861,7 +1910,7 @@ async function runPlannerLoopIterations(
           status: "finished",
           trajectory,
           evaluator: gated,
-          finalMessage,
+          finalMessage: gated.messageToUser,
         };
       }
 
@@ -1881,11 +1930,7 @@ async function runPlannerLoopIterations(
         const latest = [...trajectory.archivedSteps, ...trajectory.steps]
           .reverse()
           .find((step) => step.toolCall && step.result)?.result;
-        if (
-          !latest ||
-          (!hasAwaitingUserInputMarker(latest) &&
-            !hasRequiresConfirmationMarker(latest))
-        ) {
+        if (!latest || !hasExecutionPrerequisite(latest)) {
           assertTrajectoryLimit({
             kind: "terminal_only_continuations",
             max: config.maxTerminalOnlyContinuations,
@@ -2756,7 +2801,10 @@ async function runPlannerLoopIterations(
         terminalFailure: latestResult.replyFailure,
       };
     }
-    if (latestResult?.continueChain === false) {
+    if (
+      latestResult?.continueChain === false &&
+      !hasAwaitingDeviceExecutionMarker(latestResult)
+    ) {
       // `suppressPlannerReply` from terminal actions blanks finalMessage so a
       // same-turn hallucinated `messageToUser` cannot leak past the transient
       // filter (which only masks it on the *next* turn).
@@ -2791,8 +2839,7 @@ async function runPlannerLoopIterations(
       plannerContext.metadata.subPlannerParentAction.length > 0 &&
       latestResult?.success === false &&
       latestResult.failureProvenance?.kind === "missing_capability" &&
-      !hasAwaitingUserInputMarker(latestResult) &&
-      !hasRequiresConfirmationMarker(latestResult)
+      !hasExecutionPrerequisite(latestResult)
     ) {
       // A nested planner sees only one umbrella's children. A missing
       // capability means none of them can do this now and nothing ran, yet
@@ -2807,8 +2854,7 @@ async function runPlannerLoopIterations(
       !discoveryWasRequested &&
       latestResult?.success === false &&
       latestResult.data?.readOnlyOperation === true &&
-      !hasAwaitingUserInputMarker(latestResult) &&
-      !hasRequiresConfirmationMarker(latestResult)
+      !hasExecutionPrerequisite(latestResult)
     ) {
       // An unavailable schema name has no domain effect to evaluate. Feed
       // the recorded error back to the planner so it can select an admitted
@@ -2822,8 +2868,7 @@ async function runPlannerLoopIterations(
       latestResult.data?.acceptance === "rejected" &&
       latestResult.data?.executionStatus === "not_started" &&
       !latestResult.effectReceipts?.length &&
-      !hasAwaitingUserInputMarker(latestResult) &&
-      !hasRequiresConfirmationMarker(latestResult)
+      !hasExecutionPrerequisite(latestResult)
     ) {
       // A typed pre-execution rejection is safe to repair, not proof that an
       // effect ran. Preserve the error and require the model to choose fresh
@@ -2835,11 +2880,11 @@ async function runPlannerLoopIterations(
     // A queued call may depend on the preceding result. A failed prerequisite
     // invalidates the remainder of the batch; let the model repair it using the
     // complete recorded result instead of running dependent effects blindly.
-    const awaitingUser =
-      !!latestResult &&
-      (hasAwaitingUserInputMarker(latestResult) ||
-        hasRequiresConfirmationMarker(latestResult));
-    if (codingDrainQueue && !awaitingUser) {
+    const pendingPrerequisite = hasExecutionPrerequisite(latestResult);
+    const awaitingDeviceExecution =
+      hasAwaitingDeviceExecutionMarker(latestResult);
+    if (awaitingDeviceExecution) trajectory.plannedQueue.length = 0;
+    if (codingDrainQueue && !pendingPrerequisite) {
       if (latestResult?.success !== true) {
         trajectory.plannedQueue.length = 0;
       }
@@ -2847,9 +2892,9 @@ async function runPlannerLoopIterations(
       // results and chooses further work or a verified terminal response.
       continue;
     }
-    // Human prerequisites go through settlement below, never automatic retry
+    // Execution prerequisites go through settlement below, never automatic retry
     // or another queued action, even when the adapter reports success=true.
-    if (codingDrainQueue && awaitingUser) {
+    if (codingDrainQueue && pendingPrerequisite) {
       trajectory.plannedQueue.length = 0;
     }
 
@@ -2940,6 +2985,7 @@ async function runPlannerLoopIterations(
     const needsModelReply =
       latestResult?.success === true &&
       latestResult.modelReplyRequired === true &&
+      !awaitingDeviceExecution &&
       !requiresIntentEvaluation &&
       trajectory.plannedQueue.length === 0 &&
       failures.length === 0 &&
@@ -3087,6 +3133,8 @@ async function runPlannerLoopIterations(
       iteration,
       redactDiagnosticText,
     );
+    if (awaitingDeviceExecution) return finishWithEvaluator(evaluator);
+
     // A malformed evaluator reply cannot complete explicitly pending work.
     // A retryable boundary failure also permits replanning from the complete
     // outcome; the model must choose safe recovery rather than having the loop
@@ -3254,6 +3302,10 @@ const RESTORE_CONTEXT_TOOL: ToolDefinition = {
  * ends the turn (live 2026-10-07: after FACTS was restored, the background
  * history deferral kept RESTORE_CONTEXT offered with scope=providers, and a
  * second providers read threw out of the nested BROWSER planner).
+ *
+ * The check additionally accepts scope=providers while an owned request
+ * source is restorable (see callPlanner): that restoration is inserted by the
+ * runtime, not chosen by the model, so it is not part of the offered enum.
  */
 function restorableContextScopes(original: ContextObject): {
   history: boolean;
@@ -3456,10 +3508,6 @@ function renderPlannerModelInput(params: {
     trajectoryStepsToMessages(params.trajectory.steps, {
       redactText: composeToolDiagnosticRedactor(params.runtime),
     });
-  // Preserve append-only originals; the deterministic wire copy removes only
-  // canonical JSON indentation, keeping earlier tool messages byte-stable.
-  const stepMessages =
-    compactCanonicalToolMessagesForModel(completeStepMessages);
   // Action names + parameter schemas now ride directly on the tools array
   // (each Action is exposed as its own native tool), so there is no separate
   // available_actions block rendered into the prompt. A routing hint already
@@ -3514,13 +3562,15 @@ function renderPlannerModelInput(params: {
   // through stepMessages (proper assistant/tool pairs). Including it as a
   // dynamic block would re-introduce the JSON-dump anti-pattern in the user
   // message and invalidate the cache prefix on every iteration.
-  const messages = buildStageChatMessages({
-    contextSegments,
-    stageLabel: "planner_stage",
-    instructions,
-    dynamicBlocks: [],
-    stepMessages,
-  });
+  const messages = compactCanonicalToolMessagesForModel(
+    buildStageChatMessages({
+      contextSegments,
+      stageLabel: "planner_stage",
+      instructions,
+      dynamicBlocks: [],
+      stepMessages: completeStepMessages,
+    }),
+  );
   return {
     messages,
     promptSegments,
@@ -4309,6 +4359,7 @@ async function dispatchPlannerModelCall(params: {
     "no-context-segments";
   const hasTools = Array.isArray(params.tools) && params.tools.length > 0;
   const modelParams: {
+    [MODEL_CANONICAL_CONTEXT]?: ContextObject;
     messages: ChatMessage[];
     responseSchema?: unknown;
     promptSegments: PromptSegment[];
@@ -4326,6 +4377,8 @@ async function dispatchPlannerModelCall(params: {
       request: { providerOptions?: Record<string, unknown> },
     ) => void;
   } = {
+    [MODEL_CANONICAL_CONTEXT]:
+      params.trajectory.modelBaseContext ?? params.context,
     messages: renderedInput.messages,
     ...(params.trajectory.codingMode === true ? { stream: false } : {}),
     promptSegments: renderedInput.promptSegments,
@@ -4909,12 +4962,51 @@ async function callPlanner(
   params: Parameters<typeof dispatchPlannerModelCall>[0],
 ): ReturnType<typeof dispatchPlannerModelCall> {
   try {
-    const output = await dispatchPlannerModelCall(params);
+    let output = await dispatchPlannerModelCall(params);
+    const original = params.trajectory.modelBaseContext ?? params.context;
+    const ownedSources = original.events.filter(
+      (event): event is ContextProviderEvent =>
+        event.type === "provider" && OWNED_CONTEXT_SOURCE_SCOPE in event,
+    );
+    const loaded = original.metadata?.loadedContextProviders;
+    const ownedSourcesRestorable =
+      original.metadata?.providerDiscoveryEnabled === true &&
+      ownedSources.some(
+        (source) => !Array.isArray(loaded) || !loaded.includes(source.name),
+      );
+    const requiresSource =
+      ownedSourcesRestorable &&
+      ownedSources.some((event) => {
+        const scope = event[OWNED_CONTEXT_SOURCE_SCOPE];
+        return output.toolCalls.some(
+          (call) =>
+            !["REPLY", "IGNORE", "STOP", "RESTORE_CONTEXT"].includes(
+              call.name,
+            ) &&
+            (!scope ||
+              !Array.isArray(scope.actionNames) ||
+              !scope.actionNames.includes(call.name)),
+        );
+      });
+    if (requiresSource) {
+      output = {
+        ...output,
+        toolCalls: [
+          {
+            name: "RESTORE_CONTEXT",
+            params: {
+              scope: "providers",
+              reason:
+                "The proposed operation is outside the admitted source-independent request scope",
+            },
+          },
+        ],
+      };
+    }
     if (
       !output.toolCalls.some((call) => call.name === RESTORE_CONTEXT_TOOL.name)
     )
       return output;
-    const original = params.trajectory.modelBaseContext ?? params.context;
     const reads = output.toolCalls.filter(
       (call) => call.name === RESTORE_CONTEXT_TOOL.name,
     );
@@ -4946,8 +5038,11 @@ async function callPlanner(
           typeof call.params?.reason !== "string" || !call.params.reason.trim(),
       ) ||
       (!readHistory && !readProviders) ||
+      // An owned request source stays restorable while it is not loaded, even
+      // when no provider body is deferred any more: the runtime-inserted
+      // restoration above must be accepted, not end the turn.
       (!(readHistory && restorable.history) &&
-        !(readProviders && restorable.providers))
+        !(readProviders && (restorable.providers || ownedSourcesRestorable)))
     ) {
       throw new ElizaError(
         "Original planner context is already complete; repeated restoration is invalid",
@@ -6652,10 +6747,7 @@ function latestUnresolvedFailedNonTerminalToolStep(
     }
     // Input/confirmation pauses are deliberate partial completions, not failed
     // operations. Their interaction payload remains the terminal authority.
-    if (
-      hasAwaitingUserInputMarker(step.result) ||
-      hasRequiresConfirmationMarker(step.result)
-    ) {
+    if (hasExecutionPrerequisite(step.result)) {
       continue;
     }
     // A tool-declared read-only failure (FILE ls/read/grep/glob miss) leaves
@@ -9141,7 +9233,8 @@ function deterministicRequiresConfirmationRelay(
     if (previewWasCommitted(step, index, steps)) continue;
 
     const candidate = sanitizePlannerMessage(
-      result.userFacingText ?? result.text,
+      result.userFacingText ??
+        (result.transcriptVisibility === "internal" ? undefined : result.text),
     );
     if (candidate && !isUnsafeUserVisibleText(candidate)) return candidate;
   }
@@ -9169,6 +9262,29 @@ function hasNoopMarker(result: PlannerToolResult): boolean {
   if (!data) return false;
   if (data.noop === true) return true;
   return plannerResultValues(result)?.noop === true;
+}
+
+/** External device settlement is independent of human-input/confirmation licenses. */
+function hasAwaitingDeviceExecutionMarker(
+  result: PlannerToolResult | undefined,
+): boolean {
+  return (
+    result?.data?.awaitingDeviceExecution === true ||
+    (result !== undefined &&
+      plannerResultValues(result)?.awaitingDeviceExecution === true)
+  );
+}
+
+/** A prerequisite blocks execution/settled-success, never grants text or approval authority. */
+function hasExecutionPrerequisite(
+  result: PlannerToolResult | undefined,
+): boolean {
+  return (
+    result !== undefined &&
+    (hasAwaitingUserInputMarker(result) ||
+      hasRequiresConfirmationMarker(result) ||
+      hasAwaitingDeviceExecutionMarker(result))
+  );
 }
 
 function hasAwaitingUserInputMarker(result: PlannerToolResult): boolean {
@@ -9942,6 +10058,7 @@ function trySubPlannerVerdictGate(args: {
   const result = latestStep?.result;
   const verdict = result?.subPlannerEvaluation;
   if (!latestStep?.toolCall || !result || !verdict) return null;
+  if (hasAwaitingDeviceExecutionMarker(result)) return null;
   if (result.success !== true || verdict.success !== true) return null;
   if (latestUnresolvedFailedNonTerminalToolStep(trajectory)) return null;
   const message = verdict.messageToUser?.trim();
@@ -9973,8 +10090,7 @@ function isSettledInternalSuccess(
     result.success === true &&
     result.transcriptVisibility === "internal" &&
     result.turnComplete !== false &&
-    !hasAwaitingUserInputMarker(result) &&
-    !hasRequiresConfirmationMarker(result)
+    !hasExecutionPrerequisite(result)
   );
 }
 
@@ -10023,8 +10139,7 @@ function hasDeliveredQueuedNavigation(
     result?.success !== true ||
     result.transcriptVisibility !== "internal" ||
     result.modelReplyRequired !== true ||
-    hasAwaitingUserInputMarker(result) ||
-    hasRequiresConfirmationMarker(result) ||
+    hasExecutionPrerequisite(result) ||
     (result.effectReceipts?.length ?? 0) > 0
   )
     return false;
@@ -10081,8 +10196,7 @@ function selectQueueAutoAdvance(args: {
       result?.success === true &&
       result.verifiedUserFacing === true &&
       result.turnComplete === true &&
-      !hasAwaitingUserInputMarker(result) &&
-      !hasRequiresConfirmationMarker(result);
+      !hasExecutionPrerequisite(result);
     if (!isSettledInternalSuccess(result) && !verifiedSettledResult)
       return null;
     if (!result) return null;
@@ -10117,8 +10231,7 @@ function canReplanPendingCommittedMutation(args: {
     result.success !== true ||
     result.failureProvenance ||
     result.replyFailure ||
-    hasAwaitingUserInputMarker(result) ||
-    hasRequiresConfirmationMarker(result)
+    hasExecutionPrerequisite(result)
   )
     return false;
   const verifiedVisible =
@@ -10151,6 +10264,7 @@ function tryGateEvaluator(args: {
 }): GatedEvaluatorDecision | null {
   const latestStep = args.trajectory.steps[args.trajectory.steps.length - 1];
   const latestResult = latestStep?.result;
+  if (hasAwaitingDeviceExecutionMarker(latestResult)) return null;
   if (latestResult?.success !== true) {
     return tryGateVerifiedFailure(latestResult, args);
   }
@@ -10204,10 +10318,7 @@ function tryGateVerifiedFailure(
   if (latestResult?.success !== false) return null;
   if (latestResult.turnComplete !== true) return null;
   if (latestResult.verifiedUserFacing !== true) return null;
-  if (
-    hasAwaitingUserInputMarker(latestResult) ||
-    hasRequiresConfirmationMarker(latestResult)
-  ) {
+  if (hasExecutionPrerequisite(latestResult)) {
     return null;
   }
   const message = latestResult.userFacingText?.trim();

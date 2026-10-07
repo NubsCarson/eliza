@@ -68,6 +68,7 @@ const serviceState = vi.hoisted(() => ({
   deleteDefinitionCalls: [] as string[],
   deleteGoalCalls: [] as string[],
   ownerEntityIds: [] as Array<string | undefined>,
+  overviewOccurrences: null as Array<Record<string, unknown>> | null,
 }));
 
 vi.mock("../lifeops/service.js", () => {
@@ -127,7 +128,7 @@ vi.mock("../lifeops/service.js", () => {
       return {
         owner: {
           summary: "1 item",
-          occurrences: [
+          occurrences: serviceState.overviewOccurrences ?? [
             {
               id: "occ-1",
               title: "workout",
@@ -753,6 +754,7 @@ function taskPlanJson(overrides: Record<string, unknown>): string {
     mode: "create",
     response: null,
     requestKind: null,
+    nativeProjection: null,
     title: null,
     description: null,
     cadenceKind: null,
@@ -776,6 +778,7 @@ describe("runLifeOperationHandler definition update targeting", () => {
   beforeEach(() => {
     serviceState.extraDefinitions.length = 0;
     serviceState.updateCalls.length = 0;
+    serviceState.overviewOccurrences = null;
   });
 
   afterEach(() => {
@@ -789,6 +792,7 @@ describe("runLifeOperationHandler definition update targeting", () => {
       serviceState.extraDefinitions.push({
         definition: {
           id: "def-reply",
+          metadata: {},
           title: "Reply target",
           cadence: { kind: "daily", windows: ["morning"] },
           windowPolicy: { timezone: "UTC", windows: [] },
@@ -893,6 +897,7 @@ describe("runLifeOperationHandler definition update targeting", () => {
     serviceState.extraDefinitions.push({
       definition: {
         id: "def-arrival",
+        metadata: {},
         title: "Call Elena after landing",
         domain: "user_lifeops",
         timezone: "UTC",
@@ -970,6 +975,36 @@ describe("runLifeOperationHandler definition update targeting", () => {
         }),
       },
     ]);
+  });
+
+  it("labels ambiguous occurrences with their due time in the item's zone", async () => {
+    serviceState.overviewOccurrences = [
+      ["occ-morning", "2026-10-06T14:00:00.000Z"],
+      ["occ-evening", "2026-10-07T04:30:00.000Z"],
+    ].map(([id, dueAt]) => ({
+      id,
+      title: "Take meds",
+      state: "visible",
+      domain: "user_lifeops",
+      dueAt,
+      windowName: null,
+      timezone: "America/Los_Angeles",
+    }));
+
+    const result = await runLifeOperationHandler(
+      makeRuntime(() => ""),
+      makeMessage("snooze my meds"),
+      undefined,
+      {
+        parameters: { subaction: "snooze", target: "Take meds", minutes: 30 },
+      } as HandlerOptions,
+    );
+
+    expect(result.text).toContain("Multiple items match");
+    // 07:00 and 21:30 Los Angeles time, not the host zone's clock.
+    expect(result.text).toMatch(/Oct 6, 7:00\s?AM/);
+    expect(result.text).toMatch(/Oct 6, 9:30\s?PM/);
+    expect(serviceState.snoozeCalls).toHaveLength(0);
   });
 
   it("asks which definition instead of mutating the first partial-title match", async () => {
@@ -2349,6 +2384,7 @@ describe("runLifeOperationHandler snooze durations", () => {
     serviceState.createCalls.length = 0;
     serviceState.goalCreateCalls.length = 0;
     serviceState.ownerEntityIds.length = 0;
+    serviceState.overviewOccurrences = null;
     serviceState.deleteDefinitionCalls.length = 0;
     serviceState.deleteGoalCalls.length = 0;
   });
@@ -3250,6 +3286,7 @@ describe("runLifeOperationHandler one-off reminder scheduling", () => {
         const completePlan = {
           requestKind: "unspecified",
           nativeProjection: null,
+          description: null,
           mode: "create",
           multiStep: false,
           title: "Call Mom",
@@ -3438,6 +3475,7 @@ describe("runLifeOperationHandler one-off reminder scheduling", () => {
           requestKind: "reminder",
           nativeProjection,
           title: "Stretch your shoulders",
+          description: null,
           cadenceKind: "once",
           dueDate: null,
           dueInDays: null,
@@ -3493,6 +3531,7 @@ describe("runLifeOperationHandler one-off reminder scheduling", () => {
         requestKind: "reminder",
         nativeProjection: "in_app_only",
         title: "Check travel pouch",
+        description: null,
         cadenceKind: "once",
         dueInMinutes: 2,
         multiStep: false,
@@ -3639,6 +3678,7 @@ describe("runLifeOperationHandler one-off reminder scheduling", () => {
           mode: "create",
           requestKind: "reminder",
           title: "Check native projection",
+          description: null,
           cadenceKind: "once",
           dueInMinutes: 2,
           multiStep: false,
@@ -3723,6 +3763,7 @@ describe("runLifeOperationHandler one-off reminder scheduling", () => {
             title: "Call Mom",
             cadenceKind: "once",
             dueDate: "2026-09-26",
+            description: null,
             timeOfDay: "12:00",
             timeZone: "America/New_York",
           },

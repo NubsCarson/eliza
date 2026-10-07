@@ -41,7 +41,10 @@ import {
   isElizaCloudControlPlaneAgentlessBase,
   isManagedCloudSharedAgentBase,
 } from "../../utils/cloud-agent-base";
-import { hasAndroidPushDelivery } from "./push-registration";
+import {
+  captureNativeNotificationOwner,
+  hasAndroidPushDelivery,
+} from "./push-registration";
 
 /**
  * Notification center store.
@@ -205,11 +208,13 @@ function upsert(
 async function deliver(notification: AgentNotification): Promise<void> {
   if (notification.priority === "low") return;
   const deliveryAuthorityEpoch = authorityEpoch;
+  const deliveryBase = client.getBaseUrl();
+  const deliveryNativeOwner = captureNativeNotificationOwner();
   // FCM remains independent of WebSocket/JS liveness. Once this Android
-  // authority confirms native push delivery, it owns the OS projection; the
-  // arrival was already committed to the durable in-app center by ingest().
+  // authority confirms presentation for this category, it owns the OS projection;
+  // the arrival was already committed to the durable in-app center by ingest().
   if (Capacitor.getPlatform() === "android") {
-    const remotePush = await hasAndroidPushDelivery();
+    const remotePush = await hasAndroidPushDelivery(notification.category);
     if (
       deliveryAuthorityEpoch !== authorityEpoch ||
       remotePush ||
@@ -222,6 +227,12 @@ async function deliver(notification: AgentNotification): Promise<void> {
       id: notification.id,
       title: notification.title,
       body: notification.body,
+      createdAt: notification.createdAt,
+      source: notification.source,
+      readAt: notification.readAt,
+      expiresAt: notification.expiresAt,
+      expectedBase: deliveryBase,
+      expectedOwner: deliveryNativeOwner ?? undefined,
       deepLink: notification.deepLink,
       data: notification.data,
       priority: notification.priority,
