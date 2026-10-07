@@ -834,8 +834,12 @@ export function preferredOperationNames(
     if (operation === "search") wanted.add("list");
     if (operation === "update") wanted.add("patch");
     // Families without a CANCEL operation cancel by deleting ("cancel the
-    // meeting" is CALENDAR_DELETE_EVENT); families with one keep both.
-    if (operation === "cancel") wanted.add("delete");
+    // meeting" is CALENDAR_DELETE_EVENT); families with one keep both. One
+    // occurrence of a recurring item ("cancel tomorrow's alarm") is a skip.
+    if (operation === "cancel") {
+      wanted.add("delete");
+      wanted.add("skip");
+    }
     if (operation === "get") {
       wanted.add("read");
       wanted.add("list");
