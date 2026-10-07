@@ -70,8 +70,23 @@ describe("resolveCalendarMutationCandidates with a planner-authored date", () =>
       explicitDate: "2026-09-04",
       nonPlannerDateTexts: ["move my dentist appointment to friday at 4pm"],
       timeZone: TZ,
+      now: new Date("2026-09-06T21:15:00.000Z"),
     });
     expect(candidates.map((c) => c.id)).toEqual(["e1"]);
+  });
+  it("does not let details.date yield to a title match that already started", () => {
+    expect(
+      resolveCalendarMutationCandidates({
+        action: "update",
+        events: [dentistFriday, gym],
+        titleHint: "dentist appointment",
+        texts: ["move my dentist appointment to 4pm", undefined, "2026-09-04"],
+        explicitDate: "2026-09-04",
+        nonPlannerDateTexts: ["move my dentist appointment to 4pm"],
+        timeZone: TZ,
+        now: new Date("2026-09-12T00:00:00.000Z"),
+      }),
+    ).toEqual([]);
   });
   it("still honours a day the user stated in their own words", () => {
     const candidates = resolveCalendarMutationCandidates({
@@ -147,6 +162,7 @@ describe("resolveCalendarMutationCandidates with a typed query target", () => {
     action: "update" | "delete",
     events: LifeOpsCalendarEvent[],
     userText: string,
+    now = new Date("2026-10-07T17:00:00.000Z"),
   ) =>
     resolveCalendarMutationCandidates({
       action,
@@ -156,6 +172,7 @@ describe("resolveCalendarMutationCandidates with a typed query target", () => {
       plannerTarget: true,
       nonPlannerDateTexts: [userText],
       timeZone: TZ,
+      now,
     });
 
   it("keeps the only title match when the target's date alone contradicts it", () => {
@@ -186,6 +203,46 @@ describe("resolveCalendarMutationCandidates with a typed query target", () => {
     expect(
       resolve("update", [chimney], "move the october 7 chimney sweep to 4pm"),
     ).toEqual([]);
+  });
+
+  it.each([
+    ["delete", "delete the chimney thing on the 7th"],
+    ["delete", "cancel the chimney sweep scheduled for the 7th"],
+    ["delete", "cancel tonight's chimney sweep"],
+    ["delete", "cancel the chimney sweep next week"],
+    ["update", "move the chimney sweep on the 7th to 4"],
+    ["update", "move tonight's chimney sweep to 4"],
+  ] as const)(
+    "does not yield on a day the date parser cannot read: %s %s",
+    (action, text) => {
+      expect(resolve(action, [chimney], text)).toEqual([]);
+    },
+  );
+
+  it("reads a day after an update's destination marker as the destination", () => {
+    expect(
+      resolve("update", [chimney], "move the chimney sweep to 4 on the 7th"),
+    ).toEqual([chimney]);
+  });
+
+  it("does not yield to a title match that already started", () => {
+    const lastYear = event("c0", "Chimney sweep", "2025-11-09T22:00:00.000Z");
+    expect(
+      resolve("delete", [lastYear], "go ahead and delete the chimney visit"),
+    ).toEqual([]);
+  });
+
+  it("counts an all-day event by its civil date, not its UTC-midnight instant", () => {
+    const allDay = {
+      ...event("c3", "Chimney sweep", "2026-10-08T00:00:00.000Z"),
+      endAt: "2026-10-09T00:00:00.000Z",
+      isAllDay: true,
+    } as LifeOpsCalendarEvent;
+    // 20:00 on Oct 7 in Los Angeles is already Oct 8 03:00 UTC.
+    const evening = new Date("2026-10-08T03:00:00.000Z");
+    expect(
+      resolve("delete", [allDay], "delete the chimney visit", evening),
+    ).toEqual([allDay]);
   });
 });
 

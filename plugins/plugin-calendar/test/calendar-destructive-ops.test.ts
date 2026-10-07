@@ -16,7 +16,7 @@
 
 import type { LifeOpsCalendarEvent } from "@elizaos/contracts";
 import type { ActionResult, IAgentRuntime, Memory } from "@elizaos/core";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type CalendarActionDeps,
   createCalendarActionRunner,
@@ -221,6 +221,12 @@ function expectInternalHandoff(
   });
 }
 
+/** Only Date is faked: the handler awaits real promises. */
+function pinNow(iso: string): void {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(iso));
+}
+
 function replyFacts(result: ActionResult): string {
   const replyContext = result.data?.replyContext;
   if (
@@ -239,6 +245,10 @@ describe("CALENDAR delete_event disambiguation", () => {
 
   beforeEach(() => {
     service = stubService([LUNCH_MAYA, LUNCH_GRANDMA]);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it("resolves a promoted delete query without requiring an invented event ID", async () => {
@@ -365,6 +375,7 @@ describe("CALENDAR delete_event disambiguation", () => {
   ] as const)(
     "%s reaches the only title match when the target's date is the planner's alone",
     async (subaction, text) => {
+      pinNow("2026-07-01T12:00:00.000Z");
       const result = await runHandler({
         service,
         text,
@@ -387,6 +398,39 @@ describe("CALENDAR delete_event disambiguation", () => {
       ).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ targetEvent: LUNCH_GRANDMA }),
       );
+    },
+  );
+
+  // The planner's date stays strict when the user named a day the date parser
+  // cannot read, or when the only title match has already started.
+  it.each([
+    ["update_event", "move the grandma lunch on the 9th to 9:15", "2026-07-01"],
+    ["delete_event", "delete the grandma lunch on the 9th", "2026-07-01"],
+    ["delete_event", "go ahead and delete the grandma lunch", "2026-07-20"],
+  ] as const)(
+    "%s keeps a planner-dated target unresolved for %j on %s",
+    async (subaction, text, today) => {
+      pinNow(`${today}T12:00:00.000Z`);
+      const result = await runHandler({
+        service,
+        text,
+        parameters: {
+          subaction,
+          targetKind: "query",
+          target: "Lunch with Grandma July 9, 2026",
+        },
+        extractedUpdate: {
+          startAt: "2026-07-08T09:15:00",
+          endAt: "2026-07-08T09:30:00",
+          timeZone: "UTC",
+        },
+      });
+      expect(result.success).toBe(false);
+      expect(service.modifyApproval).not.toHaveBeenCalled();
+      expect(service.cancelApproval).not.toHaveBeenCalled();
+      expect(service.updateCalendarEvent).not.toHaveBeenCalled();
+      expect(service.deleteCalendarEvent).not.toHaveBeenCalled();
+      expect(result.effectReceipts?.[0]).toMatchObject({ outcome: "noop" });
     },
   );
 
