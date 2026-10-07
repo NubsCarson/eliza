@@ -970,6 +970,254 @@ describe("runLifeOperationHandler definition update targeting", () => {
   });
 });
 
+describe("runLifeOperationHandler update against an unsaved preview", () => {
+  const FOLLOWUP_CLASSIFIER = "Decide how the assistant should interpret";
+  const BIRTHDAY_TITLE = "get a birthday card";
+
+  beforeEach(() => {
+    serviceState.extraDefinitions.length = 0;
+    serviceState.updateCalls.length = 0;
+    serviceState.createCalls.length = 0;
+    // Tuesday 2026-10-06 23:10 in America/New_York, before the previewed
+    // Saturday (live battery P7a/P7c, 2026-10-07 03:10Z).
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-10-07T03:10:00.000Z"));
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  function birthdayRuntime(followupMode: "edit" | "none") {
+    return makeRuntime((prompt) => {
+      if (prompt.includes(FOLLOWUP_CLASSIFIER)) {
+        return JSON.stringify({ mode: followupMode });
+      }
+      if (prompt.includes("create_definition request")) {
+        return taskPlanJson({
+          title: BIRTHDAY_TITLE,
+          cadenceKind: "once",
+          dueDate: prompt.includes("one sunday") ? "2026-10-11" : "2026-10-10",
+          timeOfDay: "09:00",
+          timeZone: "America/New_York",
+        });
+      }
+      return "";
+    });
+  }
+
+  async function previewBirthdayCard(runtime: IAgentRuntime) {
+    const preview = await runLifeOperationHandler(
+      runtime,
+      makeMessage("jot this down: get a birthday card saturday"),
+      undefined,
+      {
+        parameters: {
+          action: "create",
+          intent: "jot this down: get a birthday card saturday",
+          ownerSurface: "OWNER_REMINDERS",
+        },
+      } as HandlerOptions,
+    );
+    expect(preview).toMatchObject({
+      success: false,
+      data: {
+        deferred: true,
+        saved: false,
+        requiresConfirmation: true,
+        lifeDraft: {
+          operation: "create_definition",
+          request: {
+            title: BIRTHDAY_TITLE,
+            cadence: { kind: "once", dueAt: "2026-10-10T13:00:00.000Z" },
+          },
+        },
+      },
+    });
+  }
+
+  function birthdayFollowup(text: string): Memory {
+    return {
+      ...makeMessage(text),
+      id: "00000000-0000-0000-0000-0000000000c7",
+    } as Memory;
+  }
+
+  it("edits the previewed draft when an update names it and nothing saved matches", async () => {
+    const runtime = birthdayRuntime("edit");
+    await previewBirthdayCard(runtime);
+
+    const edit = await runLifeOperationHandler(
+      runtime,
+      birthdayFollowup("actually make that birthday card one sunday"),
+      undefined,
+      {
+        parameters: {
+          action: "update",
+          subaction: "update",
+          kind: "definition",
+          title: BIRTHDAY_TITLE,
+          target: BIRTHDAY_TITLE,
+          details: { date: "2026-10-11" },
+          ownerSurface: "OWNER_REMINDERS",
+        },
+      } as HandlerOptions,
+    );
+
+    // Still a preview (edit never implies consent), now for Sunday.
+    expect(edit).toMatchObject({
+      success: false,
+      data: {
+        deferred: true,
+        saved: false,
+        requiresConfirmation: true,
+        lifeDraft: {
+          operation: "create_definition",
+          request: {
+            title: BIRTHDAY_TITLE,
+            cadence: { kind: "once", dueAt: "2026-10-11T13:00:00.000Z" },
+          },
+        },
+      },
+    });
+    expect(edit.data?.error).toBeUndefined();
+    expect(serviceState.updateCalls).toHaveLength(0);
+    expect(serviceState.createCalls).toHaveLength(0);
+  });
+
+  it("keeps the ordinary update path when a saved item answers to the target", async () => {
+    const runtime = birthdayRuntime("edit");
+    await previewBirthdayCard(runtime);
+
+    const result = await runLifeOperationHandler(
+      runtime,
+      birthdayFollowup("move my workout to evenings"),
+      undefined,
+      {
+        parameters: {
+          action: "update",
+          subaction: "update",
+          kind: "definition",
+          target: "workout",
+          details: { cadence: { kind: "daily", windows: ["evening"] } },
+          ownerSurface: "OWNER_REMINDERS",
+        },
+      } as HandlerOptions,
+    );
+
+    expect(result.success).toBe(true);
+    expect(result.data?.deferred).toBeUndefined();
+    expect(serviceState.updateCalls).toEqual([
+      expect.objectContaining({ id: "def-1" }),
+    ]);
+    expect(serviceState.createCalls).toHaveLength(0);
+  });
+
+  it("reports an unclassified update on the preview as evidence naming the unsaved draft", async () => {
+    const runtime = birthdayRuntime("none");
+    await previewBirthdayCard(runtime);
+    const renderReply = vi
+      .spyOn(assistant, "renderGroundedActionReply")
+      .mockResolvedValue({ kind: "deferred", grounding: "complete grounding" });
+    const callback = vi.fn(async () => []);
+
+    const result = await runLifeOperationHandler(
+      runtime,
+      birthdayFollowup("actually make that birthday card one sunday"),
+      undefined,
+      {
+        parameters: {
+          action: "update",
+          subaction: "update",
+          kind: "definition",
+          target: BIRTHDAY_TITLE,
+          details: { date: "2026-10-11" },
+          ownerSurface: "OWNER_REMINDERS",
+        },
+      } as HandlerOptions,
+      callback,
+    );
+
+    // Evidence for the planner's in-voice report: nothing verbatim, nothing
+    // delivered by the action, and the unsaved preview named, not "not found".
+    expect(result).toMatchObject({
+      success: false,
+      transcriptVisibility: "internal",
+      turnComplete: false,
+      modelReplyRequired: true,
+      data: {
+        error: "LIFEOPS_TARGET_NOT_FOUND",
+        target: BIRTHDAY_TITLE,
+        replyGrounding: "complete grounding",
+        pendingPreview: {
+          saved: false,
+          awaitingConfirmation: true,
+          title: BIRTHDAY_TITLE,
+          cadence: { kind: "once", dueAt: "2026-10-10T13:00:00.000Z" },
+        },
+      },
+      effectReceipts: [
+        {
+          outcome: "failed",
+          failure: { code: "LIFEOPS_TARGET_NOT_FOUND" },
+        },
+      ],
+    });
+    expect(result.text).toBeUndefined();
+    expect(result.userFacingText).toBeUndefined();
+    expect(result.verifiedUserFacing).toBeUndefined();
+    expect(callback).not.toHaveBeenCalled();
+    expect(renderReply).toHaveBeenCalledOnce();
+    expect(renderReply.mock.calls[0]?.[0]).toMatchObject({
+      scenario: "reply_only",
+      fallback: expect.stringContaining("isn't saved yet"),
+      context: {
+        reason: "update_target_not_found",
+        pendingPreview: { title: BIRTHDAY_TITLE },
+      },
+    });
+    expect(serviceState.updateCalls).toHaveLength(0);
+    expect(serviceState.createCalls).toHaveLength(0);
+  });
+
+  it("reports a plain missing update target as evidence instead of a fixed line", async () => {
+    const renderReply = vi
+      .spyOn(assistant, "renderGroundedActionReply")
+      .mockResolvedValue({ kind: "deferred", grounding: "complete grounding" });
+    const callback = vi.fn(async () => []);
+
+    const result = await runLifeOperationHandler(
+      makeRuntime(() => ""),
+      makeMessage("move my dentist appointment to friday"),
+      undefined,
+      {
+        parameters: {
+          action: "update",
+          kind: "definition",
+          target: "dentist appointment",
+          details: { date: "2026-10-09" },
+        },
+      } as HandlerOptions,
+      callback,
+    );
+
+    expect(result).toMatchObject({
+      success: false,
+      transcriptVisibility: "internal",
+      turnComplete: false,
+      data: { error: "LIFEOPS_TARGET_NOT_FOUND" },
+    });
+    expect(result.data?.pendingPreview).toBeUndefined();
+    expect(result.userFacingText).toBeUndefined();
+    expect(result.verifiedUserFacing).toBeUndefined();
+    expect(callback).not.toHaveBeenCalled();
+    expect(renderReply.mock.calls[0]?.[0]).toMatchObject({
+      fallback: "I could not find that item to update.",
+      context: { reason: "update_target_not_found", pendingPreview: null },
+    });
+  });
+});
+
 const MULTILINGUAL_CONTRADICTORY_UNSCHEDULED_TEXTS = [
   ["English", "add buy milk with no due date, but tomorrow at 9"],
   ["Spanish", "añade comprar leche sin fecha, pero mañana a las 9"],

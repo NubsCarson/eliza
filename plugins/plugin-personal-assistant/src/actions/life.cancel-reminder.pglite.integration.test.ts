@@ -12,6 +12,7 @@ import {
   TaskService,
   type UUID,
 } from "@elizaos/core";
+import * as assistant from "@elizaos/plugin-assistant";
 import {
   afterAll,
   afterEach,
@@ -188,6 +189,93 @@ it("archives the selected reminder and preserves its plan, occurrence history, a
       operation: "lifeops.definition.update",
       resource: expect.objectContaining({ id: original.definition.id }),
       commit: expect.objectContaining({ kind: "durable" }),
+    }),
+  ]);
+});
+
+/**
+ * The suite setup renders every grounded reply as its fallback text. These
+ * cases restore the planner-owned contract (deferred grounding the final reply
+ * voices) and record exactly what the action hands that reply.
+ */
+function captureReplyGrounding() {
+  return vi
+    .spyOn(assistant, "renderGroundedActionReply")
+    .mockImplementation(async (args) => ({
+      kind: "deferred" as const,
+      grounding: JSON.stringify({
+        scenario: args.scenario,
+        intent: args.intent,
+        fallback: args.fallback,
+        context: args.context ?? {},
+      }),
+    }));
+}
+
+it("hands the cancellation to the planner's in-voice reply instead of a fixed line", async () => {
+  const original = await seed("Garnet voice reminder");
+  const render = captureReplyGrounding();
+  const result = await invoke(
+    {
+      action: "cancel",
+      target: original.definition.id,
+      title: "Unrequested replacement",
+      intent: "Reactivate and reschedule",
+    },
+    "Cancel my Garnet voice reminder.",
+  );
+  expect(result.success, JSON.stringify(result)).toBe(true);
+  expect(
+    (await service.getDefinition(original.definition.id)).definition.status,
+  ).toBe("archived");
+  expect(render).toHaveBeenCalledOnce();
+  // No sentence-case 'Cancelled "..."' ships verbatim: the turn's final reply
+  // voices the cancellation from this grounding.
+  expect(result.transcriptVisibility).toBe("internal");
+  expect(result.userFacingText).toBeUndefined();
+  expect(result.verifiedUserFacing).not.toBe(true);
+  expect(result.effectReceipts).toEqual([
+    expect.objectContaining({
+      outcome: "applied",
+      operation: "lifeops.definition.update",
+    }),
+  ]);
+  const grounding = JSON.parse(String(result.data?.replyGrounding));
+  expect(grounding).toEqual({
+    scenario: "cancelled_definition",
+    // Canonical cancel strips planner edit fields; its reply grounding
+    // carries the owner's words, not the planner's intent.
+    intent: "Cancel my Garnet voice reminder.",
+    fallback: 'Cancelled "Garnet voice reminder".',
+    context: {
+      cancelled: { title: "Garnet voice reminder", status: "archived" },
+    },
+  });
+});
+
+it("hands a missing cancellation target to the reply as evidence, not a fixed line", async () => {
+  captureReplyGrounding();
+  const result = await invoke(
+    { action: "cancel", target: "Zebra marimba lesson" },
+    "Cancel zebra marimba lesson.",
+  );
+  expect(result.success).toBe(false);
+  expect(result.transcriptVisibility).toBe("internal");
+  expect(result.userFacingText).toBeUndefined();
+  expect(result.verifiedUserFacing).not.toBe(true);
+  expect(result.data).toMatchObject({ error: "LIFEOPS_TARGET_NOT_FOUND" });
+  expect(JSON.parse(String(result.data?.replyGrounding))).toMatchObject({
+    scenario: "reply_only",
+    context: {
+      reason: "update_target_not_found",
+      target: "Zebra marimba lesson",
+      pendingPreview: null,
+    },
+  });
+  expect(result.effectReceipts).toEqual([
+    expect.objectContaining({
+      outcome: "failed",
+      failure: expect.objectContaining({ code: "LIFEOPS_TARGET_NOT_FOUND" }),
     }),
   ]);
 });

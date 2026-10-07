@@ -574,6 +574,8 @@ function resolveDeferredLifeDraftReuseMode(args: {
   llmMode?: DeferredLifeDraftFollowupMode;
   /** Number of messages since the draft was stored. */
   turnsSinceDraft?: number;
+  /** An explicit update whose target no saved item answers to. */
+  updateTargetUnsaved?: boolean;
 }): DeferredLifeDraftReuseMode | null {
   if (!args.draft) {
     return null;
@@ -598,7 +600,20 @@ function resolveDeferredLifeDraftReuseMode(args: {
   const explicitOperationMatchesDraft =
     explicitOperation === draftOperation ||
     (explicitOperation === "create" && draftOperation.startsWith("create_"));
-  if (explicitOperation && !explicitOperationMatchesDraft) {
+  // A change to an unsaved preview often arrives as an update ("actually make
+  // that birthday card one sunday" -> OWNER_REMINDERS update). It edits the
+  // preview only when the follow-up classifier says edit and no saved item
+  // answers to the update target; every other mismatch leaves the draft alone.
+  const updateEditsUnsavedDraft =
+    explicitOperation === "update" &&
+    draftOperation.startsWith("create_") &&
+    args.llmMode === "edit" &&
+    args.updateTargetUnsaved === true;
+  if (
+    explicitOperation &&
+    !explicitOperationMatchesDraft &&
+    !updateEditsUnsavedDraft
+  ) {
     return null;
   }
 
@@ -620,6 +635,74 @@ function resolveDeferredLifeDraftReuseMode(args: {
     return "confirm";
   }
   return null;
+}
+
+/**
+ * Whether the update branch would find a saved target (or have to ask which
+ * one). Mirrors its lookup exactly, so an update reaches an unsaved preview
+ * only where it would otherwise have reported not-found.
+ */
+async function lifeUpdateTargetNamesSavedItem(args: {
+  service: LifeOpsService;
+  kind: LifeKind;
+  target: string | undefined;
+  ownerText: string;
+  domain: LifeOpsDomain | undefined;
+}): Promise<boolean> {
+  if (args.kind === "goal") {
+    return (await resolveGoal(args.service, args.target, args.domain)) !== null;
+  }
+  const { match, ambiguousCandidates } = await resolveDefinitionForMutation(
+    args.service,
+    args.target,
+    args.ownerText,
+    args.domain,
+  );
+  return match !== null || ambiguousCandidates.length > 0;
+}
+
+/**
+ * The live, unsaved create preview an update that found no saved item may be
+ * about. Its existence is evidence for the reply, never authority to write.
+ */
+function pendingCreatePreviewForUpdate(args: {
+  draft: DeferredLifeDraft | null;
+  kind: LifeKind;
+  target: string | undefined;
+  turnsSinceDraft?: number;
+}): {
+  title: string;
+  preview: Record<string, unknown>;
+  namedByTarget: boolean;
+} | null {
+  const { draft } = args;
+  if (
+    !draft ||
+    deferredLifeDraftExpiryReason(args) !== null ||
+    draft.operation !==
+      (args.kind === "goal" ? "create_goal" : "create_definition")
+  ) {
+    return null;
+  }
+  const title = normalizeTitle(draft.request.title);
+  const target = normalizeTitle(args.target ?? "");
+  return {
+    title: draft.request.title,
+    preview: {
+      saved: false,
+      awaitingConfirmation: true,
+      operation: draft.operation,
+      title: draft.request.title,
+      cadence: draft.request.cadence ?? null,
+      ...(draft.operation === "create_definition"
+        ? { timezone: draft.request.timezone ?? null }
+        : {}),
+    },
+    namedByTarget:
+      title.length > 0 &&
+      target.length > 0 &&
+      (title.includes(target) || target.includes(title)),
+  };
 }
 
 // A confirmation is "bare" when stripping the yes-cues and politeness filler
@@ -1718,6 +1801,7 @@ type LifeReplyScenario =
   | "saved_goal"
   | "updated_definition"
   | "updated_goal"
+  | "cancelled_definition"
   | "deleted_definition"
   | "deleted_goal"
   | "completed_occurrence"
@@ -4623,6 +4707,28 @@ async function runLifeOperationHandlerInner(
     Object.hasOwn(SUBACTIONS, params.subaction)
       ? (params.subaction as LifeOwnedOperation)
       : explicitAction?.operation;
+  const draftKind: LifeKind =
+    deferredDraft?.operation === "create_goal" ? "goal" : "definition";
+  // Only the narrow update-vs-preview case pays for this lookup; a saved
+  // target keeps the ordinary update path and leaves the preview untouched.
+  const updateTargetUnsaved =
+    explicitSubaction === "update" &&
+    deferredDraftFollowupMode === "edit" &&
+    draftIsFromPriorTurn &&
+    deferredDraft !== null &&
+    (params.kind === undefined || params.kind === draftKind) &&
+    !(await lifeUpdateTargetNamesSavedItem({
+      service,
+      kind: draftKind,
+      target: [params.target, params.title].find(
+        (candidate) =>
+          typeof candidate === "string" && candidate.trim().length > 0,
+      ),
+      ownerText:
+        messageText(message) ||
+        normalizeLifeInputText(params.intent?.trim() ?? currentText),
+      domain: detailString(details, "domain") as LifeOpsDomain | undefined,
+    }));
   const deferredDraftReuseMode = resolveDeferredLifeDraftReuseMode({
     details,
     draft: deferredDraft,
@@ -4631,6 +4737,7 @@ async function runLifeOperationHandlerInner(
     explicitOperation: explicitSubaction,
     llmMode: deferredDraftFollowupMode,
     turnsSinceDraft,
+    updateTargetUnsaved,
   });
   const reuseDeferredDraft = deferredDraftReuseMode !== null;
   const intent = reuseDeferredDraft
@@ -6012,6 +6119,52 @@ async function runLifeOperationHandlerInner(
       };
     }
 
+    // A missing update target is evidence for the turn's final reply, not a
+    // verbatim line: the persona voices it, and a live unsaved preview (the
+    // usual reason nothing matched) is named instead of a bare not-found.
+    const updateTargetNotFound = async (
+      kind: LifeKind,
+    ): Promise<PendingLifeActionResult> => {
+      const pending = pendingCreatePreviewForUpdate({
+        draft: deferredDraft,
+        kind,
+        target: targetName,
+        turnsSinceDraft,
+      });
+      const fallback =
+        pending?.namedByTarget === true
+          ? `"${pending.title}" isn't saved yet. It's still a preview waiting for your confirmation, so nothing was updated.`
+          : kind === "goal"
+            ? "I could not find that goal to update."
+            : "I could not find that item to update.";
+      return {
+        success: false,
+        text: await renderLifeActionReply({
+          runtime,
+          message,
+          state,
+          intent,
+          scenario: "reply_only",
+          fallback,
+          context: {
+            reason: "update_target_not_found",
+            target: targetName ?? null,
+            pendingPreview: pending?.preview ?? null,
+          },
+        }),
+        values: {
+          success: false,
+          error: "LIFEOPS_TARGET_NOT_FOUND",
+        },
+        data: {
+          actionName: ownerSurfaceActionName,
+          error: "LIFEOPS_TARGET_NOT_FOUND",
+          target: targetName ?? null,
+          ...(pending ? { pendingPreview: pending.preview } : {}),
+        },
+      };
+    };
+
     if (internalOp === "update_definition") {
       const requestedTime = detailString(details, "time");
       const requestedTimeZone = normalizeLifeTimeZoneToken(
@@ -6024,28 +6177,47 @@ async function runLifeOperationHandlerInner(
           messageText(message) || intent,
           domain,
         );
+      if (!target && ambiguousCandidates.length === 0) {
+        return updateTargetNotFound("definition");
+      }
       if (!target)
         return {
           success: false,
           text:
-            ambiguousCandidates.length > 0
-              ? ambiguousCandidates.some((title) =>
-                  /\b(?:landing|arrival|outbound|departure|flight|trip|travel)\b/i.test(
-                    title,
-                  ),
-                ) &&
-                requestedTime !== undefined &&
-                requestedTimeZone === null
-                ? `Multiple items match — which reminder do you mean, and what timezone should I use for ${requestedTime}?\n${ambiguousCandidates.map((title) => `  - ${title}`).join("\n")}`
-                : `Multiple items match — which one?\n${ambiguousCandidates.map((title) => `  - ${title}`).join("\n")}`
-              : "I could not find that item to update.",
+            ambiguousCandidates.some((title) =>
+              /\b(?:landing|arrival|outbound|departure|flight|trip|travel)\b/i.test(
+                title,
+              ),
+            ) &&
+            requestedTime !== undefined &&
+            requestedTimeZone === null
+              ? `Multiple items match — which reminder do you mean, and what timezone should I use for ${requestedTime}?\n${ambiguousCandidates.map((title) => `  - ${title}`).join("\n")}`
+              : `Multiple items match — which one?\n${ambiguousCandidates.map((title) => `  - ${title}`).join("\n")}`,
         };
       if (archiveOnlyReminder) {
         const updated = await service.updateDefinition(target.definition.id, {
           ownership,
           status: "archived",
         });
-        const text = `Cancelled "${updated.definition.title}".`;
+        // Same persona-voiced contract as the sibling update below: under the
+        // planner this is grounding for the final reply, not a verbatim line.
+        // Canonical cancel strips planner-authored edit fields, so its
+        // grounding carries the owner's own words, not the planner's intent.
+        const fallback = `Cancelled "${updated.definition.title}".`;
+        const text = await renderLifeActionReply({
+          runtime,
+          message,
+          state,
+          intent: currentText,
+          scenario: "cancelled_definition",
+          fallback,
+          context: {
+            cancelled: {
+              title: updated.definition.title,
+              status: updated.definition.status,
+            },
+          },
+        });
         return {
           success: true,
           text,
@@ -6208,11 +6380,7 @@ async function runLifeOperationHandlerInner(
 
     if (internalOp === "update_goal") {
       const target = await resolveGoal(service, targetName, domain);
-      if (!target)
-        return {
-          success: false,
-          text: "I could not find that goal to update.",
-        };
+      if (!target) return updateTargetNotFound("goal");
       const request: UpdateLifeOpsGoalRequest = {
         ownership,
         title: params.title !== target.goal.title ? params.title : undefined,
