@@ -985,6 +985,46 @@ describe("emitProgress routing ladder + cadence", () => {
     await rt.dispose();
   });
 
+  // Live 2026-10-07 cat-dice: three screenshot reads made the session output
+  // 1,065,026 chars, and every 10 s tick sent all of it to a model with a
+  // 131,000-token window, which rejected each tick with a 400.
+  it("heartbeat bounds the session output to its newest activity, stating each cut", async () => {
+    process.env.ACPX_PROGRESS_MODE = "compact";
+    process.env.ACPX_PROGRESS_DELAY_MS = "0";
+    const screenshot = `[{"type":"content","content":{"type":"image","data":"${"iVBORw0KGgo".repeat(52_000)}","mimeType":"image/png"}}]`;
+    const output = [
+      "Writing the cat die page.".repeat(2_000),
+      `[tool output: Read .scratch/gallery.png]\n${screenshot}\n[/tool output]`,
+      "Now checking the 360px mobile layout.",
+    ].join("\n");
+    const rt = await buildHookedRuntime(
+      [{ source: SOURCE, capabilities: ["edit_message"] }],
+      { sessionOutput: output },
+    );
+    seedSession(rt, "s-hb-big", "cat-dice");
+    await fire(rt, "s-hb-big", "ready");
+    rt.useModel.mockClear();
+    rt.useModel.mockResolvedValueOnce("Checking the mobile layout.");
+
+    await advanceTimersByTime(10_500);
+
+    expect(rt.useModel).toHaveBeenCalledTimes(1);
+    const [, params] = rt.useModel.mock.calls[0] as [
+      unknown,
+      { prompt: string },
+    ];
+    expect(params.prompt.length).toBeLessThan(12_000);
+    expect(params.prompt).toContain("Now checking the 360px mobile layout.");
+    expect(params.prompt).toContain(
+      `[excerpt of a ${output.length}-char transcript; each cut states what it omitted; complete text: session s-hb-big output]`,
+    );
+    expect(params.prompt).toContain(
+      `[omitted ${screenshot.length + 2 - 400} of ${screenshot.length + 2} chars here; complete text: session s-hb-big output]`,
+    );
+
+    await rt.dispose();
+  });
+
   it("heartbeat keeps a bare informative noun (arg-less Bash) so class-of-work still surfaces", async () => {
     process.env.ACPX_PROGRESS_MODE = "compact";
     process.env.ACPX_PROGRESS_DELAY_MS = "0";

@@ -58,6 +58,10 @@ import { TaskSupervisorService } from "./services/task-supervisor-service.js";
 import { TaskWatchdogService } from "./services/task-watchdog-service.js";
 import { detectOrchestratorTerminalSupport } from "./services/terminal-capabilities.js";
 import {
+  boundedExcerpt,
+  boundedTranscriptExcerpt,
+} from "./services/transcript-sanitizer.js";
+import {
   type AcpToolCall,
   TERMINAL_SESSION_STATUSES,
 } from "./services/types.js";
@@ -824,13 +828,13 @@ export function extractCompletionSummary(raw: string): string {
 }
 /**
  * Prompt for the LLM-driven progress heartbeat. The model gets the
- * complete captured session output and must reply with one short sentence
+ * bounded captured session output and must reply with one short sentence
  * describing what the sub-agent is doing right now — the same kind of
  * concise status the parent agent would give the user when asked "where
  * are you?".
  */
 const HEARTBEAT_SUMMARY_PROMPT = `Thin progress reporter for an autonomous coding sub-agent.
-Below is the complete captured activity. It may include:
+Below is the captured activity, newest last; a cut is marked with what it omitted. It may include:
 - prose narration the sub-agent wrote ("Now let me build...")
 - a list of CONCRETE tool calls with args (in source order), e.g. \`Read(…/site/index.html)\`, \`Bash(wrangler pages deploy)\`, \`Edit(…/styles.css)\`, \`Grep("color-accent")\`
 
@@ -843,8 +847,30 @@ Rules:
 - NEVER say "no narration provided", "cannot assess", "investigating", "running terminal commands" (too generic) — the tool list always has specifics.
 - No prefix, no markdown, no quotes. Just the sentence.
 
-Complete captured activity:
+Captured activity:
 {tail}`;
+/**
+ * Heartbeat summarizer input bounds. The line says what the sub-agent is doing
+ * now, so the prompt carries the newest activity: tool-output bodies as short
+ * excerpts and the activity and tool list kept mostly from their ends, each cut
+ * stating what it omitted. The live 2026-10-07 cat-dice session output was
+ * 1,065,026 chars after three screenshot reads, and every 10 s tick sent all
+ * of it to a 131,000-token model, which rejected each one with a 400.
+ */
+const HEARTBEAT_TOOL_OUTPUT_CHARS = 400;
+const HEARTBEAT_ACTIVITY_HEAD_CHARS = 1_000;
+const HEARTBEAT_ACTIVITY_TAIL_CHARS = 8_000;
+const HEARTBEAT_TOOLS_HEAD_CHARS = 500;
+const HEARTBEAT_TOOLS_TAIL_CHARS = 2_500;
+
+function heartbeatActivityExcerpt(output: string, sessionId: string): string {
+  return boundedTranscriptExcerpt(output, {
+    maxBodyChars: HEARTBEAT_TOOL_OUTPUT_CHARS,
+    headChars: HEARTBEAT_ACTIVITY_HEAD_CHARS,
+    tailChars: HEARTBEAT_ACTIVITY_TAIL_CHARS,
+    reference: `session ${sessionId} output`,
+  });
+}
 /**
  * Normalize a raw ACP `title` into either an informative noun or the empty
  * string. The upstream `stringifyMaybe` serializer turns a missing title
@@ -1235,9 +1261,9 @@ function registerProgressHook(runtime: IAgentRuntime): () => void {
         const now = Date.now();
         if (lastPost && now - lastPost < intervalMs - HEARTBEAT_DEBOUNCE_MS)
           return;
-        // LLM-summarized heartbeat. Read recent session output, strip
-        // raw tool transcript bodies (keeping `[Tool: NAME]` headers),
-        // ask the small text model for one short progress sentence.
+        // LLM-summarized heartbeat. Read the session output, bound it to
+        // its newest activity (see heartbeatActivityExcerpt), and ask the
+        // small text model for one short progress sentence.
         // CRITICAL: if there is no useful content to summarize, SKIP
         // the post entirely. A repeating "still working" line is more
         // annoying than silence — the user can always invoke
@@ -1248,7 +1274,7 @@ function registerProgressHook(runtime: IAgentRuntime): () => void {
               // to "" so the tick is skipped rather than posting a false status.
               await acp.getSessionOutput(sessionId).catch(() => "")
             : "";
-        const cleaned = raw;
+        const cleaned = heartbeatActivityExcerpt(raw, sessionId);
         const tools = toolHistory.get(sessionId) ?? [];
         // Skip if we genuinely have nothing — neither narration nor any
         // recorded tool call. That happens in the very first seconds
@@ -1257,11 +1283,19 @@ function registerProgressHook(runtime: IAgentRuntime): () => void {
         if (cleaned.trim().length === 0 && tools.length === 0) return;
         const toolsLine =
           tools.length > 0
-            ? `\nTools the sub-agent has called (in source order): ${tools.map((t) => t.formatted).join(", ")}`
+            ? `\nTools the sub-agent has called (in source order): ${boundedExcerpt(
+                tools.map((t) => t.formatted).join(", "),
+                {
+                  headChars: HEARTBEAT_TOOLS_HEAD_CHARS,
+                  tailChars: HEARTBEAT_TOOLS_TAIL_CHARS,
+                  reference: `session ${sessionId} tool_running events`,
+                },
+              )}`
             : "";
         const filledPrompt = HEARTBEAT_SUMMARY_PROMPT.replace(
           "{tail}",
-          `${cleaned}${toolsLine}`.trim() || "(no narration captured yet)",
+          () =>
+            `${cleaned}${toolsLine}`.trim() || "(no narration captured yet)",
         );
         const summary = await runtime
           .useModel(ModelType.TEXT_SMALL, {
