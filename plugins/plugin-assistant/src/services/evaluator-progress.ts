@@ -1,8 +1,9 @@
 /**
  * Revision-based progress for incremental post-turn extraction. The caller supplies
  * a complete authoritative room snapshot, not a page or an audience-filtered view.
- * Raw history is never modified. An absent checkpoint means a full eligible
- * backfill; edits and deletions are changes even when their timestamps are old.
+ * Raw history is never modified. An absent speaker checkpoint means a full
+ * eligible backfill; an absent room-wide checkpoint starts at its trigger turn.
+ * Edits and deletions are changes even when their timestamps are old.
  *
  * Validated model output is staged before reducers run. A retry restores that
  * exact batch/output while later messages remain pending for the next batch.
@@ -13,6 +14,7 @@
 
 import type {
   EvaluatorEvidenceReconciliation,
+  EvaluatorRunContext,
   EvaluatorRunOptions,
   IAgentRuntime,
   JsonValue,
@@ -42,6 +44,19 @@ export function assertExtractionSourcesUnchanged(
     );
 }
 
+/** The batch holds only history: its job's trigger turn is on a later page or
+ * already acknowledged. Lanes that judge the turn itself resolve such a batch
+ * without a model call instead of grading old records with this turn's results. */
+export function triggerOutsideEvidence({
+  message,
+  options,
+}: Pick<EvaluatorRunContext, "message" | "options">): boolean {
+  return (
+    options.extraction !== undefined &&
+    !options.extraction.messages.some((source) => source.id === message.id)
+  );
+}
+
 export interface EvaluatorProgressSnapshot {
   progressState?: JsonValue;
   messages: Memory[];
@@ -63,9 +78,28 @@ export interface EvaluatorProgressSnapshot {
 interface ProgressScope {
   agentId: UUID;
   roomId: UUID;
-  entityId: UUID;
+  /** Absent for room-wide lanes: one journal serves every speaker. */
+  entityId?: UUID;
   evaluatorName: string;
   version: number;
+}
+
+/** Lanes whose evidence is every speaker's records, not the trigger sender's
+ * own. One (agent, room) journal serves the room, and a missing journal starts
+ * at its trigger turn instead of re-reading history: per-speaker journals made
+ * a new speaker's first turn re-page a whole group room through these lanes
+ * (live: 140 records in five back-to-back calls, a provider 429, and
+ * conflicting task-completion verdicts for one turn). Personal lanes keep
+ * speaker journals and their own-message backfill. */
+const ROOM_EVIDENCE_LANES = new Set([
+  "relationships",
+  "identities",
+  "success",
+  "experiencePatterns",
+]);
+
+export function isRoomEvidenceLane(evaluatorName: string): boolean {
+  return ROOM_EVIDENCE_LANES.has(evaluatorName);
 }
 
 interface EvidenceBatch {
@@ -100,6 +134,8 @@ const snapshotState = new WeakMap<
     scope: ProgressScope;
     expected: ProgressRecord | undefined;
     batch: EvidenceBatch;
+    /** History a new room-wide journal starts past; written with the batch. */
+    seed?: Record<string, string>;
   }
 >();
 
@@ -111,7 +147,9 @@ function progressScope(
   return {
     agentId: runtime.agentId,
     roomId: message.roomId,
-    entityId: message.entityId,
+    ...(isRoomEvidenceLane(evaluatorName)
+      ? {}
+      : { entityId: message.entityId }),
     evaluatorName,
     version: EXTRACTION_VERSION,
   };
@@ -496,13 +534,7 @@ async function prepareProgressFromSources(
       throw new ElizaError("Invalid evaluator progress name", {
         code: "EVALUATOR_PROGRESS_INVALID_SCOPE",
       });
-    const scope: ProgressScope = {
-      agentId: runtime.agentId,
-      roomId: message.roomId,
-      entityId: message.entityId,
-      evaluatorName,
-      version: EXTRACTION_VERSION,
-    };
+    const scope = progressScope(runtime, message, evaluatorName);
     const key = `evaluator-progress:${hashStableJson(scope)}`;
     let record = readRecord(await runtime.getCache<unknown>(key), scope);
     if (record?.lastReconciliationId) {
@@ -629,7 +661,15 @@ async function prepareProgressFromSources(
       }
     }
     if (options.reconcileOnly) continue;
-    const completed = record?.completed ?? {};
+    let seed: Record<string, string> | undefined;
+    if (record === undefined && scope.entityId === undefined) {
+      seed = {};
+      for (const id of sources.keys()) {
+        if (id === message.id) break;
+        seed[id] = retainedRevisions[id];
+      }
+    }
+    const completed = record?.completed ?? seed ?? {};
     let batch: EvidenceBatch;
     if (record?.pending) {
       assertBatchSourcesCurrent(record.pending, retainedRevisions);
@@ -679,8 +719,8 @@ async function prepareProgressFromSources(
         );
       const sourceRevisions = revisionsOf(selected);
       const isBackfill =
-        record === undefined ||
-        Object.keys(record.backfillRevisions ?? {}).some((id) =>
+        (record === undefined && seed === undefined) ||
+        Object.keys(record?.backfillRevisions ?? {}).some((id) =>
           Object.hasOwn(sourceRevisions, id),
         );
       const removedMessageIds = Object.keys(completed)
@@ -737,6 +777,7 @@ async function prepareProgressFromSources(
       scope,
       expected: record,
       batch: structuredClone(batch),
+      ...(seed ? { seed } : {}),
     });
     snapshots.set(evaluatorName, snapshot);
   }
@@ -864,7 +905,7 @@ export async function stageEvaluatorOutput(
     ...(state.expected?.lastReconciliationId
       ? { lastReconciliationId: state.expected.lastReconciliationId }
       : {}),
-    completed: state.expected?.completed ?? {},
+    completed: state.expected?.completed ?? state.seed ?? {},
     pending: {
       ...state.batch,
       output: structuredClone(output),
@@ -872,7 +913,9 @@ export async function stageEvaluatorOutput(
     },
     backfillRevisions:
       state.expected?.backfillRevisions ??
-      (state.expected === undefined ? state.batch.retainedRevisions : {}),
+      (state.expected === undefined && !state.seed
+        ? state.batch.retainedRevisions
+        : {}),
   };
   if (!(await runtime.setCache(state.key, record)))
     throw new ElizaError("Evaluator output was not durably staged", {

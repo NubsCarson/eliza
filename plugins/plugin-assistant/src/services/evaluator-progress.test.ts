@@ -87,6 +87,71 @@ function selected(
 }
 
 describe("incremental evaluator progress", () => {
+  it("shares one room journal for room-wide lanes that starts at its trigger, while speaker lanes backfill", async () => {
+    const h = runtimeWith();
+    const history = Array.from({ length: 3 }, (_, i) =>
+      memory(`h${i}`, `group record ${i}`, {
+        entityId: OTHER,
+        createdAt: i,
+      }),
+    );
+    const first = memory("t1", "first turn from a new speaker", {
+      createdAt: 10,
+    });
+    const rows = [...history, first];
+    const snapshots = await prepareEvaluatorProgress(
+      h.runtime,
+      first,
+      ["relationships", "facts"],
+      rows,
+    );
+    const room = selected(snapshots, "relationships");
+    expect(room.messages.map((row) => row.id)).toEqual(["t1"]);
+    expect(room.isBackfill).toBe(false);
+    expect(room.hasEarlierEvidence).toBe(true);
+    const speaker = selected(snapshots, "facts");
+    expect(speaker.messages.map((row) => row.id)).toEqual([
+      "h0",
+      "h1",
+      "h2",
+      "t1",
+    ]);
+    expect(speaker.isBackfill).toBe(true);
+    await stageEvaluatorOutput(h.runtime, room, { relationships: [] });
+    await commitEvaluatorProgress(h.runtime, room);
+
+    // Another speaker's first turn reads only what the room journal has not.
+    const reply = memory("t2", "reply from an earlier speaker", {
+      entityId: OTHER,
+      createdAt: 20,
+    });
+    const next = selected(
+      await prepareEvaluatorProgress(
+        h.runtime,
+        reply,
+        ["relationships"],
+        [...rows, reply],
+      ),
+      "relationships",
+    );
+    expect(next.messages.map((row) => row.id)).toEqual(["t2"]);
+    expect(next.isBackfill).toBe(false);
+    expect(next.removedMessageIds).toEqual([]);
+    await stageEvaluatorOutput(h.runtime, next, { relationships: [] });
+    await commitEvaluatorProgress(h.runtime, next);
+    expect(
+      selected(
+        await prepareEvaluatorProgress(
+          h.runtime,
+          first,
+          ["relationships"],
+          [...rows, reply],
+        ),
+        "relationships",
+      ).messages,
+    ).toEqual([]);
+  });
+
   it("journals old output before retirement and retries a partial reconciliation without losing unrelated progress", async () => {
     const h = runtimeWith();
     const a = memory("a", "source A");

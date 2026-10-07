@@ -63,6 +63,7 @@ import {
   type EvaluatorProgressSnapshot,
   evaluatorSourceRevision,
   hasEvaluatorSourceProgress,
+  isRoomEvidenceLane,
   prepareEvaluatorProgress,
   prepareEvaluatorProgressForTranscript,
   stageEvaluatorOutput,
@@ -107,6 +108,11 @@ const EMPTY_STATE: State = {
   text: "",
 };
 const BACKGROUND_JOB_INTERVAL_MS = 1000;
+/** Spacing between evidence pages after a page that called the model. Back to
+ * back pages shared the per-minute token budget with foreground turns (live:
+ * five 50-70K-char pages 4 s apart, then a 429 that held the model 60 s).
+ * Pages resolved without a model call still continue at the base cadence. */
+export const EVIDENCE_PAGE_INTERVAL_MS = 15_000;
 /** Poll cadence while the provider rejects credits or credentials. */
 const PROVIDER_UNAVAILABLE_INTERVAL_MS = 900_000;
 /** Spacing between context-index continuation rounds. Each round may be one
@@ -123,6 +129,8 @@ type ServiceRunResult = EvaluatorRunResult & {
   contextIndexOffered?: string[];
   /** Context-index lanes that committed a model review in this run. */
   contextIndexAdvanced?: string[];
+  /** This run sent an evaluator model request. */
+  inferred?: boolean;
 };
 function stringifyForPrompt(value: unknown): string {
   if (typeof value === "string") return value;
@@ -967,12 +975,19 @@ export class EvaluatorService extends BaseService {
           for (const entityId of owners) {
             const trigger = transcript.find((row) => row.entityId === entityId);
             if (!trigger?.id) continue;
+            // Room-wide lanes share one journal that every speaker would
+            // match; any owner job (or the room's next turn) reconciles it.
+            // Waking each ambient speaker would backfill their speaker lanes.
             if (
               !(await hasEvaluatorSourceProgress(
                 this.runtime,
                 trigger,
                 this.runtime.evaluators
-                  .filter((entry) => this.isBackground(entry))
+                  .filter(
+                    (entry) =>
+                      this.isBackground(entry) &&
+                      !isRoomEvidenceLane(entry.name),
+                  )
                   .map((entry) => entry.name),
                 changed
                   .filter((row) => row.roomId === roomId)
@@ -1214,7 +1229,11 @@ export class EvaluatorService extends BaseService {
             const continueIndex = await this.continueContextIndex(task, result);
             // Name the cadence: a provider wait cleared the scheduler's base interval.
             if (result.hasMoreEvidence)
-              return { nextInterval: BACKGROUND_JOB_INTERVAL_MS };
+              return {
+                nextInterval: result.inferred
+                  ? EVIDENCE_PAGE_INTERVAL_MS
+                  : BACKGROUND_JOB_INTERVAL_MS,
+              };
             if (continueIndex)
               return { nextInterval: CONTEXT_INDEX_CONTINUATION_INTERVAL_MS };
             return this.finishBackgroundTask(task);
@@ -1902,6 +1921,7 @@ export class EvaluatorService extends BaseService {
       return {
         skipped: scopedResult.skipped && regularResult.skipped,
         hasMoreEvidence: regularResult.hasMoreEvidence,
+        inferred: scopedResult.inferred || regularResult.inferred,
         contextIndexOffered: regularResult.contextIndexOffered,
         contextIndexAdvanced: regularResult.contextIndexAdvanced,
         activeEvaluators: [
@@ -2025,6 +2045,7 @@ export class EvaluatorService extends BaseService {
       results.push(await this.runBatch(legacy, message, state, options));
     return {
       skipped: results.every((result) => result.skipped),
+      inferred: results.some((result) => result.inferred),
       contextIndexOffered: pending
         .filter((entry) => entry.contextIndex === true)
         .map((entry) => entry.name),
@@ -2495,6 +2516,7 @@ ${JSON.stringify(references.map(evaluatorEvidenceRecord))}`
     return {
       skipped: false,
       hasMoreEvidence: hasDeferredEvidence,
+      inferred: freshEntries.length > 0,
       // A committed model review (fresh or staged) advanced a context index.
       // A runtime-resolved section reviewed nothing new.
       contextIndexAdvanced: preparedEntries

@@ -59,7 +59,10 @@ import { getEntityDetails } from "../../../entities.ts";
 import { renderActionResultsForModel } from "../../../runtime/planner-rendering.ts";
 import { boundEvaluatorActionResults } from "../../../services/evaluator-action-results.ts";
 import { EvaluatorPriority } from "../../../services/evaluator-priorities.ts";
-import { assertExtractionSourcesUnchanged } from "../../../services/evaluator-progress.ts";
+import {
+  assertExtractionSourcesUnchanged,
+  triggerOutsideEvidence,
+} from "../../../services/evaluator-progress.ts";
 import {
   formatRecentMessages,
   getRoomTranscript,
@@ -1864,6 +1867,10 @@ export const successEvaluator: Evaluator<SuccessOutput, SuccessPrepared> = {
   name: "success",
   incremental: true,
   background: true,
+  // History pages hold no verdict for this turn (live: five pages stored two
+  // 'completed' and three 'incomplete' reflections for one turn).
+  resolveOutputWhen: triggerOutsideEvidence,
+  resolveOutput: () => ({ completed: false, reason: "" }),
   reconcileEvidence: reconcileSuccessEvidence,
   description: "Evaluates whether user task is complete this turn.",
   priority: EvaluatorPriority.REFLECTION_SUCCESS,
@@ -1899,6 +1906,8 @@ export const successEvaluator: Evaluator<SuccessOutput, SuccessPrepared> = {
       name: "storeSuccessAssessment",
       async process({ runtime, message, output, options }) {
         await reviewChangedExtractionSources(runtime, [], options.extraction);
+        if (triggerOutsideEvidence({ message, options }))
+          return { success: true, data: { taskAssessed: false } };
         const taskCompletion = normalizeTaskCompletion(
           output,
           asUuidOrNull(message.id) ?? undefined,

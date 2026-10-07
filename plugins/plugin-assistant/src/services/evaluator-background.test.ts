@@ -40,6 +40,7 @@ import {
 import {
   CONTEXT_INDEX_CONTINUATION_INTERVAL_MS,
   CONTEXT_INDEX_CONTINUATION_LIMIT,
+  EVIDENCE_PAGE_INTERVAL_MS,
   EvaluatorService,
   runPostTurnEvaluators,
 } from "./evaluator.ts";
@@ -513,7 +514,7 @@ describe("durable background memory", () => {
   it("parks a credit-exhausted memory job without auto-pausing and extracts after recovery", async () => {
     const { runtime, service, message } = await setup();
     // A one-message page budget gives the job two pages, so recovery must
-    // also restore the normal cadence for the remaining page.
+    // also restore the paced page cadence for the remaining page.
     await runtime.upsertMemory(
       { ...message, id: stringToUuid("credit-outage-earlier"), createdAt: 5 },
       "messages",
@@ -573,9 +574,9 @@ describe("durable background memory", () => {
     expect(process).toHaveBeenCalledTimes(1);
     expect((await job(runtime)).metadata).toMatchObject({
       failureCount: 0,
-      updateInterval: 1_000,
+      updateInterval: EVIDENCE_PAGE_INTERVAL_MS,
     });
-    now += 1_000;
+    now += EVIDENCE_PAGE_INTERVAL_MS;
     await scheduler.runDueTasks();
     expect(process).toHaveBeenCalledTimes(2);
     expect(await runtime.getTask(initial.id)).toBeNull();
@@ -2466,8 +2467,9 @@ describe("durable background memory", () => {
     ) as AgentRuntime["useModel"];
     await service.enqueue(message, state, { phase: "post_turn" });
     const task = await job(runtime);
-    await execute(runtime, task);
-    await execute(runtime, task);
+    // Pages resolved without a model call keep the base cadence.
+    expect(await execute(runtime, task)).toEqual({ nextInterval: 1_000 });
+    expect(await execute(runtime, task)).toEqual({ nextInterval: 1_000 });
     expect(runtime.useModel).not.toHaveBeenCalled();
     expect(await runtime.getTask(task.id)).not.toBeNull();
     await execute(runtime, task);
@@ -2480,6 +2482,134 @@ describe("durable background memory", () => {
       }),
     ).toHaveLength(1);
     expect(await runtime.getTask(task.id)).toBeNull();
+  });
+
+  it("reads a new speaker's group turn once through room-wide lanes and judges only trigger pages", async () => {
+    const { runtime, service, message } = await setup();
+    const other = stringToUuid("room-lane-other-speaker");
+    await runtime.createEntities([
+      { id: other, agentId: runtime.agentId, names: ["Other"] },
+    ]);
+    await runtime.createRoomParticipants([other], message.roomId);
+    const record = (id: string, createdAt: number) => ({
+      ...message,
+      id: stringToUuid(id),
+      entityId: other,
+      createdAt,
+      content: { text: `Group record ${id} ${"context ".repeat(20)}` },
+    });
+    for (let i = 0; i < 4; i++)
+      await runtime.upsertMemory(
+        record(`room-lane-history:${i}`, i),
+        "messages",
+      );
+    const stored = await runtime.getMemories({
+      tableName: "messages",
+      roomId: message.roomId,
+      unique: false,
+      includeEmbedding: false,
+    });
+    const budget =
+      Math.max(
+        ...stored.map(
+          (row) => new TextEncoder().encode(JSON.stringify(row)).byteLength,
+        ),
+      ) + 1;
+    vi.spyOn(runtime, "getSetting").mockImplementation((key) =>
+      key === "MEMORY_EVIDENCE_BATCH_BYTES" ? String(budget) : null,
+    );
+    runtime.registerEvaluator(relationshipEvaluator);
+    runtime.registerEvaluator(successEvaluator);
+    const prompts: string[] = [];
+    runtime.useModel = vi.fn(async (_type, params) => {
+      prompts.push(retentionPrompt(params));
+      return JSON.stringify({
+        relationships: { relationships: [] },
+        success: { completed: true, reason: "Answered." },
+      });
+    }) as AgentRuntime["useModel"];
+    const reflections = async () =>
+      (
+        await runtime.getMemories({
+          tableName: "memories",
+          roomId: message.roomId,
+          unique: false,
+        })
+      ).filter((row) => row.content.type === "task_completion_reflection");
+
+    // Live: per-speaker journals re-paged the whole room for these lanes.
+    await service.enqueue(message, state, {
+      phase: "post_turn",
+      didRespond: true,
+    });
+    await drain(runtime);
+    expect(runtime.useModel).toHaveBeenCalledTimes(1);
+    expect(prompts[0]).not.toContain("Job trigger is in a later evidence page");
+    expect(await reflections()).toHaveLength(1);
+
+    // Records the room journal has not read page through relationships at the
+    // paced cadence; success judges only the page holding its trigger.
+    for (let i = 0; i < 2; i++)
+      await runtime.upsertMemory(
+        record(`room-lane-later:${i}`, 20 + i),
+        "messages",
+      );
+    const next = {
+      ...message,
+      id: stringToUuid("room-lane-next-turn"),
+      createdAt: 30,
+      content: { text: "One more thing." },
+    };
+    await runtime.upsertMemory(next, "messages");
+    await service.enqueue(next, state, {
+      phase: "post_turn",
+      didRespond: true,
+    });
+    const rounds = await drain(runtime);
+    expect(rounds.slice(0, 2)).toEqual([
+      { nextInterval: EVIDENCE_PAGE_INTERVAL_MS },
+      { nextInterval: EVIDENCE_PAGE_INTERVAL_MS },
+    ]);
+    expect(prompts).toHaveLength(4);
+    expect(prompts.slice(1, 3).every((p) => !p.includes("### success"))).toBe(
+      true,
+    );
+    expect(prompts[3]).toContain("### success");
+    expect(await reflections()).toHaveLength(2);
+  });
+
+  it("wakes only speakers with their own journal when a room-wide source changes", async () => {
+    const { runtime, service, message } = await setup();
+    runtime.services.set("evaluator", [service]);
+    const other = stringToUuid("room-lane-ambient-speaker");
+    await runtime.createEntities([
+      { id: other, agentId: runtime.agentId, names: ["Ambient"] },
+    ]);
+    await runtime.createRoomParticipants([other], message.roomId);
+    const ambient = {
+      ...message,
+      id: stringToUuid("room-lane-ambient-record"),
+      entityId: other,
+      createdAt: 1,
+      content: { text: "An ambient remark nobody answered." },
+    };
+    await runtime.upsertMemory(ambient, "messages");
+    runtime.registerEvaluator(factMemoryEvaluator);
+    runtime.registerEvaluator(successEvaluator);
+    runtime.useModel = vi.fn(async () =>
+      JSON.stringify({
+        factMemory: { ops: [] },
+        success: { completed: true, reason: "Answered." },
+      }),
+    ) as AgentRuntime["useModel"];
+    await service.enqueue(message, state, { phase: "post_turn" });
+    await drain(runtime);
+    await runtime.updateMemory({
+      id: ambient.id,
+      content: { text: "An edited ambient remark." },
+    });
+    const woken = await runtime.getTasksByName("POST_TURN_MEMORY");
+    expect(woken.map((task) => task.entityId)).toEqual([message.entityId]);
   });
 
   it.each([false, true])(

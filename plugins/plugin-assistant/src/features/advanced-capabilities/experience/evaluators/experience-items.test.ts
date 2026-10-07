@@ -115,6 +115,41 @@ function getExperienceService(runtime: ExperienceRuntime) {
 }
 
 describe("experiencePatternEvaluator", () => {
+  it("acknowledges a history page without its trigger turn without a model call", () => {
+    const runtime = makeRuntime({});
+    const message = makeMemory("Failed again. Root cause was the parser.");
+    const history = makeMemory("an earlier record from another speaker");
+    const extraction = (messages: Memory[]) => ({
+      isBackfill: false,
+      remainingSourceCount: 1,
+      messages,
+      sourceRevisions: {},
+      changedMessageIds: [],
+      removedMessageIds: [],
+      evidenceId: "page",
+    });
+    const context = (messages: Memory[]) => ({
+      runtime,
+      message,
+      state: makeState(),
+      options: { extraction: extraction(messages) },
+      prepared: undefined as never,
+    });
+    expect(
+      experiencePatternEvaluator.resolveOutputWhen?.(context([history])),
+    ).toBe(true);
+    expect(
+      experiencePatternEvaluator.resolveOutputWhen?.(
+        context([history, message]),
+      ),
+    ).toBe(false);
+    expect(
+      experiencePatternEvaluator.resolveOutput?.(context([history])),
+    ).toEqual({
+      experiences: [],
+    });
+  });
+
   it("uses all pending incremental evidence without rereading the full transcript or acknowledging skipped work", async () => {
     const runtime = makeRuntime({
       recentMessages: [makeMemory("old full history must not be read")],
