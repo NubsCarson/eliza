@@ -407,6 +407,8 @@ export interface PlannerLoopParams {
 		runtime: PlannerRuntime;
 		context: ContextObject;
 		trajectory: PlannerTrajectory;
+		/** Loop-computed failure authority; forward it as RunEvaluatorParams.hasUnresolvedToolFailure. */
+		hasUnresolvedToolFailure?: boolean;
 	}) => Promise<EvaluatorOutput> | EvaluatorOutput;
 	onToolCallEnqueued?: (
 		toolCall: PlannerToolCall,

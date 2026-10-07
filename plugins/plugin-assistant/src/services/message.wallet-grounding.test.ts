@@ -1450,7 +1450,9 @@ it("retains settled receipts for final evaluation while withholding intermediate
   );
   expect(firstHandler).toHaveBeenCalledTimes(1);
   expect(laterHandler).toHaveBeenCalledTimes(1);
-  expect(finalSynthesisCalls).toBe(1);
+  // The evaluator is told about the unresolved calendar failure, so its own
+  // report ends the turn; no forced failure synthesis call is needed.
+  expect(finalSynthesisCalls).toBe(0);
   expect(harness.callbacks).toHaveLength(1);
   expect(harness.sent).toHaveLength(1);
   const calls = harness.voiceHandler.mock.calls.filter((call) =>
@@ -1465,4 +1467,5 @@ it("retains settled receipts for final evaluation while withholding intermediate
   expect(finalEvidence).toBeDefined();
   expect(finalEvidence).toContain(receiptId);
   expect(finalEvidence).toContain("The second requested operation is pending.");
+  expect(finalEvidence).toContain("hasUnresolvedToolFailure: true");
 });

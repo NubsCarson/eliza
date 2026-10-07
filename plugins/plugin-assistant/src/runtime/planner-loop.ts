@@ -5095,17 +5095,24 @@ async function evaluateTrajectory(
   trajectory: PlannerTrajectory,
   iteration: number,
 ): Promise<EvaluatorOutput> {
+  const hasUnresolvedToolFailure =
+    latestUnresolvedFailedNonTerminalToolStep(trajectory) !== undefined;
   if (params.evaluate) {
+    // Host evaluators get the same failure authority. Without it the message
+    // pipeline told every evaluator hasUnresolvedToolFailure=false, so a
+    // FINISH success=true over a failed step lost the evaluator's report to
+    // the generic failed-step fallback and paid a forced synthesis call
+    // (live 2026-10-07, step-1791343259518-rcbqik: 19K tokens).
     return params.evaluate({
       runtime: params.runtime,
       context: trajectory.context,
       trajectory,
+      hasUnresolvedToolFailure,
     });
   }
 
   return runEvaluator({
-    hasUnresolvedToolFailure:
-      latestUnresolvedFailedNonTerminalToolStep(trajectory) !== undefined,
+    hasUnresolvedToolFailure,
     runtime: params.runtime,
     context: trajectory.context,
     trajectory,
@@ -9313,8 +9320,17 @@ function shouldRecoverSilentFailedFinish(args: {
   if (args.recoveryCount >= 1) return false;
   if (args.evaluator.success !== false) return false;
   if (getNonEmptyString(args.evaluator.messageToUser)) return false;
+  const failedStep = latestUnresolvedFailedNonTerminalToolStep(args.trajectory);
+  if (failedStep === undefined) return false;
+  if (args.trajectory.codingMode === true) return true;
+  // Not silent in chat: the failed tool's own user-safe text, or a verified
+  // action reply after it, already is the final message
+  // (terminalMessageWithFailureAuthority). The evaluator now sees
+  // hasUnresolvedToolFailure, so approving that text with an empty
+  // messageToUser ends success=false; it must not buy a retry round.
   return (
-    latestUnresolvedFailedNonTerminalToolStep(args.trajectory) !== undefined
+    failedToolOwnedUserSafeText(failedStep) === undefined &&
+    verifiedToolOwnedSuccessTextsAfter(args.trajectory, failedStep).length === 0
   );
 }
 
