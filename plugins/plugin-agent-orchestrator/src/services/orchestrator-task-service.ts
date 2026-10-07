@@ -2105,9 +2105,15 @@ export class OrchestratorTaskService extends Service {
       void this.flushStreamChunks(sessionId);
       return;
     }
+    // The last write time only advances when a write ends, so while one is in
+    // flight a full interval is waited; otherwise each chunk arriving during
+    // it would queue its own write.
     buffer.timer = setTimeout(
       () => void this.flushStreamChunks(sessionId),
-      Math.max(wait, 0),
+      Math.max(
+        wait,
+        this.streamWrites.has(sessionId) ? STREAM_WRITE_INTERVAL_MS : 0,
+      ),
     );
     buffer.timer.unref?.();
   }

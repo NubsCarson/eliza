@@ -1826,6 +1826,77 @@ describe("OrchestratorTaskService — event bridge session status", () => {
     ).toBe("first, then the rest");
   });
 
+  it("writes streamed text about once a second while a slow store write is in flight", async () => {
+    // The interval was counted from the last write's end, so each chunk that
+    // arrived while a write was still running queued its own full-document
+    // rewrite on the store (28-43 writes for 3 s of narration on a slow store).
+    const { acp, service, store, taskId, sessionId } = await spawnedWithStore();
+    const snapshot = {
+      id: sessionId,
+      name: sessionId,
+      agentType: "codex",
+      workdir: "/repo",
+      status: "busy",
+      approvalPreset: "standard",
+      createdAt: new Date(),
+      lastActivityAt: new Date(),
+      metadata: { taskId },
+    } as SessionInfo;
+    const record = store.recordSessionEvent.bind(store);
+    const writes = vi
+      .spyOn(store, "recordSessionEvent")
+      .mockImplementation(async (write) => {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        return record(write);
+      });
+    const chunks: string[] = [];
+    vi.useFakeTimers();
+    try {
+      // 3 s of chunks every 40 ms, one tool call at 2 s.
+      for (let n = 0; n < 75; n++) {
+        if (n === 50) {
+          acp.emit(
+            sessionId,
+            "tool_running",
+            { toolCall: { title: "Read" } },
+            snapshot,
+            "turn-1",
+          );
+        } else {
+          const text = `chunk ${n} `;
+          chunks.push(text);
+          acp.emit(sessionId, "message", { text }, snapshot, "turn-1");
+        }
+        await vi.advanceTimersByTimeAsync(40);
+      }
+      const stopped = service.stop();
+      await vi.advanceTimersByTimeAsync(10_000);
+      await stopped;
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // One write per second of narration, one for the tool call, one at stop.
+    expect(writes.mock.calls.length).toBeLessThanOrEqual(5);
+    const doc = must(await store.getTask(taskId), "task");
+    expect(
+      doc.messages
+        .filter((message) => message.senderKind === "sub_agent")
+        .map((message) => message.content)
+        .join(""),
+    ).toBe(chunks.join(""));
+    const timeline = doc.events.filter((event) => event.turnId === "turn-1");
+    const tool = timeline.findIndex(
+      (event) => event.eventType === "tool_running",
+    );
+    expect(
+      timeline
+        .slice(0, tool)
+        .map((event) => event.data.text)
+        .join(""),
+    ).toBe(chunks.slice(0, 50).join(""));
+  });
+
   it("keeps verifier feedback out of the corrected retry's evidence", async () => {
     const acp = new FakeAcp();
     const store = new OrchestratorTaskStore({ backend: "memory" });
