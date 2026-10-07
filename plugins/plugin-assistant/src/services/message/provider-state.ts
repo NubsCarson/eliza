@@ -12,6 +12,7 @@ import type {
 import {
   CONTEXT_ROUTING_METADATA_KEY,
   filterProvidersByContextGate,
+  getTrajectoryContext,
   isPageScopedRoutingContext,
   parseContextRoutingMetadata,
   satisfiesRoleGate,
@@ -222,8 +223,15 @@ export async function composeResponseState(
       STAGE1_RESPONSE_STATE_PROVIDERS.some((name) => name === provider.name) &&
       (provider.roleGate || provider.contextGate?.roleGate),
   );
+  // Reuse the role the turn resolved at ingress for its own message. A forced
+  // fresh compose (skipCache) is a re-authorization point and looks it up again.
+  const turn = getTrajectoryContext();
   const roles = needsRole
-    ? [await resolveStage1SenderRole(runtime, message)]
+    ? [
+        (!skipCache && message.id && turn?.messageId === message.id
+          ? turn.userRole
+          : undefined) ?? (await resolveStage1SenderRole(runtime, message)),
+      ]
     : undefined;
   return runtime.composeState(
     message,
