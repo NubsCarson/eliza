@@ -154,6 +154,7 @@ import {
 import {
   isTerseReplyWorthKeeping,
   isUnusableStage1Reply,
+  replyEndsMidClause,
 } from "./reply-quality.ts";
 import {
   withActionResultsForPrompt,
@@ -883,6 +884,20 @@ export async function runV5MessageRuntimeStage1(
         // the failure path (already logged above).
         reply = recovered !== null ? recovered : "";
         protectedReply = undefined;
+      }
+      // Nobody asked: a chime-in cut off mid-sentence is withheld, never
+      // shipped as a fragment or swapped for fixed copy (live zw1gd6).
+      if (ambientTurn && !protectedReply && replyEndsMidClause(reply)) {
+        args.runtime.logger?.warn?.(
+          { src: "service:message", roomId: args.message.roomId },
+          "[message] Unaddressed Stage-1 reply ends mid-sentence; staying silent",
+        );
+        return {
+          kind: "terminal",
+          action: "IGNORE",
+          messageHandler,
+          state: args.state,
+        };
       }
       if (
         !protectedReply &&
