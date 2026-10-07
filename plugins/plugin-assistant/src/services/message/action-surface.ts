@@ -25,8 +25,11 @@ import {
   withActiveRoutingContexts,
 } from "@elizaos/core";
 import {
+  type ActionCatalog,
+  type ActionCatalogParent,
   buildActionCatalog,
   normalizeActionName,
+  type RuntimeActionLike,
 } from "../../runtime/action-catalog";
 import {
   parentAliasesForCandidateAction,
@@ -250,6 +253,64 @@ function positiveIntentText(intent: string): string {
 }
 
 /**
+ * Without sub-actions, an action's search entry depends only on the fields it
+ * indexes. Rebuilding every entry per retrieval re-walked each schema and
+ * example set and reset retrieval's token caches, which are keyed by entry
+ * identity: about 0.3 s of untimed planner preparation per turn (live
+ * 2026-10-07, p50 372 ms between actions:discovery and actions:catalog).
+ * Reuse an entry until an indexed field changes; MESSAGE and POST reassign
+ * their descriptions in validate().
+ */
+const searchEntries = new WeakMap<
+  Action,
+  { fields: readonly unknown[]; entry: ActionCatalogParent }
+>();
+
+function searchEntryFields(action: Action): readonly unknown[] {
+  return [
+    action.name,
+    action.description,
+    action.descriptionCompressed,
+    action.similes,
+    action.tags,
+    action.examples,
+    action.parameters,
+    action.contexts,
+    action.cacheStable,
+    action.cacheScope,
+    action.routingHint,
+  ];
+}
+
+/** The catalog `buildActionCatalog` makes of `actions` without sub-actions. */
+export function flatSearchCatalog(actions: readonly Action[]): ActionCatalog {
+  const flat = actions.map((action) => ({ ...action, subActions: undefined }));
+  // Grouping, order and warnings come from the ordinary build without the
+  // search index; only the indexed entries are reused.
+  const structure = buildActionCatalog(flat, { includeSearchMetadata: false });
+  const sources = new Map<RuntimeActionLike, Action>(
+    flat.map((copy, index) => [copy, actions[index]]),
+  );
+  const parents = structure.parents.map((parent) => {
+    const action = sources.get(parent.source) as Action;
+    const fields = searchEntryFields(action);
+    const cached = searchEntries.get(action);
+    if (cached?.fields.every((value, index) => Object.is(value, fields[index])))
+      return cached.entry;
+    const [entry] = buildActionCatalog([parent.source]).parents;
+    searchEntries.set(action, { fields, entry });
+    return entry;
+  });
+  return {
+    ...structure,
+    parents,
+    parentByName: new Map(
+      parents.map((parent) => [parent.normalizedName, parent]),
+    ),
+  };
+}
+
+/**
  * Retrieve complete operation definitions from an already authorized registry.
  * Search operates on individual operations rather than expanding every matched
  * parent into its siblings. Bound the selected surface, never the catalog or
@@ -274,9 +335,7 @@ export function retrieveContextualPlannerActions(args: {
 } {
   const retrieval = args.query.trim()
     ? retrieveActions({
-        catalog: buildActionCatalog(
-          args.actions.map((action) => ({ ...action, subActions: undefined })),
-        ),
+        catalog: flatSearchCatalog(args.actions),
         messageText: args.query,
         intents: args.intents,
         selectedContexts: args.contexts,
