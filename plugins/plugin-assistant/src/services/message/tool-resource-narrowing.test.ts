@@ -45,6 +45,17 @@ it.each([
   expect(result.actions.map((action) => action.name).sort()).toEqual(expected);
 });
 
+// "cancel" narrows to the named family like "delete" does; without that, every
+// family's *_CANCEL/*_DELETE child competed for the tool budget (review of the
+// P5c2 fix: "cancel the alarm" ranked OWNER_ALARMS_DELETE 9th of 10).
+it.each([
+  ["cancel the alarm", ["OWNER_ALARMS_DELETE"]],
+  ["cancel the reminder", ["OWNER_REMINDERS_CANCEL", "OWNER_REMINDERS_DELETE"]],
+])("loads the named family's cancel operations for %s", (query, expected) => {
+  const result = retrieveContextualPlannerActions({ actions, query });
+  expect(result.actions.map((action) => action.name).sort()).toEqual(expected);
+});
+
 it("retains an unresolved second intent and explicit selected operations", () => {
   const alarm = actions.find((action) => action.name === "OWNER_ALARMS_CREATE");
   if (!alarm) throw new Error("Missing registered alarm create operation");

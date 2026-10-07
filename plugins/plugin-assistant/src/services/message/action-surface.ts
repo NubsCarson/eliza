@@ -138,6 +138,7 @@ const GENERIC_OPERATION_WORDS = new Set([
   "delete",
   "remove",
   "erase",
+  "cancel",
   "get",
   "read",
   "retrieve",
