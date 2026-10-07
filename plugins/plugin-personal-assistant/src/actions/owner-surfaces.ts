@@ -15,6 +15,7 @@ import type {
   HandlerOptions,
   IAgentRuntime,
   Memory,
+  PromoteSubactionsOptions,
 } from "@elizaos/core";
 import { FOLLOW_UP_CAPABLE_ACTION_TAG } from "@elizaos/core";
 import { hasLifeOpsAccess } from "../lifeops/access.js";
@@ -328,6 +329,21 @@ export const ownerRemindersAction: Action = {
     'Owner reminders: create/update/cancel/delete/complete/skip/snooze/review one-off, date-only, deadline ("by the 20th"), and recurring reminders. Cancel archives the reminder and retains its history; delete permanently removes it.',
   descriptionCompressed:
     "owner reminders/deadlines: action=create|update|cancel|delete|complete|skip|snooze|review; cancel archives, delete removes",
+};
+
+// A request naming an operation word ("cancel") exposes that promoted child in
+// place of the OWNER_REMINDERS umbrella, ranked by the child's own text. Without
+// an operation description that text is the bare 'operation "cancel"', so a
+// retraction like "actually scratch that reminder" (live 2026-10-07, P5c2)
+// ranked the child below the planner's tool budget while TRIGGER and sibling
+// umbrellas stayed exposed, and the planner toggled a nonexistent trigger.
+export const ownerRemindersPromotionOptions: PromoteSubactionsOptions = {
+  overrides: {
+    cancel: {
+      description:
+        'Cancel a reminder the owner no longer wants, including one just set ("scratch that reminder", "never mind that one"). Archives it so it stops firing and keeps its history.',
+    },
+  },
 };
 
 export const ownerAlarmsAction: Action = {
