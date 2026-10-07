@@ -1550,11 +1550,7 @@ export class SubAgentRouter extends Service {
     // back in, before surfacing the failure to the user. When a retry is
     // spawned, suppress this post — the retry's own task_complete reports.
     if (event === "task_complete" && deadUrls.length > 0) {
-      const retried = await this.retryIncompleteBuild(
-        session,
-        deadUrls,
-        origin,
-      );
+      const retried = await this.retryIncompleteBuild(session, deadUrls);
       if (retried) {
         this.verifyRetryHandedOffSessions.add(sessionId);
         this.captureOriginResultForCompletion(
@@ -2520,7 +2516,6 @@ export class SubAgentRouter extends Service {
   private async retryIncompleteBuild(
     session: SessionInfo,
     dead: DeadUrl[],
-    origin: OriginInfo,
   ): Promise<boolean> {
     const maxRetriesRaw =
       readSetting(this.runtime, "ELIZA_BUILD_VERIFY_MAX_RETRIES") ?? "2";
@@ -2627,7 +2622,10 @@ Do not report done until every referenced URL in the final page resolves without
     // Router retries spend the same per-root-origin budget as planner
     // re-spawns (ELIZA_MAX_SPAWNS_PER_ORIGIN): past it, report the failure
     // honestly instead of spawning another session for the same request.
-    const spawnKey = originSpawnKey(origin, session.agentType);
+    const origin = readOrigin(session);
+    const spawnKey = origin
+      ? originSpawnKey(origin, session.agentType)
+      : undefined;
     const spawnCap = resolveMaxSpawnsPerOrigin(this.runtime);
     if (spawnKey && this.spawnCountForOrigin(spawnKey) >= spawnCap) {
       this.log("info", "verify-retry skipped: per-origin spawn cap reached", {
