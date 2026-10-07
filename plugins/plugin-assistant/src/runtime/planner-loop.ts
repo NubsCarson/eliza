@@ -688,6 +688,14 @@ async function runPlannerLoopIterations(
   // param stays on the normal path — that is the deliberate no-actions-gated
   // planning mode, not a failed resolution — and an ack-shaped stage-1 draft
   // falls through so the loop can still produce a real answer.
+  //
+  // Stage 1 marks a draft written for work it expects to run as pending.
+  // Before that work runs, the draft is a promise, never an answer: the opener
+  // gate admits a long acknowledgement ("on it. pulling your calendar for
+  // thursday and checking the theo call now, hang tight"), which would
+  // otherwise ship here or on required-tool exhaustion for work that never ran.
+  const stageOneDraftPromisesWork =
+    isPlainObject(stageOnePlan) && stageOnePlan.replyEffectStatus === "pending";
   if (
     params.tools !== undefined &&
     params.tools.length > 0 &&
@@ -699,9 +707,9 @@ async function runPlannerLoopIterations(
       isDiscoveryActionName(getToolDefinitionName(tool) ?? ""),
     )
   ) {
-    const stageOneDecline = userSafeCapturedAnswerCandidate(
-      params.stageOneReplyText,
-    );
+    const stageOneDecline = stageOneDraftPromisesWork
+      ? undefined
+      : userSafeCapturedAnswerCandidate(params.stageOneReplyText);
     if (stageOneDecline !== undefined) {
       return {
         status: "finished",
@@ -720,9 +728,10 @@ async function runPlannerLoopIterations(
   // only when the required-tool gate exhausts without a captured refusal — the
   // ground-truth answer Stage 1 already produced beats the caller's generic
   // apology (see PlannerLoopParams.stageOneReplyText).
-  const stageOneAnswerText = requireNonTerminalToolCall
-    ? userSafeCapturedAnswerCandidate(params.stageOneReplyText)
-    : undefined;
+  const stageOneAnswerText =
+    requireNonTerminalToolCall && !stageOneDraftPromisesWork
+      ? userSafeCapturedAnswerCandidate(params.stageOneReplyText)
+      : undefined;
   // A candidate tool is not permission to act. If Stage 1 supplied an answer
   // without a work claim and the planner proposes to finish, judge that
   // proposal against the complete request before demanding a tool. This lets
