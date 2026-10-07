@@ -263,8 +263,16 @@ async function listAutomationRooms(
   agentName: string,
   ownerEntityId: string
 ): Promise<AutomationRoomRecord[]> {
-  const worldId = stringToUuid(`${agentName}-web-chat-world`) as UUID;
-  const rooms = await runtime.getRooms(worldId);
+  // The agent's web-chat world is keyed by its id (see @elizaos/agent
+  // conversation-restore.ts); a room created before that stays in the
+  // name-keyed world until its conversation is next connected.
+  const worldIds = new Set([
+    stringToUuid(`${agentName}-web-chat-world`) as UUID,
+    stringToUuid(`${runtime.agentId}-web-chat-world`) as UUID,
+  ]);
+  const rooms = (
+    await Promise.all([...worldIds].map((worldId) => runtime.getRooms(worldId)))
+  ).flat();
   return rooms
     .map((room) => readAutomationRoomRecord(room))
     .filter(

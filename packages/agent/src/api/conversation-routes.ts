@@ -170,7 +170,10 @@ import {
   buildConversationRoomMetadata,
   sanitizeConversationMetadata,
 } from "./conversation-metadata.ts";
-import { restoreConversationFromDb } from "./conversation-restore.ts";
+import {
+  restoreConversationFromDb,
+  webChatWorldId,
+} from "./conversation-restore.ts";
 import {
   compareConversationsByRecency,
   compareMemoriesByCreatedAt,
@@ -1326,7 +1329,8 @@ function captureConversationConnection(
 ): ConversationConnectionDescriptor {
   const agentName = runtime.character.name ?? "Eliza";
   const ownerId = ensureAdminEntityIdForRuntime(state, runtime);
-  const worldId = stringToUuid(`${agentName}-web-chat-world`);
+  // Connecting a room restored from a legacy name-keyed world moves it here.
+  const worldId = webChatWorldId(runtime.agentId);
   const messageServerId = stringToUuid(`${agentName}-web-server`) as UUID;
   return captureConversationConnectionDescriptor({
     runtime,

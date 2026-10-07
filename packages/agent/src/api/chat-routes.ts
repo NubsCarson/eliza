@@ -122,6 +122,7 @@ import {
   resolveCompatRoomKey,
   scopeCompatRoomKey,
 } from "./compat-utils.ts";
+import { webChatWorldId } from "./conversation-restore.ts";
 import {
   executeFallbackParsedActions,
   parseFallbackActionBlocks,
@@ -3583,7 +3584,7 @@ export async function ensureCompatChatConnection(
   const roomId = stringToUuid(
     `${agentName}-${channelIdPrefix}-room-${principalScopedRoomKey}`,
   ) as UUID;
-  const worldId = stringToUuid(`${agentName}-web-chat-world`) as UUID;
+  const worldId = webChatWorldId(runtime.agentId);
   const messageServerId = stringToUuid(`${agentName}-web-server`) as UUID;
   await runtime.ensureConnection({
     entityId: userId,

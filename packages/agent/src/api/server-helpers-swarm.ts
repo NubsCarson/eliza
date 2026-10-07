@@ -27,6 +27,8 @@ import {
 import { sanitizeCompletionRelay } from "@elizaos/plugin-agent-orchestrator";
 import { generateChatResponse as generateChatResponseFromChatRoutes } from "./chat-routes.ts";
 import { resolveClientChatAdminEntityId } from "./client-chat-admin.ts";
+import { webChatWorldId } from "./conversation-restore.ts";
+import { ensureOwnerConversation } from "./conversation-routes.ts";
 import type {
   CoordinationLLMResponse,
   PTYService,
@@ -55,6 +57,16 @@ const CHAT_SUPPRESSED_AUTONOMY_SOURCES = new Set([
   "proactive-gm",
   "proactive-gn",
   "proactive-nudge",
+]);
+
+// Ephemeral sources: broadcast to UI but don't persist to DB. Connector
+// bridges, such as swarm synthesis, are persisted by the destination
+// connector when the actual platform message is observed.
+const EPHEMERAL_AUTONOMY_SOURCES = new Set<string>([
+  MESSAGE_SOURCE_CODING_AGENT,
+  "coordinator",
+  "action",
+  "swarm_synthesis",
 ]);
 
 const MAX_SYNTHESIS_ATTACHMENTS = 4;
@@ -137,25 +149,28 @@ export async function routeAutonomyTextToUser(
     });
     conv = sorted[0];
   }
+  const isEphemeral = EPHEMERAL_AUTONOMY_SOURCES.has(source);
+  if (!conv && !isEphemeral && !CHAT_SUPPRESSED_AUTONOMY_SOURCES.has(source)) {
+    // A durable message must not shrink to an inbox entry just because no
+    // conversation is registered yet (fresh agent, boot restore still
+    // running): resolve the owner's conversation as owner_chat deliveries do,
+    // creating it when the agent has none.
+    try {
+      conv = await ensureOwnerConversation(state, runtime);
+    } catch (error) {
+      // Keep the notification available without claiming a nonexistent source.
+      await publishNotification?.();
+      throw error;
+    }
+  }
   if (!conv) {
     await publishNotification?.();
     return;
-  } // No conversations exist yet
+  } // Ephemeral and chat-suppressed sources never open a conversation
 
   if (CHAT_SUPPRESSED_AUTONOMY_SOURCES.has(source)) {
     return;
   }
-
-  // Ephemeral sources: broadcast to UI but don't persist to DB. Connector
-  // bridges, such as swarm synthesis, are persisted by the destination
-  // connector when the actual platform message is observed.
-  const ephemeralSources = new Set([
-    MESSAGE_SOURCE_CODING_AGENT,
-    "coordinator",
-    "action",
-    "swarm_synthesis",
-  ]);
-  const isEphemeral = ephemeralSources.has(source);
 
   // Humanness voice gate (#14873): this is the in-app WebSocket transport for
   // agent-initiated proactive text. Durable (persisted) proactive messages get
@@ -885,7 +900,7 @@ export function wireCoordinatorEventRouting(st: ServerState): boolean {
             st.chatRoomId =
               st.chatRoomId ??
               (stringToUuid(`${agentName}-web-chat-room`) as UUID);
-            const worldId = stringToUuid(`${agentName}-web-chat-world`) as UUID;
+            const worldId = webChatWorldId(runtime.agentId);
             const messageServerId = stringToUuid(
               `${agentName}-web-server`,
             ) as UUID;
