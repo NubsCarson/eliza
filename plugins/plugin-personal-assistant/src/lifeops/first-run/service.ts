@@ -15,14 +15,17 @@
  */
 
 import { type IAgentRuntime, logger } from "@elizaos/core";
-import type {
-  ScheduledTask,
-  ScheduledTaskInput,
+import {
+  OWNER_LOCAL_TZ,
+  type ScheduledTask,
+  type ScheduledTaskFilter,
+  type ScheduledTaskInput,
 } from "@elizaos/plugin-scheduling";
 import { resolveConfiguredTimeZone } from "../defaults.js";
 import { asCacheRuntime } from "../runtime-cache.js";
 import {
   buildDefaultsPack,
+  DEFAULT_PACK_IDEMPOTENCY_KEYS,
   deriveMorningWindow,
   parseWakeTime,
 } from "./defaults.js";
@@ -56,7 +59,21 @@ import {
 
 export interface ScheduledTaskRunnerLike {
   schedule(task: ScheduledTaskInput): Promise<ScheduledTask>;
+  /** Production runner surface used to re-anchor already-seeded defaults. */
+  list?(filter?: ScheduledTaskFilter): Promise<ScheduledTask[]>;
+  apply?(
+    taskId: string,
+    verb: "edit",
+    payload: Pick<ScheduledTaskInput, "trigger">,
+  ): Promise<ScheduledTask>;
 }
+
+/** Pack slots whose cron follows the owner's wall clock (see defaults.ts). */
+const OWNER_LOCAL_DEFAULT_KEYS: ReadonlySet<string> = new Set([
+  DEFAULT_PACK_IDEMPOTENCY_KEYS.gm,
+  DEFAULT_PACK_IDEMPOTENCY_KEYS.gn,
+  DEFAULT_PACK_IDEMPOTENCY_KEYS.checkin,
+]);
 
 /**
  * Runtime-side hook used to expose the production runner. The plugin `init`
@@ -347,6 +364,7 @@ export class FirstRunService {
       }
       seeded.push(await this.scheduleAndMark(runner, input, seededAtIso));
     }
+    await this.reanchorOwnerLocalDefaults(runner);
     if (seeded.length > 0) {
       logger.info(
         {
@@ -359,6 +377,38 @@ export class FirstRunService {
       );
     }
     return { seeded, skipped };
+  }
+
+  /**
+   * Packs seeded before the owner-local anchor baked the zone known at that
+   * moment into gm/gn/check-in (UTC on a server), and the seed-once marker
+   * never revisits them. Move those rows, and only rows this pack created, to
+   * `owner_local`; deleted defaults stay deleted and other fields are kept.
+   */
+  private async reanchorOwnerLocalDefaults(
+    runner: ScheduledTaskRunnerLike,
+  ): Promise<void> {
+    if (!runner.list || !runner.apply) return;
+    for (const task of await runner.list({ source: "first_run" })) {
+      if (
+        !task.idempotencyKey ||
+        !OWNER_LOCAL_DEFAULT_KEYS.has(task.idempotencyKey) ||
+        task.trigger.kind !== "cron" ||
+        task.trigger.tz === OWNER_LOCAL_TZ
+      )
+        continue;
+      await runner.apply(task.taskId, "edit", {
+        trigger: { ...task.trigger, tz: OWNER_LOCAL_TZ },
+      });
+      logger.info(
+        {
+          src: "lifeops:first-run:boot-seeder",
+          taskId: task.taskId,
+          previousTz: task.trigger.tz,
+        },
+        "[first-run] Re-anchored a default owner poke to the owner's local time.",
+      );
+    }
   }
 
   async readState(): Promise<FirstRunRecord> {

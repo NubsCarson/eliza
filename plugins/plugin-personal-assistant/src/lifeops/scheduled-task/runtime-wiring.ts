@@ -351,7 +351,7 @@ function makeRepositoryBackedStores(
   return createFamilySchedulingStores(runtime, agentId);
 }
 
-function defaultOwnerFactsProvider(
+export function defaultOwnerFactsProvider(
   runtime: IAgentRuntime,
 ): () => Promise<OwnerFactsView> {
   return async () => {
@@ -360,7 +360,12 @@ function defaultOwnerFactsProvider(
     // whether the owner is inside a booked/declared travel window at this
     // instant, which is exactly what the `during_travel` gate needs each tick.
     const view = ownerFactsToView(await store.read(), new Date());
-    const timezone = view.timezone ?? resolveDefaultTimeZone();
+    // Without an owner timezone fact, the configured zone stands in, as it
+    // does for reminders (resolveOwnerTimeZone) and the morning brief. Live
+    // 2026-10-07: no fact, TIMEZONE=America/New_York, and `owner_local` crons
+    // plus the model_moment_check clock both resolved to UTC.
+    view.timezone ??= resolveConfiguredTimeZone(runtime);
+    const timezone = view.timezone;
     try {
       const repo = new LifeOpsRepository(runtime);
       const [local, cloud] = await Promise.all([
