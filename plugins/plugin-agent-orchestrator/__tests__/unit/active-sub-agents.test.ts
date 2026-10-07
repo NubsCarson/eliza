@@ -3,7 +3,7 @@
  * Deterministic unit test with a stubbed runtime; no live model.
  */
 import type { IAgentRuntime } from "@elizaos/core";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { activeSubAgentsProvider } from "../../src/providers/active-sub-agents.js";
 import { TASK_WATCHDOG_SERVICE_TYPE } from "../../src/services/task-watchdog-service.js";
 import type { SessionInfo } from "../../src/services/types.js";
@@ -355,5 +355,69 @@ describe("activeSubAgentsProvider in-flight tasks (live 2026-10-07)", () => {
     expect(result.text).toContain(
       '- "task t-here" — status=active taskId=t-here (sessions running: 1)',
     );
+  });
+});
+
+describe("activeSubAgentsProvider ACP read budget", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const never = () => new Promise<never>(() => {});
+
+  /** Advance well past the provider's read budget and report whether the
+   * compose settled; with no budget a stalled read holds it forever. */
+  async function composeWithStalledReads(service: Record<string, unknown>) {
+    const runtime = runtimeWith(serviceMock(service));
+    const settled: {
+      result?: Awaited<ReturnType<typeof activeSubAgentsProvider.get>>;
+    } = {};
+    void activeSubAgentsProvider
+      .get(runtime, memory(), state)
+      .then((result) => {
+        settled.result = result;
+      });
+    await vi.advanceTimersByTimeAsync(5_000);
+    if (!settled.result) throw new Error("the compose did not settle");
+    return { runtime, result: settled.result };
+  }
+
+  it("lists the in-flight task headers when the session list stalls", async () => {
+    vi.useFakeTimers();
+    const { runtime, result } = await composeWithStalledReads({
+      listSessions: never,
+      listTaskHeaders: vi.fn(async () => [
+        {
+          id: "t-build",
+          title: "lava lamp page",
+          status: "active",
+          activeSessionCount: 1,
+          lastActivityAt: Date.now(),
+          roomId: "room1",
+        },
+      ]),
+    });
+    expect(result.text).toContain("temporarily unavailable");
+    expect(result.text).toContain(
+      '- "lava lamp page" — status=active taskId=t-build (sessions running: 1)',
+    );
+    expect((result.data as { unavailable?: boolean }).unavailable).toBe(true);
+    // A slow read is logged, not reported: repeated reports escalate to the owner.
+    expect(runtime.reportError).not.toHaveBeenCalled();
+    expect(runtime.logger.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps listed sessions when capacity and live output stall", async () => {
+    vi.useFakeTimers();
+    const { result } = await composeWithStalledReads({
+      listSessions: () => [sub({ status: "running" })],
+      getCapacity: never,
+      getSessionOutput: never,
+    });
+    expect(result.text).toContain(
+      "sessionId=01234567-89ab-cdef-0123-456789abcdef agentType=codex status=active",
+    );
+    expect(result.text).not.toContain("capacity:");
+    expect(result.text).not.toContain("live=");
   });
 });
