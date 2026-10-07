@@ -231,13 +231,13 @@ export async function resolveActionGateFailure(
 		evaluateContexts?: boolean;
 	},
 ): Promise<string | undefined> {
+	// The spread keeps the promotion marker, so umbrella role policy still
+	// gates a promoted virtual on these paths.
 	const gated: GateableAction =
 		ctx.evaluateContexts === false
 			? {
-					name: action.name,
-					private: action.private,
-					roleGate: action.roleGate,
-					disclosureGate: action.disclosureGate,
+					...action,
+					contexts: undefined,
 					contextGate: action.contextGate?.roleGate
 						? { roleGate: action.contextGate.roleGate }
 						: undefined,

@@ -4,6 +4,7 @@
  * startup warnings for policy keys that loosen a declared gate or match no
  * registered action.
  */
+import { promotedSubactionParentName } from "../actions/promote-subactions";
 import { ElizaError } from "../errors";
 import { logger } from "../logger";
 import type { RoleGateRole } from "../types/contexts";
@@ -114,12 +115,21 @@ export type ActionRolePolicyWarning =
 			declaredRole: RoleGateRole;
 	  };
 
+/**
+ * A promoted virtual (`TASKS_SPAWN_AGENT`) runs its umbrella's handler, so a
+ * policy on the umbrella (`TASKS`) gates it too; with both set, the stricter
+ * role wins. The parent comes from the promotion marker, never from similes.
+ */
 export function resolveActionRolePolicyRole(
 	action: string | PolicyAddressableAction,
 ): RoleGateRole | undefined {
 	const policy = readActionRolePolicy();
 	if (typeof action === "string") return policy[action];
-	return policy[action.name];
+	const own = policy[action.name];
+	const parentName = promotedSubactionParentName(action);
+	const inherited = parentName ? policy[parentName] : undefined;
+	if (!own || !inherited) return own ?? inherited;
+	return roleRank(inherited) > roleRank(own) ? inherited : own;
 }
 
 /**
