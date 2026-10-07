@@ -29,8 +29,12 @@ const SUB_AGENT_SOURCE = MESSAGE_SOURCE_SUB_AGENT;
 // `task_complete`, none of these had a response-handler evaluator, so the
 // planner saw the error synthetic and frequently produced no reply — the user
 // was left staring at the spawn ack with no outcome ("working on it" → silence).
+// `stopped` is a stop the swarm coordinator judged genuine (nothing delivered
+// since the user's last input) and handed to the router as facts, so the model
+// phrases it instead of the fixed "<label> — stopped before completion." line.
 const TERMINAL_FAILURE_EVENTS = new Set([
   "error",
+  "stopped",
   "state_lost_exhausted",
   "round_trip_cap_exceeded",
 ]);

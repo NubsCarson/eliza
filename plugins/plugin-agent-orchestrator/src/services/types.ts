@@ -350,6 +350,32 @@ export interface SendOptions {
 export const SESSION_LAST_USER_INPUT_AT_KEY = "lastUserInputAt";
 export const SESSION_RESULT_RELAYED_AT_KEY = "resultRelayedAt";
 
+/** Epoch ms of the session's latest user input (AcpService stamps every
+ *  prompt that is not orchestrator-internal), or 0 when none is recorded. */
+export function lastUserInputAt(
+  meta: Record<string, unknown> | undefined,
+): number {
+  const at = meta?.[SESSION_LAST_USER_INPUT_AT_KEY];
+  return typeof at === "number" ? at : 0;
+}
+
+/** The session's result already reached the user and no user input followed:
+ *  a further completion, failure or stop answers the orchestrator, not the
+ *  user. */
+export function relayedSinceUserInput(
+  meta: Record<string, unknown> | undefined,
+): boolean {
+  const relayedAt = meta?.[SESSION_RESULT_RELAYED_AT_KEY];
+  return typeof relayedAt === "number" && !(lastUserInputAt(meta) > relayedAt);
+}
+
+/**
+ * `stopped` event field AcpService sets when it closes a session between
+ * turns after the last turn already reported its outcome (task_complete or
+ * error): the close is teardown of a finished turn, not work that stopped.
+ */
+export const STOPPED_AFTER_REPORTED_TURN_KEY = "closedAfterReportedTurn";
+
 /** Authoritative failed-turn receipt carried by an ACP prompt result. */
 export interface AcpTerminalFailure {
   kind: string;

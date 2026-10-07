@@ -28,7 +28,12 @@ import { isPendingHandoffCurrent } from "./handoff-pending.js";
 import { OrchestratorTaskService } from "./orchestrator-task-service.js";
 import { isSessionBusyError } from "./parent-agent-dispatch.js";
 import { sanitizeCompletionRelay } from "./transcript-sanitizer.js";
-import { type PromptResult, TERMINAL_SESSION_STATUSES } from "./types.js";
+import {
+  type PromptResult,
+  relayedSinceUserInput,
+  STOPPED_AFTER_REPORTED_TURN_KEY,
+  TERMINAL_SESSION_STATUSES,
+} from "./types.js";
 
 export { SWARM_COORDINATOR_SERVICE_TYPE } from "@elizaos/core";
 
@@ -139,6 +144,22 @@ function readString(
   return typeof value === "string" && value.trim().length > 0
     ? value
     : undefined;
+}
+
+/** What a stop event states about how the session ended, without its output
+ *  (`response` is the session's raw transcript, never relay text). */
+function stopFacts(record: Record<string, unknown>): Record<string, unknown> {
+  return {
+    ...(typeof record.exitCode === "number"
+      ? { exitCode: record.exitCode }
+      : {}),
+    ...(readString(record, "signal")
+      ? { signal: readString(record, "signal") }
+      : {}),
+    ...(readString(record, "stopReason")
+      ? { stopReason: readString(record, "stopReason") }
+      : {}),
+  };
 }
 
 type StructuredCompletionProof = Record<string, unknown> & {
@@ -557,6 +578,21 @@ export class SwarmCoordinatorService
       isActive?: () => boolean;
     } | null;
     return typeof router?.isActive === "function" && router.isActive() === true;
+  }
+
+  /** The router's facts relay for a genuine stop (duck-typed, see above). */
+  private routerStopRelay():
+    | ((sessionId: string, facts: Record<string, unknown>) => Promise<void>)
+    | undefined {
+    const router = this.runtime.getService(SUB_AGENT_ROUTER_SERVICE_TYPE) as {
+      relayStoppedSession?: (
+        sessionId: string,
+        facts: Record<string, unknown>,
+      ) => Promise<void>;
+    } | null;
+    return typeof router?.relayStoppedSession === "function"
+      ? router.relayStoppedSession.bind(router)
+      : undefined;
   }
 
   /**
@@ -1003,6 +1039,15 @@ export class SwarmCoordinatorService
       if (this.validatorPassSessions.has(sessionId)) {
         return;
       }
+      // AcpService closed the session between turns after its last turn
+      // reported a completion or failure (the close after a task's turn, e.g.
+      // a verifier re-engage). That turn's own terminal is the outcome; this
+      // close ended no work. Read from the event, so it holds however late the
+      // stop is handled (live 2026-10-07 bubble-pop: the turn-4 close was
+      // synthesized 12:02:32 as "stopped before completion").
+      if (record[STOPPED_AFTER_REPORTED_TURN_KEY] === true) {
+        return;
+      }
       // One store re-read serves every stopped-guard below (the fresh read
       // also refreshes the enrichment cache for downstream reads this turn).
       const fresh = await this.getFreshSessionMetadata(sessionId);
@@ -1075,6 +1120,15 @@ export class SwarmCoordinatorService
       ) {
         return;
       }
+      // The router already relayed this session's result and no user input
+      // followed: a stop now ends a turn the orchestrator started (a goal
+      // verifier corrective turn, a restart resume) or its own teardown, not
+      // anything the user is waiting on. The stamps are durable session
+      // metadata, so this holds after the 60 s eviction drops the in-memory
+      // cession marker and across a restart.
+      if (relayedSinceUserInput(fresh)) {
+        return;
+      }
     }
 
     // Ownership rule (issue elizaOS/eliza#11634): the sub-agent-router owns the
@@ -1141,6 +1195,31 @@ export class SwarmCoordinatorService
     ) {
       this.routerCededTerminalSessions.add(sessionId);
       return;
+    }
+    // A genuine stop (every teardown guard above passed) on a router-owned
+    // session goes to the router as facts, so the parent model phrases it in
+    // the origin room. The synthesis callback below posts a fixed
+    // "<label> — stopped before completion." line. A router without the relay
+    // (or a failed relay) still falls through to synthesis: never silent.
+    if (
+      event === "stopped" &&
+      cedeGates.hasRouterOrigin &&
+      cedeGates.routerActive
+    ) {
+      const relayStop = this.routerStopRelay();
+      if (relayStop) {
+        try {
+          await relayStop(sessionId, stopFacts(record));
+          this.routerCededTerminalSessions.add(sessionId);
+          return;
+        } catch (err) {
+          logger.warn(
+            `[SwarmCoordinator] router stop relay failed; synthesizing (sessionId=${sessionId}): ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+        }
+      }
     }
 
     // Synthesis will actually fire for this session/turn: claim the dedupe slot

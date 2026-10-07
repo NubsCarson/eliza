@@ -3801,6 +3801,43 @@ describe("SubAgentRouter — one relay per user input", () => {
     }
   });
 
+  it("relays a genuine stop as facts once, and never a raw ACP stop", async () => {
+    // A stop the swarm coordinator found genuine used to reach Discord as the
+    // fixed "<label> — stopped before completion." line; it now reaches the
+    // planner as facts (no transcript) and the model phrases it.
+    const { runtime, handleMessage } = makeRuntime({ acp: acp.service });
+    delivering(handleMessage);
+    const router = await SubAgentRouter.start(runtime);
+    try {
+      // The coordinator, not the router, tells a real stop from teardown.
+      acp.emit(SESSION_ID, "stopped", {
+        sessionId: SESSION_ID,
+        response: "[tool output: raw transcript]",
+      });
+      await settle();
+      expect(handleMessage).not.toHaveBeenCalled();
+
+      await router.relayStoppedSession(SESSION_ID, { exitCode: 137 });
+      expect(handleMessage).toHaveBeenCalledTimes(1);
+      const posted = handleMessage.mock.calls[0]?.[1];
+      expect(posted?.content?.metadata).toMatchObject({
+        subAgentEvent: "stopped",
+      });
+      expect(posted?.content?.text).toContain(
+        "stopped before it reported a result",
+      );
+      expect(posted?.content?.text).toContain("exit code 137");
+      expect(posted?.content?.text).not.toContain("raw transcript");
+      expect(typeof session.metadata?.resultRelayedAt).toBe("number");
+
+      // That stop reached the user; another before new input is not news.
+      await router.relayStoppedSession(SESSION_ID, {});
+      expect(handleMessage).toHaveBeenCalledTimes(1);
+    } finally {
+      await router.stop();
+    }
+  });
+
   it("names the owner's re-login step in an auth failure", async () => {
     const { runtime, handleMessage } = makeRuntime({ acp: acp.service });
     const router = await SubAgentRouter.start(runtime);

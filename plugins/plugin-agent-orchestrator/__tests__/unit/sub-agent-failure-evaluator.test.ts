@@ -101,6 +101,24 @@ describe("subAgentFailureResponseEvaluator", () => {
     }
   });
 
+  it("lets the model phrase a genuine stop the router relayed as facts", () => {
+    // The fixed "<label> — stopped before completion." synthesis line is
+    // replaced by a router-relayed stop; the planner phrases it.
+    const context = makeContext({
+      text: "[sub-agent: bubble pop toy web app (claude) — stopped]\nThe sub-agent session stopped before it reported a result for this task (exit code 137); no completion or failure was delivered for it.",
+      metadata: {
+        subAgentEvent: "stopped",
+        subAgentLabel: "bubble pop toy web app",
+      },
+      messageHandler: { processMessage: "IGNORE" },
+    });
+    expect(subAgentFailureResponseEvaluator.shouldRun(context)).toBe(true);
+    const result = subAgentFailureResponseEvaluator.evaluate(context);
+    expect(result.reply).toBeUndefined();
+    expect(result.processMessage).toBe("RESPOND");
+    expect(result.setContexts).toEqual(["general"]);
+  });
+
   it("does NOT fire for a clean task_complete (that is the completion evaluator's job)", () => {
     const context = makeContext({
       metadata: { subAgentEvent: "task_complete" },

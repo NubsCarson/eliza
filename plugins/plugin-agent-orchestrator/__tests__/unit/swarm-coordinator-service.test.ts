@@ -1987,6 +1987,134 @@ describe("SwarmCoordinatorService", () => {
   });
 });
 
+describe("SwarmCoordinatorService stop notices (bubble-pop, live 2026-10-07)", () => {
+  // Task 336444d2: the result "bubble pop is live: …" reached Discord at
+  // 11:36:36; the goal verifier then re-engaged the closed session three times
+  // (attempt 3 at 11:58:19). That turn's close reached Discord at 12:02:32 as
+  // "bubble pop toy web app — stopped before completion.".
+  const ROOM_ID = "11111111-1111-4111-8111-111111111111";
+  const TASK_ROOM_ID = "22222222-2222-4222-8222-222222222222";
+  const SESSION = "074cc6af-f37b-4fa8-b5c4-2ab2b86985f4";
+  const SPAWNED_AT = Date.parse("2026-10-07T11:33:10.404Z");
+  const RELAYED_AT = Date.parse("2026-10-07T11:36:35.157Z");
+
+  function setup(metadata: Record<string, unknown>) {
+    const acp = makeAcpStub({
+      agentType: "claude",
+      workdir: "/home/milady/projects/agent-home",
+      metadata: {
+        label: "bubble pop toy web app",
+        originRoomId: ROOM_ID,
+        taskRoomId: TASK_ROOM_ID,
+        source: "discord",
+        ...metadata,
+      },
+    });
+    const router = {
+      isActive: vi.fn(() => true),
+      relayStoppedSession: vi.fn(async () => {}),
+    };
+    const runtime = makeRuntime({
+      [AcpService.serviceType]: acp,
+      [SUB_AGENT_ROUTER_SERVICE_TYPE]: router,
+    });
+    return { acp, router, runtime };
+  }
+
+  it("posts nothing when a verifier turn ends after the result reached the user", async () => {
+    vi.useFakeTimers();
+    try {
+      const { acp, router, runtime } = setup({
+        lastUserInputAt: SPAWNED_AT,
+        resultRelayedAt: RELAYED_AT,
+      });
+      const coordinator = await SwarmCoordinatorService.start(runtime);
+      const fired = vi.fn(async () => {});
+      coordinator.setSwarmCompleteCallback(fired);
+
+      // Turn 4 (verifier attempt 3) streams, completes, and is ceded.
+      acp.emit(SESSION, "tool_running", { toolCall: { title: "Terminal" } });
+      acp.emit(SESSION, "task_complete", { response: "bubble pop is live" });
+      await vi.advanceTimersByTimeAsync(0);
+      // The event-loop backlog delays the close past the 60 s eviction that
+      // drops the in-memory cession marker.
+      await vi.advanceTimersByTimeAsync(60_000);
+      acp.emit(SESSION, "stopped", {
+        sessionId: SESSION,
+        response: "[tool output: …] bubble pop is live",
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(fired).not.toHaveBeenCalled();
+      expect(router.relayStoppedSession).not.toHaveBeenCalled();
+      await coordinator.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("posts nothing for the close that follows a reported turn", async () => {
+    const { acp, router, runtime } = setup({ lastUserInputAt: SPAWNED_AT });
+    const coordinator = await SwarmCoordinatorService.start(runtime);
+    const fired = vi.fn(async () => {});
+    coordinator.setSwarmCompleteCallback(fired);
+
+    acp.emit(SESSION, "stopped", {
+      sessionId: SESSION,
+      closedAfterReportedTurn: true,
+    });
+    for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
+
+    expect(fired).not.toHaveBeenCalled();
+    expect(router.relayStoppedSession).not.toHaveBeenCalled();
+    await coordinator.stop();
+  });
+
+  it("hands a genuine stop to the router as facts once, after new user input", async () => {
+    // The user followed up after the relay, and that turn's process died.
+    const { acp, router, runtime } = setup({
+      resultRelayedAt: RELAYED_AT,
+      lastUserInputAt: RELAYED_AT + 60_000,
+    });
+    const coordinator = await SwarmCoordinatorService.start(runtime);
+    const fired = vi.fn(async () => {});
+    coordinator.setSwarmCompleteCallback(fired);
+
+    acp.emit(SESSION, "stopped", {
+      sessionId: SESSION,
+      response: "[tool output: raw transcript]",
+      exitCode: 137,
+    });
+    acp.emit(SESSION, "stopped", { sessionId: SESSION });
+    for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
+
+    expect(fired).not.toHaveBeenCalled();
+    expect(router.relayStoppedSession).toHaveBeenCalledTimes(1);
+    expect(router.relayStoppedSession).toHaveBeenCalledWith(SESSION, {
+      exitCode: 137,
+    });
+    await coordinator.stop();
+  });
+
+  it("still synthesizes a genuine stop when the router relay fails", async () => {
+    const { acp, router, runtime } = setup({ lastUserInputAt: SPAWNED_AT });
+    router.relayStoppedSession.mockRejectedValueOnce(new Error("no room"));
+    const coordinator = await SwarmCoordinatorService.start(runtime);
+    const fired = vi.fn(async () => {});
+    coordinator.setSwarmCompleteCallback(fired);
+
+    acp.emit(SESSION, "stopped", { sessionId: SESSION });
+    for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
+
+    expect(fired).toHaveBeenCalledTimes(1);
+    expect(fired.mock.calls[0][0]).toMatchObject({
+      stopped: 1,
+      tasks: [{ sessionId: SESSION, status: "stopped" }],
+    });
+    await coordinator.stop();
+  });
+});
+
 describe("sessionHasRouterOrigin", () => {
   const ROOM = "11111111-1111-4111-8111-111111111111";
   const TASK_ROOM = "22222222-2222-4222-8222-222222222222";

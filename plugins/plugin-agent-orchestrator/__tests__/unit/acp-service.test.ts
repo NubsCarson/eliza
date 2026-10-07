@@ -3247,6 +3247,61 @@ describe("AcpService", () => {
     expect(after?.metadata?.lastUserInputAt).toBe(spawnInputAt);
   });
 
+  it("marks the close after a reported turn as teardown, never a stop mid-turn", async () => {
+    // Live 2026-10-07 bubble-pop: the close after the goal verifier's turn-4
+    // re-engage reached Discord as "<label> — stopped before completion.".
+    const service = new AcpService(runtime({ ELIZA_ACP_TRANSPORT: "native" }));
+    const stops: Array<Record<string, unknown>> = [];
+    service.onSessionEvent((_sid, event, payload) => {
+      if (event === "stopped") stops.push(payload as Record<string, unknown>);
+    });
+    await service.start();
+    const { sessionId } = await service.spawnSession({
+      name: "bubble-pop",
+      agentType: "claude",
+      workdir: "/tmp/acp-test",
+      initialTask: "build bubble pop",
+      metadata: {
+        initialTask: "build bubble pop",
+        keepAliveAfterComplete: false,
+      },
+    });
+    await waitForSessionStatus(service, sessionId, "stopped");
+    // The verifier's corrective turn reopens the closed session; its close
+    // follows a turn that reported its own outcome.
+    await service.sendToSession(sessionId, "close the verification gaps", {
+      internal: true,
+    });
+    expect(stops).toHaveLength(2);
+    for (const stop of stops) {
+      expect(stop.closedAfterReportedTurn).toBe(true);
+    }
+
+    // A close while a turn is still running stops real work.
+    const live = await service.spawnSession({
+      name: "live-session",
+      agentType: "claude",
+      workdir: "/tmp/acp-test",
+    });
+    const client = nativeClientMock.instances.at(-1);
+    if (!client) throw new Error("expected a native client");
+    await service.sendPrompt(live.sessionId, "first turn");
+    let finishTurn: (value: { stopReason: string }) => void = () => {};
+    client.prompt.mockImplementationOnce(
+      () =>
+        new Promise<{ stopReason: string }>((resolve) => {
+          finishTurn = resolve;
+        }),
+    );
+    const running = service.sendPrompt(live.sessionId, "second turn");
+    await vi.waitFor(() => expect(client.prompt).toHaveBeenCalledTimes(2));
+    await service.closeSession(live.sessionId);
+    finishTurn({ stopReason: "cancelled" });
+    await running.catch(() => undefined);
+    expect(stops).toHaveLength(3);
+    expect(stops[2]?.closedAfterReportedTurn).toBeUndefined();
+  });
+
   it("stamps user input on a follow-up send and keeps a live session open", async () => {
     const service = new AcpService(runtime({ ELIZA_ACP_TRANSPORT: "native" }));
     await service.start();

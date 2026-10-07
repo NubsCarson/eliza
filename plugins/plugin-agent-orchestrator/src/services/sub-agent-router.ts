@@ -88,7 +88,8 @@ import {
   SUBSCRIPTION_CODING_ADAPTERS,
 } from "./subscription-coding-adapters.js";
 import {
-  SESSION_LAST_USER_INPUT_AT_KEY,
+  lastUserInputAt,
+  relayedSinceUserInput,
   SESSION_RESULT_RELAYED_AT_KEY,
   type SessionEventName,
   type SessionInfo,
@@ -1008,12 +1009,37 @@ export class SubAgentRouter extends Service {
     }
   }
 
+  /**
+   * Relay a stop the swarm coordinator found genuine (no handoff, no
+   * administrative or after-turn close, nothing relayed since the user's
+   * last input) as facts for the parent model to phrase, like a failure.
+   * The router does not inject raw `stopped` events: the coordinator owns
+   * telling a real stop from teardown plumbing.
+   */
+  async relayStoppedSession(
+    sessionId: string,
+    facts: Record<string, unknown>,
+  ): Promise<void> {
+    // Each stop is its own turn for the delivered-event dedupe; repeats of
+    // one stop are already dropped by the coordinator and the lineage's
+    // one-failure-relay rule.
+    await this.handleEvent(
+      sessionId,
+      "stopped",
+      facts,
+      undefined,
+      `stopped:${Date.now()}`,
+      true,
+    );
+  }
+
   private async handleEvent(
     sessionId: string,
     event: SessionEventName,
     data: unknown,
     sessionSnapshot?: SessionInfo,
     turnId?: string,
+    coordinatorStop = false,
   ): Promise<void> {
     // Streamed child output: intercept `USE_SKILL parent-agent <json>` and
     // bridge it to the parent-agent broker. `message` chunks are not injected
@@ -1066,7 +1092,9 @@ export class SubAgentRouter extends Service {
         await this.sweepLegacySubAgentParticipants(probedOrigin.roomId);
       }
     }
-    if (!shouldInject(event)) return;
+    if (!shouldInject(event) && !(coordinatorStop && event === "stopped")) {
+      return;
+    }
     // A relay stamps this time, so user input sent after the event counts as a
     // new request even while the relay is still being composed.
     const eventAt = Date.now();
@@ -1370,7 +1398,7 @@ export class SubAgentRouter extends Service {
     // runtime restart; a user's follow-up re-arms it.
     const relayMeta = (await acp.getSession(sessionId))?.metadata;
     const isStatusRelay =
-      (event === "task_complete" || event === "error") &&
+      (event === "task_complete" || event === "error" || event === "stopped") &&
       routingKindForEvent(event, data, false) === "TASK_STATUS";
     if (isStatusRelay && relayedSinceUserInput(relayMeta)) {
       this.log(
@@ -1618,6 +1646,7 @@ export class SubAgentRouter extends Service {
     // user's follow-up after it may fail and be reported again.
     const failureKey =
       event === "error" ||
+      event === "stopped" ||
       (event === "task_complete" &&
         deadUrls.length > 0 &&
         verifiedUrls.length === 0)
@@ -3265,22 +3294,6 @@ function completionLineageKey(
   });
 }
 
-/** Epoch ms of the session's latest user input (AcpService stamps every
- *  prompt that is not orchestrator-internal), or 0 when none is recorded. */
-function lastUserInputAt(meta: Record<string, unknown> | undefined): number {
-  const at = meta?.[SESSION_LAST_USER_INPUT_AT_KEY];
-  return typeof at === "number" ? at : 0;
-}
-
-/** The session's result already reached the user and no user input followed:
- *  a further completion or failure answers the orchestrator, not the user. */
-function relayedSinceUserInput(
-  meta: Record<string, unknown> | undefined,
-): boolean {
-  const relayedAt = meta?.[SESSION_RESULT_RELAYED_AT_KEY];
-  return typeof relayedAt === "number" && !(lastUserInputAt(meta) > relayedAt);
-}
-
 function sessionTimeMs(value: Date | string | number | undefined): number {
   if (value instanceof Date) return value.getTime();
   if (typeof value === "number") return value;
@@ -3775,6 +3788,22 @@ function composeNarration(
       pickPayloadString(data, "prompt") ??
       "sub-agent is blocked and waiting for input";
     return `${header}\n${stripRoutingKindBanner(message)}`;
+  }
+  if (event === "stopped") {
+    // Facts only (the coordinator's relayStoppedSession hands no transcript):
+    // the model phrases the outcome.
+    const exitCode =
+      data && typeof data === "object"
+        ? (data as Record<string, unknown>).exitCode
+        : undefined;
+    const signal = pickPayloadString(data, "signal");
+    const exit = [
+      typeof exitCode === "number" ? `exit code ${exitCode}` : "",
+      signal ? `signal ${signal}` : "",
+    ]
+      .filter(Boolean)
+      .join(", ");
+    return `${header}\nThe sub-agent session stopped before it reported a result for this task${exit ? ` (${exit})` : ""}; no completion or failure was delivered for it.`;
   }
   const response =
     pickPayloadString(data, "response") ?? pickPayloadString(data, "finalText");
