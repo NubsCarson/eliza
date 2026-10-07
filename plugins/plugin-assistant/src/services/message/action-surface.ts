@@ -1391,6 +1391,9 @@ export async function collectV5PlannerCandidateActions(args: {
  */
 export function collectFreshDiscoveryActions(args: {
   runtime: IAgentRuntime;
+  /** Per-turn schema scope, as on collectV5PlannerCandidateActions: a fresh
+   * discovery load admits from the turn's scoped actions, not the registry. */
+  actions?: readonly Action[];
   message: Memory;
   state: State;
   selectedContexts?: readonly AgentContext[];
