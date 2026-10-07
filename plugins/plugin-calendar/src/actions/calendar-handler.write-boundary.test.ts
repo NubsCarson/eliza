@@ -584,33 +584,41 @@ describe("calendar conversational write boundary", () => {
       },
     });
 
-    it("creates without a user-input pause when no Notes read grounds an invented sourceNote", async () => {
-      const { result, service, logger, reportError } = await create(
-        { title: "Call dad", startAt: start, endAt: end },
-        [],
-        {
-          text: "put call dad on my calendar",
-          createdAt: requestedAt,
-          details: { sourceNote: inventedSource },
-        },
-      );
-      expect(result).toMatchObject({
-        success: true,
-        effectReceipts: [{ outcome: "applied" }],
-      });
-      expect(result.data?.awaitingUserInput).toBeUndefined();
-      expect(result.data?.requiresInput).toBeUndefined();
-      expect(service.prepareCalendarEventCreate).toHaveBeenCalledOnce();
-      expect(
-        service.prepareCalendarEventCreate.mock.calls[0]?.[1].sourceNote,
-      ).toBeUndefined();
-      expect(service.createCalendarEvent).toHaveBeenCalledOnce();
-      expect(
-        service.createCalendarEvent.mock.calls[0]?.[1].sourceNote,
-      ).toBeUndefined();
-      expect(logger.warn).toHaveBeenCalledOnce();
-      expect(reportError).not.toHaveBeenCalled();
-    });
+    it.each([
+      inventedSource,
+      // step-1791371123058-itbbhh, verbatim: empty ID and hash, which the
+      // planner schema no longer rejects before this grounding check.
+      { agentId: "remilio", noteId: "", contentHash: "" },
+    ])(
+      "creates without a user-input pause when no Notes read grounds an invented sourceNote %o",
+      async (sourceNote) => {
+        const { result, service, logger, reportError } = await create(
+          { title: "Call dad", startAt: start, endAt: end },
+          [],
+          {
+            text: "put call dad on my calendar",
+            createdAt: requestedAt,
+            details: { sourceNote },
+          },
+        );
+        expect(result).toMatchObject({
+          success: true,
+          effectReceipts: [{ outcome: "applied" }],
+        });
+        expect(result.data?.awaitingUserInput).toBeUndefined();
+        expect(result.data?.requiresInput).toBeUndefined();
+        expect(service.prepareCalendarEventCreate).toHaveBeenCalledOnce();
+        expect(
+          service.prepareCalendarEventCreate.mock.calls[0]?.[1].sourceNote,
+        ).toBeUndefined();
+        expect(service.createCalendarEvent).toHaveBeenCalledOnce();
+        expect(
+          service.createCalendarEvent.mock.calls[0]?.[1].sourceNote,
+        ).toBeUndefined();
+        expect(logger.warn).toHaveBeenCalledOnce();
+        expect(reportError).not.toHaveBeenCalled();
+      },
+    );
 
     it("passes an exact reference from this turn's Notes read to the service", async () => {
       const { result, service, logger } = await create(

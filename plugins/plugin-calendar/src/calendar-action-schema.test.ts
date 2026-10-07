@@ -1,12 +1,13 @@
 /** Exercises current and historical calendar requests at the actual argument-validation boundary. */
 
-import { validateToolArgs } from "@elizaos/core";
+import { type Action, validateToolArgs } from "@elizaos/core";
 import { describe, expect, it } from "vitest";
 import {
   createCalendarActionRunner,
   normalizeCalendarDetails,
 } from "./actions/calendar-handler";
 import type { CalendarActionDeps } from "./actions/deps";
+import { CALENDAR_CREATE_DETAILS_PARAMETER_SCHEMA } from "./calendar-action-schema";
 
 function deps(): CalendarActionDeps {
   return {
@@ -87,6 +88,46 @@ describe("calendar argument compatibility", () => {
       expect(result.errors, args.subaction).toEqual([]);
       expect(result.valid, args.subaction).toBe(true);
       expect(result.args, args.subaction).toEqual(args);
+    }
+  });
+
+  it("leaves an invented sourceNote to the create handler's grounding instead of rejecting the call", () => {
+    // Planner arguments of step-1791371123058-itbbhh, verbatim: no Notes read
+    // ran, and the hash pattern failed the call before the handler could drop
+    // the reference, costing a second planner and tool round.
+    const args = {
+      title: "Dentist cleaning",
+      details: {
+        start: "2026-10-09T14:00:00",
+        durationMinutes: 30,
+        allowPast: false,
+        sourceNote: { agentId: "remilio", noteId: "", contentHash: "" },
+      },
+    };
+    const child = {
+      name: "CALENDAR_CREATE_EVENT",
+      description: "Create an event.",
+      validate: async () => true,
+      handler: async () => undefined,
+      parameters: [
+        { name: "title", description: "", schema: { type: "string" } },
+        {
+          name: "details",
+          description: "",
+          schema: CALENDAR_CREATE_DETAILS_PARAMETER_SCHEMA,
+        },
+      ],
+    } as Action;
+    const runner = createCalendarActionRunner(deps());
+    for (const [action, call] of [
+      [child, args],
+      [runner, { subaction: "create_event", ...args }],
+    ] as const) {
+      expect(validateToolArgs(action, call)).toMatchObject({
+        valid: true,
+        errors: [],
+        args: call,
+      });
     }
   });
 

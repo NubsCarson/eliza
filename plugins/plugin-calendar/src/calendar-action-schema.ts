@@ -208,6 +208,11 @@ export const CALENDAR_DETAILS_PARAMETER_SCHEMA: ActionParameterSchema = {
       type: "array",
       items: { type: "string" },
     },
+    // Shape only: the create handler grounds a reference in this turn's Notes
+    // read before the service validates it strictly. A required/pattern check
+    // here rejected the whole call first (live 2026-10-07,
+    // step-1791371123058-itbbhh: an invented reference with an empty hash cost
+    // a second planner round instead of being dropped).
     sourceNote: {
       type: "object",
       description:
@@ -215,9 +220,8 @@ export const CALENDAR_DETAILS_PARAMETER_SCHEMA: ActionParameterSchema = {
       properties: {
         agentId: { type: "string" },
         noteId: { type: "string" },
-        contentHash: { type: "string", pattern: "^[a-f0-9]{64}$" },
+        contentHash: { type: "string" },
       },
-      required: ["agentId", "noteId", "contentHash"],
       additionalProperties: false,
     },
     attendees: {
