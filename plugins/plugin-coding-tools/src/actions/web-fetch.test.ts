@@ -1462,6 +1462,33 @@ describe("coding-tools WEB_FETCH extract addressing", () => {
     );
   });
 
+  it("reads the first 32 paths of a list and reports the rest as one entry, so index enumeration stays small", async () => {
+    const items = JSON.stringify(
+      Array.from({ length: 15 }, (_, index) => ({ name: `n${index}` })),
+    );
+    const extract = Array.from(
+      { length: 3000 },
+      (_, index) => `${index}.name`,
+    ).join(", ");
+    const result = await fetchJson(items, extract);
+    expect(result.success, result.text).toBe(true);
+    expect(JSON.parse(result.text ?? "")).toMatchObject({
+      "0.name": "n0",
+      "14.name": "n14",
+    });
+    const unresolved = (
+      result.data as { extract_unresolved: Record<string, string> }
+    ).extract_unresolved;
+    expect(Object.keys(unresolved)).toHaveLength(32 - 15 + 1);
+    expect(unresolved["15.name"]).toBe(
+      "the response root is array(15) with no index 15",
+    );
+    expect(unresolved["(2968 more paths)"]).toContain(
+      "* reads a field from every item in one path (*.name)",
+    );
+    expect(JSON.stringify(result.data).length).toBeLessThan(8_000);
+  });
+
   it("parses a text/plain body as JSON when extract asks for a path", async () => {
     usePinnedRoutes({
       "https://public.example.test/raw.json": new Response(

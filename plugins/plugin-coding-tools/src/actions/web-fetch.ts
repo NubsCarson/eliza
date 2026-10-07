@@ -133,6 +133,13 @@ const WEB_FETCH_MAX_BYTES = 256 * 1024;
 const WEB_FETCH_MAX_JSON_BYTES = 8 * 1024 * 1024;
 /** Characters an extract built from several paths may hold. */
 const MAX_JSON_EXTRACT_RESULT_CHARS = WEB_FETCH_MAX_JSON_BYTES;
+/**
+ * Paths one extract list is read for. Each miss is reported in the result
+ * data, which is pasted into every later model call of the turn, so a list
+ * that enumerates indexes one by one (the live runaway) must not become
+ * thousands of miss reports; `*` reads a field from every item in one path.
+ */
+const MAX_JSON_EXTRACT_PATHS = 32;
 
 /** Index of the quote closing the JSON string literal opened at `open`. */
 function closingQuoteIndex(path: string, open: number): number {
@@ -368,6 +375,8 @@ interface ExtractedBody {
  * comma-separated paths yield an object keyed by path as written. The built
  * object is held to MAX_JSON_EXTRACT_RESULT_CHARS so repeated paths cannot
  * multiply the body; a path that would pass it is reported, not dropped.
+ * Only the first MAX_JSON_EXTRACT_PATHS paths are read; the rest are reported
+ * as one entry, so the misses stay as small as the list allowed.
  */
 function extractJson(parsed: unknown, extract: string): ExtractedBody {
   const whole = resolveExtractPath(parsed, extract);
@@ -382,11 +391,12 @@ function extractJson(parsed: unknown, extract: string): ExtractedBody {
         : { extractPath: formatExtractPath(whole.keys) }),
     };
   }
-  const paths = [...new Set(splitExtractList(extract))];
+  const listed = [...new Set(splitExtractList(extract))];
   // One path with stray commas ("tag_name,") reads as that path.
-  if (paths.length === 1 && paths[0] !== extract) {
-    return extractJson(parsed, paths[0] as string);
+  if (listed.length === 1 && listed[0] !== extract) {
+    return extractJson(parsed, listed[0] as string);
   }
+  const paths = listed.slice(0, MAX_JSON_EXTRACT_PATHS);
   const misses = new Map<string, string>();
   const entries: string[] = [];
   if (paths.length < 2) misses.set(extract, whole.miss);
@@ -409,6 +419,13 @@ function extractJson(parsed: unknown, extract: string): ExtractedBody {
       entries.push(entry);
       chars += entry.length + 1;
     }
+  }
+  const unread = listed.length - paths.length;
+  if (unread > 0) {
+    misses.set(
+      `(${unread} more paths)`,
+      `not read: extract reads at most ${MAX_JSON_EXTRACT_PATHS} paths and this one lists ${listed.length}; * reads a field from every item in one path (*.name), so never list indexes one by one`,
+    );
   }
   const extractMisses = Object.fromEntries(misses);
   // A path list that resolves nowhere must not hard-fail the fetch: fall
