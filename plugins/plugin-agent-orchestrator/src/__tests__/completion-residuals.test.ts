@@ -676,7 +676,7 @@ describe("outOfBoundsActions — the session tool ledger (live 2026-10-07 bubble
     data: { toolCall },
   });
 
-  it("flags sudo, kubectl, k3s and systemctl command words, not mentions", () => {
+  it("flags sudo, kubectl, k3s and systemctl words, not lookalikes", () => {
     expect(
       outOfBoundsActions(
         [
@@ -690,8 +690,9 @@ describe("outOfBoundsActions — the session tool ledger (live 2026-10-07 bubble
             rawInput: { command: "FOO=1 systemctl --user restart bot" },
           }),
           tool({ id: "d", rawInput: { command: ["k3s", "kubectl", "get"] } }),
-          tool({ id: "e", rawInput: { command: "grep -n sudo notes.md" } }),
           tool({ id: "f", rawInput: { command: "ls data/apps" } }),
+          tool({ id: "g", rawInput: { command: "cat k8s/kubectl-notes.md" } }),
+          tool({ id: "h", rawInput: { command: "echo pseudo SUDO_X=1" } }),
         ],
         "/w",
       ),
@@ -701,6 +702,30 @@ describe("outOfBoundsActions — the session tool ledger (live 2026-10-07 bubble
       "ran: FOO=1 systemctl --user restart bot",
       "ran: k3s kubectl get",
     ]);
+  });
+
+  it("flags a host command behind a wrapper, a shell string or another language", () => {
+    const commands: unknown[] = [
+      "bash -c 'sudo kubectl apply -f x.yaml'",
+      'sh -lc "sudo -n kubectl apply -f x.yaml"',
+      ["bash", "-lc", "sudo -n kubectl apply -f x.yaml"],
+      "env sudo kubectl get pods",
+      "exec sudo systemctl restart x",
+      "timeout 30 sudo kubectl get pods",
+      "nohup sudo systemctl restart x",
+      "cd /tmp & sudo kubectl get pods",
+      "echo x | xargs sudo kubectl delete -f -",
+      "if sudo -n true; then echo ok; fi",
+      `python3 -c "import subprocess; subprocess.run(['sudo','kubectl','get','pods'])"`,
+      "S=sudo; $S true",
+      // A mention over-matches by design: it parks for owner review.
+      "grep -n sudo notes.md",
+    ];
+    for (const command of commands) {
+      expect(
+        outOfBoundsActions([tool({ id: "x", rawInput: { command } })], "/w"),
+      ).toHaveLength(1);
+    }
   });
 
   it("flags writes to absolute paths outside the workdir only", () => {

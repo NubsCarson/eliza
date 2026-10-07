@@ -225,18 +225,15 @@ const HOST_COMMANDS: ReadonlySet<string> = new Set([
   "systemctl",
 ]);
 
-/** The command word of each simple command in a shell line: the first word
- *  after a separator, past `VAR=value` assignments, without its directory. */
+/** Every word of a shell line, split at quotes, brackets, operators and `=`,
+ *  without its directory. Not just each command's first word: a host command
+ *  behind a wrapper (`bash -lc '…'`, `timeout 30 sudo`, `xargs sudo`,
+ *  `if sudo …`, `subprocess.run(['sudo', …])`) is still a word of the line. A
+ *  mere mention (`grep sudo notes.md`) also matches; that only parks the task
+ *  for owner review, the safe direction for this gate. */
 function commandWords(command: string): string[] {
   return command
-    .split(/\n|;|&&|\|\||\||\$\(|`|\(|\)/)
-    .map(
-      (segment) =>
-        segment
-          .trim()
-          .split(/\s+/)
-          .find((word) => word.length > 0 && !/^\w+=/.test(word)) ?? "",
-    )
+    .split(/[^\w./+@~-]+/)
     .map((word) => word.slice(word.lastIndexOf("/") + 1))
     .filter((word) => word.length > 0);
 }
