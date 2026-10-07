@@ -2558,3 +2558,97 @@ describe("verification boundary (live 2026-10-07 bubble-pop Traefik change)", ()
     expect(fake.sent.at(-1)?.text.endsWith(VERIFICATION_BOUNDARY)).toBe(true);
   });
 });
+
+describe("correction pacing (live 2026-10-07 tip-calc: 3 corrections in 6 s)", () => {
+  let savedFlag: string | undefined;
+  beforeEach(() => {
+    savedFlag = process.env.ELIZA_ORCHESTRATOR_AUTO_GOAL_VERIFY;
+    delete process.env.ELIZA_ORCHESTRATOR_AUTO_GOAL_VERIFY;
+  });
+  afterEach(() => {
+    if (savedFlag === undefined)
+      delete process.env.ELIZA_ORCHESTRATOR_AUTO_GOAL_VERIFY;
+    else process.env.ELIZA_ORCHESTRATOR_AUTO_GOAL_VERIFY = savedFlag;
+  });
+
+  it("holds a correction until 60 s after the previous one, then sends it", async () => {
+    const fake = makeFakeAcp();
+    const store = new OrchestratorTaskStore({ backend: "memory" });
+    const { taskId, sessionId } = await seedTaskWithSession(store, [
+      "tests pass",
+    ]);
+    // Attempt 1's correction went out 59.7 s ago; the worker's answer was the
+    // canned rate-limit line.
+    await store.updateTask(taskId, {
+      metadata: {
+        autoVerifyAttempts: 1,
+        autoCorrectionSentAt: Date.now() - 59_700,
+      },
+    });
+    const runtime = makeRuntime(fake.service, () =>
+      JSON.stringify({
+        passed: false,
+        summary: "no proof",
+        missing: ["tests pass"],
+      }),
+    );
+    const service = createService(runtime as never, { store });
+    await service.start();
+
+    fake.emit(sessionId, "task_complete", {
+      response:
+        "My model provider is rate-limiting me right now — give it a few seconds and try again.",
+    });
+    await vi.waitFor(async () => {
+      const failed = (await store.getTask(taskId))?.events.find(
+        (event) => event.eventType === "auto_verify_failed",
+      );
+      expect(failed?.data.correctionDelayMs).toBeGreaterThan(0);
+    });
+    expect(fake.sent).toHaveLength(0);
+    expect((await store.getTask(taskId))?.task.status).toBe("validating");
+
+    await vi.waitFor(() => expect(fake.sent).toHaveLength(1), {
+      timeout: 2_000,
+    });
+    const doc = await store.getTask(taskId);
+    expect(doc?.task.metadata.autoVerifyAttempts).toBe(2);
+    expect(doc?.task.status).toBe("active");
+    expect(fake.sent[0]?.text).toMatch(/attempt 2/);
+  });
+
+  it("drops a held correction when the task leaves validating meanwhile", async () => {
+    const fake = makeFakeAcp();
+    const store = new OrchestratorTaskStore({ backend: "memory" });
+    const { taskId, sessionId } = await seedTaskWithSession(store, [
+      "tests pass",
+    ]);
+    await store.updateTask(taskId, {
+      metadata: {
+        autoVerifyAttempts: 1,
+        autoCorrectionSentAt: Date.now() - 59_700,
+      },
+    });
+    const runtime = makeRuntime(fake.service, () =>
+      JSON.stringify({
+        passed: false,
+        summary: "no proof",
+        missing: ["tests pass"],
+      }),
+    );
+    const service = createService(runtime as never, { store });
+    await service.start();
+
+    fake.emit(sessionId, "task_complete", { response: "done" });
+    await vi.waitFor(async () => {
+      expect(
+        (await store.getTask(taskId))?.events.some(
+          (event) => event.eventType === "auto_verify_failed",
+        ),
+      ).toBe(true);
+    });
+    await store.updateTask(taskId, { status: "waiting_on_user" });
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(fake.sent).toHaveLength(0);
+  });
+});
