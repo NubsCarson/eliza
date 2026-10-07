@@ -676,4 +676,101 @@ describe("explicit discovery survives planner surface construction", () => {
         );
     },
   );
+
+  it("searches a fresh catalog without reporting unnamed actions as rejected Stage-1 candidates", async () => {
+    const answer = "Saved: your favorite tea is gyokuro.";
+    const runtime = makeRuntime([
+      stage1Response({
+        contexts: ["general"],
+        intents: ["save the favorite tea as a durable fact"],
+        candidateActionNames: [],
+        extra: { requiresTool: true },
+      }),
+      {
+        text: "",
+        toolCalls: [
+          {
+            id: "discover-memory",
+            name: "DISCOVER_ACTIONS",
+            arguments: {
+              query: "MEMORY_CREATE save durable fact favorite tea",
+              eliza_turn_scope: "more_work_pending",
+            },
+          },
+        ],
+      },
+      {
+        text: "",
+        toolCalls: [
+          {
+            id: "create-memory",
+            name: "MEMORY_CREATE",
+            arguments: {
+              text: "favorite tea is gyokuro",
+              eliza_turn_scope: "final",
+            },
+          },
+        ],
+      },
+      JSON.stringify({
+        decision: "FINISH",
+        success: true,
+        thought: "The fact was saved.",
+        messageToUser: answer,
+      }),
+    ]);
+    const create = vi.fn(async () => ({ success: true, text: "Fact saved." }));
+    const unavailableGeneral = vi.fn(async () => false);
+    runtime.actions = [
+      {
+        name: "MEMORY_CREATE",
+        similes: [],
+        description: "Save a durable fact about the user.",
+        contexts: ["memory"],
+        parameters: [
+          {
+            name: "text",
+            description: "Fact to save",
+            required: true,
+            schema: { type: "string" },
+          },
+        ],
+        validate: async () => true,
+        handler: create,
+      },
+      {
+        name: "SETTINGS_UNAVAILABLE",
+        similes: [],
+        description: "Change unavailable settings.",
+        contexts: ["settings"],
+        validate: async () => false,
+        handler: vi.fn(),
+      },
+      {
+        name: "GENERAL_UNAVAILABLE",
+        similes: [],
+        description: "Unavailable general operation.",
+        contexts: ["general"],
+        validate: unavailableGeneral,
+        handler: vi.fn(),
+      },
+    ] as never;
+    const result = await runV5MessageRuntimeStage1({
+      runtime,
+      message: makeMessage({
+        text: "oh btw my favorite tea is gyokuro",
+        channelType: ChannelType.DM,
+      }),
+      state: makeState(),
+      responseId: "00000000-0000-0000-0000-000000000009" as UUID,
+    });
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(result.kind).toBe("planned_reply");
+    const warnings = vi
+      .mocked(runtime.logger.warn)
+      .mock.calls.filter(([, text]) =>
+        String(text).startsWith("Explicit stage-1 candidate"),
+      );
+    expect(warnings).toEqual([]);
+  });
 });

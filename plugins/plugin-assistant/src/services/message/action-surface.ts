@@ -1181,6 +1181,32 @@ export async function collectV5PlannerCandidateActions(args: {
   );
 }
 
+/**
+ * Refresh planner-discovery admission for DISCOVER_ACTIONS. An empty name list
+ * requests the complete authorized catalog: admit it like context discovery
+ * (each action under its own discovery contexts, same role, disclosure,
+ * private, connector and validate gates) instead of labelling every registered
+ * action an explicit Stage-1 candidate. That label logged one rejection warning
+ * per unavailable action on every search, validated those actions twice, and
+ * exempted every sibling from direct-route replacement. Named planner requests
+ * stay explicit, so their rejections keep their diagnostics.
+ */
+export function collectFreshDiscoveryActions(args: {
+  runtime: IAgentRuntime;
+  message: Memory;
+  state: State;
+  selectedContexts?: readonly AgentContext[];
+  userRoles?: readonly RoleGateRole[];
+  names: readonly string[];
+}): Promise<Action[]> {
+  const { names, ...admission } = args;
+  return collectV5PlannerCandidateActions(
+    names.length > 0
+      ? { ...admission, candidateActions: names }
+      : { ...admission, discoverActions: true },
+  );
+}
+
 export function stringArrayProperty(value: unknown): string[] {
   if (!Array.isArray(value)) {
     return [];

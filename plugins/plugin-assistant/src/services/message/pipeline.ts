@@ -86,6 +86,7 @@ import {
   actionDiscoveryContexts,
   buildV5PlannerActionSurface,
   CODING_SUB_AGENT_CONTEXTS,
+  collectFreshDiscoveryActions,
   collectV5PlannerCandidateActions,
   getMessageHandlerCandidateActions,
   getMessageHandlerParentActionHints,
@@ -1413,16 +1414,14 @@ export async function runV5MessageRuntimeStage1(
             );
             plannerTools.splice(0, plannerTools.length, ...expandedTools);
           },
+          // [] is a fresh full-catalog admission, not a Stage-1 hint list.
           async (names) =>
-            collectV5PlannerCandidateActions({
+            collectFreshDiscoveryActions({
               runtime: args.runtime,
               message: args.message,
               state: plannerState,
               selectedContexts,
-              candidateActions:
-                names.length > 0
-                  ? names
-                  : args.runtime.actions.map((action) => action.name),
+              names,
               userRoles: [
                 await resolveStage1SenderRole(args.runtime, args.message),
               ],

@@ -8,7 +8,10 @@ import {
 } from "@elizaos/core";
 import { describe, expect, it } from "vitest";
 import { createOwnerReminderDirectRoutingRule } from "../../../../plugin-personal-assistant/src/lifeops/reminders/direct-routing";
-import { collectV5PlannerCandidateActions } from "./action-surface";
+import {
+  collectFreshDiscoveryActions,
+  collectV5PlannerCandidateActions,
+} from "./action-surface";
 import { collectPlannerTools } from "./planned-tool";
 
 const text = "Remind me here to stretch my shoulders in two minutes.";
@@ -176,6 +179,29 @@ describe("owner route survives fallback candidate seeding", () => {
     expect(toolNames(await collectV5PlannerCandidateActions(args))).toContain(
       "TRIGGER_AUDIT",
     );
+  });
+
+  it("keeps replacement on a DISCOVER_ACTIONS catalog refresh and honors named loads", async () => {
+    const { runtime, message, state, selectedContexts, userRoles } = surface();
+    const args = { runtime, message, state, selectedContexts, userRoles };
+    const fresh = (
+      await collectFreshDiscoveryActions({ ...args, names: [] })
+    ).map((action) => action.name);
+    expect(fresh).toContain("OWNER_REMINDERS_CREATE");
+    expect(fresh).toContain("OTHER_WORK");
+    for (const name of [
+      "TRIGGER",
+      "TRIGGER_CREATE",
+      "TRIGGER_LIST",
+      "TRIGGER_UPDATE",
+    ])
+      expect(fresh).not.toContain(name);
+    // An exact planner request remains explicit and keeps its sibling.
+    const named = (
+      await collectFreshDiscoveryActions({ ...args, names: ["TRIGGER_UPDATE"] })
+    ).map((action) => action.name);
+    expect(named).toContain("TRIGGER_UPDATE");
+    expect(named).not.toContain("TRIGGER_LIST");
   });
 
   it("cannot use owner replacement to override actor gates", async () => {
