@@ -849,10 +849,13 @@ async function runCreateLegacy(
   params: Record<string, unknown>,
   content: Record<string, unknown>,
   callback: HandlerCallback | undefined,
-  /** Per-origin spawn-budget keys this create already spent. A lane plan
-   *  shares one set across its lanes so the whole create is one attempt. */
-  countedSpawnOrigins: Set<string> = new Set(),
+  /** Set by a lane plan. Its lanes share one set of per-origin spawn-budget
+   *  keys, so the whole create is one attempt, and each lane waits for its
+   *  first prompt because dependent lanes and maxParallel key off lane
+   *  completion. */
+  lane?: { countedSpawnOrigins: Set<string> },
 ): Promise<ActionResult> {
+  const countedSpawnOrigins = lane?.countedSpawnOrigins ?? new Set<string>();
   const service = getAcpService(runtime);
   if (!service) {
     // Planner-facing only: the install boilerplate is dev tool-speak in chat
@@ -1267,11 +1270,10 @@ async function runCreateLegacy(
         }
       }
 
-      if (durableRun) {
-        const runningRun: SmithersDurableRunLink = {
-          ...durableRun,
-          state: "running",
-        };
+      const runningRun: SmithersDurableRunLink | undefined = durableRun
+        ? { ...durableRun, state: "running" }
+        : undefined;
+      if (runningRun) {
         const stateWrites: Promise<unknown>[] = [];
         if (service.updateSessionMetadata) {
           stateWrites.push(
@@ -1287,46 +1289,63 @@ async function runCreateLegacy(
           );
         }
         await Promise.all(stateWrites);
-        await runPromptViaSmithers(
-          service,
-          session,
-          taskWithRouteHints,
-          runningRun,
-          timeoutMs,
-          model,
-          keepAliveAfterComplete,
-        );
-        const completedRun: SmithersDurableRunLink = {
-          ...durableRun,
-          state: "completed",
-        };
-        const completionWrites: Promise<unknown>[] = [];
-        if (service.updateSessionMetadata) {
-          completionWrites.push(
-            service.updateSessionMetadata(
-              session.sessionId,
-              smithersDurableRunMetadata(completedRun),
-            ),
+      }
+      const promptRun = runningRun
+        ? runPromptViaSmithers(
+            service,
+            session,
+            taskWithRouteHints,
+            runningRun,
+            timeoutMs,
+            model,
+            keepAliveAfterComplete,
+          ).then(async () => {
+            const completedRun: SmithersDurableRunLink = {
+              ...runningRun,
+              state: "completed",
+            };
+            const completionWrites: Promise<unknown>[] = [];
+            if (service.updateSessionMetadata) {
+              completionWrites.push(
+                service.updateSessionMetadata(
+                  session.sessionId,
+                  smithersDurableRunMetadata(completedRun),
+                ),
+              );
+            }
+            if (threadId && taskService?.updateSmithersDurableRun) {
+              completionWrites.push(
+                taskService.updateSmithersDurableRun(
+                  session.sessionId,
+                  completedRun,
+                ),
+              );
+            }
+            await Promise.all(completionWrites);
+          })
+        : runPromptAndClose(
+            service,
+            session,
+            taskWithRouteHints,
+            timeoutMs,
+            model,
+            keepAliveAfterComplete,
           );
-        }
-        if (threadId && taskService?.updateSmithersDurableRun) {
-          completionWrites.push(
-            taskService.updateSmithersDurableRun(
-              session.sessionId,
-              completedRun,
-            ),
-          );
-        }
-        await Promise.all(completionWrites);
+      if (lane) {
+        await promptRun;
       } else {
-        await runPromptAndClose(
-          service,
-          session,
-          taskWithRouteHints,
-          timeoutMs,
-          model,
-          keepAliveAfterComplete,
-        );
+        // The first prompt runs until the sub-agent finishes, and the router
+        // relays that result as a follow-up: the contract this result states.
+        // Awaiting it here held the turn, and the model's ack, for the whole
+        // build (live 2026-10-07: 46.5 s of silence on an app build).
+        promptRun.catch((error) => {
+          // error-policy:J5 fire-and-forget first prompt, like spawn_agent's
+          // initial task; the prompt helpers and AcpService surface the
+          // failure as the session's error event, which the router reports.
+          logger(runtime).warn(
+            `[TASKS:create] first prompt failed for ${session.sessionId}: ${failureMessage(error)}`,
+          );
+        });
       }
       return { session, label, agentType };
     }),
@@ -1345,7 +1364,7 @@ async function runCreateLegacy(
         name: session.name,
         workdir: session.workdir,
         label,
-        status: "completed",
+        status: lane ? "completed" : "running",
       });
       continue;
     }
@@ -1384,16 +1403,14 @@ async function runCreateLegacy(
     };
   }
 
-  const widgetBlock = threadId
-    ? `\n\n[TASK:${threadId}]${taskTitle}[/TASK]`
-    : "";
   const createdText = `Created task agent${results.length > 1 ? "s" : ""}.`;
-  const proseText = `${createdText}${widgetBlock}`;
-  await callbackText(callback, proseText);
 
-  // The creation ack is the complete answer to a single-operation turn:
-  // verified + turnComplete make the callback the sole delivery instead of
-  // double-messaging with the evaluator's paraphrase.
+  // No callback and no user-facing text: the model phrases the turn's ack
+  // from this result (or keeps its Stage-1 draft). The canned "Created task
+  // agent." plus a [TASK] widget, whose title is the raw brief, reached
+  // Discord as two chat lines (live 2026-10-07); the widget stays out of the
+  // text too, so a reply composed from it cannot copy the brief into chat.
+  // The task id is a fact in `data.taskId`.
   return {
     success: true,
     // The planner-facing result states the delegation contract as plain
@@ -1403,10 +1420,7 @@ async function runCreateLegacy(
     // planner kept calling TASKS (live 2026-10-07: three input-less sends to
     // the finished session, then the repeated-failure limit replaced the
     // reply with a generic error).
-    text: `${createdText} The delegated work continues asynchronously — its verified result is not available yet and will arrive as a follow-up message.${widgetBlock}`,
-    userFacingText: proseText,
-    verifiedUserFacing: true,
-    turnComplete: true,
+    text: `${createdText} The delegated work continues asynchronously — its verified result is not available yet and will arrive as a follow-up message.`,
     // Same terminal flag as spawn_agent: the delegated agent owns the rest of
     // the request, and the router posts its verified outcome. Another planner
     // pass this turn can only re-delegate or poke the session, never finish
@@ -1631,7 +1645,7 @@ async function runLanePlan(
         },
         laneExecutionContent(content),
         callback,
-        countedSpawnOrigins,
+        { countedSpawnOrigins },
       );
     })()
       .then((result) => {
@@ -4970,27 +4984,33 @@ async function settleTasksOperation(args: {
   // list_agents/history/share — whose internal text otherwise leaks verbatim
   // (live 2026-08-10: a status-y ask routed to list_agents shipped
   // "No active task agents. Use TASKS { action: \"create\" }..." to chat).
-  const plannerOnlyRead =
-    TASKS_READ_ONLY_OPERATIONS.has(args.operation) ||
-    isIssueReadOperation(args.operation, args.params, args.content);
   const { receipt, outcomeUnknown } = tasksEffectReceipt(args);
+  // An accepted create is an async handoff with the same contract: its text
+  // states the delegation to the planner, and the model phrases the turn's
+  // ack. Promoted to verified copy, that text would ship verbatim.
+  const plannerOnly =
+    TASKS_READ_ONLY_OPERATIONS.has(args.operation) ||
+    isIssueReadOperation(args.operation, args.params, args.content) ||
+    (args.operation === "create" &&
+      args.result.success &&
+      receipt.outcome === "applied");
   const {
     userFacingText: _readUserFacingText,
     verifiedUserFacing: _readVerifiedUserFacing,
     turnComplete: _readTurnComplete,
     ...plannerOnlyResult
   } = args.result;
-  let result = plannerOnlyRead ? plannerOnlyResult : args.result;
+  let result = plannerOnly ? plannerOnlyResult : args.result;
   const helperEmittedCallback =
-    !plannerOnlyRead && args.capturedCallbacks.length > 0;
+    !plannerOnly && args.capturedCallbacks.length > 0;
   let canonical = helperEmittedCallback
     ? args.capturedCallbacks.at(-1)
     : undefined;
-  if (!plannerOnlyRead && !canonical && effectString(result.text)) {
+  if (!plannerOnly && !canonical && effectString(result.text)) {
     canonical = { response: { text: effectString(result.text) } };
   }
   if (
-    !plannerOnlyRead &&
+    !plannerOnly &&
     args.capturedCallbacks.length > 1 &&
     effectString(result.text) !== undefined
   ) {
@@ -5274,10 +5294,10 @@ export const tasksAction: Action & {
     'delegate coding/software/dev work to a coding sub-agent, or drive a coding adapter by name (elizaos|pi-agent|claude|codex) -> TASKS; GitHub issue operations ("any new issues?", list/create/comment/close/reopen an issue) -> TASKS_MANAGE_ISSUES — this IS the github-issues tool; do NOT use for personal reminders, check-ins, follow-ups, alarms or recurring routines ("remind me...", "every day...") -> use the exposed reminder/scheduling tool instead (TRIGGER_CREATE, SCHEDULED_TASKS, or OWNER_REMINDERS — whichever is exposed this turn); building a web app/page/site/interactive HTML the user wants hosted at a live link ("make me a website", "teach me with an interactive page", "host it and give me the link") -> TASKS action=create, whose spawn contract publishes it to the configured host and reports the live URL; not for one-off inline file edits or shell commands -> FILE / BASH',
   suppressPostActionContinuation: true,
   // When the planner picks any TASKS_* subaction (spawn_agent, send, etc.),
-  // suppress the response-handler's draft reply: the action's own callback
-  // emits the canonical ack ("On it — spawning…") and the sub-agent's real
-  // answer comes back asynchronously via the router. Shipping the draft
-  // alongside the ack duplicates the bot's voice and confuses the user.
+  // hold the response-handler's draft reply instead of sending it before the
+  // planner runs. An accepted create returns no user-facing text, so the
+  // model phrases the turn's ack (or keeps the held draft) once the launch is
+  // accepted; the sub-agent's real answer comes back via the router.
   suppressEarlyReply: true,
   // Sub-agent work continues after the turn returns and the real result
   // arrives later via the router — the structural signal that a pre-planner

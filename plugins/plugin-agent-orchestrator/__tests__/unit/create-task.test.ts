@@ -143,6 +143,7 @@ describe("TASKS:create", () => {
     // Must be a real directory: resolveSpawnWorkdir drops an explicit workdir
     // that does not exist on disk (the planner routinely typos the path).
     const workdir = os.tmpdir();
+    const cb = callback();
     const result = await createTaskAction.handler(
       runtimeWith(svc),
       memory({}),
@@ -158,12 +159,14 @@ describe("TASKS:create", () => {
           timeout_ms: 1000,
         },
       },
-      callback(),
+      cb,
     );
     expect(result?.success).toBe(true);
-    // Without an OrchestratorTaskService, no [TASK:…] widget block is appended;
-    // the callback still receives the prose summary.
-    expect(result?.userFacingText).toBe("Created task agent.");
+    // No canned chat line: the model's Stage-1 reply is the turn's ack, so the
+    // action neither calls back nor claims verified user-facing copy.
+    expect(cb).not.toHaveBeenCalled();
+    expect(result?.userFacingText).toBeUndefined();
+    expect(result?.verifiedUserFacing).toBeUndefined();
     // The planner-facing text states the async delegation contract, and the
     // turn ends here like spawn_agent's: the router posts the verified
     // result, so another planner pass can only re-delegate or poke the
@@ -181,15 +184,68 @@ describe("TASKS:create", () => {
         name: "agent-one",
         workdir,
         label: "fix bug",
-        status: "completed",
+        status: "running",
       },
     ]);
-    expect(svc.emitSessionEvent).toHaveBeenCalledWith(
-      "abcdef123456",
-      "task_complete",
-      expect.objectContaining({ response: "done" }),
+    // The first prompt keeps running after the action returns; its
+    // completion still reaches the router as the session's terminal event.
+    await vi.waitFor(() =>
+      expect(svc.emitSessionEvent).toHaveBeenCalledWith(
+        "abcdef123456",
+        "task_complete",
+        expect.objectContaining({ response: "done" }),
+      ),
     );
-    expect(svc.stopSession).toHaveBeenCalledWith("abcdef123456");
+    await vi.waitFor(() =>
+      expect(svc.stopSession).toHaveBeenCalledWith("abcdef123456"),
+    );
+  });
+
+  it("returns once the session is spawned, before the first prompt finishes", async () => {
+    let finishPrompt: () => void = () => undefined;
+    const svc = serviceMock({
+      sendPrompt: vi.fn(
+        (sid: string) =>
+          new Promise((resolve) => {
+            finishPrompt = () =>
+              resolve({
+                sessionId: sid,
+                response: "built",
+                finalText: "built",
+                stopReason: "end_turn",
+                durationMs: 46_500,
+              });
+          }),
+      ),
+    });
+    const result = await createTaskAction.handler(
+      runtimeWith(svc),
+      memory({}),
+      state,
+      {
+        parameters: {
+          action: "create",
+          task: "build the frog flip app",
+          agentType: "codex",
+          workdir: os.tmpdir(),
+        },
+      },
+      callback(),
+    );
+
+    expect(result?.success).toBe(true);
+    expect(result?.continueChain).toBe(false);
+    expect(svc.sendPrompt).toHaveBeenCalledOnce();
+    expect(svc.emitSessionEvent).not.toHaveBeenCalled();
+
+    finishPrompt();
+    await vi.waitFor(() =>
+      expect(svc.emitSessionEvent).toHaveBeenCalledWith(
+        "abcdef123456",
+        "task_complete",
+        expect.objectContaining({ response: "built" }),
+      ),
+    );
   });
   it("handles missing service, auth error, generic failure", async () => {
     expect(
@@ -227,6 +283,8 @@ describe("TASKS:create", () => {
         error: "boom",
       })),
     });
+    // The launch was accepted; a prompt that fails afterwards is the session's
+    // error event, which the router reports like any delegated failure.
     expect(
       (
         await createTaskAction.handler(
@@ -237,6 +295,18 @@ describe("TASKS:create", () => {
           callback(),
         )
       )?.success,
-    ).toBe(false);
+    ).toBe(true);
+    await vi.waitFor(() =>
+      expect(fail.emitSessionEvent).toHaveBeenCalledWith(
+        "abcdef123456",
+        "error",
+        expect.objectContaining({ message: "boom" }),
+      ),
+    );
+    expect(fail.emitSessionEvent).not.toHaveBeenCalledWith(
+      "abcdef123456",
+      "task_complete",
+      expect.anything(),
+    );
   });
 });

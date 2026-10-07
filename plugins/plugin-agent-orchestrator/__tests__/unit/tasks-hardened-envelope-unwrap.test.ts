@@ -56,14 +56,8 @@ function runtimeWithTaskService(
   } as never;
 }
 
-function emittedText(cb: ReturnType<typeof callback>): string {
-  return cb.mock.calls
-    .map((call) => String((call[0] as { text?: string })?.text ?? ""))
-    .join("\n");
-}
-
 describe("TASKS hardened-envelope unwrap", () => {
-  it("create stores the unwrapped payload as originalRequest and keeps the envelope out of the widget/callback", async () => {
+  it("create stores the unwrapped payload as originalRequest and keeps the envelope out of its result", async () => {
     const acp = serviceMock();
     const createTask = vi.fn(async () => ({ id: THREAD_ID, title: PAYLOAD }));
     const runtime = runtimeWithTaskService(acp, createTask);
@@ -89,8 +83,10 @@ describe("TASKS hardened-envelope unwrap", () => {
     // With no planner title, the derived title comes from the payload too.
     expect(stored.title).toBe(PAYLOAD);
 
-    const emitted = emittedText(cb);
-    expect(emitted).toContain(`[TASK:${THREAD_ID}]`);
+    // Create sends no chat callback; its result names the task by id only.
+    expect(cb).not.toHaveBeenCalled();
+    expect(result?.data?.taskId).toBe(THREAD_ID);
+    const emitted = result?.text ?? "";
     expect(emitted).not.toContain("EXTERNAL_UNTRUSTED_CONTENT");
     expect(emitted).not.toContain("SECURITY NOTICE");
   });
@@ -120,9 +116,8 @@ describe("TASKS hardened-envelope unwrap", () => {
     expect(result?.success).toBe(true);
     const stored = createTask.mock.calls[0]?.[0] as { title: string };
     expect(stored.title).toBe(blobTitle.replace(/\s+/g, " "));
-    const emitted = emittedText(cb);
-    expect(emitted).toContain(`[TASK:${THREAD_ID}]`);
-    expect(emitted).toContain("x".repeat(300));
+    expect(cb).not.toHaveBeenCalled();
+    expect(result?.data?.taskId).toBe(THREAD_ID);
   });
 
   it("spawn_agent preserves a planner-supplied label blob in session metadata", async () => {

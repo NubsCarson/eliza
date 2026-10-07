@@ -217,14 +217,14 @@ describe("TASKS create validator lifecycle", () => {
     });
 
     expect(result?.success).toBe(true);
-    expect(harness.stopSession).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(harness.stopSession).toHaveBeenCalledOnce());
     expect(harness.metadataBySession.get("session-1")).toMatchObject({
       keepAliveAfterComplete: false,
     });
   });
 
   it.each(["cancelled", "stopped"])(
-    "reports a %s PromptResult as failed instead of completed",
+    "reports a %s PromptResult as a failed run instead of a completion",
     async (stopReason) => {
       const harness = await createHarness({ stopReason });
       const result = await harness.invoke({
@@ -233,16 +233,19 @@ describe("TASKS create validator lifecycle", () => {
         workdir: "/tmp",
       });
 
-      expect(result?.success).toBe(false);
+      // The launch was accepted; the prompt's outcome arrives after the turn.
+      expect(result?.success).toBe(true);
       expect(result?.data).toMatchObject({
-        agents: [expect.objectContaining({ status: "failed" })],
+        agents: [expect.objectContaining({ status: "running" })],
       });
+      await vi.waitFor(() =>
+        expect(harness.stopSession).toHaveBeenCalledOnce(),
+      );
       expect(
         harness.emitSessionEvent.mock.calls.filter(
           ([, event]) => event === "task_complete",
         ),
       ).toHaveLength(0);
-      expect(harness.stopSession).toHaveBeenCalledOnce();
     },
   );
 
@@ -257,7 +260,8 @@ describe("TASKS create validator lifecycle", () => {
       workdir: "/tmp",
     });
 
-    expect(result?.success).toBe(false);
+    expect(result?.success).toBe(true);
+    await vi.waitFor(() => expect(harness.stopSession).toHaveBeenCalledOnce());
     expect(
       harness.emitSessionEvent.mock.calls.filter(
         ([, event]) => event === "error",

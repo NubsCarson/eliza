@@ -241,7 +241,7 @@ describe("TASKS:create attaches spawned sessions to the minted task thread", () 
     expect((input.label as string).length).toBeGreaterThan(0);
   });
 
-  it("still returns success (with the widget) when attachSession throws", async () => {
+  it("still returns success (with the task id) when attachSession throws", async () => {
     // The explicitly selected direct runner has no durable graph to orphan, so
     // optional widget bookkeeping may fail without suppressing useful ACP work.
     const acp = serviceMock();
@@ -277,7 +277,7 @@ describe("TASKS:create attaches spawned sessions to the minted task thread", () 
     );
 
     expect(result?.success).toBe(true);
-    expect(result?.text).toContain(`[TASK:${THREAD_ID}]`);
+    expect(result?.data?.taskId).toBe(THREAD_ID);
     expect(attachSession).toHaveBeenCalledTimes(1);
   });
 

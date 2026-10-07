@@ -1,15 +1,16 @@
 /**
- * Closes gap #1 from
- * `docs/orchestrator-dashboard-task-widget-secrets-assessment.md`: on a
- * successful `TASKS:create`, the action must mint a durable orchestrator task
- * thread and emit `[TASK:<threadId>]<title>[/TASK]` in the callback so the
- * chat surface can render the TaskWidget.
+ * On a successful `TASKS:create`, the action mints a durable orchestrator task
+ * thread and returns its id as `data.taskId`. It emits no
+ * `[TASK:<threadId>]<title>[/TASK]` widget, in a callback or in its text: the
+ * widget's title is the raw brief, which chat connectors rendered as a line
+ * under a canned "Created task agent." (live 2026-10-07). The model phrases
+ * the turn's ack.
  *
  * Three surfaces are pinned:
  *   1. Happy path — OrchestratorTaskService.createTask returns `{ id, title }`;
- *      callback text contains the widget block; result exposes `data.taskId`.
+ *      no callback, no widget; result exposes `data.taskId`.
  *   2. Direct-runner failure mode — createTask throws; action still runs the
- *      ACP prompt, but the widget block is omitted and `data.taskId` is null.
+ *      ACP prompt, and `data.taskId` is null.
  *   3. Smithers failure mode — createTask throws before any ACP session or
  *      graph work begins, because a recoverable graph may never have a
  *      fabricated or missing durable owner.
@@ -62,7 +63,7 @@ function runtimeWithServices(opts: {
 }
 
 describe("TASKS:create durable-task widget emission", () => {
-  it("emits [TASK:<id>]<title>[/TASK] in the callback when createTask succeeds", async () => {
+  it("returns the durable task id without a chat callback or widget", async () => {
     const acp = serviceMock();
     const createTask = vi.fn(async () => ({
       id: THREAD_ID,
@@ -94,7 +95,7 @@ describe("TASKS:create durable-task widget emission", () => {
     );
 
     expect(result?.success).toBe(true);
-    expect(result?.text).toContain(`[TASK:${THREAD_ID}]Build planner[/TASK]`);
+    expect(result?.text).not.toContain("[TASK:");
     expect(result?.data?.taskId).toBe(THREAD_ID);
     expect(createTask).toHaveBeenCalledTimes(1);
     const arg = createTask.mock.calls[0]?.[0] as Record<string, unknown>;
@@ -104,11 +105,8 @@ describe("TASKS:create durable-task widget emission", () => {
     expect(arg.priority).toBe("normal");
     expect(arg.acceptanceCriteria).toEqual(["tests green", "no lint"]);
 
-    expect(cb).toHaveBeenCalledTimes(1);
-    const cbArg = cb.mock.calls[0]?.[0] as { text?: string };
-    expect(cbArg?.text ?? "").toContain(
-      `[TASK:${THREAD_ID}]Build planner[/TASK]`,
-    );
+    expect(cb).not.toHaveBeenCalled();
+    expect(result?.userFacingText).toBeUndefined();
   });
 
   it("direct runner still succeeds without the widget when createTask throws", async () => {
@@ -141,9 +139,7 @@ describe("TASKS:create durable-task widget emission", () => {
     expect(result?.text).not.toContain("[TASK:");
     expect(result?.text).toContain("Created task agent");
     expect(result?.data?.taskId).toBeNull();
-    expect(cb).toHaveBeenCalledTimes(1);
-    const cbArg = cb.mock.calls[0]?.[0] as { text?: string };
-    expect(cbArg?.text ?? "").not.toContain("[TASK:");
+    expect(cb).not.toHaveBeenCalled();
   });
 
   it("refuses Smithers before ACP spawn when durable task creation fails", async () => {
