@@ -121,6 +121,14 @@ describe("TASKS:spawn_agent", () => {
     expect(result?.success).toBe(true);
     expect(result?.text).toContain("result is not available yet");
     expect(cb).not.toHaveBeenCalled();
+    // The spawn status is planner-facing, like create's: no verified
+    // user-facing copy, so the model voices the ack (live 2026-10-07: the
+    // canned "Spawned coding sub-agent ..." line was posted to Discord).
+    expect(result?.userFacingText).toBeUndefined();
+    expect(result?.verifiedUserFacing).toBeUndefined();
+    expect(result?.effectReceipts).toEqual([
+      expect.objectContaining({ outcome: "applied" }),
+    ]);
     expect(result?.continueChain).toBe(false);
     expect(result?.data).toMatchObject({
       sessionId: "abcdef123456",

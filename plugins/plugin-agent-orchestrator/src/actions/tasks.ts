@@ -2386,7 +2386,8 @@ async function runSpawnAgent(
     // contract as a plain status: it grounds the finish pass AND reads
     // correctly if a transport falls back to this text verbatim (the api
     // response path does when no callback fired), so no planner-directed
-    // imperatives here.
+    // imperatives here. It is planner-facing only, like create's: the settle
+    // wrapper keeps it out of user-facing copy and the model voices the ack.
     return {
       success: true,
       text: `Spawned coding sub-agent "${label}" (${session.agentType}). It is working asynchronously — its result is not available yet and will arrive as a follow-up message.${
@@ -5143,13 +5144,15 @@ async function settleTasksOperation(args: {
   // (live 2026-08-10: a status-y ask routed to list_agents shipped
   // "No active task agents. Use TASKS { action: \"create\" }..." to chat).
   const { receipt, outcomeUnknown } = tasksEffectReceipt(args);
-  // An accepted create is an async handoff with the same contract: its text
-  // states the delegation to the planner, and the model phrases the turn's
-  // ack. Promoted to verified copy, that text would ship verbatim.
+  // An accepted create or spawn_agent is an async handoff with the same
+  // contract: its text states the delegation to the planner, and the model
+  // phrases the turn's ack. Promoted to verified copy, that text shipped
+  // verbatim (live 2026-10-07: "Spawned coding sub-agent ... will arrive as a
+  // follow-up message." posted to Discord for a cat dice build).
   const plannerOnly =
     TASKS_READ_ONLY_OPERATIONS.has(args.operation) ||
     isIssueReadOperation(args.operation, args.params, args.content) ||
-    (args.operation === "create" &&
+    ((args.operation === "create" || args.operation === "spawn_agent") &&
       args.result.success &&
       receipt.outcome === "applied");
   const {
