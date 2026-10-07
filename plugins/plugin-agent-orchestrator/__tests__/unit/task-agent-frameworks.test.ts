@@ -515,9 +515,10 @@ describe("getTaskAgentModelPrefs", () => {
     fs.rmSync(prefTempHome, { recursive: true, force: true });
   });
 
-  it("defaults the claude powerful model to claude-opus-4-8", () => {
+  it("defaults the claude models to claude-opus-5-5 / claude-sonnet-5-5", () => {
     const prefs = getTaskAgentModelPrefs(runtime(), "claude");
-    expect(prefs?.powerful).toBe("claude-opus-4-8");
+    expect(prefs?.powerful).toBe("claude-opus-5-5");
+    expect(prefs?.fast).toBe("claude-sonnet-5-5");
   });
 
   it("resolves a freshly-saved config value without restart (config beats the stale runtime snapshot)", () => {
