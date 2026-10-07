@@ -9,6 +9,7 @@ import type {
 } from "@elizaos/core";
 import {
   addHeader,
+  buildCharacterStyleDirections,
   buildFailureReplyPrompt,
   classifyStructuredFailureCause,
   conversationMessagesHeader,
@@ -277,10 +278,18 @@ export class MessageFailures {
         : undefined) ??
       (await this.generateFailureReplyText(
         runtime,
-        buildFailureReplyPrompt(
-          this.resolveRecentMessagesForFailureReply(state, message),
-          cause,
-        ),
+        // The bare prompt gets only the character's system and bio. Carry the
+        // same chat directions every message-pipeline call has, so "stay in
+        // character" names a concrete voice instead of a default one.
+        [
+          buildCharacterStyleDirections({ character: runtime.character }),
+          buildFailureReplyPrompt(
+            this.resolveRecentMessagesForFailureReply(state, message),
+            cause,
+          ),
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
         stage,
       ));
     if (attempt.kind === "noProvider") {
