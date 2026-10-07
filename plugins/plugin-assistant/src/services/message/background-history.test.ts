@@ -9,6 +9,7 @@ import { CalendarService } from "../../../../plugin-calendar/src/service/Calenda
 import { runEvaluator } from "../../runtime/evaluator.ts";
 import {
   applyHistoryRetentionReview,
+  historyRetentionRejection,
   prepareHistoryRetention,
 } from "../../runtime/history-retention.ts";
 import {
@@ -178,6 +179,32 @@ it("keeps explicit foreground full/failure semantics and stale views fail open t
   const changed = structuredClone(full);
   changed.events[0].segment.content += "changed";
   expect(projectBackgroundHistory(changed).applied).toBe(false);
+});
+
+it("names the gate that rejects a stored background checkpoint", () => {
+  const { context, checkpoint, scope } = fixture();
+  expect(historyRetentionRejection(context, scope, checkpoint)).toBeNull();
+  expect(historyRetentionRejection(context, scope, undefined)).toBe("absent");
+  expect(
+    historyRetentionRejection(context, scope, { ...checkpoint, version: 2 }),
+  ).toBe("version");
+  expect(
+    historyRetentionRejection(
+      context,
+      { ...scope, roles: ["USER"] },
+      checkpoint,
+    ),
+  ).toBe("scope");
+  const shorter = structuredClone(context);
+  shorter.events.pop();
+  expect(historyRetentionRejection(shorter, scope, checkpoint)).toBe(
+    "source-count",
+  );
+  const edited = structuredClone(context);
+  edited.events[0].segment.content += " edited";
+  expect(historyRetentionRejection(edited, scope, checkpoint)).toBe(
+    "prefix-hash",
+  );
 });
 
 it("does not retry a background decision after all deferred originals have been loaded", () => {

@@ -7,6 +7,7 @@ import {
   collectCompletionContextSources,
   ElizaError,
   hashStableJson,
+  logger,
 } from "@elizaos/core";
 
 /** Complete recent sources always supplied to the foreground. */
@@ -88,12 +89,27 @@ function stringIds(value: unknown): value is string[] {
     new Set(value).size === value.length
   );
 }
-export function validateHistoryRetention(
+/** The validation gate that rejected a stored checkpoint. */
+export type HistoryRetentionRejection =
+  | "absent"
+  | "shape"
+  | "version"
+  | "scope"
+  | "room"
+  | "ambiguous-sources"
+  | "source-count"
+  | "prefix-hash"
+  | "retained-ids"
+  | "dependency-groups";
+
+/** Names the first gate a stored checkpoint fails, or null when it binds. */
+export function historyRetentionRejection(
   context: ContextObject,
   scope: HistoryRetentionScope,
   raw: unknown,
-): HistoryRetentionCheckpoint | null {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+): HistoryRetentionRejection | null {
+  if (!raw) return "absent";
+  if (typeof raw !== "object" || Array.isArray(raw)) return "shape";
   const cp = raw as HistoryRetentionCheckpoint;
   if (
     Object.keys(cp)
@@ -102,17 +118,17 @@ export function validateHistoryRetention(
       .join(",") !==
     "prefixHash,retainedEventIds,reviewedCount,scopeHash,version"
   )
-    return null;
+    return "shape";
+  if (cp.version !== 1) return "version";
+  if (cp.scopeHash !== scopeHash(scope)) return "scope";
   if (
-    cp.version !== 1 ||
-    cp.scopeHash !== scopeHash(scope) ||
     !Number.isSafeInteger(cp.reviewedCount) ||
     cp.reviewedCount < 0 ||
     !hash.test(cp.prefixHash) ||
     !stringIds(cp.retainedEventIds)
   )
-    return null;
-  if (context.metadata?.roomId !== scope.roomId) return null;
+    return "shape";
+  if (context.metadata?.roomId !== scope.roomId) return "room";
   const sources = collectCompletionContextSources(context);
   // The selector deliberately returns no IDs for duplicate/ambiguous dialogue.
   // An empty saved prefix must not turn that failure into an empty projection.
@@ -120,12 +136,12 @@ export function validateHistoryRetention(
     sources.length === 0 &&
     context.events.some((event) => event.source === "prior-dialogue")
   )
-    return null;
-  if (sources.length < cp.reviewedCount) return null;
+    return "ambiguous-sources";
+  if (sources.length < cp.reviewedCount) return "source-count";
   const prefix = sources.slice(0, cp.reviewedCount);
-  if (sourcePrefixHash(scope, prefix) !== cp.prefixHash) return null;
+  if (sourcePrefixHash(scope, prefix) !== cp.prefixHash) return "prefix-hash";
   const ids = new Set(prefix.map((s) => s.event.id));
-  if (cp.retainedEventIds.some((id) => !ids.has(id))) return null;
+  if (cp.retainedEventIds.some((id) => !ids.has(id))) return "retained-ids";
   if (
     cp.dependencyEventGroups !== undefined &&
     (!Array.isArray(cp.dependencyEventGroups) ||
@@ -136,8 +152,24 @@ export function validateHistoryRetention(
           group.some((id) => !ids.has(id)),
       ))
   )
-    return null;
-  return structuredClone(cp);
+    return "dependency-groups";
+  return null;
+}
+
+export function validateHistoryRetention(
+  context: ContextObject,
+  scope: HistoryRetentionScope,
+  raw: unknown,
+): HistoryRetentionCheckpoint | null {
+  const rejection = historyRetentionRejection(context, scope, raw);
+  if (rejection === null)
+    return structuredClone(raw as HistoryRetentionCheckpoint);
+  if (rejection !== "absent")
+    logger.debug(
+      { src: "history-retention", roomId: scope.roomId, rejection },
+      "Stored history checkpoint rejected; complete originals stay inline",
+    );
+  return null;
 }
 
 /** Shared source relationships form connected groups, independent of retention. */
