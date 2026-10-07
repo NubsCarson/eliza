@@ -18,6 +18,7 @@ import type {
   ContextObjectTool,
   EffectReceipt,
   EvaluatorOutput,
+  ModelAttemptContext,
   ModelInputBudget,
   PlannerLoopParams,
   PlannerLoopResult,
@@ -4301,6 +4302,10 @@ async function dispatchPlannerModelCall(params: {
     maxTokens?: number;
     stream?: boolean;
     signal?: AbortSignal;
+    prepareModelAttempt?: (
+      attempt: ModelAttemptContext,
+      request: { providerOptions?: Record<string, unknown> },
+    ) => void;
   } = {
     messages: renderedInput.messages,
     ...(params.trajectory.codingMode === true ? { stream: false } : {}),
@@ -4599,6 +4604,31 @@ async function dispatchPlannerModelCall(params: {
     modelParams.providerOptions,
     modelInputBudget,
   );
+  // The chaining-loop window is a loop default (1,000,000), not the model's
+  // limit: live planner stages recorded it for a 131,072-token model and a
+  // 297K-token request reached the provider. A registration that declares its
+  // window owns the budget the provider guard enforces, as it does for the
+  // evaluator, and that dispatched budget is the one this stage records.
+  modelParams.prepareModelAttempt = (attempt, request) => {
+    const window = attempt.metadata?.contextWindowTokens;
+    if (typeof window !== "number" || !Number.isFinite(window) || window <= 0)
+      return;
+    const budget = buildModelInputBudget({
+      messages: modelParams.messages,
+      promptSegments: modelParams.promptSegments,
+      tools: modelParams.tools,
+      ...budgetOptions,
+      contextWindowTokens: window,
+    });
+    modelParams.providerOptions = withModelInputBudgetProviderOptions(
+      modelParams.providerOptions,
+      budget,
+    );
+    request.providerOptions = withModelInputBudgetProviderOptions(
+      request.providerOptions ?? {},
+      budget,
+    );
+  };
   const streamingContext = getStreamingContext();
   const invokeUseModel = (
     signal?: AbortSignal,
