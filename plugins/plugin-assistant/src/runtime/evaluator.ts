@@ -421,6 +421,13 @@ function renderEvaluatorDecisionState(state: EvaluatorDecisionState): string {
     ...state.evidenceSteps.map(
       (step) => `${step.id}: ${step.tool}; success=${step.success}`,
     ),
+    // Live 2026-10-07 (step-1791366166432-2urc1s) a trigger-store miss became
+    // "it won't go off at 6:02" for an active owner reminder that fired.
+    ...(state.evidenceSteps.some((step) => !step.success)
+      ? [
+          "A failed or not-found result proves absence only in that tool's own store. It never shows that an item another tool owns (a reminder, event, todo or note) is missing, cancelled or will not happen; when another planner tool owns such an item, CONTINUE so it is checked, otherwise say it could not be confirmed.",
+        ]
+      : []),
     ...(state.calendarReview?.length ? ["", ...state.calendarReview] : []),
   ].join("\n");
 }
