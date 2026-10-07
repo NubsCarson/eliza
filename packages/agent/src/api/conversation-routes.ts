@@ -3609,7 +3609,7 @@ async function listConversationMessages(
           "escalation" in content.metadata &&
           content.metadata.escalation === true &&
           typeof content.text === "string"
-            ? projectLegacySystemNotice(content.text)
+            ? projectLegacySystemNotice(content.text, runtime.character.name)
             : undefined;
         const systemNotice =
           m.entityId === agentId
@@ -3651,7 +3651,7 @@ async function listConversationMessages(
           transcriptVisibility === "internal"
             ? ""
             : systemNotice
-              ? systemNoticeText(systemNotice)
+              ? systemNoticeText(systemNotice, runtime.character.name)
               : legacyNotice
                 ? legacyNotice.text
                 : role === "assistant" &&
