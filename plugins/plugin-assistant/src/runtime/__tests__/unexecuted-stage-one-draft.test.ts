@@ -151,6 +151,30 @@ describe("unexecuted Stage-1 draft", () => {
     expect(result.finalMessage).not.toBe(DRAFT);
   });
 
+  it("plans a draft that asserts a tracked item's state", async () => {
+    // The live kjm9fv draft: a reminder's state with no read behind it.
+    const claim =
+      "already handled. i couldn't find that electric reminder in the trigger store the first time you asked, so it's not coming up at 6:02. nothing to cancel.";
+    const { result, order } = await runDraftTurn(
+      stageOneContext({
+        contexts: ["tasks"],
+        intents: ["cancel the electric bill reminder"],
+        reply: claim,
+      }),
+      ({ trajectory }) =>
+        trajectory.steps.some((step) => step.toolCall && step.result)
+          ? acceptDraftWithoutWork({ trajectory })
+          : {
+              success: true,
+              decision: "FINISH",
+              thought: "Stage 1 already answered.",
+              messageToUser: claim,
+            },
+    );
+    expect(order.slice(0, 2)).toEqual(["planner", "tool"]);
+    expect(result.finalMessage).toBe("cancelled the electric bill one.");
+  });
+
   it("plans the request when judging the draft fails before output", async () => {
     let judged = 0;
     const { result, order } = await runDraftTurn(

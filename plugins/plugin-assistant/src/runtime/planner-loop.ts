@@ -135,6 +135,7 @@ import {
   orderHistoryFirst,
   referenceRepeatedHistory,
 } from "../services/message/history-wire.ts";
+import { trackedItemStateClaimFamilies } from "../services/message/side-effect-claims.ts";
 import {
   declaredIntentsFromContext,
   repairFinishWithProgressPromise,
@@ -756,14 +757,20 @@ async function runPlannerLoopIterations(
   // previews and confirmation questions. A Calendar read Stage 1 bound as
   // required is an operation the draft never ran: live 2026-10-07
   // (step-1791366335180-fii8zp) a "nothing to cancel" draft was judged with no
-  // read of the event. Such a turn plans first; a planner REPLY proposal is
-  // still judged by the same evaluation.
+  // read of the event. So is a draft asserting a tracked item's state, which
+  // only a read or cancel of its family grounds at egress
+  // (step-1791366212767-kjm9fv, "it's not coming up at 6:02. nothing to
+  // cancel." with no lookup). Such a turn plans first; a planner REPLY
+  // proposal is still judged by the same evaluation.
   const calendarReadBindings = plannerContext.metadata?.calendarReadBindings;
   const stageOneDraftAwaitsExecution =
-    Array.isArray(calendarReadBindings) &&
-    calendarReadBindings.some(
-      (binding) => isPlainObject(binding) && binding.execution === "required",
-    );
+    (Array.isArray(calendarReadBindings) &&
+      calendarReadBindings.some(
+        (binding) => isPlainObject(binding) && binding.execution === "required",
+      )) ||
+    (isPlainObject(stageOnePlan) &&
+      typeof stageOnePlan.reply === "string" &&
+      trackedItemStateClaimFamilies(stageOnePlan.reply).length > 0);
   // Per-turn required-tool miss budget (see
   // PlannerLoopParams.requiredToolMissBudgetOverride). Honored ONLY when a
   // shape-guarded Stage-1 answer is available to finish with: the reduced
