@@ -517,10 +517,14 @@ describe("SubAgentRouter", () => {
       });
     }
 
-    async function deliverReply(room: Record<string, unknown>) {
+    async function deliverReply(
+      room: Record<string, unknown>,
+      configure?: (harness: ReturnType<typeof makeRuntime>) => void,
+    ) {
       session = apiOriginSession();
       acp = makeAcpService(session);
       const harness = makeRuntime({ acp: acp.service, room });
+      configure?.(harness);
       // Live 2026-10-07: the REST message room maps to no dashboard
       // conversation, so the agent_message_api send handler throws.
       harness.sendMessageToTarget.mockRejectedValue(
@@ -570,6 +574,29 @@ describe("SubAgentRouter", () => {
           String(call[1]).includes("sub-agent reply delivery failed"),
         ),
       ).toBe(false);
+    });
+
+    it("keeps reporting the failure when the origin room cannot be read", async () => {
+      // An unreadable room is not proof of an API channel: the relay falls
+      // back to the connector failure report instead of throwing out of the
+      // reply callback or persisting into a room it could not classify.
+      const { createMemory, delivered, runtime, getRoom } = await deliverReply(
+        { id: ROOM, type: "API" },
+        (harness) => {
+          harness.getRoom.mockRejectedValue(new Error("room store offline"));
+        },
+      );
+
+      expect(getRoom).toHaveBeenCalledWith(ROOM);
+      expect(createMemory).not.toHaveBeenCalled();
+      expect(delivered).toEqual([]);
+      const warn = (runtime as { logger: { warn: ReturnType<typeof vi.fn> } })
+        .logger.warn;
+      expect(
+        warn.mock.calls.some((call) =>
+          String(call[1]).includes("sub-agent reply delivery failed"),
+        ),
+      ).toBe(true);
     });
 
     it("keeps reporting the failure for a connector room that could not deliver", async () => {
@@ -1477,6 +1504,72 @@ describe("SubAgentRouter", () => {
 
       expect(spawnSession).toHaveBeenCalledTimes(1);
       expect(handleMessage).not.toHaveBeenCalled();
+    });
+
+    it("lets a later report retry when the claimed successor spawn fails, without a duplicate post", async () => {
+      // A report that lands while the first report's successor spawn is in
+      // flight is suppressed, but must not mark the session handed off: if
+      // that spawn fails, the claim is released and the failure posted, and
+      // the session's later reports have to stay live to retry.
+      session = sessionWithTask(
+        `build a calculator at ${DEAD_URL}`,
+        undefined,
+        { keepAliveAfterComplete: true },
+      );
+      acp = makeAcpService(session);
+      const { runtime, handleMessage, spawnSession } = makeRuntime({
+        acp: acp.service,
+      });
+      let failSpawn: (err: Error) => void = () => {};
+      spawnSession.mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            failSpawn = reject;
+          }),
+      );
+      await SubAgentRouter.start(runtime);
+      const info = (runtime as { logger: { info: ReturnType<typeof vi.fn> } })
+        .logger.info;
+
+      acp.emit(SESSION_ID, "task_complete", {
+        response: `Done — the app is live at ${DEAD_URL}`,
+      });
+      await vi.waitFor(() => {
+        expect(spawnSession).toHaveBeenCalledTimes(1);
+      });
+      acp.emit(SESSION_ID, "task_complete", {
+        response: `Still live at ${DEAD_URL} — rate-limited, try again.`,
+      });
+      await vi.waitFor(() => {
+        expect(
+          info.mock.calls.some((call) =>
+            String(call[1] ?? call[0]).includes(
+              "verify-retry successor already dispatched",
+            ),
+          ),
+        ).toBe(true);
+      });
+
+      failSpawn(new Error("spawn exploded"));
+      // The claimant posts the verification failure; the suppressed
+      // duplicate posts nothing.
+      await vi.waitFor(() => {
+        expect(handleMessage).toHaveBeenCalledTimes(1);
+      });
+      expect(handleMessage.mock.calls[0]?.[1]?.content?.text).toContain(
+        "[verification:",
+      );
+
+      // The validator re-prompts once more: the released claim and the
+      // still-live session let this report dispatch the successor.
+      acp.emit(SESSION_ID, "task_complete", {
+        response: `Rebuilt it — live at ${DEAD_URL}`,
+      });
+      await vi.waitFor(() => {
+        expect(spawnSession).toHaveBeenCalledTimes(2);
+      });
+      await new Promise((r) => setTimeout(r, 50));
+      expect(handleMessage).toHaveBeenCalledTimes(1);
     });
 
     it("counts verify-retry successors against the per-origin spawn budget", async () => {

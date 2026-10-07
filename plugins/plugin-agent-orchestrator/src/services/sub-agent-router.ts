@@ -1550,9 +1550,11 @@ export class SubAgentRouter extends Service {
     // back in, before surfacing the failure to the user. When a retry is
     // spawned, suppress this post — the retry's own task_complete reports.
     if (event === "task_complete" && deadUrls.length > 0) {
+      // retryIncompleteBuild marks the session handed off itself, and only
+      // when this report's spawn succeeded; a report suppressed because
+      // another report's successor spawn is in flight must not mark it here.
       const retried = await this.retryIncompleteBuild(session, deadUrls);
       if (retried) {
-        this.verifyRetryHandedOffSessions.add(sessionId);
         this.captureOriginResultForCompletion(
           origin,
           session,
@@ -2418,11 +2420,14 @@ export class SubAgentRouter extends Service {
   /**
    * Re-dispatch a sub-agent when its claimed URLs verify as unreachable —
    * an incomplete build (missing or empty files). Returns true if a retry
-   * was spawned (the caller suppresses the parent post and lets the
-   * retry's own task_complete report the outcome). Returns false when
-   * retries are disabled, the budget is exhausted, the original task is
-   * unavailable, or no spawn service is registered — in which case the
-   * caller posts the honest "build incomplete" report instead.
+   * was spawned (the session is marked handed off and the caller suppresses
+   * the parent post; the retry's own task_complete reports the outcome), or
+   * if another report from the same session already claimed the successor
+   * (this report posts nothing; the claimant settles the outcome). Returns
+   * false when retries are disabled, a budget is exhausted, the original
+   * task is unavailable, no spawn service is registered, or the spawn
+   * failed — in which case the caller posts the honest "build incomplete"
+   * report instead.
    *
    * Bounded by ELIZA_BUILD_VERIFY_MAX_RETRIES (default 2; 0 disables).
    * The retry count rides on the spawned session's metadata so a whole
@@ -2608,9 +2613,12 @@ Do not report done until every referenced URL in the final page resolves without
     // re-verifies the same dead URLs; reports are handled concurrently, so
     // before this claim each one spawned its own sibling successor while the
     // first was still spawning (live 2026-10-07: three retry-1 siblings from
-    // one session, each retrying again — six sessions for one request). The
-    // successor's own task_complete reports the outcome, so a later report
-    // from the claimed session is suppressed like a handed-off one.
+    // one session, each retrying again — six sessions for one request).
+    // A report that finds the claim taken posts nothing (true), but it does
+    // not mark the session handed off: the claimant's spawn may still fail.
+    // The claimant alone settles the outcome — handed off on success; on
+    // failure it releases the claim and posts the failure, and the session
+    // stays live so a later report can retry.
     if (this.verifyRetryClaimedSessions.has(session.id)) {
       this.log(
         "info",
@@ -2671,6 +2679,10 @@ Do not report done until every referenced URL in the final page resolves without
         },
       });
       if (spawnKey) this.noteSpawnForOrigin(spawnKey);
+      // The successor exists: from here the original session's events are
+      // handoff residue. Marked only here, where the spawn is known to have
+      // succeeded (see the claim above).
+      this.verifyRetryHandedOffSessions.add(session.id);
       this.log("info", "re-dispatched sub-agent after failed verification", {
         sessionId: session.id,
         retrySessionId: result.sessionId,
