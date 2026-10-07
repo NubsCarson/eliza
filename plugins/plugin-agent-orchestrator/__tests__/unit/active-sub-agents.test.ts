@@ -150,6 +150,50 @@ describe("activeSubAgentsProvider", () => {
     ).toBe("/Users/x/work/repo");
   });
 
+  it("references live output from the discovery text instead of inlining it", async () => {
+    const completeOutput = `[tool output: $ ls data/apps/]\n${Array.from(
+      { length: 400 },
+      (_, index) => `app-${index}`,
+    ).join("\n")}\n<!DOCTYPE html><html>...</html>`;
+    const service = serviceMock({
+      listSessions: () => [
+        sub({ status: "ready" }),
+        sub({ id: "01234567-89ab-cdef-0123-000000000002", status: "ready" }),
+      ],
+      getSessionOutput: vi.fn(async (id: string) =>
+        id === "01234567-89ab-cdef-0123-456789abcdef" ? completeOutput : "",
+      ),
+    });
+    const runtime = runtimeWith(service);
+
+    const result = await activeSubAgentsProvider.get(runtime, memory(), state);
+
+    // The complete reference keeps every byte; discovery keeps every session.
+    expect(result.text).toContain(completeOutput);
+    const discovery = result.discoveryText ?? "";
+    expect(discovery).not.toContain("app-0");
+    expect(discovery).toContain(
+      `sessionId=01234567-89ab-cdef-0123-456789abcdef agentType=codex status=active workdir=/Users/x/work/repo liveOutputChars=${completeOutput.length}`,
+    );
+    expect(discovery).toMatch(
+      /sessionId=01234567-89ab-cdef-0123-000000000002 agentType=codex status=active workdir=\/Users\/x\/work\/repo$/m,
+    );
+    expect(discovery).toContain("ACTIVE_SUB_AGENTS provider reference");
+    expect(discovery).toContain("SEND_TO_AGENT");
+    expect(discovery.length).toBeLessThan((result.text ?? "").length);
+  });
+
+  it("publishes no discovery text when no session has output", async () => {
+    const service = serviceMock({
+      listSessions: () => [sub({ status: "ready" })],
+      getSessionOutput: vi.fn(async () => "  "),
+    });
+    const runtime = runtimeWith(service);
+    const result = await activeSubAgentsProvider.get(runtime, memory(), state);
+    expect(result.text).toContain("status=active");
+    expect(result.discoveryText).toBeUndefined();
+  });
+
   it("buckets transient statuses into 'active' for cache stability", async () => {
     const transient = [
       "ready",

@@ -122,10 +122,11 @@ const PROVIDER_NAME = "ACTIVE_SUB_AGENTS";
  * to route back to) are included — these are the sessions the SubAgentRouter
  * will post messages from.
  *
- * Cache strategy: text contains structural state only (id, label, agentType,
- * status, workdir-tail). Live message content is delivered via the synthetic
- * Memory the router posts, NOT through this provider, so prefix cache hits
- * stay high turn-over-turn.
+ * Cache strategy: the discovery text carries structural state only (id,
+ * label, agentType, status, workdir, live-output size). Each session's
+ * complete captured output stays in the full provider reference, read on
+ * demand, so a growing buffer neither inflates nor invalidates every
+ * planner/evaluator prompt.
  */
 export const activeSubAgentsProvider: Provider = {
   name: PROVIDER_NAME,
@@ -219,21 +220,34 @@ export const activeSubAgentsProvider: Provider = {
     const capacityLine = formatCapacityLine(capacity, admission);
     if (capacityLine) lines.push(capacityLine);
     lines.push(...formatWaveLines(waves));
+    const discoveryLines = [...lines];
     for (const session of routed) {
-      lines.push(
-        formatLine(
-          session,
-          liveByName.get(session.id),
-          stalled.has(session.id),
-          approaching.get(session.id),
-        ),
+      const live = liveByName.get(session.id);
+      const isStalled = stalled.has(session.id);
+      const cap = approaching.get(session.id);
+      lines.push(formatLine(session, live, isStalled, cap));
+      discoveryLines.push(
+        formatLine(session, undefined, isStalled, cap) +
+          (live ? ` liveOutputChars=${live.length}` : ""),
       );
     }
     lines.push(...inFlightTaskLines);
     const text = lines.join("\n");
+    // Live buffers grow without bound (live: an idle session's 21K-char
+    // directory listing and page source rode every planner and evaluator
+    // call). The structural lines stay inline; the complete output is one
+    // provider read away.
+    if (liveByName.size > 0)
+      discoveryLines.push(
+        "Each session's complete captured output (liveOutputChars) is available through the ACTIVE_SUB_AGENTS provider reference. Read that reference when a progress answer or a send/stop decision needs the latest activity; omitted output is not empty or unavailable.",
+      );
+    discoveryLines.push(...inFlightTaskLines);
 
     return {
       text,
+      ...(liveByName.size > 0
+        ? { discoveryText: discoveryLines.join("\n") }
+        : {}),
       values: { activeSubAgents: text },
       data: {
         sessions: routed.map((s) => ({
