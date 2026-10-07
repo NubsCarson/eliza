@@ -241,6 +241,46 @@ describe("TASKS:create attaches spawned sessions to the minted task thread", () 
     expect((input.label as string).length).toBeGreaterThan(0);
   });
 
+  it("marks the one-shot runner's own stop after a completed turn as teardown", async () => {
+    // The swarm coordinator posts no stop notice for a marked teardown stop,
+    // however late it handles it (live 2026-10-07 bubble-pop).
+    const acp = statefulAcp();
+    const runtime = runtimeWithServices({
+      acp,
+      taskService: {
+        createTask: vi.fn(async () => ({ id: THREAD_ID, title: "Pop" })),
+        attachSession: vi.fn(async () => true),
+      },
+    });
+    const result = await createTaskAction.handler(
+      runtime,
+      memory({}),
+      state,
+      {
+        parameters: {
+          action: "create",
+          title: "Pop",
+          goal: "Ship a bubble pop toy",
+          task: "build bubble pop",
+          agentType: "codex",
+          workdir: os.tmpdir(),
+          approvalPreset: "readonly",
+          timeout_ms: 1000,
+        },
+      },
+      callback(),
+    );
+    expect(result?.success).toBe(true);
+
+    await vi.waitFor(() =>
+      expect(
+        acp.emitSessionEvent.mock.calls.find(
+          ([, event]) => event === "stopped",
+        )?.[2],
+      ).toMatchObject({ closedAfterReportedTurn: true }),
+    );
+  });
+
   it("still returns success (with the task id) when attachSession throws", async () => {
     // The explicitly selected direct runner has no durable graph to orphan, so
     // optional widget bookkeeping may fail without suppressing useful ACP work.
