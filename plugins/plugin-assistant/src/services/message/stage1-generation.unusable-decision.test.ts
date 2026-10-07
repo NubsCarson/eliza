@@ -54,6 +54,34 @@ describe("getStage1UnusableDecisionRepair", () => {
     },
   );
 
+  it("repairs a simple answer cut off mid-sentence", () => {
+    const cutOff =
+      "non-custodial lending on top of the fly economy is the natural next step. you've got a token, a compute network, and now people can deploy that cash into ";
+    expect(
+      getStage1UnusableDecisionRepair(decision({ replyText: cutOff })),
+    ).toContain("replyText stops mid-sentence");
+    // Pending work carries its own acknowledgment; only simple answers.
+    expect(
+      getStage1UnusableDecisionRepair(
+        decision({
+          replyText: cutOff,
+          contexts: ["web"],
+          intents: ["read the linked post"],
+        }),
+      ),
+    ).toBeUndefined();
+    expect(
+      getStage1UnusableDecisionRepair(
+        decision({ replyText: `${cutOff.trim()} defi.` }),
+      ),
+    ).toBeUndefined();
+    expect(
+      getStage1UnusableDecisionRepair(
+        decision({ replyText: "what are you into" }),
+      ),
+    ).toBeUndefined();
+  });
+
   it("repairs an empty simple RESPOND", () => {
     expect(
       getStage1UnusableDecisionRepair(decision({ replyText: "   " })),
