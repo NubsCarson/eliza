@@ -45,6 +45,27 @@ export function countTokensForModel(modelName: string, text: string): number {
   return resolveTokenizerEncoding(modelName).encode(text).length;
 }
 
+/**
+ * Token counter in the selected model's own encoding, or undefined when
+ * js-tiktoken does not know the model (Qwen, Llama, Gemma behind Cerebras or
+ * OpenRouter). The fallback encoding is not that model's tokenizer, so a count
+ * made with it is only an estimate.
+ */
+export function exactTokenCounterForModel(
+  modelName: string
+): ((text: string) => number) | undefined {
+  let encoding: TiktokenEncoding;
+  try {
+    encoding = getEncodingNameForModel(modelName as TiktokenModel);
+  } catch {
+    // error-policy:J3 a model outside js-tiktoken's registry has no known
+    // encoding; the explicit result is "no exact tokenizer".
+    return undefined;
+  }
+  const encoder = encoders[encoding];
+  return (text) => encoder.encode(text).length;
+}
+
 function getModelName(runtime: IAgentRuntime, modelType: ModelTypeName): string {
   if (modelType === ModelType.TEXT_SMALL) {
     return getSmallModel(runtime);
