@@ -535,10 +535,10 @@ describe("explicit discovery survives planner surface construction", () => {
         plannerTools(index)
           .filter(({ name }) => name.startsWith("LEDGER"))
           .map(({ name }) => name);
-      // The model-facing tool projection is canonically name-ordered so
-      // equal admitted sets keep an identical wire (cache) order.
+      // Tools offered earlier keep their positions and a discovery appends
+      // what it loads, so the cached tool prefix survives the discovery.
       expect(familyNames(2)).toEqual(
-        selectedChild ? ["LEDGER", "LEDGER_CREATE"] : ["LEDGER"],
+        selectedChild ? ["LEDGER_CREATE", "LEDGER"] : ["LEDGER"],
       );
       const firstUmbrella = plannerTools(2).find(
         ({ name }) => name === "LEDGER",
@@ -548,11 +548,11 @@ describe("explicit discovery survives planner surface construction", () => {
         firstUmbrella?.description?.includes('"name":"LEDGER_CREATE"'),
       ).toBe(!selectedChild);
       for (const index of [3, 4]) {
-        expect(familyNames(index)).toEqual([
-          "LEDGER",
-          "LEDGER_CREATE",
-          "LEDGER_DELETE",
-        ]);
+        expect(familyNames(index)).toEqual(
+          selectedChild
+            ? ["LEDGER_CREATE", "LEDGER", "LEDGER_DELETE"]
+            : ["LEDGER", "LEDGER_CREATE", "LEDGER_DELETE"],
+        );
       }
       for (const index of [1, 2, 3, 4]) {
         const expanded = plannerTools(index);
