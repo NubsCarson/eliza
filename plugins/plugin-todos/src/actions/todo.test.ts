@@ -1094,6 +1094,38 @@ describe("TODO action", () => {
       expect(result.success).toBe(true);
       expect(service.rows.length).toBe(0);
     });
+
+    // Live 2026-10-07 (step-1791372682775-lmc2nv): OWNER_REMINDERS held "call
+    // the bank", "never mind, cancel the bank one" reached TODO delete, and
+    // the bare miss became "it may not have stuck" while the reminder stayed.
+    it("names the owner family that holds a missed name", async () => {
+      const lookups: string[][] = [];
+      const ownerItemLookup = {
+        findActiveOwnerItems: async (ownerEntityId: string, name: string) => {
+          lookups.push([ownerEntityId, name]);
+          return [{ family: "OWNER_REMINDERS", title: "call the bank" }];
+        },
+      };
+      const withLookup = {
+        ...runtime,
+        getService: (name: string) =>
+          name === "owner_item_lookup"
+            ? ownerItemLookup
+            : runtime.getService(name),
+      } as IAgentRuntime;
+      const result = await invoke(withLookup, {
+        action: "delete",
+        target: "call the bank",
+      });
+      expect(result.success).toBe(false);
+      expect(result.text).toContain("not_found");
+      expect(result.text).toContain('OWNER_REMINDERS item "call the bank"');
+      expect(result.data).toEqual({
+        actionName: "TODO",
+        ownerItems: [{ family: "OWNER_REMINDERS", title: "call the bank" }],
+      });
+      expect(lookups).toEqual([[ENTITY, "call the bank"]]);
+    });
   });
 
   describe("action=list", () => {

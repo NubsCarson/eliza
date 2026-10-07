@@ -45,7 +45,8 @@ export interface TriggerTaskMetadata {
 /**
  * Registered by a plugin that keeps owner reminders, todos or alarms outside
  * the trigger tasks, so a trigger lookup miss can say which family holds the
- * name instead of reading as "nothing is set".
+ * name instead of reading as "nothing is set". plugin-todos reads the same
+ * service type for a TODO miss without depending on this package.
  */
 export const OWNER_ITEM_LOOKUP_SERVICE = "owner_item_lookup";
 
