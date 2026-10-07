@@ -26,6 +26,7 @@ import type {
   UUID,
 } from "@elizaos/core";
 import {
+  ChannelType,
   inspectSendHandlerResult,
   MESSAGE_SOURCE_SUB_AGENT,
   requireConfirmedSendHandlerDelivery,
@@ -1992,33 +1993,12 @@ export class SubAgentRouter extends Service {
         const text =
           typeof response.text === "string" ? response.text.trim() : "";
         if (!text) return [];
-        const memory: Memory = {
-          id: randomUUID() as UUID,
-          entityId: this.runtime.agentId,
-          agentId: this.runtime.agentId,
-          roomId: origin.roomId as UUID,
-          content: {
-            text,
-            source: ACPX_ROUTER_SOURCE,
-            ...(origin.parentMessageId
-              ? { inReplyTo: origin.parentMessageId }
-              : {}),
-          },
-          createdAt: Date.now(),
-        };
-        try {
-          await this.runtime.createMemory(memory, "messages");
-          return [memory];
-        } catch (err) {
-          // error-policy:J1 internal reply-delivery boundary: warns and
-          // returns an honest empty delivery, mirroring the connector leg.
-          this.log("warn", "nested sub-agent reply persistence failed", {
-            sessionId,
-            roomId: origin.roomId,
-            error: err instanceof Error ? err.message : String(err),
-          });
-          return [];
-        }
+        return this.persistReplyInOriginRoom(
+          origin,
+          sessionId,
+          { text, source: ACPX_ROUTER_SOURCE },
+          "nested sub-agent reply persistence failed",
+        );
       };
     }
     return async (response: Content): Promise<Memory[]> => {
@@ -2034,24 +2014,60 @@ export class SubAgentRouter extends Service {
             inReplyTo: originReplyTarget,
           }
         : { ...response, source: "sub_agent_complete" };
-      const delivered = await sendToTarget(
+      const send = await sendToTarget(
         {
           source,
           roomId: origin.roomId,
         },
         threadedResponse,
-      ).catch((err) => {
-        // error-policy:J1 reply-delivery boundary; warns and returns an empty
-        // delivered list on failure (honest "0 delivered").
+      ).then(
+        (delivered) => ({ delivered, failed: false as const }),
+        // error-policy:J1 reply-delivery boundary; the failure is handled
+        // below and returns an empty delivered list (honest "0 delivered").
+        (error: unknown) => ({
+          delivered: undefined,
+          failed: true as const,
+          error,
+        }),
+      );
+      const delivered = send.delivered;
+      if (send.failed) {
+        // An API-channel origin (POST /api/agents/:id/message and the compat
+        // chat endpoints) is request/response: its HTTP reply was already
+        // sent, and no connector can push a later message to that caller, so
+        // the send can only fail ("no conversation available to deliver
+        // message", live 2026-10-07) and the delegated result was dropped.
+        // Keep it in the origin room instead, where the requester's next
+        // turn reads it from the room history.
+        if (await this.isRequestResponseRoom(origin.roomId)) {
+          this.log(
+            "info",
+            "API-channel origin has no push delivery; storing sub-agent reply in its room",
+            { sessionId, source, roomId: origin.roomId },
+          );
+          return this.persistReplyInOriginRoom(
+            origin,
+            sessionId,
+            {
+              text,
+              source: "sub_agent_complete",
+              ...(response.attachments?.length
+                ? { attachments: response.attachments }
+                : {}),
+            },
+            "sub-agent reply persistence to API origin room failed",
+          );
+        }
+        const { error } = send;
         this.log("warn", "sub-agent reply delivery failed", {
           sessionId,
           source,
           roomId: origin.roomId,
           targetRoomId: target.roomId,
-          error: err instanceof Error ? err.message : String(err),
+          error: error instanceof Error ? error.message : String(error),
         });
-        return undefined;
-      });
+        return [];
+      }
       if (!delivered) return [];
       const disposition = inspectSendHandlerResult(delivered);
       if (disposition.kind !== "delivered") {
@@ -2083,6 +2099,67 @@ export class SubAgentRouter extends Service {
       }
       return [...disposition.memories];
     };
+  }
+
+  /**
+   * Persist an agent reply into the origin room as an ordinary agent message.
+   * Used where no connector can deliver it: a nested swarm child's synthetic
+   * task room, and a request/response API room after its send failed.
+   */
+  private async persistReplyInOriginRoom(
+    origin: OriginInfo,
+    sessionId: string,
+    content: Content,
+    failureLog: string,
+  ): Promise<Memory[]> {
+    const memory: Memory = {
+      id: randomUUID() as UUID,
+      entityId: this.runtime.agentId,
+      agentId: this.runtime.agentId,
+      roomId: origin.roomId as UUID,
+      content: {
+        ...content,
+        ...(origin.parentMessageId
+          ? { inReplyTo: origin.parentMessageId }
+          : {}),
+      },
+      createdAt: Date.now(),
+    };
+    try {
+      await this.runtime.createMemory(memory, "messages");
+      return [memory];
+    } catch (err) {
+      // error-policy:J1 internal reply-delivery boundary: warns and
+      // returns an honest empty delivery, mirroring the connector leg.
+      this.log("warn", failureLog, {
+        sessionId,
+        roomId: origin.roomId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return [];
+    }
+  }
+
+  /**
+   * True for an API-channel room (`ChannelType.API`, minted per caller by the
+   * REST message and compat chat endpoints): its turns are answered in the
+   * HTTP response, so nothing can push a later message to it. A failed room
+   * read is not proof of that and reads as false (the send failure is then
+   * reported as before).
+   */
+  private async isRequestResponseRoom(roomId: string): Promise<boolean> {
+    try {
+      const room = await this.runtime.getRoom(roomId as UUID);
+      return room?.type === ChannelType.API;
+    } catch (err) {
+      // error-policy:J3 optional channel classification; an unreadable room
+      // keeps the original delivery-failure report.
+      this.log("debug", "origin room read failed during reply delivery", {
+        roomId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return false;
+    }
   }
 
   /**

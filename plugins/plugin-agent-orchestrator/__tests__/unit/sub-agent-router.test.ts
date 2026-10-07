@@ -158,6 +158,7 @@ function makeRuntime(opts: {
   agentId?: string;
   setting?: Record<string, string | undefined>;
   roomEntities?: Array<Record<string, unknown>>;
+  room?: Record<string, unknown>;
 }) {
   const handleMessage = vi.fn<
     (
@@ -183,6 +184,7 @@ function makeRuntime(opts: {
     ...(opts.roomEntities ?? []),
   ]);
   const deleteParticipants = vi.fn(async () => true);
+  const getRoom = vi.fn(async (_roomId: string) => opts.room ?? null);
   const reportError = vi.fn();
   const emitEvent = vi.fn<
     (name: string, payload: { source: string }) => Promise<void>
@@ -214,6 +216,7 @@ function makeRuntime(opts: {
     addParticipant,
     getEntitiesForRoom,
     deleteParticipants,
+    getRoom,
     reportError,
     emitEvent,
     sendMessageToTarget,
@@ -227,6 +230,7 @@ function makeRuntime(opts: {
     addParticipant,
     getEntitiesForRoom,
     deleteParticipants,
+    getRoom,
     reportError,
     emitEvent,
     sendMessageToTarget,
@@ -497,6 +501,93 @@ describe("SubAgentRouter", () => {
     expect(persisted?.roomId).toBe(ROOM);
     expect(persisted?.content?.text).toBe("nested result");
     expect(persisted?.content?.inReplyTo).toBe(PARENT_MSG);
+  });
+
+  describe("replies to a request/response API origin", () => {
+    function apiOriginSession(): SessionInfo {
+      return makeSession({
+        metadata: {
+          label: "tip_calculator",
+          roomId: ROOM,
+          worldId: WORLD,
+          userId: USER,
+          messageId: PARENT_MSG,
+          source: "agent_message_api",
+        },
+      });
+    }
+
+    async function deliverReply(room: Record<string, unknown>) {
+      session = apiOriginSession();
+      acp = makeAcpService(session);
+      const harness = makeRuntime({ acp: acp.service, room });
+      // Live 2026-10-07: the REST message room maps to no dashboard
+      // conversation, so the agent_message_api send handler throws.
+      harness.sendMessageToTarget.mockRejectedValue(
+        new Error(
+          "agent_message_api send failed: no conversation available to deliver message",
+        ),
+      );
+      let delivered: Memory[] | undefined;
+      harness.handleMessage.mockImplementation(
+        async (_runtime, _memory, callback) => {
+          delivered = (await callback?.({
+            text: "the tip calculator is live at https://example.test/apps/tip-calculator/",
+            thought: "relay the verified result",
+          })) as Memory[] | undefined;
+          return {};
+        },
+      );
+      await SubAgentRouter.start(harness.runtime);
+      acp.emit(SESSION_ID, "task_complete", { response: "done" });
+      await vi.waitFor(() => {
+        expect(delivered).toBeDefined();
+      });
+      return { ...harness, delivered: delivered ?? [] };
+    }
+
+    it("stores the reply in the API origin room instead of dropping it", async () => {
+      const { createMemory, sendMessageToTarget, delivered, runtime } =
+        await deliverReply({ id: ROOM, type: "API" });
+
+      expect(sendMessageToTarget).toHaveBeenCalledTimes(1);
+      expect(createMemory).toHaveBeenCalledTimes(1);
+      const persisted = createMemory.mock.calls[0]?.[0] as Memory | undefined;
+      expect(persisted?.roomId).toBe(ROOM);
+      expect(persisted?.entityId).toBe(
+        (runtime as { agentId: string }).agentId,
+      );
+      expect(persisted?.content).toEqual({
+        text: "the tip calculator is live at https://example.test/apps/tip-calculator/",
+        source: "sub_agent_complete",
+        inReplyTo: PARENT_MSG,
+      });
+      expect(delivered).toEqual([persisted]);
+      const warn = (runtime as { logger: { warn: ReturnType<typeof vi.fn> } })
+        .logger.warn;
+      expect(
+        warn.mock.calls.some((call) =>
+          String(call[1]).includes("sub-agent reply delivery failed"),
+        ),
+      ).toBe(false);
+    });
+
+    it("keeps reporting the failure for a connector room that could not deliver", async () => {
+      const { createMemory, delivered, runtime } = await deliverReply({
+        id: ROOM,
+        type: "GROUP",
+      });
+
+      expect(createMemory).not.toHaveBeenCalled();
+      expect(delivered).toEqual([]);
+      const warn = (runtime as { logger: { warn: ReturnType<typeof vi.fn> } })
+        .logger.warn;
+      expect(
+        warn.mock.calls.some((call) =>
+          String(call[1]).includes("sub-agent reply delivery failed"),
+        ),
+      ).toBe(true);
+    });
   });
 
   it("keeps the internal workdir out of the task_complete planner header", async () => {
