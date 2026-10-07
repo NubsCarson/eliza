@@ -4,7 +4,12 @@
  * fallback serves leaves one warn-level record, the level the dev supervisor
  * keeps in bot.log. Stubbed fetch through the real AI SDK client; no network.
  */
-import { type GenerateTextParams, type IAgentRuntime, logger } from "@elizaos/core";
+import {
+  type GenerateTextParams,
+  type IAgentRuntime,
+  logger,
+  runWithTrajectoryContext,
+} from "@elizaos/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handleTextSmall } from "../models/text";
 import type { TextStreamResult } from "../types";
@@ -18,6 +23,7 @@ const TOOL_ARGUMENTS = JSON.stringify({ operation: "show", viewId: "chat" });
 let requestedModels: string[];
 let rateLimited: Set<string>;
 let primaryFailure: { status: number; error: Record<string, unknown> };
+let records: Record<string, unknown>[];
 
 function frame(model: string, delta: Record<string, unknown>, finishReason: string | null) {
   return `data: ${JSON.stringify({ id: "stream", object: "chat.completion.chunk", created: 1, model, choices: [{ index: 0, delta, finish_reason: finishReason }] })}\n\n`;
@@ -61,6 +67,7 @@ function answer(model: string, body: Record<string, unknown>): Response {
 
 beforeEach(() => {
   requestedModels = [];
+  records = [];
   rateLimited = new Set([PRIMARY]);
   primaryFailure = { status: 429, error: { message: "Tokens per minute limit exceeded" } };
   vi.stubEnv("ELIZA_PROVIDER", "cerebras");
@@ -98,12 +105,16 @@ afterEach(() => {
 });
 
 function runtime(settings: Record<string, string> = { OPENAI_FALLBACK_MODEL: FALLBACK }) {
+  const trajectories = {
+    isEnabled: () => true,
+    logLlmCall: (record: Record<string, unknown>) => records.push(record),
+  };
   return {
     getSetting: (key: string) => settings[key],
     character: { name: "Ada", system: "Reply to the user." },
     emitEvent: async () => {},
-    getService: () => null,
-    getServicesByType: () => [],
+    getService: () => trajectories,
+    getServicesByType: () => [trajectories],
   } as unknown as IAgentRuntime;
 }
 
@@ -154,9 +165,34 @@ describe("same-call retry on the configured fallback model", () => {
           chunks.push(chunk);
         };
       }
-      const result = await handleTextSmall(runtime(), params);
-      const output = await text(result);
+      const output = await runWithTrajectoryContext(
+        { trajectoryId: `fallback-${lane}`, trajectoryStepId: `fallback-${lane}-step` },
+        async () => text(await handleTextSmall(runtime(), params))
+      );
       expect(output).toBe(lane === "structured" ? TOOL_ARGUMENTS : "served by fallback");
+      // The 429ed primary attempt is a failed call, never a success-looking
+      // empty response that training-data export would keep.
+      const live = lane === "stream" || lane === "structured";
+      expect(records).toEqual([
+        expect.objectContaining({
+          model: PRIMARY,
+          modelType: "TEXT_SMALL",
+          finishReason: "error",
+          ...(live
+            ? {
+                response: "",
+                providerMetadata: expect.objectContaining({
+                  error: expect.stringContaining("Tokens per minute limit exceeded"),
+                }),
+              }
+            : {}),
+        }),
+        expect.objectContaining({
+          model: FALLBACK,
+          modelType: "TEXT_SMALL",
+          finishReason: lane === "structured" ? "tool-calls" : "stop",
+        }),
+      ]);
       if (lane !== "generate") expect(chunks.join("")).toBe(output);
       expect(requestedModels).toEqual([PRIMARY, FALLBACK]);
       expect(servedRecords(warn)).toEqual([

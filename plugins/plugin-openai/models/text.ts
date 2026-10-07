@@ -3813,9 +3813,22 @@ async function generateTextAtEndpoint(
         (failure as { statusCode?: number; status?: number }).statusCode ??
         (failure as { status?: number }).status;
       if (status === 429) {
+        // Record the failed attempt as the stream finalizer would have.
         logActiveTrajectoryLlmCall(runtime, {
           ...details,
           response: "",
+          finishReason: "error",
+          providerMetadata: {
+            ...(details.providerMetadata && typeof details.providerMetadata === "object"
+              ? details.providerMetadata
+              : {}),
+            providerFinishReason: details.finishReason,
+            error: composeToolDiagnosticRedactor(runtime)(
+              capturedStreamError instanceof Error
+                ? capturedStreamError.message
+                : String(capturedStreamError)
+            ),
+          },
           latencyMs: Math.max(0, Math.round(performance.now() - startedAt)),
         });
         throw capturedStreamError;
