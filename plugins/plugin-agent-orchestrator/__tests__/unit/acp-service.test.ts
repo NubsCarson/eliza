@@ -2091,6 +2091,83 @@ describe("AcpService", () => {
     );
   });
 
+  it("keeps a read image's base64 bytes out of tool events and the captured transcript", async () => {
+    // Live 2026-10-07 (bubble-pop): each screenshot read put ~0.5 MB of base64
+    // into a tool_running event and the task_complete reply was 1.8 MB.
+    const create = nextProc();
+    const service = new AcpService(runtime());
+    const toolOutputs: string[] = [];
+    const responses: string[] = [];
+    service.onSessionEvent((_sid, event, payload) => {
+      const record = payload as {
+        toolCall?: { output?: string };
+        response?: string;
+      };
+      if (event === "tool_running" && record.toolCall?.output) {
+        toolOutputs.push(record.toolCall.output);
+      }
+      if (event === "task_complete" && record.response) {
+        responses.push(record.response);
+      }
+    });
+    await service.start();
+    const spawned = service.spawnSession({
+      name: "s-img",
+      agentType: "codex",
+      workdir: "/tmp/acp-test",
+    });
+    await waitForSpawn(create);
+    closeOk(create);
+    const { sessionId } = await spawned;
+
+    const prompt = nextProc();
+    const sent = service.sendPrompt(sessionId, "check the page");
+    await waitForSpawn(prompt);
+    const bytes = "iVBORw0KGgo".repeat(5_000);
+    const update = {
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId,
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "read-1",
+          status: "completed",
+          title: "Read shot.png",
+          content: [
+            {
+              type: "content",
+              content: { type: "image", data: bytes, mimeType: "image/png" },
+            },
+          ],
+        },
+      },
+    };
+    prompt.proc.stdout.emit("data", Buffer.from(`${JSON.stringify(update)}\n`));
+    prompt.proc.stdout.emit(
+      "data",
+      Buffer.from(
+        `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"${sessionId}","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"looks right"}}}}\n`,
+      ),
+    );
+    prompt.proc.stdout.emit(
+      "data",
+      Buffer.from(
+        `{"jsonrpc":"2.0","id":"req-1","result":{"stopReason":"end_turn"},"sessionId":"${sessionId}"}\n`,
+      ),
+    );
+    closeOk(prompt);
+    const result = await sent;
+
+    const omitted = `[image/png data omitted: ${bytes.length} base64 chars;`;
+    expect(toolOutputs.at(-1)).toContain(omitted);
+    expect(toolOutputs.join("")).not.toContain("iVBORw0KGgoiVBORw0KGgo");
+    expect(result.response).toContain("[tool output: Read shot.png]");
+    expect(result.response).toContain(omitted);
+    expect(result.response).not.toContain("iVBORw0KGgoiVBORw0KGgo");
+    expect(responses.at(-1)?.length ?? 0).toBeLessThan(2_000);
+  });
+
   it("CLI sendPrompt leaves a truncated turn resumable instead of emitting task_complete", async () => {
     const create = nextProc();
     const service = new AcpService(runtime());

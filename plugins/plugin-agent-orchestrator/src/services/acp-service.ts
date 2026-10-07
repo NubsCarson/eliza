@@ -4946,7 +4946,9 @@ export class AcpService extends Service {
         sessionUpdate === "tool_call_update"
       ) {
         const status = stringifyMaybe(updateBlock?.status);
-        const toolOutput = updateBlock?.rawOutput ?? updateBlock?.content;
+        const toolOutput = withoutInlineImageBytes(
+          updateBlock?.rawOutput ?? updateBlock?.content,
+        );
         const ub = (updateBlock ?? {}) as Record<string, unknown>;
         const rawInput =
           ub.rawInput &&
@@ -6540,6 +6542,36 @@ export function extractUsageUpdate(
     costUsd,
     state: "measured",
   };
+}
+
+/**
+ * A tool call's output with every inline image's base64 bytes replaced by a
+ * note of what was omitted and where the original is. A worker reading its
+ * own screenshot gets back an ACP image block: live 2026-10-07 (bubble-pop)
+ * four reads put 0.5 MB each into the task timeline's tool_running events
+ * and, through the captured transcript, 1.8 MB into one task_complete reply.
+ * Every streamed chunk then re-read and rewrote that document, and a text
+ * verifier cannot read image bytes anyway.
+ */
+function withoutInlineImageBytes(value: unknown, depth = 0): unknown {
+  if (depth > 8 || value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) {
+    return value.map((entry) => withoutInlineImageBytes(entry, depth + 1));
+  }
+  const record = value as Record<string, unknown>;
+  if (record.type === "image" && typeof record.data === "string") {
+    const mime =
+      typeof record.mimeType === "string" ? record.mimeType : "image";
+    return {
+      ...record,
+      data: `[${mime} data omitted: ${record.data.length} base64 chars; the original is this tool call's source and the session's raw ACP stdout log]`,
+    };
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(record)) {
+    out[key] = withoutInlineImageBytes(entry, depth + 1);
+  }
+  return out;
 }
 
 function stringifyMaybe(value: unknown): string {
