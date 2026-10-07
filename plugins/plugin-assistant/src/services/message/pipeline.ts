@@ -1430,6 +1430,7 @@ export async function runV5MessageRuntimeStage1(
             catalogIndex: providerDiscoveryEnabled,
             deferNameIndex: true,
             taskIntents: messageHandler.plan.intents,
+            exposedToolNames: () => plannerTools.map((tool) => tool.name),
           },
         ),
       );

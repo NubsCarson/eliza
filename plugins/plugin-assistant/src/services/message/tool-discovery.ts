@@ -105,6 +105,8 @@ export function createPlannerToolDiscoveryAction(
     catalogIndex?: boolean;
     /** Current Stage-1 outcomes rank context-only loads, never explicit reads. */
     taskIntents?: readonly string[];
+    /** Names of the native tools currently exposed to the planner. */
+    exposedToolNames?: () => readonly string[];
   },
 ): Action {
   const catalogIndex = options?.catalogIndex === true;
@@ -132,6 +134,7 @@ export function createPlannerToolDiscoveryAction(
   const discoveryDescription =
     "Find authorized operations by query and/or contexts, or load exact names (parents load their families). " +
     "mode=load enables complete schemas in the next tool surface; use loaded tools to perform work. " +
+    "Tools already in this request's tool list are loaded with complete schemas: call them directly instead of loading them again. " +
     "Empty load selectors search the current task. mode=describe reads complete descriptions and selected parameter schemas without enabling tools; mode=describe,names=[] reads the complete authorized catalog. " +
     (catalogIndex
       ? "Without task context, names=[] returns a routing index. "
@@ -233,17 +236,6 @@ export function createPlannerToolDiscoveryAction(
         const freshActions = resolveAdditionalActions
           ? await resolveAdditionalActions([])
           : [...authorizedActions];
-        // A discovery query can name its domain without repeating `contexts`.
-        // Match whole registered domain phrases, not arbitrary description words;
-        // unknown domains keep global search and exact catalog loads stay available.
-        const inferredContexts =
-          contexts === undefined
-            ? inferActionSearchContexts(
-                freshActions,
-                query ?? "",
-                (context) => runtime.contexts?.get(context)?.aliases,
-              )
-            : [];
         const availableContexts = [
           ...new Set(
             freshActions
@@ -266,8 +258,45 @@ export function createPlannerToolDiscoveryAction(
           );
           return matching.length > 0 ? matching : [normalized];
         });
+        // Context-only loading serves this turn's work. Explicit describe/catalog
+        // reads retain membership semantics; an explicit query remains authoritative.
+        const taskQuery =
+          query === undefined && mode !== "describe"
+            ? getUserMessageText(message) ||
+              options?.taskIntents?.join("\n") ||
+              ""
+            : "";
+        // `general`/`simple` are routing tiers, not domains: initial retrieval
+        // and query inference never scope by them. As an explicit scope they
+        // hid every domain-owned operation: "remember my favorite tea" searched
+        // contexts=['general'], loaded six reminder/goal/note create tools and
+        // no MEMORY_CREATE, and paid a second discovery round (live 2026-10-07,
+        // step-1791342489824-0iu4xo). A ranked search drops them; with no
+        // domain left it searches as if contexts were omitted. A query-less
+        // describe still lists the members of the contexts it names.
+        const domainContexts =
+          mode === "describe" && query === undefined
+            ? explicitContexts
+            : explicitContexts?.filter(
+                (context) => context !== "general" && context !== "simple",
+              );
+        const scopedContexts =
+          domainContexts && domainContexts.length > 0
+            ? domainContexts
+            : undefined;
+        // A discovery query can name its domain without repeating `contexts`.
+        // Match whole registered domain phrases, not arbitrary description words;
+        // unknown domains keep global search and exact catalog loads stay available.
+        const inferredContexts =
+          scopedContexts === undefined
+            ? inferActionSearchContexts(
+                freshActions,
+                query ?? taskQuery,
+                (context) => runtime.contexts?.get(context)?.aliases,
+              )
+            : [];
         const searchContexts =
-          explicitContexts ??
+          scopedContexts ??
           (inferredContexts.length > 0 ? inferredContexts : undefined);
         const scopedActions =
           searchContexts === undefined
@@ -279,14 +308,6 @@ export function createPlannerToolDiscoveryAction(
                     .includes(normalizeContextId(context)),
                 ),
               );
-        // Context-only loading serves this turn's work. Explicit describe/catalog
-        // reads retain membership semantics; an explicit query remains authoritative.
-        const taskQuery =
-          query === undefined && mode !== "describe"
-            ? getUserMessageText(message) ||
-              options?.taskIntents?.join("\n") ||
-              ""
-            : "";
         const selection = retrieveContextualPlannerActions({
           actions: scopedActions,
           query: query ?? taskQuery,
@@ -462,7 +483,36 @@ export function createPlannerToolDiscoveryAction(
         contexts: [],
         deferUnselectedContexts: true,
       });
+      const exposedBefore = options?.exposedToolNames?.();
       onDiscover(selected, names);
+      const exposedAfter = options?.exposedToolNames?.();
+      // Loading tools the planner already holds leaves its surface unchanged,
+      // yet the result read "Named tools enabled" as if something new had
+      // arrived (live 2026-10-07: OWNER_REMINDERS, NOTES_LIST and
+      // OWNER_REMINDERS_UPDATE each cost a planner round with identical tool
+      // arrays before and after). Admission still ran above; say plainly that
+      // the requested tools were already callable.
+      if (
+        exposedBefore !== undefined &&
+        exposedAfter !== undefined &&
+        names.every((name) => exposedBefore.includes(name)) &&
+        exposedAfter.length === exposedBefore.length &&
+        exposedAfter.every((name) => exposedBefore.includes(name))
+      ) {
+        const alreadyLoadedTools = [...new Set(names)];
+        return {
+          success: true,
+          transcriptVisibility: "internal",
+          modelReplyRequired: true,
+          text: `Already loaded: ${alreadyLoadedTools.join(", ")} ${alreadyLoadedTools.length === 1 ? "is" : "are"} in this request's tool list with complete schemas. Call ${alreadyLoadedTools.length === 1 ? "it" : "them"} directly; loading again changes nothing. No tools changed and no domain work ran.`,
+          data: {
+            readOnlyOperation: true,
+            alreadyLoadedTools,
+            loadedOperationCount: 0,
+            loadedTools: [],
+          },
+        };
+      }
       return {
         success: true,
         transcriptVisibility: "internal",
