@@ -686,6 +686,14 @@ const availabilityIntervalProperties = {
   },
 } satisfies Record<string, ActionParameterSchema>;
 
+// Branches restate only the constraints; field guidance stays on the shared
+// properties above so each description reaches the planner once.
+const availabilityIntervalBranchProperties = Object.fromEntries(
+  Object.entries(availabilityIntervalProperties).map(
+    ([key, { description: _description, ...schema }]) => [key, schema],
+  ),
+);
+
 const availabilityIntervalSchema: ActionParameterSchema = {
   type: "object",
   properties: availabilityIntervalProperties,
@@ -694,13 +702,13 @@ const availabilityIntervalSchema: ActionParameterSchema = {
   anyOf: [
     {
       type: "object",
-      properties: availabilityIntervalProperties,
+      properties: availabilityIntervalBranchProperties,
       required: ["startAt", "durationMinutes"],
       additionalProperties: false,
     },
     {
       type: "object",
-      properties: availabilityIntervalProperties,
+      properties: availabilityIntervalBranchProperties,
       required: ["startAt", "endAt"],
       additionalProperties: false,
     },
@@ -1779,8 +1787,7 @@ export const calendarAction: Action & {
     {
       name: "action",
       description:
-        "Calendar op. feed, next_event, search_events, create_event, update_event, delete_event, trip_window, bulk_reschedule, check_availability, propose_times, update_preferences. " +
-        "update_event and delete_event need a target in the same call: top-level query (the event in its own words) or details.eventId/details.oldTitle; without one the call fails with CALENDAR_TARGET_UNRESOLVED. create_event needs details.start.",
+        "Calendar op. update_event and delete_event need a target in the same call: top-level query (the event in its own words) or details.eventId/details.oldTitle; without one the call fails with CALENDAR_TARGET_UNRESOLVED. create_event needs details.start.",
       required: false,
       schema: {
         type: "string" as const,
@@ -1789,19 +1796,15 @@ export const calendarAction: Action & {
     },
     {
       name: "intent",
-      description:
-        'Natural-language request. Examples: "calendar today", "flights this week", "create meeting tomorrow 3pm".',
+      description: "Natural-language request.",
       required: false,
       schema: { type: "string" as const },
     },
     {
       name: "title",
       description:
-        "Event title for create_event, the NEW name when update_event renames an event, or the existing target title for delete_event when query and details.eventId are absent. " +
-        "For update_event identify the existing event with `query` (its own words, e.g. 'piano lesson'), `details.oldTitle`, or `details.eventId` from a search_events/feed result; title never selects an update target. TOP-LEVEL flat. " +
-        "NEVER inside `details`. " +
-        "Example: `{ subaction: 'create_event', title: 'Dentist', details: { start: '...', end: '...' } }`. " +
-        "Move example: `{ subaction: 'update_event', query: 'piano lesson', details: { start: '...', end: '...' } }`.",
+        "Top-level, never inside details. Event title for create_event, the NEW name when update_event renames an event, or the existing target title for delete_event when query and details.eventId are absent. " +
+        "For update_event identify the existing event with query (its own words, e.g. 'piano lesson'), details.oldTitle, or details.eventId from a search_events/feed result; title never selects an update target.",
       descriptionCompressed:
         "title TOP-LEVEL; NOT details. create_event: title; update_event: NEW name only, target = query/oldTitle/eventId; delete_event: target title when query/eventId absent",
       required: false,
@@ -1814,8 +1817,8 @@ export const calendarAction: Action & {
     {
       name: "query",
       description:
-        "Event-content search phrase for search_events/travel_itinerary: flight, dentist, Denver. Dates and agenda/schedule words are not content filters; for a full day agenda use feed and omit query/queries. " +
-        "update_event/delete_event: the TARGET event in its own words (e.g. 'piano lesson') whenever details.eventId is not known. An update may also identify its target with details.oldTitle; a delete may use the existing title when query and eventId are absent.",
+        "Event-content search phrase: flight, dentist, Denver. Dates and agenda/schedule words are not content filters; for a full day agenda use feed and omit query/queries. " +
+        "update_event/delete_event: the TARGET event in its own words whenever details.eventId is not known.",
       required: false,
       subactions: [
         "feed",
@@ -1831,7 +1834,7 @@ export const calendarAction: Action & {
     {
       name: "queries",
       description:
-        "Optional event-content filters for search_events. Combined/deduped. Do not use dates as keywords; an unfiltered agenda uses feed with time bounds.",
+        "Additional event-content filters for search_events, combined with query; never dates.",
       required: false,
       subactions: ["search_events", "trip_window"],
       schema: { type: "array" as const, items: { type: "string" as const } },
@@ -1839,14 +1842,8 @@ export const calendarAction: Action & {
     {
       name: "details",
       description:
-        "For feed/search_events: use details.date and optional inclusive endDate for whole dates; use timeMin/timeMax for partial days. details.timeZone supplies the IANA timezone. For a full agenda use feed without query/queries. " +
-        "Structured fields for create_event/update_event/delete_event. " +
-        "`start`/`end`: local wall-clock ISO-8601 WITHOUT any offset or Z (e.g. 2026-09-10T18:00:00 for 6pm); never convert to UTC. When supplying the owner's local new start/end, explicitly include `details.timeZone` with the owner's configured IANA timezone; an update otherwise interprets them in the existing event's timezone, which may differ. If the user names another timezone, use that IANA zone for these values. " +
-        "For a move or reschedule the time the user names ('to 6pm') is the new `start`; keep the event's previous duration for `end` unless the user gives a new end. " +
-        "`details.date` selects the target event's current day, never the destination day of a move. " +
-        "create_event: `{ subaction: 'create_event', title: 'Dentist', details: { calendarId: 'cal_primary', start: '...', end: '...', location: '...' } }`. " +
-        "update_event: `{ subaction: 'update_event', details: { eventId: 'event_00040', calendarId: 'cal_primary', start: '...', end: '...' } }`. " +
-        "check_availability/propose_times time-window fields TOP LEVEL, not `details`.",
+        "Read-window and event fields; title and the check_availability/propose_times/update_preferences fields stay top-level. " +
+        "For a move or reschedule the time the user names ('to 6pm') is the new start (e.g. 2026-09-10T18:00:00 with timeZone); keep the event's previous duration for end unless the user gives a new end.",
       descriptionCompressed:
         "details create|update|delete: calendarId,start/end,eventId,location; owner-local start/end require owner's IANA timeZone; date = target's current day; title/window TOP",
       required: false,
@@ -1864,7 +1861,7 @@ export const calendarAction: Action & {
     {
       name: "durationMinutes",
       description:
-        "Requested length in minutes. For check_availability, supply the user's duration directly with startAt and omit endAt; code calculates the end. For propose_times, this is each suggested slot's length for legacy callers. Top-level field, not inside details.",
+        "Top-level requested length in minutes. check_availability: the user's duration with startAt, omitting endAt; code calculates the end. propose_times: each suggested slot's length (legacy callers).",
       required: false,
       subactions: ["propose_times", "check_availability"],
       schema: { type: "number" },
@@ -1872,7 +1869,7 @@ export const calendarAction: Action & {
     {
       name: "duration",
       description:
-        "For a new event, supply minutes only. Use existingEventQuery only to reschedule an event already on the calendar, never for a new event's title. Also supply minutes when changing that existing event's duration. This proposes slots without changing events.",
+        "Proposes slots without changing events. For a new event, supply minutes only. Use existingEventQuery only to reschedule an event already on the calendar, never for a new event's title, plus minutes when changing its duration.",
       required: false,
       subactions: ["propose_times"],
       schema: {
@@ -1929,7 +1926,7 @@ export const calendarAction: Action & {
     {
       name: "windowEnd",
       description:
-        "propose_times latest local clock, YYYY-MM-DDTHH:mm:ss without offset or Z. Code applies timeZone; do not convert to UTC.",
+        "propose_times latest local clock, in the same format as windowStart.",
       required: false,
       subactions: ["propose_times"],
       schema: { type: "string" as const },
@@ -1945,9 +1942,7 @@ export const calendarAction: Action & {
     {
       name: "startAt",
       description:
-        "TOP-LEVEL flat. check_availability start. ISO-8601. " +
-        "Example: `{ subaction: 'check_availability', startAt: '2026-05-14T09:00:00Z', endAt: '2026-05-14T10:00:00Z' }`. " +
-        "Do NOT wrap check_availability args in `details`.",
+        "check_availability start, ISO-8601; top-level, not inside details.",
       required: false,
       subactions: ["check_availability"],
       requiredForSubactions: ["check_availability"],
@@ -1956,7 +1951,7 @@ export const calendarAction: Action & {
     {
       name: "endAt",
       description:
-        "TOP-LEVEL flat. Explicit check_availability end, ISO-8601. Omit when supplying durationMinutes. If both are supplied they must agree.",
+        "Explicit check_availability end, ISO-8601; top-level. Omit when supplying durationMinutes; if both are supplied they must agree.",
       required: false,
       subactions: ["check_availability"],
       schema: { type: "string" as const, minLength: 1 },
@@ -1972,17 +1967,14 @@ export const calendarAction: Action & {
     {
       name: "preferredStartLocal",
       description:
-        "TOP-LEVEL flat for update_preferences. Earliest start local HH:MM 24h. " +
-        "Example: `{ subaction: 'update_preferences', preferredStartLocal: '09:00', preferredEndLocal: '17:00', blackoutWindows: [...] }`. " +
-        "Do NOT wrap update_preferences args in `details`.",
+        "update_preferences earliest start, local HH:MM 24h; top-level, not inside details.",
       required: false,
       subactions: ["update_preferences"],
       schema: { type: "string" as const },
     },
     {
       name: "preferredEndLocal",
-      description:
-        "TOP-LEVEL flat for update_preferences. Latest end local HH:MM 24h. See `preferredStartLocal`.",
+      description: "update_preferences latest end, local HH:MM 24h; top-level.",
       required: false,
       subactions: ["update_preferences"],
       schema: { type: "string" as const },

@@ -402,12 +402,15 @@ it("keeps null unknown rather than a destination guess and retains timed extract
   const unknown = { ...plan, nativeProjection: null };
   expect(buildTaskCreatePlan(unknown)?.nativeProjection).toBeNull();
   expect(parseNativeTaskCreatePlan(unknown)).toBeNull();
-  expect(taskCreatePlanGuidance(true)).toContain("use null for mode=create");
-  expect(taskCreatePlanGuidance(false)).toContain("Otherwise omit it.");
+  expect(TASK_CREATE_PLAN_PARAMETER.description).toContain(
+    "use null for mode=create",
+  );
+  expect(taskCreatePlanGuidance()).toContain("Otherwise omit it.");
 });
 
 it("guides current app/conversation delivery without changing unknown or permission authority", () => {
-  const guidance = taskCreatePlanGuidance(true);
+  // The native tool carries the same destination contract as the extractor.
+  const guidance = TASK_CREATE_PLAN_PARAMETER.description;
   expect(guidance).toContain("delivery in the current app or conversation");
   expect(guidance).toContain(
     "explicitly requests Apple Reminders, including alongside app delivery",

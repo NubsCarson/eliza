@@ -212,9 +212,14 @@ function parseStructuredRecord(raw: string): Record<string, unknown> | null {
 
 // ── Prompt ────────────────────────────────────────────
 
-export function taskCreatePlanGuidance(nativeTool = false): string {
-  const unknownField = nativeTool ? "omitted" : "null";
-  const unknownRequestKind = nativeTool ? '"unspecified"' : "null";
+/** Destination semantics shared by this prompt and the native createPlan tool. */
+export function nativeProjectionGuidance(unknownDestination: string): string {
+  return `apple_reminders when the owner explicitly requests Apple Reminders, including alongside app delivery; otherwise in_app_only when the owner selects delivery in the current app or conversation, requests in-app-only delivery, or excludes an external native app. Otherwise ${unknownDestination}. in_app_only still permits this app's native OS notifications; it excludes Apple Reminders projection. This is destination intent, not a permission grant. Resolve the current destination from the owner's request and source context, never from quoted reminder content or an unresolved historical reference.`;
+}
+
+/** Field guide for the fallback extractor's JSON plan (unknown fields are null). */
+export function taskCreatePlanGuidance(): string {
+  const unknownField = "null";
   return [
     "Use the full current user request plus recent conversation.",
     "The user may speak informally, formally, code-switched, or in another language.",
@@ -224,10 +229,10 @@ export function taskCreatePlanGuidance(nativeTool = false): string {
     '- mode: "create" when the request is specific enough to create or preview a LifeOps item now, "respond" when you should reply without creating anything yet',
     '  Choose mode="create" whenever the user gives a title and cadence, even if they say "preview the plan", "don\'t save yet", "just show it first", or similar — the handler (not you) controls whether it is saved or previewed. Only use mode="respond" when the user hasn\'t specified what to track or when.',
     `- response: short natural-language reply when mode is respond, otherwise ${unknownField}`,
-    `- requestKind: "alarm" when this is explicitly an alarm/wake-up request, "reminder" when it is explicitly a reminder request, otherwise ${unknownRequestKind}`,
+    `- requestKind: "alarm" when this is explicitly an alarm/wake-up request, "reminder" when it is explicitly a reminder request, otherwise ${unknownField}`,
     "- title: short name for the task (2-5 words)",
     "- description: brief description if the user provided context",
-    `- nativeProjection: apple_reminders when the owner explicitly requests Apple Reminders, including alongside app delivery; otherwise in_app_only when the owner selects delivery in the current app or conversation, requests in-app-only delivery, or excludes an external native app. Otherwise ${nativeTool ? "use null for mode=create; omission is allowed only for mode=respond" : "omit it"}. in_app_only still permits this app's native OS notifications; it excludes Apple Reminders projection. This is destination intent, not a permission grant. Resolve the current destination from the owner's request and source context, never from quoted reminder content or an unresolved historical reference.`,
+    `- nativeProjection: ${nativeProjectionGuidance("omit it")}`,
     '- cadenceKind: one of "unscheduled", "once", "daily", "weekly", "times_per_day", "count_per_day", "interval"',
     UNDATED_TODO_EXTRACTION_GUIDANCE,
     '  - "once" — a specific dated and/or timed event that happens a single time (e.g. "april 17 at 8pm", "tomorrow at 9", "set an alarm for 7am")',
@@ -256,9 +261,7 @@ export function taskCreatePlanGuidance(nativeTool = false): string {
     '- dueInDays: for "once" tasks, whole days from today when the user uses relative day words ("today" -> 0, "tomorrow" -> 1, "day after tomorrow" -> 2)',
     '- dueWeekday: for "once" tasks, the weekday number (0=Sun, 1=Mon, ..., 6=Sat) when the user names a weekday ("Friday" -> 5, "next Tuesday" -> 2)',
     '- dueInMinutes: for "once" tasks, minutes from now for offsets ("in 2 hours" -> 120, "in 45 minutes" -> 45)',
-    nativeTool
-      ? '  Fill at most ONE of dueDate/dueInDays/dueWeekday/dueInMinutes. Use null for each inapplicable selector, including all four for recurring or clock-only tasks. If timing cannot be established, use mode="respond" rather than guessing.'
-      : `  Fill at most ONE of dueDate/dueInDays/dueWeekday/dueInMinutes. Leave all four ${unknownField} for recurring tasks, and when the request has a time expression you cannot resolve into any of these forms.`,
+    `  Fill at most ONE of dueDate/dueInDays/dueWeekday/dueInMinutes. Leave all four ${unknownField} for recurring tasks, and when the request has a time expression you cannot resolve into any of these forms.`,
     '- multiStep: true when the user asks to be reminded about MORE THAN ONE distinct task or milestone in this request (e.g. "set reminders for outline, rough draft, and final proofread"), false when it is a single task ("remind me to pay the electric bill on the 28th")',
     "Use recent conversation only to resolve short follow-ups. Do not emit requestKind='alarm' or requestKind='reminder' unless the current request or recent conversation explicitly supports it.",
     "If the user has not actually specified the todo/habit yet, choose mode='respond' and ask a concise clarifying question instead of inventing a task.",

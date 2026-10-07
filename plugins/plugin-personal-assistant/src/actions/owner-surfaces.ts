@@ -147,7 +147,7 @@ function makeOwnerLifeAction(args: {
     parameters: [
       {
         name: "action",
-        description: `Owner item op: ${allowedActions.join("|")}.`,
+        description: "Owner item op.",
         required: true,
         schema: { type: "string" as const, enum: [...allowedActions] },
       },
@@ -159,7 +159,7 @@ function makeOwnerLifeAction(args: {
         // OWNER_ROUTINES and silently rerouted a habit save into the goals
         // store, so the definitionCountDelta contract never saw the save.
         name: "kind",
-        description: `Backing kind (fixed to "${args.defaultKind}" for this surface; do not change).`,
+        description: "Fixed backing kind; do not change.",
         required: false,
         schema: {
           type: "string" as const,
@@ -188,7 +188,7 @@ function makeOwnerLifeAction(args: {
       },
       {
         name: "target",
-        description: `Supply the existing item ID or exact title for update/${allowedActions.includes("cancel") ? "cancel/" : ""}delete/complete/skip/snooze or a single-item review. Copy the title named in the current request; do not omit it for snooze or guess an unnamed item. For create or review of all items, omit target or use an empty string; do not send the literal string null.`,
+        description: `Existing item ID or exact title for update/${allowedActions.includes("cancel") ? "cancel/" : ""}delete/complete/skip/snooze or a single-item review: copy the title named in the current request; never omit it for snooze or guess an unnamed item. For create or review of all items, omit it or send an empty string, never the literal string null.`,
         required: false,
         aliases: ["query", "item", "task", "reminder", "id", "which"],
         schema: { type: "string" as const },
@@ -205,7 +205,7 @@ function makeOwnerLifeAction(args: {
         name: "idempotencyKey",
         subactions: ["create"],
         description:
-          "Create-definition operation identity: reuse the same key and request when retrying; use distinct keys only for intentionally separate items, even if their content is identical. For other operations or unkeyed creation, omit this field or send an empty string. Whitespace-only tool values also mean omission.",
+          "Create-definition identity: reuse the same key and request when retrying; distinct keys only for intentionally separate items, even with identical content. Otherwise omit it or send an empty string.",
         required: false,
         modelOmissionSentinels: [""],
         schema: { type: "string" as const, minLength: 1, maxLength: 256 },
@@ -214,7 +214,7 @@ function makeOwnerLifeAction(args: {
         name: "confirmed",
         subactions: ["create"],
         description:
-          'create-only: set true ONLY when the owner is confirming a save the assistant previously previewed ("yes, save that") — it saves immediately instead of previewing. Never set on the first request.',
+          'create-only: true ONLY when the owner confirms a save the assistant previously previewed ("yes, save that"); it then saves instead of previewing. Never on the first request.',
         required: false,
         schema: { type: "boolean" as const },
       },
@@ -580,8 +580,7 @@ export const ownerRoutinesAction: Action = {
   parameters: [
     {
       name: "action",
-      description:
-        "Routine op: create|update|delete|complete|skip|snooze|review|schedule_summary|schedule_inspect.",
+      description: "Routine op.",
       required: true,
       schema: { type: "string" as const, enum: [...OWNER_ROUTINE_ACTIONS] },
     },
