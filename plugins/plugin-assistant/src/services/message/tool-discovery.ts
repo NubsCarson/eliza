@@ -188,9 +188,24 @@ export function createPlannerToolDiscoveryAction(
       let query = isObjectRecord(callOptions?.parameters)
         ? callOptions.parameters.query
         : undefined;
-      const contexts = isObjectRecord(callOptions?.parameters)
+      let contexts = isObjectRecord(callOptions?.parameters)
         ? callOptions.parameters.contexts
         : undefined;
+      // Exact names are the stronger request: when a planner also sends a
+      // query or contexts, load the named tools instead of rejecting the call.
+      // Live 2026-10-07: qwen sent {names: ["NOTES_CREATE"], query} three
+      // times, each rejected, and the note was never saved.
+      if (
+        Array.isArray(names) &&
+        names.length > 0 &&
+        names.every(
+          (name) => typeof name === "string" && name.trim().length > 0,
+        ) &&
+        (query !== undefined || contexts !== undefined)
+      ) {
+        query = undefined;
+        contexts = undefined;
+      }
       const emptyLoad =
         mode !== "describe" &&
         query === undefined &&

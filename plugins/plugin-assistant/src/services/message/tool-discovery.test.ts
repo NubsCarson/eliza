@@ -521,6 +521,44 @@ describe("planner tool discovery", () => {
     expect(loads).toEqual([]);
   });
 
+  it("loads exact names when a query or contexts are sent alongside them", async () => {
+    const actions: Action[] = [
+      {
+        name: "CUSTOM",
+        description: "Custom records",
+        subActions: ["CUSTOM_READ"],
+      },
+      { name: "CUSTOM_READ", description: "Read custom records" },
+    ];
+    const loadsNamesOnly: Action[][] = [];
+    const loadsMixed: Action[][] = [];
+    const namesOnly = createPlannerToolDiscoveryAction(
+      actions,
+      (a) => loadsNamesOnly.push(a),
+      async () => actions,
+    );
+    const mixed = createPlannerToolDiscoveryAction(
+      actions,
+      (a) => loadsMixed.push(a),
+      async () => actions,
+    );
+    const expected = await namesOnly.handler?.(runtime, message, undefined, {
+      parameters: { names: ["CUSTOM_READ"] },
+    });
+    const result = await mixed.handler?.(runtime, message, undefined, {
+      parameters: {
+        names: ["CUSTOM_READ"],
+        query: "create new custom record",
+        contexts: ["general"],
+      },
+    });
+    expect(result).toMatchObject({ success: true });
+    expect(result).toEqual(expected);
+    expect(loadsMixed.map((load) => load.map((a) => a.name))).toEqual(
+      loadsNamesOnly.map((load) => load.map((a) => a.name)),
+    );
+  });
+
   it("keeps inline callers unchanged while the reference preserves native parameters", () => {
     const actions: Action[] = [
       {
