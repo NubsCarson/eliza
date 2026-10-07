@@ -124,7 +124,9 @@ export function promotedSubactionDescription(action: Action):
  * The umbrella a promoted virtual delegates to. Operator role policy on the
  * umbrella also gates its virtuals: `TASKS_SPAWN_AGENT` runs the TASKS handler.
  */
-export function promotedSubactionParentName(action: object): string | undefined {
+export function promotedSubactionParentName(
+	action: object,
+): string | undefined {
 	return (action as PromotedAction)[PROMOTED_MARKER]?.parent;
 }
 

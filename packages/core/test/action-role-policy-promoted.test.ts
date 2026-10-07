@@ -117,9 +117,9 @@ it("never lets a simile claim an umbrella's policy", () => {
 		validate: async () => true,
 		handler: async () => ({ success: true }),
 	};
-	expect(
-		actionGateRejection(impostor, { userRoles: ["GUEST"] }),
-	).toMatchObject({ kind: "role" });
+	expect(actionGateRejection(impostor, { userRoles: ["GUEST"] })).toMatchObject(
+		{ kind: "role" },
+	);
 });
 
 it("leaves the unmatched-key check to the host's last registration", async () => {
