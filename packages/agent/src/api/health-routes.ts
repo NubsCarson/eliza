@@ -5,7 +5,7 @@
  * plugins loaded/failed, service registrations including failed starts, swarm
  * coordinator, connector statuses), and
  * `GET /api/runtime` (deep, memoized reflective snapshot of the runtime object
- * graph for the debug UI).
+ * graph for the debug UI, with known secret values redacted).
  *
  * Read-only introspection; both status endpoints treat optional local-inference
  * and cloud health as best-effort and degrade rather than 500. Also exports
@@ -20,8 +20,10 @@ import {
   type AgentRuntime,
   getModelProviderHealth,
   getSwarmCoordinatorService,
+  MIN_SECRET_LENGTH,
   ModelType,
   parseCanonicalInteger,
+  redactSensitiveText,
   toWellFormedUnicode,
   truncateWellFormed,
 } from "@elizaos/core";
@@ -29,6 +31,7 @@ import type { ElizaConfig } from "@elizaos/host/protocol";
 import { hasTextGenerationHandler } from "@elizaos/plugin-assistant";
 import { isCloudProvisionedContainer } from "@elizaos/plugin-elizacloud/cloud-config/cloud-provisioning";
 import { createDevCloudConfigAuthorityView } from "../config/dev-cloud-env-authority.ts";
+import { isSensitiveConfigKey } from "../config/sensitive-keys.ts";
 import { getDeferredBootStatus } from "../runtime/deferred-boot-status.ts";
 import { detectRuntimeModel } from "./agent-model.ts";
 import type { ConnectorHealthMonitor } from "./connector-health.ts";
@@ -109,6 +112,49 @@ interface RuntimeDebugSerializeOptions {
   maxArrayLength: number;
   maxObjectEntries: number;
   maxStringLength: number;
+}
+/**
+ * Replaces every known secret value in snapshot text with `[REDACTED]`.
+ * Services and clients keep their own copies of credentials, so values are
+ * matched wherever they appear, not only in their source field. Sources: all
+ * character secrets, plus sensitive-keyed values of the character settings, the
+ * runtime's constructor settings (serialized as its own `settings` property)
+ * and the process environment, with each key's decrypted runtime setting.
+ * Core's credential-pattern sweep then masks values held only at runtime, such
+ * as minted Bearer tokens and URL userinfo.
+ */
+function createRuntimeSecretRedactor(
+  runtime: AgentRuntime,
+): (text: string) => string {
+  const secrets = new Set<string>();
+  const add = (value: unknown) => {
+    if (typeof value === "string" && value.length >= MIN_SECRET_LENGTH)
+      secrets.add(value);
+  };
+  const sources: Array<[source: object | undefined, everyKey: boolean]> = [
+    [runtime.character.secrets, true],
+    [runtime.character.settings?.secrets, true],
+    [runtime.character.settings, false],
+    [Object.getOwnPropertyDescriptor(runtime, "settings")?.value, false],
+    [process.env, false],
+  ];
+  for (const [source, everyKey] of sources) {
+    for (const [key, value] of Object.entries(source ?? {})) {
+      if (!everyKey && !isSensitiveConfigKey(key)) continue;
+      add(value);
+      add(runtime.getSetting(key));
+    }
+  }
+  // Longest first, so a secret that contains another is replaced whole.
+  const ordered = [...secrets].sort((a, b) => b.length - a.length);
+  return (text) =>
+    redactSensitiveText(
+      ordered.reduce(
+        (redacted, secret) => redacted.replaceAll(secret, "[REDACTED]"),
+        text,
+      ),
+      { mode: "tools" },
+    );
 }
 /**
  * /api/runtime serializes the entire runtime object graph (six deep reflective
@@ -224,14 +270,16 @@ function describeRuntimeServiceOrder(
 export function serializeForRuntimeDebug(
   value: unknown,
   options: RuntimeDebugSerializeOptions,
+  redact: (text: string) => string,
 ): unknown {
   const seen = new WeakMap<object, string>();
   const visit = (current: unknown, path: string, depth: number): unknown => {
     if (current === null) return null;
     const kind = typeof current;
     if (kind === "string") {
-      if ((current as string).length <= options.maxStringLength) return current;
-      const wellFormedString = toWellFormedUnicode(current as string);
+      const text = redact(current as string);
+      if (text.length <= options.maxStringLength) return text;
+      const wellFormedString = toWellFormedUnicode(text);
       const max = options.maxStringLength;
       let preview: string;
       if (max <= 0) {
@@ -279,10 +327,10 @@ export function serializeForRuntimeDebug(
       const out: Record<string, unknown> = {
         __type: "error",
         name: err.name,
-        message: err.message,
+        message: redact(err.message),
       };
       if (err.stack) {
-        const wellFormedStack = toWellFormedUnicode(err.stack);
+        const wellFormedStack = toWellFormedUnicode(redact(err.stack));
         if (wellFormedStack.length > options.maxStringLength) {
           const max = options.maxStringLength;
           if (max <= 0) {
@@ -413,10 +461,11 @@ export function serializeForRuntimeDebug(
     const properties: Record<string, unknown> = {};
     for (let i = 0; i < limit; i++) {
       const propertyKey = allKeys[i];
-      const keyLabel =
+      const keyLabel = redact(
         typeof propertyKey === "string"
           ? propertyKey
-          : `[${String(propertyKey)}]`;
+          : `[${String(propertyKey)}]`,
+      );
       const descriptor = Object.getOwnPropertyDescriptor(obj, propertyKey);
       if (!descriptor) continue;
       if ("value" in descriptor) {
@@ -954,6 +1003,7 @@ export async function handleHealthRoutes(
             runtime.evaluators,
             "evaluator",
           );
+          const redact = createRuntimeSecretRedactor(runtime);
           return {
             runtimeAvailable: true,
             generatedAt,
@@ -978,24 +1028,36 @@ export async function handleHealthRoutes(
               services: orderServices,
             },
             sections: {
-              runtime: serializeForRuntimeDebug(runtime, serializeOptions),
+              runtime: serializeForRuntimeDebug(
+                runtime,
+                serializeOptions,
+                redact,
+              ),
               plugins: serializeForRuntimeDebug(
                 runtime.plugins,
                 serializeOptions,
+                redact,
               ),
               actions: serializeForRuntimeDebug(
                 runtime.actions,
                 serializeOptions,
+                redact,
               ),
               providers: serializeForRuntimeDebug(
                 runtime.providers,
                 serializeOptions,
+                redact,
               ),
               evaluators: serializeForRuntimeDebug(
                 runtime.evaluators,
                 serializeOptions,
+                redact,
               ),
-              services: serializeForRuntimeDebug(servicesMap, serializeOptions),
+              services: serializeForRuntimeDebug(
+                servicesMap,
+                serializeOptions,
+                redact,
+              ),
             },
           };
         },
