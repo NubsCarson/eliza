@@ -1216,6 +1216,141 @@ describe("runLifeOperationHandler update against an unsaved preview", () => {
       context: { reason: "update_target_not_found", pendingPreview: null },
     });
   });
+
+  it("keeps an unrelated pending preview out of not-found evidence", async () => {
+    const runtime = birthdayRuntime("none");
+    await previewBirthdayCard(runtime);
+    const renderReply = vi
+      .spyOn(assistant, "renderGroundedActionReply")
+      .mockResolvedValue({ kind: "deferred", grounding: "complete grounding" });
+
+    const result = await runLifeOperationHandler(
+      runtime,
+      birthdayFollowup("move my dentist appointment to friday"),
+      undefined,
+      {
+        parameters: {
+          action: "update",
+          subaction: "update",
+          kind: "definition",
+          target: "dentist appointment",
+          details: { date: "2026-10-09" },
+          ownerSurface: "OWNER_REMINDERS",
+        },
+      } as HandlerOptions,
+    );
+
+    // The birthday-card preview is live but is not what the update names.
+    expect(result).toMatchObject({
+      success: false,
+      data: {
+        error: "LIFEOPS_TARGET_NOT_FOUND",
+        target: "dentist appointment",
+      },
+    });
+    expect(result.data?.pendingPreview).toBeUndefined();
+    expect(renderReply.mock.calls[0]?.[0]).toMatchObject({
+      fallback: "I could not find that item to update.",
+      context: { reason: "update_target_not_found", pendingPreview: null },
+    });
+    expect(serviceState.updateCalls).toHaveLength(0);
+    expect(serviceState.createCalls).toHaveLength(0);
+  });
+
+  it("renders a failed saved-target lookup as the service_error result", async () => {
+    const runtime = birthdayRuntime("edit");
+    await previewBirthdayCard(runtime);
+    const { LifeOpsService, LifeOpsServiceError } = await import(
+      "../lifeops/service.js"
+    );
+    vi.spyOn(LifeOpsService.prototype, "listDefinitions").mockRejectedValue(
+      new LifeOpsServiceError("Definitions are unavailable", 503),
+    );
+    const renderReply = vi
+      .spyOn(assistant, "renderGroundedActionReply")
+      .mockResolvedValue({ kind: "deferred", grounding: "complete grounding" });
+
+    const result = await runLifeOperationHandler(
+      runtime,
+      birthdayFollowup("actually make that birthday card one sunday"),
+      undefined,
+      {
+        parameters: {
+          action: "update",
+          subaction: "update",
+          kind: "definition",
+          target: BIRTHDAY_TITLE,
+          details: { date: "2026-10-11" },
+          ownerSurface: "OWNER_REMINDERS",
+        },
+      } as HandlerOptions,
+    );
+
+    expect(result).toMatchObject({
+      success: false,
+      data: {
+        actionName: "OWNER_REMINDERS",
+        error: "LIFEOPS_SERVICE_ERROR",
+        status: 503,
+      },
+      effectReceipts: [{ outcome: "failed" }],
+    });
+    expect(renderReply).toHaveBeenCalledOnce();
+    expect(renderReply.mock.calls[0]?.[0]).toMatchObject({
+      scenario: "service_error",
+      context: { status: 503, operation: "update" },
+    });
+    expect(serviceState.updateCalls).toHaveLength(0);
+    expect(serviceState.createCalls).toHaveLength(0);
+  });
+
+  it("gives a routed update the target the update branch uses, not the preview", async () => {
+    // No planner action: the target arrives only from the routing pass.
+    const runtime = makeRuntime((prompt) => {
+      if (prompt.includes(FOLLOWUP_CLASSIFIER)) {
+        return JSON.stringify({ mode: "edit" });
+      }
+      if (prompt.includes("umbrella and extract its parameters")) {
+        return JSON.stringify({
+          action: "update",
+          params: { kind: "definition", target: "workout" },
+          missing: [],
+          confidence: 0.9,
+        });
+      }
+      if (prompt.includes("create_definition request")) {
+        return taskPlanJson({
+          title: BIRTHDAY_TITLE,
+          cadenceKind: "once",
+          dueDate: "2026-10-10",
+          timeOfDay: "09:00",
+          timeZone: "America/New_York",
+        });
+      }
+      return "";
+    });
+    await previewBirthdayCard(runtime);
+
+    const result = await runLifeOperationHandler(
+      runtime,
+      birthdayFollowup("actually move that one to evenings"),
+      undefined,
+      {
+        parameters: {
+          subaction: "update",
+          kind: "definition",
+          details: { cadence: { kind: "daily", windows: ["evening"] } },
+          ownerSurface: "OWNER_REMINDERS",
+        },
+      } as HandlerOptions,
+    );
+
+    expect(result.data?.deferred).toBeUndefined();
+    expect(serviceState.updateCalls).toEqual([
+      expect.objectContaining({ id: "def-1" }),
+    ]);
+    expect(serviceState.createCalls).toHaveLength(0);
+  });
 });
 
 const MULTILINGUAL_CONTRADICTORY_UNSCHEDULED_TEXTS = [
