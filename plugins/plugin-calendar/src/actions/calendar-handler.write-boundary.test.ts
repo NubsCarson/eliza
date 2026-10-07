@@ -707,6 +707,293 @@ describe("calendar conversational write boundary", () => {
       expect(logger.warn).not.toHaveBeenCalled();
     });
   });
+  describe("planner-supplied attendees", () => {
+    // Live 2026-10-07 battery P9a (step-1791354566188-3bjhdw) and P9c1
+    // (step-1791354593007-8y495g): planner arguments and extraction verbatim.
+    const p9aSourceNote = {
+      agentId: "main",
+      noteId: "019f3284-5f6a-7904-ab98-92c0992a9162",
+      contentHash:
+        "477dcbf2a8551a5eb5bf801662a9f66e49bc34190829e658fc3e33818fbb684c",
+    };
+    async function live(args: {
+      observedAt: string;
+      text: string;
+      parameters: Record<string, unknown>;
+      extracted: Record<string, unknown>;
+      previousResults?: ActionResult[];
+    }) {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date(args.observedAt));
+      try {
+        const { runtime, service, reportError, logger } = fixture();
+        const action = createCalendarActionRunner({
+          mutationGateway: {
+            schedule: vi.fn(),
+            modify: vi.fn(),
+            cancel: vi.fn(),
+          },
+          runJsonModel: (async () => ({
+            rawResponse: JSON.stringify(args.extracted),
+            parsed: args.extracted,
+          })) as CalendarActionDeps["runJsonModel"],
+          runTextModel: async () => null,
+          recentConversationTexts: async () => [],
+        });
+        const result = await action.handler(
+          runtime,
+          {
+            id: "00000000-0000-4000-8000-000000000aab",
+            entityId: "00000000-0000-4000-8000-000000000aac",
+            roomId: "00000000-0000-4000-8000-000000000aad",
+            createdAt: Date.parse(args.observedAt),
+            content: {
+              text: args.text,
+              metadata: { uiTimeZone: "America/New_York" },
+            },
+          } as Memory,
+          undefined,
+          {
+            parameters: args.parameters,
+            ...(args.previousResults
+              ? { actionContext: { previousResults: args.previousResults } }
+              : {}),
+          },
+        );
+        return { result, service, reportError, logger };
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+    const p9a = (previousResults?: ActionResult[]) =>
+      live({
+        observedAt: "2026-10-07T06:29:26.150Z",
+        text: "put a car inspection on my calendar friday at 3pm",
+        parameters: {
+          action: "create_event",
+          title: "car inspection",
+          details: {
+            start: "2026-10-09T15:00:00",
+            durationMinutes: 60,
+            sourceNote: p9aSourceNote,
+            attendees: [{ email: "sam@nubilio.org", displayName: "Sam" }],
+          },
+        },
+        extracted: {
+          requiresInput: false,
+          clarification: null,
+          grantId: "eliza-calendar",
+          calendarId: "primary",
+          title: "car inspection",
+          description: null,
+          location: null,
+          startAt: "2026-10-09T15:00:00",
+          endAt: null,
+          timeZone: "America/New_York",
+          recurrence: null,
+          travelOriginAddress: null,
+          durationMinutes: 60,
+          isShortPreparation: false,
+        },
+        previousResults,
+      });
+
+    it("creates P9a without the invented note or the unrequested guest", async () => {
+      const { result, service, logger, reportError } = await p9a();
+      expect(result).toMatchObject({
+        success: true,
+        effectReceipts: [{ outcome: "applied" }],
+        data: {
+          attendeesNotAdded: [
+            {
+              email: "sam@nubilio.org",
+              displayName: "Sam",
+              reason: "not_requested",
+            },
+          ],
+        },
+      });
+      expect(result.data?.awaitingUserInput).toBeUndefined();
+      const written = service.createCalendarEvent.mock.calls[0]?.[1];
+      expect(written).toMatchObject({
+        grantId: "eliza-calendar",
+        title: "car inspection",
+      });
+      expect(written?.attendees).toBeUndefined();
+      expect(written?.sourceNote).toBeUndefined();
+      expect(JSON.stringify(result.data?.replyContext)).toContain(
+        "Sam <sam@nubilio.org> was not added as a guest: the user did not ask for this guest.",
+      );
+      // The invented sourceNote is dropped on its own, before the attendee gate.
+      expect(logger.warn).toHaveBeenCalledOnce();
+      expect(reportError).not.toHaveBeenCalled();
+    });
+
+    it("rejects the P9a sourceNote before any attendee or calendar work when Notes returned another", async () => {
+      const { result, service } = await p9a([
+        {
+          success: true,
+          data: {
+            actionName: "NOTES_GET",
+            op: "get",
+            notes: [
+              {
+                id: "other",
+                title: "Oil change",
+                body: "",
+                sourceNote: { ...p9aSourceNote, noteId: "other" },
+              },
+            ],
+          },
+        },
+      ]);
+      expect(result).toMatchObject({
+        success: false,
+        data: {
+          error: "CALENDAR_NOTE_SOURCE_UNGROUNDED",
+          invalidParameterNames: ["details.sourceNote"],
+        },
+      });
+      expect(service.getCalendarFeed).not.toHaveBeenCalled();
+      expect(service.createCalendarEvent).not.toHaveBeenCalled();
+    });
+
+    it("creates P9c1 on the built-in calendar and reports the unverified named guest", async () => {
+      const { result, service } = await live({
+        observedAt: "2026-10-07T06:29:52.983Z",
+        text: "add a 30 min call with marcus thursday at 10am",
+        parameters: {
+          action: "create_event",
+          intent: "add a 30 min call with marcus thursday at 10am",
+          title: "Call with Marcus",
+          details: {
+            start: "2026-10-08T10:00:00",
+            durationMinutes: 30,
+            attendees: [{ email: "marcus@unknown.com" }],
+          },
+        },
+        extracted: {
+          requiresInput: false,
+          clarification: null,
+          grantId: "eliza-calendar",
+          calendarId: "primary",
+          title: "call with marcus",
+          startAt: "2026-10-08T10:00:00",
+          endAt: "2026-10-08T10:30:00",
+          timeZone: "America/New_York",
+          durationMinutes: 30,
+        },
+      });
+      expect(result).toMatchObject({
+        success: true,
+        effectReceipts: [{ outcome: "applied" }],
+        data: {
+          attendeesNotAdded: [
+            { email: "marcus@unknown.com", reason: "address_unverified" },
+          ],
+        },
+      });
+      const written = service.createCalendarEvent.mock.calls[0]?.[1];
+      expect(written).toMatchObject({ title: "call with marcus" });
+      expect(written?.attendees).toBeUndefined();
+      expect(JSON.stringify(result.data?.replyContext)).toContain(
+        "marcus@unknown.com was not added as a guest: the user did not give that address.",
+      );
+    });
+
+    const google = {
+      ...key,
+      provider: "google",
+      grantId: "connector-account:work",
+      connectorAccountId: "work",
+    };
+    const googleCalendars = [
+      {
+        ...google,
+        provider: "google" as const,
+        side: "owner" as const,
+        accountEmail: "sam@acme.com",
+        summary: "Primary",
+        description: null,
+        primary: true,
+        accessRole: "owner",
+        backgroundColor: null,
+        foregroundColor: null,
+        timeZone: "America/New_York",
+        selected: true,
+        includeInFeed: true,
+        selectionVersion: 1,
+      },
+    ];
+    it("still pauses a shared calendar before inviting a named guest's unverified address", async () => {
+      const { result, service, schedule } = await create(
+        {
+          title: "Call with Marcus",
+          startAt: start,
+          endAt: end,
+          grantId: google.grantId,
+        },
+        [],
+        {
+          text: "add a call with marcus on my work google calendar",
+          createdAt: Date.parse("2027-09-17T12:00:00Z"),
+          details: { attendees: [{ email: "marcus@unknown.com" }] },
+        },
+        google,
+        googleCalendars,
+      );
+      expect(result).toMatchObject({
+        success: false,
+        data: {
+          error: "CALENDAR_ATTENDEE_IDENTITY_REQUIRED",
+          awaitingUserInput: true,
+        },
+      });
+      expect(service.prepareCalendarEventCreate).not.toHaveBeenCalled();
+      expect(schedule).not.toHaveBeenCalled();
+    });
+
+    it("never requires the shared calendar's own account as a guest", async () => {
+      const { result, schedule } = await create(
+        {
+          title: "Review",
+          startAt: start,
+          endAt: end,
+          grantId: google.grantId,
+        },
+        [],
+        {
+          text: "sam here, put the review on my work google calendar",
+          createdAt: Date.parse("2027-09-17T12:00:00Z"),
+          details: {
+            attendees: [{ email: "sam@acme.com", displayName: "Sam" }],
+          },
+        },
+        google,
+        googleCalendars,
+      );
+      expect(result).toMatchObject({
+        success: true,
+        data: {
+          approvalRequired: true,
+          attendeesNotAdded: [
+            {
+              email: "sam@acme.com",
+              displayName: "Sam",
+              reason: "calendar_account",
+            },
+          ],
+        },
+      });
+      expect(schedule).toHaveBeenCalledWith(
+        expect.objectContaining({
+          request: expect.not.objectContaining({
+            attendees: expect.anything(),
+          }),
+        }),
+      );
+    });
+  });
   it("excludes only the moved event and never calls stale coverage free", async () => {
     const { runtime, service } = fixture([busy]);
     const result = await evaluateCalendarWriteAvailability({

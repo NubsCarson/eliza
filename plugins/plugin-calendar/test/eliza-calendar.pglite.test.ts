@@ -530,7 +530,7 @@ describe("built-in Eliza calendar (real PGlite)", { timeout: 30_000 }, () => {
     ).toHaveLength(1);
   });
 
-  it("rejects an unverified proposed guest before creating an event", async () => {
+  it("creates without an unrequested proposed guest and reports it", async () => {
     const action = createCalendarActionRunner({
       runTextModel: vi.fn(async () => null),
       runJsonModel: vi.fn(async ({ actionType }) =>
@@ -577,16 +577,22 @@ describe("built-in Eliza calendar (real PGlite)", { timeout: 30_000 }, () => {
         },
       },
     );
-    expect(result?.success).toBe(false);
-    expect(JSON.stringify(result)).toContain(
-      "CALENDAR_ATTENDEE_IDENTITY_REQUIRED",
-    );
+    expect(result?.success, JSON.stringify(result)).toBe(true);
+    expect(result?.data).toMatchObject({
+      attendeesNotAdded: [
+        { email: "shawmakesmagic@example.invalid", reason: "not_requested" },
+      ],
+    });
     expect(
-      (await pg.query("SELECT id FROM app_calendar.life_calendar_events")).rows,
-    ).toEqual([]);
+      (
+        await pg.query(
+          "SELECT attendees_json FROM app_calendar.life_calendar_events",
+        )
+      ).rows,
+    ).toEqual([{ attendees_json: "[]" }]);
   });
 
-  it("pauses a named guest with an unverified address before any calendar write", async () => {
+  it("creates without a named guest's unverified address and reports it", async () => {
     const reported = vi.spyOn(runtime, "reportError");
     const action = createCalendarActionRunner({
       runTextModel: vi.fn(async () => null),
@@ -636,27 +642,25 @@ describe("built-in Eliza calendar (real PGlite)", { timeout: 30_000 }, () => {
         },
       },
     );
-    expect(result?.success).toBe(false);
-    expect(reported).toHaveBeenCalledWith(
-      "calendar:action",
-      expect.any(Error),
-      expect.objectContaining({ diagnosticOnly: true }),
-    );
+    expect(result?.success, JSON.stringify(result)).toBe(true);
+    expect(reported).not.toHaveBeenCalled();
     expect(result?.data).toMatchObject({
-      error: "CALENDAR_ATTENDEE_IDENTITY_REQUIRED",
-      requiresInput: true,
-      awaitingUserInput: true,
-      retryable: false,
+      attendeesNotAdded: [
+        {
+          email: "dana@unverified-mailbox.net",
+          displayName: "Dana",
+          reason: "address_unverified",
+        },
+      ],
     });
-    expect(result?.effectReceipts?.[0]).toMatchObject({
-      outcome: "failed",
-      failure: { acceptance: "rejected" },
-    });
+    expect(result?.data?.awaitingUserInput).toBeUndefined();
+    expect(result?.effectReceipts?.[0]).toMatchObject({ outcome: "applied" });
     const feed = await service.getCalendarFeed(INTERNAL_URL, {
       timeMin: "2026-09-18T00:00:00Z",
       timeMax: "2026-09-19T00:00:00Z",
     });
-    expect(feed.events).toEqual([]);
+    expect(feed.events).toHaveLength(1);
+    expect(feed.events[0].attendees).toEqual([]);
   });
 
   it("preserves a guest from selected user history after a time-only follow-up", async () => {
@@ -1222,7 +1226,7 @@ describe("built-in Eliza calendar (real PGlite)", { timeout: 30_000 }, () => {
     },
   );
 
-  it("rejects an unverified proposed guest before creating an event", async () => {
+  it("creates without an unrequested proposed guest and reports it", async () => {
     const action = createCalendarActionRunner({
       runTextModel: vi.fn(async () => null),
       runJsonModel: vi.fn(async () => ({
@@ -1265,13 +1269,19 @@ describe("built-in Eliza calendar (real PGlite)", { timeout: 30_000 }, () => {
         },
       },
     );
-    expect(result?.success).toBe(false);
-    expect(JSON.stringify(result)).toContain(
-      "CALENDAR_ATTENDEE_IDENTITY_REQUIRED",
-    );
+    expect(result?.success, JSON.stringify(result)).toBe(true);
+    expect(result?.data).toMatchObject({
+      attendeesNotAdded: [
+        { email: "shawmakesmagic@example.invalid", reason: "not_requested" },
+      ],
+    });
     expect(
-      (await pg.query("SELECT id FROM app_calendar.life_calendar_events")).rows,
-    ).toEqual([]);
+      (
+        await pg.query(
+          "SELECT attendees_json FROM app_calendar.life_calendar_events",
+        )
+      ).rows,
+    ).toEqual([{ attendees_json: "[]" }]);
   });
 
   it("does not mutate an event when the same update both replaces and clears a field", async () => {

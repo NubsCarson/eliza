@@ -3756,10 +3756,14 @@ type CreateEventRequestBuildArgs = {
    */
   /** The user's current authoritative text: model-authored recurrence and travel fields are honored only when it states them. */
   authorizingUserTexts?: ReadonlyArray<string | null | undefined>;
+  /** The destination calendar's own account addresses; never a guest. */
+  calendarAccountEmails?: ReadonlyArray<string | null | undefined>;
 };
 
 type CreateEventRequestBuildResult = {
   title: string | undefined;
+  /** Proposed attendees left off the request; facts for the reply. */
+  attendeesNotAdded: CalendarAttendeeNotAdded[];
   resolvedStartAt: string | undefined;
   resolvedWindowPreset:
     | "tomorrow_morning"
@@ -3926,12 +3930,22 @@ export function buildCreateEventRequest(
           args.fallbackRequest?.recurrence,
         ],
   );
+  const grantId = connectorGrantIdDetail(args.details);
+  const attendees = userAuthorizedCalendarAttendees(
+    normalizeCalendarAttendees(args.details) ?? args.fallbackRequest?.attendees,
+    args.authorizingUserTexts ?? [],
+    {
+      sharesWithGuests: grantId !== ELIZA_CALENDAR_GRANT_ID,
+      accountEmails: args.calendarAccountEmails,
+    },
+  );
 
   return {
     title,
     resolvedStartAt,
     resolvedWindowPreset,
     travelIntent,
+    attendeesNotAdded: attendees.notAdded,
     request: {
       sourceNote: parseCalendarNoteSource(
         args.details?.sourceNote !== undefined
@@ -3940,7 +3954,7 @@ export function buildCreateEventRequest(
       ),
       mode: connectorModeDetail(args.details) ?? args.fallbackRequest?.mode,
       side: connectorSideDetail(args.details) ?? args.fallbackRequest?.side,
-      grantId: connectorGrantIdDetail(args.details),
+      grantId,
       calendarId:
         calendarIdDetail(args.details) ??
         sanitizeCalendarId(args.fallbackRequest?.calendarId),
@@ -3963,11 +3977,7 @@ export function buildCreateEventRequest(
         args.fallbackRequest?.timeZone,
       durationMinutes: resolvedDurationMinutes,
       windowPreset: resolvedWindowPreset,
-      attendees: userAuthorizedCalendarAttendees(
-        normalizeCalendarAttendees(args.details) ??
-          args.fallbackRequest?.attendees,
-        args.authorizingUserTexts ?? [],
-      ),
+      attendees: attendees.attendees,
       recurrence,
     },
   };
@@ -4650,11 +4660,11 @@ export function attendeeEmailAccepted(email: string): boolean {
 const RESERVED_EXAMPLE_DOMAIN_PATTERN =
   /(?:^|\.)(?:example\.(?:com|net|org)|example|invalid|test|localhost)$/i;
 
-/** Reject unresolved attendees before any calendar write. */
+/** A named guest whose unverified address a shared calendar would reach. */
 function calendarAttendeeIdentityRequired(): CalendarServiceError {
   return new CalendarServiceError(
     400,
-    "No event was created. A proposed attendee's email address is not verified. Ask whether that guest is intended and for their exact email address, or confirm that no guest should be included; do not guess an address or silently omit an attendee.",
+    "No event was created. The user named a guest but gave no email address for them, and this calendar shares the event with every attendee address. Ask for that guest's exact email address, or whether to create the event without them; do not guess an address.",
     "CALENDAR_ATTENDEE_IDENTITY_REQUIRED",
   );
 }
@@ -4668,12 +4678,42 @@ function calendarAttendeeArgumentInvalid(): CalendarServiceError {
   );
 }
 
-/** Every proposed attendee needs explicit address evidence before creating an event. */
+/** A proposed attendee that was not written to the event, and why. */
+export type CalendarAttendeeNotAdded = {
+  email: string;
+  displayName?: string;
+  /**
+   * calendar_account: the destination calendar's own account, the organizer.
+   * not_requested: the user named no such guest.
+   * address_unverified: the user named the guest but wrote no address.
+   */
+  reason: "calendar_account" | "not_requested" | "address_unverified";
+};
+
+/**
+ * Only an address the user wrote is written as a guest. A planner-authored
+ * address is never written. It blocks the create only when the destination
+ * shares events with attendee addresses and the user named that guest; any
+ * other create proceeds without it and reports the omission. Live 2026-10-07
+ * the planner attached the owner as sam@nubilio.org to "put a car inspection
+ * on my calendar" and invented marcus@unknown.com for "a call with marcus";
+ * both built-in calendar creates were refused although no address was sent.
+ */
 export function userAuthorizedCalendarAttendees(
   attendees: CreateLifeOpsCalendarEventAttendee[] | undefined,
   userTexts: ReadonlyArray<string | null | undefined>,
-): CreateLifeOpsCalendarEventAttendee[] | undefined {
-  if (!attendees?.length) return undefined;
+  destination: {
+    /** False only for the built-in calendar, which never contacts attendees. */
+    sharesWithGuests: boolean;
+    /** The destination calendar's own account addresses. */
+    accountEmails?: ReadonlyArray<string | null | undefined>;
+  } = { sharesWithGuests: true },
+): {
+  attendees: CreateLifeOpsCalendarEventAttendee[] | undefined;
+  notAdded: CalendarAttendeeNotAdded[];
+} {
+  const notAdded: CalendarAttendeeNotAdded[] = [];
+  if (!attendees?.length) return { attendees: undefined, notAdded };
   const spoken = userTexts
     .filter((text): text is string => typeof text === "string")
     .join("\n")
@@ -4684,18 +4724,69 @@ export function userAuthorizedCalendarAttendees(
       .map((token) => token.replace(/^[._+-]+|[._+-]+$/g, ""))
       .filter((token) => token.length > 0),
   );
+  const accountEmails = new Set(
+    (destination.accountEmails ?? []).flatMap((email) =>
+      typeof email === "string" && email.trim()
+        ? [email.trim().toLowerCase()]
+        : [],
+    ),
+  );
+  const kept: CreateLifeOpsCalendarEventAttendee[] = [];
   for (const attendee of attendees) {
     const email = attendee.email.trim().toLowerCase();
     const at = email.lastIndexOf("@");
+    const omit = (reason: CalendarAttendeeNotAdded["reason"]) =>
+      notAdded.push({
+        email: attendee.email,
+        ...(attendee.displayName ? { displayName: attendee.displayName } : {}),
+        reason,
+      });
+    if (accountEmails.has(email)) {
+      omit("calendar_account");
+      continue;
+    }
     if (
-      at <= 0 ||
-      !words.has(email) ||
-      RESERVED_EXAMPLE_DOMAIN_PATTERN.test(email.slice(at + 1))
+      at > 0 &&
+      words.has(email) &&
+      !RESERVED_EXAMPLE_DOMAIN_PATTERN.test(email.slice(at + 1))
     ) {
+      kept.push(attendee);
+      continue;
+    }
+    const mailbox = at > 0 ? email.slice(0, at) : email;
+    const named = [
+      email,
+      mailbox,
+      ...mailbox.split(/[._+-]+/),
+      ...(attendee.displayName ?? "").toLowerCase().split(/[^\p{L}\p{N}]+/u),
+    ].some((name) => name.length > 1 && words.has(name));
+    if (named && destination.sharesWithGuests) {
       throw calendarAttendeeIdentityRequired();
     }
+    omit(named ? "address_unverified" : "not_requested");
   }
-  return attendees;
+  return { attendees: kept.length > 0 ? kept : undefined, notAdded };
+}
+
+const CALENDAR_ATTENDEE_NOT_ADDED_FACTS: Record<
+  CalendarAttendeeNotAdded["reason"],
+  string
+> = {
+  calendar_account: "it is this calendar's own account",
+  not_requested: "the user did not ask for this guest",
+  address_unverified: "the user did not give that address",
+};
+
+/** Reply facts for proposed attendees an applied create left off. */
+export function describeCalendarAttendeesNotAdded(
+  notAdded: readonly CalendarAttendeeNotAdded[],
+): string {
+  return notAdded
+    .map(
+      ({ email, displayName, reason }) =>
+        ` ${displayName ? `${displayName} <${email}>` : email} was not added as a guest: ${CALENDAR_ATTENDEE_NOT_ADDED_FACTS[reason]}.`,
+    )
+    .join("");
 }
 
 export function normalizeCalendarAttendees(
@@ -5653,6 +5744,9 @@ const calendarAction: CalendarHandlerAction = {
           explicitTitle,
           inferredTitle,
           authorizingUserTexts,
+          calendarAccountEmails: calendarContext.calendars
+            .filter((calendar) => calendar.grantId === destination.key.grantId)
+            .map((calendar) => calendar.accountEmail),
           // The outer planner identifies CALENDAR and supplies hints; this
           // domain-specific extraction has the authoritative calendar context,
           // timezone, and local-date anchors needed to normalize wall time.
@@ -5903,12 +5997,15 @@ const calendarAction: CalendarHandlerAction = {
               textFieldAddsDetail(createdEvent.description, createdEvent.title),
           });
           const fallback =
-            verifiedReply ??
-            `Created “${createdEvent.title}” for ${formatVerifiedEventMoment(
-              new Date(createdEvent.startAt),
-              createdEvent.timezone || createTimeZone,
-              new Date(calendarMessageObservedAt(message)),
-            )}.`;
+            (verifiedReply ??
+              `Created “${createdEvent.title}” for ${formatVerifiedEventMoment(
+                new Date(createdEvent.startAt),
+                createdEvent.timezone || createTimeZone,
+                new Date(calendarMessageObservedAt(message)),
+              )}.`) +
+            describeCalendarAttendeesNotAdded(
+              createEventBuild.attendeesNotAdded,
+            );
           return respond({
             success: true,
             text: await renderReply("create_event_completed", fallback, {
@@ -5924,6 +6021,9 @@ const calendarAction: CalendarHandlerAction = {
               subaction: "create_event",
               approvalRequired: false,
               event: createdEvent,
+              ...(createEventBuild.attendeesNotAdded.length > 0
+                ? { attendeesNotAdded: createEventBuild.attendeesNotAdded }
+                : {}),
               ...(travelBuffer ? { travelBuffer } : {}),
             },
           });
@@ -5946,6 +6046,9 @@ const calendarAction: CalendarHandlerAction = {
             approvalRequestId: approval.requestId,
             approvalState: approval.state,
             request: requestToApprove,
+            ...(createEventBuild.attendeesNotAdded.length > 0
+              ? { attendeesNotAdded: createEventBuild.attendeesNotAdded }
+              : {}),
             ...(travelBuffer ? { travelBuffer } : {}),
           },
         });

@@ -1,52 +1,120 @@
 /**
- * Planner-supplied addresses require explicit user address evidence; names pause.
+ * Planner-supplied addresses are written only with explicit user address
+ * evidence. Without it the built-in calendar creates without them and reports
+ * the omission; a shared calendar pauses only for a guest the user named.
  * Pure helper, no runtime; the real-PGlite handler case lives in
  * test/eliza-calendar.pglite.test.ts.
  */
 import { describe, expect, it } from "vitest";
 import { userAuthorizedCalendarAttendees } from "./calendar-handler";
 
-describe("userAuthorizedCalendarAttendees", () => {
-  it("rejects unverified proposals without silently omitting an attendee", () => {
-    expect(() =>
-      userAuthorizedCalendarAttendees(
-        [{ email: "shawmakesmagic@example.invalid" }],
-        ["add a barber appointment friday at 3pm to my calendar"],
-      ),
-    ).toThrow("email address is not verified");
-    expect(() =>
-      userAuthorizedCalendarAttendees(
-        [{ email: "dana@acme.com", displayName: "Dana" }],
-        ["add a dentist appointment friday at 3pm"],
-      ),
-    ).toThrow("email address is not verified");
-  });
+const builtIn = { sharesWithGuests: false };
+const shared = { sharesWithGuests: true };
 
-  it("keeps explicit addresses and pauses unverified named guests", () => {
+describe("userAuthorizedCalendarAttendees", () => {
+  it("keeps addresses the user wrote", () => {
     expect(
       userAuthorizedCalendarAttendees(
         [{ email: "bob@acme.com" }],
         ["invite bob@acme.com to the standup at 10"],
+        shared,
       ),
-    ).toEqual([{ email: "bob@acme.com" }]);
-    expect(() =>
-      userAuthorizedCalendarAttendees(
-        [{ email: "dana.k@acme.com", displayName: "Dana K" }],
-        ["lunch with dana k on friday at noon"],
-      ),
-    ).toThrow("email address is not verified");
-    expect(() =>
-      userAuthorizedCalendarAttendees(
-        [{ email: "bob@acme.com" }, { email: "eve@acme.com" }],
-        ["set up a call with bob tomorrow at 9"],
-      ),
-    ).toThrow("email address is not verified");
+    ).toEqual({ attendees: [{ email: "bob@acme.com" }], notAdded: [] });
     expect(
       userAuthorizedCalendarAttendees(
         [{ email: "bob@acme.com" }],
         ["book it for friday at 2", "bob@acme.com should be on it"],
-      ),
+        shared,
+      ).attendees,
     ).toEqual([{ email: "bob@acme.com" }]);
+  });
+
+  it("creates on the built-in calendar without an invented guest and says why", () => {
+    // Live 2026-10-07 P9a and P9c1 planner attendees, verbatim.
+    expect(
+      userAuthorizedCalendarAttendees(
+        [{ email: "sam@nubilio.org", displayName: "Sam" }],
+        ["put a car inspection on my calendar friday at 3pm"],
+        builtIn,
+      ),
+    ).toEqual({
+      attendees: undefined,
+      notAdded: [
+        {
+          email: "sam@nubilio.org",
+          displayName: "Sam",
+          reason: "not_requested",
+        },
+      ],
+    });
+    expect(
+      userAuthorizedCalendarAttendees(
+        [{ email: "marcus@unknown.com" }],
+        ["add a 30 min call with marcus thursday at 10am"],
+        builtIn,
+      ),
+    ).toEqual({
+      attendees: undefined,
+      notAdded: [{ email: "marcus@unknown.com", reason: "address_unverified" }],
+    });
+  });
+
+  it("keeps a written guest while leaving an unverified one off", () => {
+    expect(
+      userAuthorizedCalendarAttendees(
+        [{ email: "bob@acme.com" }, { email: "eve@acme.com" }],
+        ["set up a call with bob@acme.com and eve tomorrow at 9"],
+        builtIn,
+      ),
+    ).toEqual({
+      attendees: [{ email: "bob@acme.com" }],
+      notAdded: [{ email: "eve@acme.com", reason: "address_unverified" }],
+    });
+  });
+
+  it("pauses a shared calendar only for a named guest without an address", () => {
+    expect(() =>
+      userAuthorizedCalendarAttendees(
+        [{ email: "dana.k@acme.com", displayName: "Dana K" }],
+        ["lunch with dana k on friday at noon"],
+        shared,
+      ),
+    ).toThrow("gave no email address");
+    expect(
+      userAuthorizedCalendarAttendees(
+        [{ email: "dana@acme.com", displayName: "Dana" }],
+        ["add a dentist appointment friday at 3pm"],
+        shared,
+      ),
+    ).toEqual({
+      attendees: undefined,
+      notAdded: [
+        {
+          email: "dana@acme.com",
+          displayName: "Dana",
+          reason: "not_requested",
+        },
+      ],
+    });
+  });
+
+  it("never requires the calendar's own account as a guest", () => {
+    expect(
+      userAuthorizedCalendarAttendees(
+        [{ email: "Sam@Acme.com", displayName: "Sam" }],
+        ["sam here: book the review friday at 3pm"],
+        { sharesWithGuests: true, accountEmails: ["sam@acme.com", null] },
+      ),
+    ).toEqual({
+      attendees: undefined,
+      notAdded: [
+        {
+          email: "Sam@Acme.com",
+          displayName: "Sam",
+          reason: "calendar_account",
+        },
+      ],
+    });
   });
 
   it("never keeps a reserved example-domain address, even when quoted", () => {
@@ -54,12 +122,35 @@ describe("userAuthorizedCalendarAttendees", () => {
       userAuthorizedCalendarAttendees(
         [{ email: "someone@example.com" }],
         ["invite someone@example.com"],
+        shared,
       ),
-    ).toThrow("email address is not verified");
+    ).toThrow("gave no email address");
+    expect(
+      userAuthorizedCalendarAttendees(
+        [{ email: "someone@example.com" }],
+        ["invite someone@example.com"],
+        builtIn,
+      ).notAdded,
+    ).toEqual([{ email: "someone@example.com", reason: "address_unverified" }]);
+  });
+
+  it("treats an unknown destination as shared", () => {
+    expect(() =>
+      userAuthorizedCalendarAttendees(
+        [{ email: "marcus@unknown.com" }],
+        ["add a 30 min call with marcus thursday at 10am"],
+      ),
+    ).toThrow("gave no email address");
   });
 
   it("passes undefined through and drops an empty list", () => {
-    expect(userAuthorizedCalendarAttendees(undefined, ["x"])).toBeUndefined();
-    expect(userAuthorizedCalendarAttendees([], ["x"])).toBeUndefined();
+    expect(userAuthorizedCalendarAttendees(undefined, ["x"])).toEqual({
+      attendees: undefined,
+      notAdded: [],
+    });
+    expect(userAuthorizedCalendarAttendees([], ["x"])).toEqual({
+      attendees: undefined,
+      notAdded: [],
+    });
   });
 });
