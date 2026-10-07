@@ -392,6 +392,8 @@ type EvaluatorDecisionState = {
   hasUnresolvedToolFailure: boolean;
   intents: { id: string; text: string }[];
   evidenceSteps: { id: string; tool: string; success: boolean }[];
+  /** Tools the planner can call this turn, as the planner loop supplied them. */
+  plannerTools: string[];
   /** Runtime-checked Calendar facts after a draft claimed an unproven read. */
   calendarReview?: readonly string[];
 };
@@ -407,6 +409,12 @@ function renderEvaluatorDecisionState(state: EvaluatorDecisionState): string {
     `clipboardAvailable: ${state.clipboardAvailable}`,
     `requiresReplyField: ${state.requiresReplyField}`,
     `hasUnresolvedToolFailure: ${state.hasUnresolvedToolFailure}`,
+    ...(state.plannerTools.length
+      ? [
+          `Planner tools this turn: ${JSON.stringify(state.plannerTools)}`,
+          "A capability is unavailable only when none of these tools provides it. While one can do outstanding requested work, decide CONTINUE so the planner calls it; never report that capability as missing.",
+        ]
+      : []),
     "Intent sources (check the full original request as well):",
     ...state.intents.map((intent) => `${intent.id}: ${intent.text}`),
     "Evidence step sources (complete results remain above):",
@@ -549,6 +557,10 @@ async function runEvaluatorWithSelectedModel(
     latestStep?.result?.transcriptVisibility === "internal" &&
     latestStep.result.modelReplyRequired === true &&
     !latestStep.result.userFacingText?.trim();
+  // Live 2026-10-07 (step-1791393701819-vx66yx) the evaluator finished an
+  // owner's build request with "no shell, no repo clone, no deploy action"
+  // while TERMINAL_SHELL was offered to the planner: it saw only the steps.
+  const plannerToolNames = params.context.metadata?.plannerToolNames;
   // Dynamic eligibility belongs after the evidence, not inside the reusable
   // schema or system instructions. The same checks are enforced after decoding.
   const decisionState: EvaluatorDecisionState = {
@@ -574,6 +586,11 @@ async function runEvaluatorWithSelectedModel(
         success: step.result?.success === true,
       }),
     ),
+    plannerTools: Array.isArray(plannerToolNames)
+      ? plannerToolNames.filter(
+          (name): name is string => typeof name === "string" && name !== "",
+        )
+      : [],
     ...(calendarReview ? { calendarReview } : {}),
   };
   const responseSchema = structuredClone(evaluatorSchema);
