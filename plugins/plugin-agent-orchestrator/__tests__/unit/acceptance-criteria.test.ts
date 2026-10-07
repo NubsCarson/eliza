@@ -7,6 +7,7 @@
 import type { IAgentRuntime } from "@elizaos/core";
 import { describe, expect, it, vi } from "vitest";
 import {
+  canonicalizeServedUrls,
   DEFAULT_CRITERIA_TEMPLATES,
   detectTaskType,
   generateDefaultAcceptanceCriteria,
@@ -233,5 +234,75 @@ describe("generateDefaultAcceptanceCriteria", () => {
       runtime,
     );
     expect(criteria).toEqual(many);
+  });
+});
+
+describe("served-route criteria (live 2026-10-07 bubble-pop / tip-calc)", () => {
+  const route = {
+    urlMappings: [
+      { urlPrefix: "http://127.0.0.1:6900/apps/", localPath: "data/apps/" },
+      { urlPrefix: "https://nubilio.org/apps/", localPath: "data/apps/" },
+    ],
+  };
+
+  it("classifies 'build a web app … and deploy it' as an app build", () => {
+    expect(
+      detectTaskType("build a web app that lists todos and deploy it"),
+    ).toBe("app-build");
+  });
+
+  it("names a served app by its canonical trailing-slash URL", async () => {
+    const runtime = runtimeWithModel(
+      JSON.stringify({
+        criteria: [
+          "the page is served at https://nubilio.org/apps/bubble-pop without redirect or error",
+          "nubilio.org/apps/bubble-pop/ shows the bubbles",
+          "a click on a bubble at https://nubilio.org/apps/bubble-pop pops it.",
+        ],
+      }),
+    );
+    const criteria = await generateDefaultAcceptanceCriteria(
+      "build a tiny bubble pop page at nubilio.org/apps/bubble-pop",
+      "app-build",
+      runtime,
+      route,
+    );
+    expect(criteria).toEqual([
+      "the page is served at https://nubilio.org/apps/bubble-pop/ without redirect or error",
+      "nubilio.org/apps/bubble-pop/ shows the bubbles",
+      "a click on a bubble at https://nubilio.org/apps/bubble-pop/ pops it.",
+    ]);
+  });
+
+  it("canonicalizes every served prefix and leaves file URLs as written", () => {
+    expect(
+      canonicalizeServedUrls(
+        "curl http://127.0.0.1:6900/apps/bubble-pop returns 200 and https://nubilio.org/apps/bubble-pop/style.css loads",
+        route,
+      ),
+    ).toBe(
+      "curl http://127.0.0.1:6900/apps/bubble-pop/ returns 200 and https://nubilio.org/apps/bubble-pop/style.css loads",
+    );
+  });
+
+  it("tells the refinement how the workdir is served and forbids unstated or infrastructure constraints", async () => {
+    const runtime = runtimeWithModel(JSON.stringify({ criteria: ["x"] }));
+    await generateDefaultAcceptanceCriteria(
+      "build a tiny tip calculator page",
+      "app-build",
+      runtime,
+      route,
+    );
+    const prompt = (
+      runtime.useModel as unknown as { mock: { calls: unknown[][] } }
+    ).mock.calls[0]?.[1] as { prompt: string };
+    expect(prompt.prompt).toContain(
+      "files under data/apps/ in the workdir are served at https://nubilio.org/apps/",
+    );
+    expect(prompt.prompt).toContain("WITH a trailing slash");
+    expect(prompt.prompt).toContain("no redirect bans");
+    expect(prompt.prompt).toContain(
+      "could only be met by changing servers, proxies, ingress",
+    );
   });
 });

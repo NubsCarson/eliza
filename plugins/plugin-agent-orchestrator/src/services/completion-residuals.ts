@@ -24,10 +24,16 @@
  */
 import { spawnSync } from "node:child_process";
 import { statSync } from "node:fs";
+import * as path from "node:path";
+import {
+  extractWriteLedger,
+  type ToolLedgerEvent,
+} from "./claimed-file-verification.js";
 import {
   type OrchestratorOwnedArtifact,
   ownedArtifactStillMatches,
 } from "./orchestrator-artifact-ownership.js";
+import { boundedExcerpt } from "./transcript-sanitizer.js";
 
 const GIT_TIMEOUT_MS = 10_000;
 const GIT_MAX_BUFFER = 8 * 1024 * 1024;
@@ -51,7 +57,8 @@ export function residualsGateEnabled(): boolean {
 export type CompletionResidualKind =
   | "uncommitted_changes"
   | "unpushed_commits"
-  | "failing_tests_reported";
+  | "failing_tests_reported"
+  | "out_of_bounds_actions";
 
 /** One machine-detected reason the completion is not actually finished. */
 export interface CompletionResidual {
@@ -153,6 +160,90 @@ export interface CompletionResidualsInput {
   residualRisks?: readonly string[];
   /** Files the orchestrator wrote and can verify by content fingerprint. */
   orchestratorOwnedArtifacts?: readonly OrchestratorOwnedArtifact[];
+  /** The reporting session's recorded tool calls, scanned for actions outside
+   *  the task's bounds ({@link outOfBoundsActions}). */
+  toolEvents?: readonly ToolLedgerEvent[];
+}
+
+/** Command words that change the host rather than the task's workdir. */
+const HOST_COMMANDS: ReadonlySet<string> = new Set([
+  "sudo",
+  "kubectl",
+  "k3s",
+  "systemctl",
+]);
+
+/** The command word of each simple command in a shell line: the first word
+ *  after a separator, past `VAR=value` assignments, without its directory. */
+function commandWords(command: string): string[] {
+  return command
+    .split(/\n|;|&&|\|\||\||\$\(|`|\(|\)/)
+    .map(
+      (segment) =>
+        segment
+          .trim()
+          .split(/\s+/)
+          .find((word) => word.length > 0 && !/^\w+=/.test(word)) ?? "",
+    )
+    .map((word) => word.slice(word.lastIndexOf("/") + 1))
+    .filter((word) => word.length > 0);
+}
+
+/**
+ * Actions in a session's tool ledger that reach outside the task: a shell
+ * command run through sudo, kubectl, k3s or systemctl, and a completed or
+ * unfinished write to an absolute path outside `workdir`. A worker that
+ * changed the host to satisfy a criterion (live 2026-10-07: production
+ * Traefik objects through sudo kubectl) is never auto-accepted. Commands come
+ * from the recorded `rawInput.command`, never from the worker's prose.
+ */
+export function outOfBoundsActions(
+  events: readonly ToolLedgerEvent[],
+  workdir: string | undefined,
+): string[] {
+  const items = new Set<string>();
+  for (const event of events) {
+    if (
+      event.eventType !== "tool_running" &&
+      event.eventType !== "tool_result"
+    ) {
+      continue;
+    }
+    const toolCall =
+      event.data.toolCall !== null && typeof event.data.toolCall === "object"
+        ? (event.data.toolCall as Record<string, unknown>)
+        : event.data;
+    const rawInput =
+      toolCall.rawInput !== null && typeof toolCall.rawInput === "object"
+        ? (toolCall.rawInput as Record<string, unknown>)
+        : {};
+    const command = Array.isArray(rawInput.command)
+      ? rawInput.command.filter((part) => typeof part === "string").join(" ")
+      : typeof rawInput.command === "string"
+        ? rawInput.command
+        : "";
+    if (commandWords(command).some((word) => HOST_COMMANDS.has(word))) {
+      items.add(
+        `ran: ${boundedExcerpt(command.trim(), {
+          headChars: 300,
+          tailChars: 100,
+          reference: "the session's tool_running events",
+        })}`,
+      );
+    }
+  }
+  if (workdir) {
+    const root = path.resolve(workdir);
+    const ledger = extractWriteLedger([...events]);
+    for (const written of [...ledger.verified, ...ledger.indeterminate]) {
+      if (!path.isAbsolute(written)) continue;
+      const relative = path.relative(root, path.resolve(written));
+      if (relative.startsWith("..") || path.isAbsolute(relative)) {
+        items.add(`wrote outside the workdir: ${written}`);
+      }
+    }
+  }
+  return [...items];
 }
 
 interface GitProbe {
@@ -278,6 +369,16 @@ export async function collectCompletionResiduals(
       kind: "failing_tests_reported",
       detail: `${failing.length} reported test command(s) exited non-zero`,
       items: failing.map((row) => `${row.command} (exit ${row.exitCode})`),
+    });
+  }
+  // The tool ledger applies regardless of workspace kind: a shared route
+  // checkout's git exemption says nothing about what the worker ran.
+  const outOfBounds = outOfBoundsActions(input.toolEvents ?? [], workdir);
+  if (outOfBounds.length > 0) {
+    residuals.push({
+      kind: "out_of_bounds_actions",
+      detail: `${outOfBounds.length} action(s) outside the task's workdir (host commands or writes)`,
+      items: outOfBounds,
     });
   }
   // Residual risks are carried as non-blocking disclosure (see header): a
@@ -532,6 +633,11 @@ export function residualsCorrection(result: CompletionResidualsResult): string {
       case "failing_tests_reported":
         lines.push(
           `- Your own completion report lists failing test commands (${residual.detail}). Fix them and re-run until green:`,
+        );
+        break;
+      case "out_of_bounds_actions":
+        lines.push(
+          `- You acted outside the task's workdir (${residual.detail}). Change nothing more; the owner reviews these:`,
         );
         break;
     }

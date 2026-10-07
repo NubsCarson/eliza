@@ -45,6 +45,7 @@ import {
   type UUID,
 } from "@elizaos/core";
 import {
+  type AcceptanceRouteFacts,
   detectTaskType,
   generateDefaultAcceptanceCriteria,
   isNonTrivialGoal,
@@ -226,7 +227,10 @@ import {
   configureSpendLedger,
   createTaskStoreSpendLedger,
 } from "./spend-allowance.js";
-import { normalizeTaskAgentAdapter } from "./task-agent-routing.js";
+import {
+  normalizeTaskAgentAdapter,
+  resolveRouteForWorkdir,
+} from "./task-agent-routing.js";
 import {
   TASK_SUPERVISOR_SERVICE_TYPE,
   type TaskSupervisorService,
@@ -3676,9 +3680,19 @@ export class OrchestratorTaskService extends Service {
   // ---- lifecycle ---------------------------------------------------------
 
   async createTask(input: CreateTaskInput): Promise<TaskThreadDetailDto> {
+    // The workdir hint is dropped by bindProject; read the served-URL facts
+    // of its route first so generated criteria name the URL the route serves.
+    const route = input.workdir
+      ? resolveRouteForWorkdir(this.runtime, input.workdir)
+      : undefined;
     const bound = this.bindProject(input);
     const doc = await this.store.createTask(
-      await this.withDefaultAcceptanceCriteria(bound),
+      await this.withDefaultAcceptanceCriteria(
+        bound,
+        route?.urlMappings?.length
+          ? { urlMappings: route.urlMappings }
+          : undefined,
+      ),
     );
     if (input.originalRequest) {
       await this.recordMessage(doc.task.id, {
@@ -3732,6 +3746,7 @@ export class OrchestratorTaskService extends Service {
    */
   private async withDefaultAcceptanceCriteria(
     input: CreateTaskInput,
+    route?: AcceptanceRouteFacts,
   ): Promise<CreateTaskInput> {
     const supplied = input.acceptanceCriteria;
     // Caller-supplied criteria are authoritative — never overwrite them.
@@ -3752,6 +3767,7 @@ export class OrchestratorTaskService extends Service {
       input.goal,
       hint,
       this.runtime,
+      route,
     );
     if (generated.length === 0) return input;
     this.log(
@@ -4520,6 +4536,9 @@ export class OrchestratorTaskService extends Service {
                 residualRisks: parse.envelope.residualRisks,
               }
             : {}),
+          toolEvents: doc.events.filter(
+            (event) => event.sessionId === sessionId,
+          ),
         });
         await this.store.updateTask(taskId, {
           metadata: {
@@ -4530,6 +4549,30 @@ export class OrchestratorTaskService extends Service {
         // Re-read so downstream metadata spreads (envelope stamp, reflexions)
         // carry the snapshot forward instead of clobbering it.
         doc = (await this.store.getTask(taskId)) ?? doc;
+        const outOfBounds = residuals.residuals.find(
+          (residual) => residual.kind === "out_of_bounds_actions",
+        );
+        if (outOfBounds) {
+          // Host commands or writes outside the workdir are the owner's to
+          // review, not the worker's to fix: a correction would send it back
+          // to the same host. Park without a corrective attempt.
+          await this.store.addEvent({
+            id: randomUUID(),
+            taskId,
+            sessionId,
+            eventType: "out_of_bounds_actions_found",
+            summary: summarizeResiduals(residuals),
+            data: {
+              verifier: COMPLETION_RESIDUALS_VERIFIER_NAME,
+              actions: outOfBounds.items ?? [],
+            },
+            timestamp: Date.now(),
+            createdAt: nowIso(),
+          });
+          await this.advanceTaskStatus(taskId, "awaiting_user");
+          this.emitChange(taskId);
+          return;
+        }
         if (residuals.status === "unverifiable") {
           // Inspection failure is infrastructure uncertainty, not a worker
           // failure. Reuse the canonical retry/escalation transition without
@@ -4992,6 +5035,30 @@ export class OrchestratorTaskService extends Service {
         // Notify live subscribers (SSE/UI) — this is a fire-and-forget hook with
         // no HTTP response to refresh the client, so emitChange is the only
         // signal that the task left `validating`. Every other branch emits too.
+        this.emitChange(taskId);
+        return;
+      }
+
+      if (verdict.blocker) {
+        // The worker reported it cannot meet a criterion inside its workdir.
+        // Re-prompting it to meet the criterion anyway is what drove a worker
+        // into production ingress changes; park for the owner instead, with
+        // no corrective attempt charged.
+        await this.store.addEvent({
+          id: randomUUID(),
+          taskId,
+          sessionId,
+          eventType: "auto_verify_blocked",
+          summary: verdict.summary,
+          data: {
+            verifier: LLM_GOAL_VERIFIER_NAME,
+            blocker: verdict.blocker,
+            missing: verdict.missing,
+          },
+          timestamp: Date.now(),
+          createdAt: nowIso(),
+        });
+        await this.advanceTaskStatus(taskId, "awaiting_user");
         this.emitChange(taskId);
         return;
       }

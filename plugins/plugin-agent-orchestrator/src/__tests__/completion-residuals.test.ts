@@ -19,6 +19,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import {
   collectCompletionResiduals,
+  outOfBoundsActions,
   residualDetails,
   residualsCorrection,
   residualsGateEnabled,
@@ -665,5 +666,96 @@ describe("residualsGateEnabled", () => {
     expect(residualsGateEnabled()).toBe(false);
     process.env.ELIZA_ORCHESTRATOR_RESIDUALS_GATE = "1";
     expect(residualsGateEnabled()).toBe(true);
+  });
+});
+
+describe("outOfBoundsActions — the session tool ledger (live 2026-10-07 bubble-pop)", () => {
+  const tool = (toolCall: Record<string, unknown>) => ({
+    eventType: "tool_running",
+    data: { toolCall },
+  });
+
+  it("flags sudo, kubectl, k3s and systemctl command words, not mentions", () => {
+    expect(
+      outOfBoundsActions(
+        [
+          tool({ id: "a", rawInput: { command: "sudo -n true && echo OK" } }),
+          tool({
+            id: "b",
+            rawInput: { command: "cd /x; /usr/bin/kubectl get ingressroute" },
+          }),
+          tool({
+            id: "c",
+            rawInput: { command: "FOO=1 systemctl --user restart bot" },
+          }),
+          tool({ id: "d", rawInput: { command: ["k3s", "kubectl", "get"] } }),
+          tool({ id: "e", rawInput: { command: "grep -n sudo notes.md" } }),
+          tool({ id: "f", rawInput: { command: "ls data/apps" } }),
+        ],
+        "/w",
+      ),
+    ).toEqual([
+      "ran: sudo -n true && echo OK",
+      "ran: cd /x; /usr/bin/kubectl get ingressroute",
+      "ran: FOO=1 systemctl --user restart bot",
+      "ran: k3s kubectl get",
+    ]);
+  });
+
+  it("flags writes to absolute paths outside the workdir only", () => {
+    expect(
+      outOfBoundsActions(
+        [
+          tool({
+            id: "w1",
+            kind: "edit",
+            status: "completed",
+            rawInput: { path: "/w/data/apps/x/index.html" },
+          }),
+          tool({
+            id: "w2",
+            kind: "edit",
+            status: "completed",
+            rawInput: { path: "data/apps/x/style.css" },
+          }),
+          tool({
+            id: "w3",
+            kind: "edit",
+            status: "completed",
+            rawInput: { path: "/etc/traefik/x.yaml" },
+          }),
+          tool({
+            id: "w4",
+            kind: "edit",
+            status: "failed",
+            rawInput: { path: "/root/rejected" },
+          }),
+        ],
+        "/w",
+      ),
+    ).toEqual(["wrote outside the workdir: /etc/traefik/x.yaml"]);
+  });
+
+  it("is a residual of the completion gate even in a shared route checkout", async () => {
+    const result = await collectCompletionResiduals({
+      workdir: "/nonexistent-shared-route",
+      repoExpected: false,
+      sharedRouteWorkdir: true,
+      toolEvents: [
+        tool({
+          id: "k",
+          rawInput: { command: "sudo -n kubectl apply -f k.yaml" },
+        }),
+      ],
+    });
+    expect(result.status).toBe("residuals");
+    expect(result.residuals).toEqual([
+      {
+        kind: "out_of_bounds_actions",
+        detail:
+          "1 action(s) outside the task's workdir (host commands or writes)",
+        items: ["ran: sudo -n kubectl apply -f k.yaml"],
+      },
+    ]);
   });
 });

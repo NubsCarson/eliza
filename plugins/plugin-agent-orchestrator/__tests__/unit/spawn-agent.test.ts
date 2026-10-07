@@ -627,6 +627,43 @@ describe("TASKS:spawn_agent durable restart owner", () => {
     expect(result?.data).toMatchObject({ durableTaskId: "durable-task-1" });
   });
 
+  it("records a served-app route's spawn as an app build, not coding", async () => {
+    // Live 2026-10-07: every agent-home app task was kind "coding", so its
+    // criteria demanded typecheck/lint/PR proof no static page can give.
+    const oldRoutes = process.env.TASK_AGENT_WORKDIR_ROUTES;
+    process.env.TASK_AGENT_WORKDIR_ROUTES = JSON.stringify([
+      {
+        id: "local-apps",
+        workdir: process.cwd(),
+        matchAny: ["nubilio.org/apps"],
+        urlMappings: [
+          { urlPrefix: "https://nubilio.org/apps/", localPath: "data/apps/" },
+        ],
+      },
+    ]);
+    try {
+      const svc = serviceMock();
+      const tasks = taskServiceMock();
+      const result = await spawnAgentAction.handler(
+        durableRuntime(svc, tasks),
+        memory({
+          task: "make a tip calculator at nubilio.org/apps/tip-calculator",
+          agentType: "codex",
+        }),
+        state,
+        spawnOptions,
+        callback(),
+      );
+      expect(result?.success).toBe(true);
+      expect(tasks.createTask).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: "app-build" }),
+      );
+    } finally {
+      if (oldRoutes === undefined) delete process.env.TASK_AGENT_WORKDIR_ROUTES;
+      else process.env.TASK_AGENT_WORKDIR_ROUTES = oldRoutes;
+    }
+  });
+
   it("skips the durable record for routed sub-agent respawns", async () => {
     const svc = serviceMock();
     const tasks = taskServiceMock();

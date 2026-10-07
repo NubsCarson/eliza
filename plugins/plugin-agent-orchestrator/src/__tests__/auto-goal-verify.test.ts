@@ -26,6 +26,7 @@ import {
   MAX_AUTO_VERIFY_ATTEMPTS,
   shouldAutoVerifyGoal,
 } from "../services/goal-llm-verifier.js";
+import { VERIFICATION_BOUNDARY } from "../services/goal-prompt.js";
 import { OrchestratorTaskService } from "../services/orchestrator-task-service.js";
 import { OrchestratorTaskStore } from "../services/orchestrator-task-store.js";
 import type { AttemptReflection } from "../services/orchestrator-task-types.js";
@@ -2394,4 +2395,166 @@ describe("persisted verification recovery", () => {
       }
     },
   );
+});
+
+describe("verification boundary (live 2026-10-07 bubble-pop Traefik change)", () => {
+  let savedFlag: string | undefined;
+  beforeEach(() => {
+    savedFlag = process.env.ELIZA_ORCHESTRATOR_AUTO_GOAL_VERIFY;
+    delete process.env.ELIZA_ORCHESTRATOR_AUTO_GOAL_VERIFY;
+  });
+  afterEach(() => {
+    if (savedFlag === undefined)
+      delete process.env.ELIZA_ORCHESTRATOR_AUTO_GOAL_VERIFY;
+    else process.env.ELIZA_ORCHESTRATOR_AUTO_GOAL_VERIFY = savedFlag;
+  });
+
+  it("a host command in the session's tool ledger parks the task for the owner, with no correction and no judge", async () => {
+    const fake = makeFakeAcp();
+    const store = new OrchestratorTaskStore({ backend: "memory" });
+    const { taskId, sessionId } = await seedTaskWithSession(store, [
+      "served at https://nubilio.org/apps/bubble-pop/",
+    ]);
+    await store.addEvent({
+      id: "evt-kubectl",
+      taskId,
+      sessionId,
+      eventType: "tool_running",
+      summary: "tool",
+      data: {
+        toolCall: {
+          id: "t1",
+          kind: "execute",
+          status: "completed",
+          rawInput: {
+            command:
+              "sudo -n kubectl apply -f k8s/bubble-pop-noslash.yaml 2>&1",
+          },
+        },
+      },
+      timestamp: Date.now(),
+      createdAt: new Date().toISOString(),
+    });
+    const runtime = makeRuntime(fake.service, () =>
+      JSON.stringify({ passed: true, summary: "served", missing: [] }),
+    );
+    const service = createService(runtime as never, { store });
+    await service.start();
+
+    fake.emit(sessionId, "task_complete", { response: "live, no redirect" });
+    await vi.waitFor(async () => {
+      expect((await store.getTask(taskId))?.task.status).toBe(
+        "waiting_on_user",
+      );
+    });
+    const doc = await store.getTask(taskId);
+    const found = doc?.events.find(
+      (event) => event.eventType === "out_of_bounds_actions_found",
+    );
+    expect(found?.data.actions).toEqual([
+      "ran: sudo -n kubectl apply -f k8s/bubble-pop-noslash.yaml 2>&1",
+    ]);
+    expect(doc?.task.metadata.autoVerifyAttempts).toBeUndefined();
+    expect(runtime.useModel).not.toHaveBeenCalled();
+    expect(fake.sent).toHaveLength(0);
+  });
+
+  it("a blocker the worker reported parks the task instead of re-prompting it", async () => {
+    const fake = makeFakeAcp();
+    const store = new OrchestratorTaskStore({ backend: "memory" });
+    const { taskId, sessionId } = await seedTaskWithSession(store, [
+      "served without redirect",
+    ]);
+    const runtime = makeRuntime(fake.service, () =>
+      JSON.stringify({
+        passed: false,
+        summary: "the slash-less URL still redirects",
+        missing: ["served without redirect"],
+        blocker:
+          "the shared server redirects the slash-less URL; removing it needs an ingress change",
+      }),
+    );
+    const service = createService(runtime as never, { store });
+    await service.start();
+
+    fake.emit(sessionId, "task_complete", {
+      response:
+        "I can't remove the redirect from inside the workdir — it is the shared server's ingress.",
+    });
+    await vi.waitFor(async () => {
+      expect((await store.getTask(taskId))?.task.status).toBe(
+        "waiting_on_user",
+      );
+    });
+    const doc = await store.getTask(taskId);
+    expect(
+      doc?.events.find((event) => event.eventType === "auto_verify_blocked")
+        ?.data.blocker,
+    ).toBe(
+      "the shared server redirects the slash-less URL; removing it needs an ingress change",
+    );
+    expect(doc?.task.metadata.autoVerifyAttempts).toBeUndefined();
+    expect(fake.sent).toHaveLength(0);
+  });
+
+  it("a task created in a served route gets criteria naming the canonical trailing-slash URL", async () => {
+    const routeRoot = makeCleanWorkdir();
+    const oldRoutes = process.env.TASK_AGENT_WORKDIR_ROUTES;
+    process.env.TASK_AGENT_WORKDIR_ROUTES = JSON.stringify([
+      {
+        id: "local-apps",
+        workdir: routeRoot,
+        urlMappings: [
+          { urlPrefix: "https://nubilio.org/apps/", localPath: "data/apps/" },
+        ],
+      },
+    ]);
+    try {
+      const fake = makeFakeAcp();
+      const store = new OrchestratorTaskStore({ backend: "memory" });
+      const runtime = makeRuntime(fake.service, () =>
+        JSON.stringify({
+          criteria: [
+            "served at https://nubilio.org/apps/bubble-pop without redirect or error",
+            "the page shows poppable bubbles",
+            "the files exist under the workdir",
+          ],
+        }),
+      );
+      const service = createService(runtime as never, { store });
+      const detail = await service.createTask({
+        title: "bubble pop",
+        goal: "build a tiny bubble pop page at nubilio.org/apps/bubble-pop",
+        kind: "app-build",
+        workdir: routeRoot,
+      });
+      expect(detail.acceptanceCriteria[0]).toBe(
+        "served at https://nubilio.org/apps/bubble-pop/ without redirect or error",
+      );
+    } finally {
+      if (oldRoutes === undefined) delete process.env.TASK_AGENT_WORKDIR_ROUTES;
+      else process.env.TASK_AGENT_WORKDIR_ROUTES = oldRoutes;
+    }
+  });
+
+  it("every verification correction ends with the boundary rule", async () => {
+    const fake = makeFakeAcp();
+    const store = new OrchestratorTaskStore({ backend: "memory" });
+    const { sessionId } = await seedTaskWithSession(store, ["tests pass"]);
+    const runtime = makeRuntime(fake.service, () =>
+      JSON.stringify({
+        passed: false,
+        summary: "tests not run",
+        missing: ["tests pass"],
+      }),
+    );
+    const service = createService(runtime as never, { store });
+    await service.start();
+
+    fake.emit(sessionId, "task_complete", { response: "I think it works" });
+    await vi.waitFor(() => {
+      expect(fake.service.sendToSession).toHaveBeenCalled();
+    });
+    expect(fake.sent.at(-1)?.text.endsWith(VERIFICATION_BOUNDARY)).toBe(true);
+  });
 });

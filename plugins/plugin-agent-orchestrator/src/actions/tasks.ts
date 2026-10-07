@@ -792,6 +792,20 @@ function looksLikePersonalLifeOpsTask(text: string): boolean {
   return !SPECIALIZED_CODING_TASK_TYPES.has(detectTaskType(text));
 }
 
+/**
+ * The durable task kind, which picks its acceptance-criteria template. A
+ * workdir route whose urlMappings serve its files at URLs is an app build:
+ * hard-coding "coding" gave live static apps typecheck/lint/PR criteria no
+ * served page can meet (live 2026-10-07, tip-calc parked waiting_on_user
+ * while its URL served). Otherwise the goal text decides.
+ */
+function durableTaskKind(
+  route: ResolvedWorkdirRoute | undefined,
+  goal: string,
+): OrchestratorTaskType {
+  return route?.urlMappings?.length ? "app-build" : detectTaskType(goal);
+}
+
 // Durable variant of runPromptAndClose: drives the spawned session through the
 // Smithers engine (a persisted, crash-resumable run) instead of a single direct
 // prompt. Single-turn by default, so behaviour matches; enabled by default (see
@@ -1136,15 +1150,16 @@ async function runCreateLegacy(
       const first = tasks[0]
         ? parseAgentPrefix(tasks[0], baseAgentType).task
         : undefined;
-      const boundWorkdir = first
+      const bound = first
         ? resolveSpawnWorkdir(runtime, first, routingRequest, explicitWorkdir, {
             lockWorkdir: pickBoolean(params, content, "lockWorkdir") === true,
-          }).workdir
-        : explicitWorkdir;
+          })
+        : undefined;
+      const boundWorkdir = bound ? bound.workdir : explicitWorkdir;
       const detail = await taskService.createTask({
         title: taskTitle,
         goal: taskGoal,
-        kind: "coding",
+        kind: durableTaskKind(bound?.route, taskGoal),
         priority: taskPriority,
         originalRequest: requestText(message),
         ...(explicitProjectId ? { projectId: explicitProjectId } : {}),
@@ -2326,7 +2341,7 @@ async function runSpawnAgent(
           const detail = await spawnDurableService.createTask({
             title: label,
             goal: task,
-            kind: "coding",
+            kind: durableTaskKind(effectiveRoute, task),
             priority: "normal",
             originalRequest: requestText(message),
             ...(session.workdir ? { workdir: session.workdir } : {}),

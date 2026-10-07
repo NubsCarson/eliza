@@ -521,3 +521,38 @@ describe("verifyGoalCompletion (orchestration paths)", () => {
     expect(result.missing).toEqual(["test suite green"]);
   });
 });
+
+describe("reported blocker (live 2026-10-07 bubble-pop)", () => {
+  it("asks the judge for a blocker the worker reported for an unmet criterion", () => {
+    const prompt = buildVerificationPrompt({
+      goal: "X",
+      acceptanceCriteria: ["c"],
+      completionEvidence: "e",
+    });
+    expect(prompt).toContain('"blocker":');
+    expect(prompt).toMatch(/reverse proxy or ingress, Kubernetes/);
+  });
+
+  it("carries a reported blocker on a failed verdict", () => {
+    const parsed = parseJudgeResponse(
+      '{"passed": false, "summary": "s", "missing": ["c1"], "blocker": " needs an ingress change "}',
+      ["c1"],
+    );
+    expect(parsed.blocker).toBe("needs an ingress change");
+  });
+
+  it("drops an empty or passing-verdict blocker", () => {
+    expect(
+      parseJudgeResponse(
+        '{"passed": false, "summary": "s", "missing": ["c1"], "blocker": ""}',
+        ["c1"],
+      ).blocker,
+    ).toBeUndefined();
+    expect(
+      parseJudgeResponse(
+        '{"passed": true, "summary": "s", "missing": [], "blocker": "x"}',
+        ["c1"],
+      ).blocker,
+    ).toBeUndefined();
+  });
+});

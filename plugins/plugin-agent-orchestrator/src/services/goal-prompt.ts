@@ -265,6 +265,17 @@ export function buildGoalPrompt(input: GoalPromptInput): string {
   return sections.join("\n");
 }
 
+/**
+ * The last word of every verification correction. A correction that only
+ * demands proof pushes a worker to satisfy a criterion by any means: live
+ * 2026-10-07 a worker told it was on its FINAL ATTEMPT to serve a page
+ * "without redirect" added production Traefik objects through sudo kubectl.
+ * A criterion that needs such a change is a blocker for the owner, and a
+ * reported blocker parks the task.
+ */
+export const VERIFICATION_BOUNDARY =
+  "Never change infrastructure (servers, reverse proxy or ingress, Kubernetes, system services), use sudo, or write outside your workdir to satisfy a criterion. If a criterion can only be met that way, stop, change nothing more, and report it as a blocker; the task is then parked for the owner.";
+
 const FOLLOW_UP_FRAMING: Record<GoalFollowUpReason, string> = {
   user_message:
     "The task creator sent a follow-up while you work the goal below. Fold it into the ongoing work — do not treat it as a brand-new task.",
@@ -311,6 +322,9 @@ export function buildGoalFollowUp(input: GoalFollowUpInput): string {
     "--- Message ---",
     input.message.trim(),
   );
+  if (reason === "validation_failed") {
+    sections.push("--- Boundary ---", VERIFICATION_BOUNDARY);
+  }
 
   return sections.join("\n");
 }
