@@ -12,6 +12,7 @@
 
 import type { Plugin } from "@elizaos/core";
 import {
+  ContextRegistry,
   getDirectActionRoutingRules,
   type IAgentRuntime,
   type TaskWorker,
@@ -93,6 +94,7 @@ function createRecordingRuntime(): RecordingRuntime {
     initPromise: Promise.resolve(),
     stopped: false,
     character: { name: "test-agent", settings: {} },
+    contexts: new ContextRegistry(),
     getTaskWorker: (name: string) => taskWorkers.get(name),
     registerTaskWorker: (worker: TaskWorker) => {
       taskWorkers.set(worker.name, worker);
@@ -151,6 +153,10 @@ describe("personalAssistantPlugin.init scheduler identity", () => {
         "lifeops.owner-reminder-create",
         "lifeops.tracked-work-recap",
       ]),
+    );
+    // BRIEF declares `briefing`; Stage 1 can only route to a registered one.
+    expect(runtime.contexts.get("briefing")?.aliases).toEqual(
+      expect.arrayContaining(["brief", "rundown", "digest"]),
     );
     await initialization;
   });
