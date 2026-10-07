@@ -1708,6 +1708,124 @@ describe("OrchestratorTaskService — event bridge session status", () => {
     getTask.mockRestore();
   });
 
+  async function spawnedWithStore() {
+    const acp = new FakeAcp();
+    const { service, store } = makeServiceWithStore(acp);
+    await service.start();
+    const task = await service.createTask(createInput());
+    const detail = must(await service.spawnAgentForTask(task.id), "spawn");
+    const sessionId = must(detail.sessions[0], "session").sessionId;
+    return { acp, service, store, taskId: task.id, sessionId };
+  }
+
+  it("writes a burst of streamed chunks as one or two rows, in stream order around a tool event", async () => {
+    // Live: every few-token chunk was an event row plus a message row, each a
+    // full read and rewrite of the task document (16.7 MB on bubble-pop).
+    const { acp, service, store, taskId, sessionId } = await spawnedWithStore();
+    const chunks = Array.from({ length: 20 }, (_, i) => `part ${i}. `);
+    for (const text of chunks) acp.emit(sessionId, "message", { text });
+    acp.emit(sessionId, "reasoning", { text: "next: edit the page" });
+    acp.emit(sessionId, "tool_running", { toolCall: { title: "Edit" } });
+    acp.emit(sessionId, "message", { text: "Edited." });
+    await service.stop();
+
+    const doc = must(await store.getTask(taskId), "task");
+    const timeline = doc.events.filter((event) =>
+      ["message", "reasoning", "tool_running"].includes(event.eventType),
+    );
+    const firstReasoning = timeline.findIndex(
+      (event) => event.eventType === "reasoning",
+    );
+    const narration = timeline.slice(0, firstReasoning);
+    expect(narration.length).toBeLessThanOrEqual(2);
+    expect(narration.map((event) => event.data.text).join("")).toBe(
+      chunks.join(""),
+    );
+    expect(
+      timeline.slice(firstReasoning).map((event) => event.eventType),
+    ).toEqual(["reasoning", "tool_running", "message"]);
+    const stdout = doc.messages.filter(
+      (message) => message.senderKind === "sub_agent",
+    );
+    expect(stdout.map((message) => message.content).join("")).toBe(
+      `${chunks.join("")}Edited.`,
+    );
+    expect(stdout.length).toBeLessThanOrEqual(3);
+  });
+
+  it("writes a tool event with its session status and liveness promotion in one store write", async () => {
+    const { acp, store, taskId, sessionId } = await spawnedWithStore();
+    const writes = (
+      [
+        "addEvent",
+        "addMessage",
+        "updateSession",
+        "updateTask",
+        "recordSessionEvent",
+      ] as const
+    ).map((method) => vi.spyOn(store, method));
+    await drive(acp, sessionId, "tool_running", {
+      toolCall: { title: "Edit" },
+    });
+    expect(
+      writes.reduce((total, spy) => total + spy.mock.calls.length, 0),
+    ).toBe(1);
+    const doc = must(await store.getTask(taskId), "task");
+    expect(doc.sessions[0]).toMatchObject({
+      status: "tool_running",
+      activeTool: "Edit",
+    });
+    expect(doc.events.at(-1)?.eventType).toBe("tool_running");
+  });
+
+  it("checks a prompt turn's session attachment once, not per streamed event", async () => {
+    const { acp, service, store, taskId, sessionId } = await spawnedWithStore();
+    const findSession = vi.spyOn(store, "findSession");
+    const snapshot = {
+      id: sessionId,
+      name: sessionId,
+      agentType: "codex",
+      workdir: "/repo",
+      status: "busy",
+      approvalPreset: "standard",
+      createdAt: new Date(),
+      lastActivityAt: new Date(),
+      metadata: { taskId },
+    } as SessionInfo;
+    for (let i = 0; i < 5; i++) {
+      acp.emit(sessionId, "message", { text: `c${i} ` }, snapshot, "turn-1");
+    }
+    acp.emit(
+      sessionId,
+      "tool_running",
+      { toolCall: { title: "Edit" } },
+      snapshot,
+      "turn-1",
+    );
+    await service.stop();
+    expect(findSession).toHaveBeenCalledTimes(1);
+    const doc = must(await store.getTask(taskId), "task");
+    expect(doc.sessions).toHaveLength(1);
+    expect(
+      doc.events.filter((event) => event.turnId === "turn-1").at(-1)?.eventType,
+    ).toBe("tool_running");
+  });
+
+  it("writes streamed text still buffered when the service stops", async () => {
+    const { acp, service, store, taskId, sessionId } = await spawnedWithStore();
+    await drive(acp, sessionId, "message", { text: "first, " });
+    acp.emit(sessionId, "message", { text: "then the rest" });
+    await flush();
+    await service.stop();
+    const doc = must(await store.getTask(taskId), "task");
+    expect(
+      doc.messages
+        .filter((message) => message.senderKind === "sub_agent")
+        .map((message) => message.content)
+        .join(""),
+    ).toBe("first, then the rest");
+  });
+
   it("keeps verifier feedback out of the corrected retry's evidence", async () => {
     const acp = new FakeAcp();
     const store = new OrchestratorTaskStore({ backend: "memory" });
@@ -2689,8 +2807,8 @@ describe("OrchestratorTaskService — store degradation resilience (#11641)", ()
     const sessionId = must(detail.sessions[0], "session").sessionId;
 
     // Force the event-record path to fail for this session on every event by
-    // making the addEvent write throw (simulating the degraded store).
-    vi.spyOn(store, "addEvent").mockRejectedValue(
+    // making the event write throw (simulating the degraded store).
+    vi.spyOn(store, "recordSessionEvent").mockRejectedValue(
       new Error("Failed query: SELECT document FROM orchestrator_tasks ..."),
     );
     // Also drop the cached mapping so resolveTaskId hits the store each time

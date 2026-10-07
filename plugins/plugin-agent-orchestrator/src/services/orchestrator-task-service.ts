@@ -184,6 +184,7 @@ import {
   resolveTaskTransition,
   stateLostRespawnUnderCap,
   type TaskCompletionRole,
+  type TaskEventWrite,
   type TaskLifecycleTrigger,
   type TaskListFilter,
   type TaskMessageDirection,
@@ -1052,6 +1053,57 @@ function storedEventData(
   return stored;
 }
 
+/** Streamed sub-agent text arrives a few tokens per event. It is buffered per
+ * session and written at most once per interval (the first chunk after a quiet
+ * interval immediately), so narration costs about one task-document write per
+ * second instead of one per chunk. Any other event of the session writes the
+ * buffer first, keeping the timeline in stream order. */
+const STREAM_WRITE_INTERVAL_MS = 1_000;
+
+interface StreamBuffer {
+  taskId: string;
+  sessionId: string;
+  eventType: "message" | "reasoning";
+  turnId?: string;
+  text: string;
+  timestamp: number;
+  createdAt: string;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+/** The text of a streamed message/reasoning chunk, else undefined. */
+function streamChunkText(event: string, data: unknown): string | undefined {
+  if (event !== "message" && event !== "reasoning") return undefined;
+  return isRecord(data) ? str(data.text) : undefined;
+}
+
+/** The session state a liveness event sets, written with the event row. */
+function liveSessionWrite(
+  sessionId: string,
+  event: string,
+  data: unknown,
+): Pick<TaskEventWrite, "session" | "statusTrigger"> {
+  if (event === "ready" || event === "reconnected") {
+    return {
+      session: { sessionId, patch: { status: "ready" } },
+      statusTrigger: "session_active",
+    };
+  }
+  if (event !== "tool_running") return {};
+  const record = isRecord(data) ? data : {};
+  const toolCall = isRecord(record.toolCall) ? record.toolCall : {};
+  return {
+    session: {
+      sessionId,
+      patch: {
+        status: "tool_running",
+        activeTool: str(toolCall.title) ?? str(toolCall.kind),
+      },
+    },
+    statusTrigger: "session_active",
+  };
+}
+
 function describeEvent(event: string, data: unknown): string {
   const record = isRecord(data) ? data : {};
   switch (event) {
@@ -1140,6 +1192,14 @@ export class OrchestratorTaskService extends Service {
   // EVERY session event (`ready`, `tool_running`, ...) forever — one line per
   // event, per session. We warn once per session and stay silent after.
   private readonly recordFailureWarned = new Set<string>();
+  // Per `${taskId}\0${sessionId}`: the session's attach check, shared by its
+  // events so a streamed chunk does not read the whole task document.
+  private readonly sessionAttachments = new Map<string, Promise<boolean>>();
+  // Streamed message/reasoning text not yet written, per session, plus each
+  // session's write chain and last write time. See bufferStreamChunk.
+  private readonly streamBuffers = new Map<string, StreamBuffer>();
+  private readonly streamWrites = new Map<string, Promise<void>>();
+  private readonly streamLastWriteAt = new Map<string, number>();
   // Tasks with an auto-goal-verify pass in flight. ACP can emit `task_complete`
   // from two sites for one turn; without this guard both runs read the same
   // attempt counter across the model `await` and double-send a correction.
@@ -1380,10 +1440,14 @@ export class OrchestratorTaskService extends Service {
     this.correctionTimers.clear();
     this.started = false;
     // An admitted event can enqueue verification while its own promise settles.
-    // Drain to a fixed point rather than taking a single stale snapshot.
-    while (this.backgroundWork.size > 0) {
+    // Drain to a fixed point rather than taking a single stale snapshot; an
+    // event still in flight may buffer streamed text, which is written now.
+    do {
+      for (const sessionId of [...this.streamBuffers.keys()]) {
+        void this.flushStreamChunks(sessionId);
+      }
       await Promise.allSettled([...this.backgroundWork]);
-    }
+    } while (this.backgroundWork.size > 0 || this.streamBuffers.size > 0);
   }
 
   private queueSmithersRecovery(acp: AcpService): void {
@@ -1875,26 +1939,21 @@ export class OrchestratorTaskService extends Service {
           ? snapshotTaskId
           : await this.resolveTaskId(sessionId);
       if (!taskId) return;
-      if (
-        sessionSnapshot &&
-        !(await this.store.findSession(sessionId, taskId))
-      ) {
-        await this.attachSession(taskId, {
-          sessionId,
-          agentType: sessionSnapshot.agentType,
-          workdir: sessionSnapshot.workdir,
-          status: sessionSnapshot.status,
-          metadata: sessionSnapshot.metadata,
-          ...(typeof sessionSnapshot.metadata?.label === "string"
-            ? { label: sessionSnapshot.metadata.label }
-            : sessionSnapshot.name
-              ? { label: sessionSnapshot.name }
-              : {}),
-          ...(typeof sessionSnapshot.metadata?.initialTask === "string"
-            ? { originalTask: sessionSnapshot.metadata.initialTask }
-            : {}),
-        });
+      if (sessionSnapshot) {
+        await this.ensureSessionAttached(taskId, sessionId, sessionSnapshot);
       }
+      const chunk = streamChunkText(event, data);
+      if (chunk !== undefined) {
+        this.bufferStreamChunk(
+          taskId,
+          sessionId,
+          event === "message" ? "message" : "reasoning",
+          chunk,
+          turnId,
+        );
+        return;
+      }
+      await this.flushStreamChunks(sessionId);
       const rawData = storedEventData(
         event,
         isRecord(data) ? data : { value: data },
@@ -1913,45 +1972,212 @@ export class OrchestratorTaskService extends Service {
             timestamp: Date.now(),
           })
         : undefined;
-      await this.store.addEvent({
-        id: randomUUID(),
+      // The event row and the session state it implies are one task write.
+      await this.store.recordSessionEvent({
         taskId,
-        sessionId,
-        ...(turnId ? { turnId } : {}),
-        eventType: event,
-        summary: describeEvent(event, data),
-        data: {
-          ...rawData,
-          ...(childTerminalResult ? { childTerminalResult } : {}),
-        },
-        timestamp: Date.now(),
-        createdAt: nowIso(),
+        events: [
+          {
+            id: randomUUID(),
+            taskId,
+            sessionId,
+            ...(turnId ? { turnId } : {}),
+            eventType: event,
+            summary: describeEvent(event, data),
+            data: {
+              ...rawData,
+              ...(childTerminalResult ? { childTerminalResult } : {}),
+            },
+            timestamp: Date.now(),
+            createdAt: nowIso(),
+          },
+        ],
+        ...liveSessionWrite(sessionId, event, data),
       });
       await this.applySessionEvent(taskId, sessionId, event, data);
       this.emitChange(taskId);
     } catch (err) {
-      // error-policy:J1 ACP event boundary translation — persistence failures
-      // are surfaced to the agent so it can retry or escalate the session.
-      this.runtime.reportError("OrchestratorTask.recordSessionEvent", err, {
-        sessionId,
-        event,
-      });
-      // Warn once per session, not once per event. A persistently degraded
-      // store would fire this on every `ready`/`tool_running`/... otherwise,
-      // flooding the log for the life of the session (#11641).
-      if (!this.recordFailureWarned.has(sessionId)) {
-        this.recordFailureWarned.add(sessionId);
-        this.log("warn", "failed to record session event", {
-          sessionId,
-          event,
-          error: err instanceof Error ? err.message : String(err),
-          note: "further event-record failures for this session are suppressed",
-        });
-      }
+      this.noteRecordFailure(sessionId, event, err);
       // Account identity is an authority boundary: its caller awaits this
       // consumer before exposing failover credentials to a child. Other
       // telemetry events retain their established diagnostics-only behavior.
       if (event === "account_switched") throw err;
+    }
+  }
+
+  /** Attach a prompt turn's session to its task once. The check reads the
+   * whole task document, so it is shared by every event of the session (a
+   * turn's chunks arrive in bursts) and skipped once it succeeded; a failed
+   * or negative check is retried by the session's next event. */
+  private ensureSessionAttached(
+    taskId: string,
+    sessionId: string,
+    snapshot: SessionInfo,
+  ): Promise<boolean> {
+    const key = `${taskId}\u0000${sessionId}`;
+    const known = this.sessionAttachments.get(key);
+    if (known) return known;
+    const check = (async () =>
+      (await this.store.findSession(sessionId, taskId)) !== null ||
+      this.attachSession(taskId, {
+        sessionId,
+        agentType: snapshot.agentType,
+        workdir: snapshot.workdir,
+        status: snapshot.status,
+        metadata: snapshot.metadata,
+        ...(typeof snapshot.metadata?.label === "string"
+          ? { label: snapshot.metadata.label }
+          : snapshot.name
+            ? { label: snapshot.name }
+            : {}),
+        ...(typeof snapshot.metadata?.initialTask === "string"
+          ? { originalTask: snapshot.metadata.initialTask }
+          : {}),
+      }))();
+    this.sessionAttachments.set(key, check);
+    const forget = () => {
+      if (this.sessionAttachments.get(key) === check) {
+        this.sessionAttachments.delete(key);
+      }
+    };
+    void check.then((attached) => attached || forget(), forget);
+    return check;
+  }
+
+  private noteRecordFailure(
+    sessionId: string,
+    event: string,
+    err: unknown,
+  ): void {
+    // error-policy:J1 ACP event boundary translation — persistence failures
+    // are surfaced to the agent so it can retry or escalate the session.
+    this.runtime.reportError("OrchestratorTask.recordSessionEvent", err, {
+      sessionId,
+      event,
+    });
+    // Warn once per session, not once per event. A persistently degraded
+    // store would fire this on every `ready`/`tool_running`/... otherwise,
+    // flooding the log for the life of the session (#11641).
+    if (!this.recordFailureWarned.has(sessionId)) {
+      this.recordFailureWarned.add(sessionId);
+      this.log("warn", "failed to record session event", {
+        sessionId,
+        event,
+        error: err instanceof Error ? err.message : String(err),
+        note: "further event-record failures for this session are suppressed",
+      });
+    }
+  }
+
+  /** Add a streamed chunk to its session's buffer (see STREAM_WRITE_INTERVAL_MS). */
+  private bufferStreamChunk(
+    taskId: string,
+    sessionId: string,
+    eventType: StreamBuffer["eventType"],
+    text: string,
+    turnId: string | undefined,
+  ): void {
+    const pending = this.streamBuffers.get(sessionId);
+    if (
+      pending &&
+      pending.taskId === taskId &&
+      pending.eventType === eventType &&
+      pending.turnId === turnId
+    ) {
+      pending.text += text;
+      return;
+    }
+    if (pending) void this.flushStreamChunks(sessionId);
+    const buffer: StreamBuffer = {
+      taskId,
+      sessionId,
+      eventType,
+      ...(turnId ? { turnId } : {}),
+      text,
+      timestamp: Date.now(),
+      createdAt: nowIso(),
+    };
+    this.streamBuffers.set(sessionId, buffer);
+    const wait =
+      (this.streamLastWriteAt.get(sessionId) ?? 0) +
+      STREAM_WRITE_INTERVAL_MS -
+      Date.now();
+    if (wait <= 0 && !this.streamWrites.has(sessionId)) {
+      void this.flushStreamChunks(sessionId);
+      return;
+    }
+    buffer.timer = setTimeout(
+      () => void this.flushStreamChunks(sessionId),
+      Math.max(wait, 0),
+    );
+    buffer.timer.unref?.();
+  }
+
+  /** Write the session's buffered chunks; resolves once every write queued
+   * for the session so far has settled. Never rejects. */
+  private flushStreamChunks(sessionId: string): Promise<void> {
+    const buffer = this.streamBuffers.get(sessionId);
+    if (buffer) {
+      this.streamBuffers.delete(sessionId);
+      if (buffer.timer) clearTimeout(buffer.timer);
+      const write = (this.streamWrites.get(sessionId) ?? Promise.resolve())
+        .then(() => this.writeStreamBuffer(buffer))
+        .finally(() => {
+          if (this.streamWrites.get(sessionId) === write) {
+            this.streamWrites.delete(sessionId);
+          }
+        });
+      this.streamWrites.set(sessionId, write);
+      void this.trackBackgroundWork(write);
+    }
+    return this.streamWrites.get(sessionId) ?? Promise.resolve();
+  }
+
+  private async writeStreamBuffer(buffer: StreamBuffer): Promise<void> {
+    const { taskId, sessionId, eventType, turnId, text, timestamp, createdAt } =
+      buffer;
+    try {
+      await this.store.recordSessionEvent({
+        taskId,
+        events: [
+          {
+            id: randomUUID(),
+            taskId,
+            sessionId,
+            ...(turnId ? { turnId } : {}),
+            eventType,
+            summary: describeEvent(eventType, { text }),
+            data: { text },
+            timestamp,
+            createdAt,
+          },
+        ],
+        // Reasoning is not part of the deliverable transcript; only message
+        // text becomes a stdout message (the message DTO's direction union
+        // has no reasoning member).
+        ...(eventType === "message"
+          ? {
+              messages: [
+                {
+                  id: randomUUID(),
+                  taskId,
+                  sessionId,
+                  senderKind: "sub_agent" as const,
+                  direction: "stdout" as const,
+                  content: text,
+                  searchableText: text.toLowerCase(),
+                  timestamp,
+                  metadata: {},
+                  createdAt,
+                },
+              ],
+            }
+          : {}),
+      });
+      this.emitChange(taskId);
+    } catch (err) {
+      this.noteRecordFailure(sessionId, eventType, err);
+    } finally {
+      this.streamLastWriteAt.set(sessionId, Date.now());
     }
   }
 
@@ -2238,43 +2464,16 @@ export class OrchestratorTaskService extends Service {
     switch (event) {
       case "ready":
       case "reconnected":
-        await this.store.updateSession(sessionId, { status: "ready" }, taskId);
-        await this.advanceTaskStatus(taskId, "session_active");
+      case "tool_running":
+        // The session status and the weak `session_active` promotion were
+        // written with the event row (liveSessionWrite).
         break;
-      case "tool_running": {
-        const toolCall = isRecord(record.toolCall) ? record.toolCall : {};
-        await this.store.updateSession(
-          sessionId,
-          {
-            status: "tool_running",
-            activeTool: str(toolCall.title) ?? str(toolCall.kind),
-          },
-          taskId,
-        );
-        await this.advanceTaskStatus(taskId, "session_active");
+      case "message":
+      case "reasoning":
+        // Streamed text (and the stdout message for `message`) is written by
+        // the session's chunk buffer (writeStreamBuffer); an event reaching
+        // here carried no text.
         break;
-      }
-      case "message": {
-        const text = str(record.text);
-        if (text) {
-          await this.recordMessage(taskId, {
-            content: text,
-            senderKind: "sub_agent",
-            sessionId,
-            direction: "stdout",
-          });
-        }
-        break;
-      }
-      case "reasoning": {
-        // Reasoning text rides the event stream (event.data.text), which the
-        // mapper forwards verbatim onto the task event record for the UI's
-        // ReasoningCell. It is intentionally NOT recorded as a message: the
-        // message DTO's `direction` is a closed union and reasoning is not part
-        // of the deliverable transcript. addEvent (in onSessionEvent) already
-        // persisted it; nothing further to apply to session/task state.
-        break;
-      }
       case "plan": {
         // The sub-agent's checklist/plan snapshot (already sanitized in AcpService)
         // becomes the task's durable currentPlan, which drives the plan/checklist
@@ -4093,6 +4292,7 @@ export class OrchestratorTaskService extends Service {
     for (const session of doc.sessions) {
       this.sessionTaskIndex.delete(session.sessionId);
       this.recordFailureWarned.delete(session.sessionId);
+      this.sessionAttachments.delete(`${taskId}\u0000${session.sessionId}`);
     }
     return this.store.deleteTask(taskId);
   }

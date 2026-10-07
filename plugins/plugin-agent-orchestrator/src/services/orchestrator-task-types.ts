@@ -529,6 +529,22 @@ export interface OrchestratorTaskHeader {
   activeSessionCount: number;
 }
 
+/** One durable write for a session event: its timeline rows plus the session
+ * patch and liveness promotion it implies, applied to a single read of the
+ * task document instead of one read-and-rewrite per piece. */
+export interface TaskEventWrite {
+  taskId: string;
+  events?: readonly OrchestratorTaskEvent[];
+  messages?: readonly OrchestratorTaskMessage[];
+  /** Skipped when the task has no such session. */
+  session?: {
+    sessionId: string;
+    patch: Partial<OrchestratorTaskSession>;
+  };
+  /** The weak liveness trigger: promotes an `open` task, never a paused one. */
+  statusTrigger?: "session_active";
+}
+
 export interface CreateTaskInput {
   title: string;
   goal: string;

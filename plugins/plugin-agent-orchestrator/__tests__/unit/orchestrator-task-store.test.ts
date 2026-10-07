@@ -1164,6 +1164,87 @@ describe("RuntimeDbTaskStore", () => {
     vi.useRealTimers();
   });
 
+  it("records an event with its session status and liveness promotion in one read and one write", async () => {
+    const adapter = new FakeSqlAdapter();
+    const statements: string[] = [];
+    const capturing = {
+      execute: (sql: string, params?: unknown[]) => {
+        statements.push(sql.trim().slice(0, 6));
+        return adapter.execute(sql, params);
+      },
+      all: (sql: string, params?: unknown[]) => {
+        statements.push(sql.trim().split(" FROM")[0] ?? sql);
+        return adapter.all(sql, params);
+      },
+    };
+    const store = new RuntimeDbTaskStore(capturing);
+    const { task } = await store.createTask(createInput());
+    await store.addSession(sessionFor(task.id, { status: "ready" }));
+    const event: OrchestratorTaskEvent = {
+      id: "event-1",
+      taskId: task.id,
+      sessionId: "session-1",
+      eventType: "tool_running",
+      summary: "Running Edit",
+      data: {},
+      timestamp: 3,
+      createdAt: new Date("2026-05-20T12:02:00.000Z").toISOString(),
+    };
+
+    statements.length = 0;
+    await store.recordSessionEvent({
+      taskId: task.id,
+      events: [event],
+      session: {
+        sessionId: "session-1",
+        patch: { status: "tool_running", activeTool: "Edit" },
+      },
+      statusTrigger: "session_active",
+    });
+
+    expect(statements).toEqual(["SELECT document", "INSERT"]);
+    const stored = must(await store.getTask(task.id), "task");
+    expect(stored.task.status).toBe("active");
+    expect(stored.events.map((row) => row.id)).toEqual(["event-1"]);
+    expect(stored.sessions[0]).toMatchObject({
+      status: "tool_running",
+      activeTool: "Edit",
+    });
+
+    // A paused task is never promoted by a liveness ping.
+    const paused = await store.createTask(createInput({ title: "paused" }));
+    await store.updateTask(paused.task.id, { paused: true });
+    await store.recordSessionEvent({
+      taskId: paused.task.id,
+      events: [{ ...event, id: "event-2", taskId: paused.task.id }],
+      statusTrigger: "session_active",
+    });
+    expect((await store.getTask(paused.task.id))?.task.status).toBe("open");
+  });
+
+  it("updates a session of a known task with one document read", async () => {
+    const adapter = new FakeSqlAdapter();
+    let documentReads = 0;
+    const capturing = {
+      execute: (sql: string, params?: unknown[]) =>
+        adapter.execute(sql, params),
+      all: (sql: string, params?: unknown[]) => {
+        if (sql.includes("SELECT document")) documentReads += 1;
+        return adapter.all(sql, params);
+      },
+    };
+    const store = new RuntimeDbTaskStore(capturing);
+    const { task } = await store.createTask(createInput());
+    await store.addSession(sessionFor(task.id));
+
+    documentReads = 0;
+    await store.updateSession("session-1", { status: "blocked" }, task.id);
+    expect(documentReads).toBe(1);
+    await store.updateSession("missing-session", { status: "x" }, task.id);
+    expect(documentReads).toBe(2);
+    expect((await store.getTask(task.id))?.sessions[0]?.status).toBe("blocked");
+  });
+
   it("works against an adapter that only exposes query()", async () => {
     const adapter = new FakeSqlAdapter();
     const queryOnly = {
