@@ -4,12 +4,16 @@
  * extraction, binary rejection, and stable success metadata. The HTTP layer is
  * injected so tests run without real DNS or network.
  */
+
+import { createHash } from "node:crypto";
 import {
   type ActionParameters,
   type ActionResult,
   executePlannedToolCall,
   type IAgentRuntime,
+  isReadView,
   type Memory,
+  type ReadView,
   type State,
 } from "@elizaos/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -19,7 +23,12 @@ import {
   __setWebHttpLookupFnForTests,
   __setWebHttpPinnedFetchImplForTests,
 } from "../lib/web-http.js";
-import { htmlToReadableText, webFetchAction } from "./web-fetch.js";
+import {
+  __resetWebFetchContinuationsForTests,
+  DEFAULT_WEB_FETCH_PAGE_CHARS,
+  htmlToReadableText,
+  webFetchAction,
+} from "./web-fetch.js";
 
 vi.mock("@elizaos/core", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@elizaos/core")>();
@@ -61,9 +70,13 @@ function usePinnedRoutes(routes: Record<string, Response>): void {
   });
 }
 
-beforeEach(() => vi.stubEnv("ELIZA_WEB_FETCH", undefined));
+beforeEach(() => {
+  vi.stubEnv("ELIZA_WEB_FETCH", undefined);
+  vi.stubEnv("ELIZA_WEB_FETCH_PAGE_CHARS", undefined);
+});
 afterEach(() => {
   __resetWebHttpTestOverrides();
+  __resetWebFetchContinuationsForTests();
   vi.useRealTimers();
   vi.unstubAllEnvs();
 });
@@ -541,4 +554,323 @@ describe("coding-tools WEB_FETCH extract bounds", () => {
       expect(result.text).toBe(text);
     },
   );
+});
+
+describe("coding-tools WEB_FETCH progressive pages", () => {
+  const PAGE = DEFAULT_WEB_FETCH_PAGE_CHARS;
+  const sha256 = (text: string) =>
+    createHash("sha256").update(text).digest("hex");
+
+  /** Serves a fresh Response per request and counts dispatches. */
+  function serveBodies(routes: Record<string, () => Response>): {
+    dispatched: () => number;
+  } {
+    let count = 0;
+    __setWebHttpLookupFnForTests(async () => [
+      { address: PUBLIC_IP, family: 4 },
+    ]);
+    __setWebHttpPinnedFetchImplForTests(async ({ url }) => {
+      const route = routes[url.toString()];
+      if (!route) throw new Error(`unhandled URL ${url.toString()}`);
+      count += 1;
+      return route();
+    });
+    return { dispatched: () => count };
+  }
+
+  function readViewOf(result: ActionResult): ReadView {
+    const view = (result.data as { readView?: unknown } | undefined)?.readView;
+    if (!isReadView(view)) {
+      throw new Error(`no valid readView in ${JSON.stringify(result.data)}`);
+    }
+    return view;
+  }
+
+  /** The page is the tail of the text after its header and optional outline. */
+  function pageOf(result: ActionResult): string {
+    const { start, end } = readViewOf(result).slice.range;
+    return (result.text ?? "").slice(
+      (result.text ?? "").length - (end - start),
+    );
+  }
+
+  // Shaped like the live GitHub releases payload: the answer fields come
+  // first, then hundreds of asset records with nested uploader objects.
+  const release = [
+    {
+      url: "https://api.github.com/repos/o/r/releases/1",
+      tag_name: "v1.2.3",
+      name: "Release 1.2.3",
+      prerelease: false,
+      published_at: "2026-09-26T00:11:52Z",
+      assets: Array.from({ length: 600 }, (_, id) => ({
+        id,
+        name: `asset-${id}.png`,
+        uploader: { login: "someone", id: 1, type: "User" },
+      })),
+      body: "release notes",
+    },
+  ];
+  const releaseJson = JSON.stringify(release);
+  const releaseUrl = "https://api.example.test/releases?per_page=1";
+  const jsonResponse = () =>
+    new Response(releaseJson, {
+      headers: { "content-type": "application/json; charset=utf-8" },
+    });
+
+  it("returns a bounded first page that names the omitted range, the continuation call and an extract outline", async () => {
+    serveBodies({ [releaseUrl]: jsonResponse });
+    expect(releaseJson.length).toBeGreaterThan(PAGE * 2);
+
+    const result = await runFetch({ url: releaseUrl });
+
+    expect(result.success).toBe(true);
+    const text = result.text ?? "";
+    expect(text.length).toBeLessThan(PAGE + 4_000);
+    expect(text).toMatch(
+      new RegExp(
+        `^\\[WEB_FETCH partial body: characters 0-${PAGE} of ${releaseJson.length} \\(json\\)\\. The remaining ${releaseJson.length - PAGE} characters are not shown here`,
+      ),
+    );
+    expect(text).toContain(
+      `WEB_FETCH ${JSON.stringify({ url: releaseUrl, offset: PAGE, expectedRevision: sha256(releaseJson) })}`,
+    );
+    expect(text).toContain("0.tag_name: string(6 chars)");
+    expect(text).toContain("0.assets: array(600)");
+    expect(text).toContain("0.body: string(13 chars)");
+    expect(pageOf(result)).toBe(releaseJson.slice(0, PAGE));
+    const view = readViewOf(result);
+    expect(view.reference).toMatchObject({
+      kind: "tool-result",
+      revision: sha256(releaseJson),
+    });
+    expect(view.slice).toMatchObject({
+      range: {
+        unit: "fragment",
+        start: 0,
+        end: PAGE,
+        total: releaseJson.length,
+      },
+      completeness: "partial-recoverable",
+      nextOffset: PAGE,
+      sourceSha256: sha256(releaseJson),
+    });
+    expect(result.data).toMatchObject({
+      kind: "json",
+      truncated: false,
+      status: 200,
+    });
+  });
+
+  it("continues page by page to the exact original body without refetching", async () => {
+    const server = serveBodies({ [releaseUrl]: jsonResponse });
+    const pages: string[] = [];
+    let result = await runFetch({ url: releaseUrl });
+    for (let guard = 0; guard < 20; guard++) {
+      expect(result.success, result.text).toBe(true);
+      pages.push(pageOf(result));
+      const view = readViewOf(result);
+      if (!view.slice.hasMore) break;
+      result = await runFetch({
+        url: releaseUrl,
+        offset: view.slice.nextOffset,
+        expectedRevision: view.reference.revision,
+      });
+    }
+
+    expect(pages.join("")).toBe(releaseJson);
+    expect(pages.length).toBe(Math.ceil(releaseJson.length / PAGE));
+    expect(server.dispatched()).toBe(1);
+    expect(readViewOf(result).slice.completeness).toBe("complete");
+    const lastStart = readViewOf(result).slice.range.start;
+    expect(result.text).toMatch(
+      new RegExp(
+        `^\\[WEB_FETCH partial body: characters ${lastStart}-${releaseJson.length} of ${releaseJson.length} \\(json\\); final page\\. Characters 0-${lastStart} are on the earlier pages of this revision\\.\\]`,
+      ),
+    );
+  });
+
+  it("serves a continuation from a refetch only when the body still hashes to the revision", async () => {
+    let body = releaseJson;
+    const server = serveBodies({
+      [releaseUrl]: () =>
+        new Response(body, {
+          headers: { "content-type": "application/json" },
+        }),
+    });
+    const first = await runFetch({ url: releaseUrl });
+    const revision = readViewOf(first).reference.revision;
+
+    __resetWebFetchContinuationsForTests();
+    const verified = await runFetch({
+      url: releaseUrl,
+      offset: PAGE,
+      expectedRevision: revision,
+    });
+    expect(verified.success).toBe(true);
+    expect(pageOf(verified)).toBe(releaseJson.slice(PAGE, PAGE * 2));
+    expect(server.dispatched()).toBe(2);
+
+    __resetWebFetchContinuationsForTests();
+    body = JSON.stringify([{ ...release[0], tag_name: "v9.9.9" }]);
+    const changed = await runFetch({
+      url: releaseUrl,
+      offset: PAGE,
+      expectedRevision: revision,
+    });
+    expect(changed.success).toBe(false);
+    expect(changed.text).toContain("stale_read");
+    expect(changed.text).toContain("fetch again without offset");
+    expect(changed.text).not.toContain("v9.9.9");
+  });
+
+  it("requires the revision for a nonzero offset before sending any request", async () => {
+    const server = serveBodies({ [releaseUrl]: jsonResponse });
+    const missing = await runFetch({ url: releaseUrl, offset: PAGE });
+    expect(missing.success).toBe(false);
+    expect(missing.text).toContain("expectedRevision is required");
+    const malformed = await runFetch({
+      url: releaseUrl,
+      offset: PAGE,
+      expectedRevision: "abc",
+    });
+    expect(malformed.success).toBe(false);
+    expect(malformed.text).toContain("invalid_param");
+    const negative = await runFetch({ url: releaseUrl, offset: -1 });
+    expect(negative.success).toBe(false);
+    expect(server.dispatched()).toBe(0);
+  });
+
+  it("rejects an offset at or beyond the end of the body", async () => {
+    serveBodies({ [releaseUrl]: jsonResponse });
+    const first = await runFetch({ url: releaseUrl });
+    const result = await runFetch({
+      url: releaseUrl,
+      offset: releaseJson.length,
+      expectedRevision: readViewOf(first).reference.revision,
+    });
+    expect(result.success).toBe(false);
+    expect(result.text).toContain(
+      `offset ${releaseJson.length} is at or beyond the end`,
+    );
+  });
+
+  it("keeps a body that fits one page complete and unannotated", async () => {
+    const text = "x".repeat(PAGE);
+    serveBodies({
+      "https://public.example.test/fits": () =>
+        new Response(text, { headers: { "content-type": "text/plain" } }),
+    });
+    const result = await runFetch({
+      url: "https://public.example.test/fits",
+    });
+    expect(result.success).toBe(true);
+    expect(result.text).toBe(text);
+    expect(result.data).not.toHaveProperty("readView");
+  });
+
+  it("ends prose pages on a line and never splits a surrogate pair", async () => {
+    const lines = Array.from(
+      { length: 900 },
+      (_, index) => `line ${index} ${"word ".repeat(6)}`,
+    ).join("\n");
+    const surrogate = `${"a".repeat(PAGE - 1)}🦊${"b".repeat(PAGE)}`;
+    serveBodies({
+      "https://public.example.test/lines": () =>
+        new Response(lines, { headers: { "content-type": "text/plain" } }),
+      "https://public.example.test/fox": () =>
+        new Response(surrogate, { headers: { "content-type": "text/plain" } }),
+    });
+
+    const prose = await runFetch({ url: "https://public.example.test/lines" });
+    const prosePage = pageOf(prose);
+    expect(prosePage.endsWith("\n")).toBe(true);
+    expect(prosePage.length).toBeLessThanOrEqual(PAGE);
+    expect(prosePage.length).toBeGreaterThan(PAGE * 0.75);
+    expect(lines.startsWith(prosePage)).toBe(true);
+
+    const pages: string[] = [];
+    let result = await runFetch({ url: "https://public.example.test/fox" });
+    for (let guard = 0; guard < 5; guard++) {
+      const page = pageOf(result);
+      expect(page.isWellFormed()).toBe(true);
+      pages.push(page);
+      const view = readViewOf(result);
+      if (!view.slice.hasMore) break;
+      result = await runFetch({
+        url: "https://public.example.test/fox",
+        offset: view.slice.nextOffset,
+        expectedRevision: view.reference.revision,
+      });
+    }
+    expect(pages[0]).toBe("a".repeat(PAGE - 1));
+    expect(pages.join("")).toBe(surrogate);
+  });
+
+  it("honors a valid ELIZA_WEB_FETCH_PAGE_CHARS and ignores an invalid one", async () => {
+    const text = "y".repeat(5_000);
+    serveBodies({
+      "https://public.example.test/small-page": () =>
+        new Response(text, { headers: { "content-type": "text/plain" } }),
+    });
+    vi.stubEnv("ELIZA_WEB_FETCH_PAGE_CHARS", "2000");
+    const paged = await runFetch({
+      url: "https://public.example.test/small-page",
+    });
+    expect(readViewOf(paged).slice.range).toMatchObject({
+      start: 0,
+      end: 2_000,
+      total: 5_000,
+    });
+
+    vi.stubEnv("ELIZA_WEB_FETCH_PAGE_CHARS", "12abc");
+    const fallback = await runFetch({
+      url: "https://public.example.test/small-page",
+    });
+    expect(fallback.text).toBe(text);
+  });
+});
+
+describe("coding-tools WEB_FETCH extract addressing", () => {
+  const weather = JSON.stringify({
+    current_condition: [{ temp_C: "5", weatherDesc: [{ value: "Sunny" }] }],
+    weather: [{ date: "2026-10-07" }],
+  });
+
+  it.each([
+    ["current_condition[0].temp_C", '"5"'],
+    ["$.current_condition[0].weatherDesc[0].value", '"Sunny"'],
+    ["current_condition.0.temp_C", '"5"'],
+  ])("resolves %s", async (extract, expected) => {
+    usePinnedRoutes({
+      "https://public.example.test/weather": new Response(weather, {
+        headers: { "content-type": "application/json" },
+      }),
+    });
+    const result = await runFetch({
+      url: "https://public.example.test/weather",
+      extract,
+    });
+    expect(result.success).toBe(true);
+    expect(result.text).toBe(expected);
+    expect(result.data).toMatchObject({ extract_resolved: true });
+  });
+
+  it("says so when an extract path does not resolve", async () => {
+    usePinnedRoutes({
+      "https://public.example.test/weather": new Response(weather, {
+        headers: { "content-type": "application/json" },
+      }),
+    });
+    const result = await runFetch({
+      url: "https://public.example.test/weather",
+      extract: "current_condition[3]",
+    });
+    expect(result.success).toBe(true);
+    expect(result.text).toBe(weather);
+    expect(result.data).toMatchObject({
+      extract_resolved: false,
+      extract_note: expect.stringContaining("did not resolve"),
+    });
+  });
 });
