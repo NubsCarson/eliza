@@ -8363,6 +8363,69 @@ function hasSuccessfulNonTerminalToolStep(
 }
 
 /**
+ * Stage 1's held acknowledgement when every executed operation is an accepted
+ * async handoff: a successful call to an `asyncHandoff` action whose receipts
+ * are all applied. The handoff action held the draft until the launch was
+ * accepted; its result arrives later as a follow-up. Anything else (a read, a
+ * failed or previewed effect, a draft for applied work or one that is not a
+ * progress acknowledgement) returns undefined and keeps the ordinary path.
+ */
+function heldAsyncHandoffAck(
+  trajectory: PlannerTrajectory,
+): string | undefined {
+  const events = trajectory.context.events ?? [];
+  const handoffTools = new Set<string>();
+  for (const event of events) {
+    if (event.type !== "tool" || !("tool" in event)) continue;
+    const tool = event.tool as ContextObjectTool;
+    if (tool.action?.asyncHandoff === true)
+      handoffTools.add(normalizePlannerToolName(tool.name));
+  }
+  const work = [...trajectory.archivedSteps, ...trajectory.steps].filter(
+    (step) =>
+      step.toolCall !== undefined &&
+      !isDiscoveryActionName(step.toolCall.name) &&
+      !isTerminalToolCall(step.toolCall),
+  );
+  const accepted = (step: PlannerStep) =>
+    step.toolCall !== undefined &&
+    handoffTools.has(normalizePlannerToolName(step.toolCall.name)) &&
+    step.result?.success === true &&
+    (step.result.effectReceipts?.length ?? 0) > 0 &&
+    step.result.effectReceipts?.every(
+      (receipt) =>
+        receipt.outcome === "applied" && receipt.commit.id.trim().length > 0,
+    ) === true;
+  if (work.length === 0 || !work.every(accepted)) return undefined;
+  let plan: unknown;
+  let held: unknown;
+  for (let index = events.length - 1; index >= 0; index--) {
+    const event = events[index];
+    if (event.type !== "message_handler" || event.source !== "message-service")
+      continue;
+    plan = event.metadata?.plan;
+    held = event.metadata?.undeliveredDraft;
+    break;
+  }
+  if (!isPlainObject(plan) || plan.replyEffectStatus !== "pending")
+    return undefined;
+  const draft = sanitizePlannerMessage(
+    (isPlainObject(held) ? getNonEmptyString(held.replyText) : undefined) ??
+      getNonEmptyString(plan.reply),
+  );
+  if (
+    !draft ||
+    draft === HANDLED_STEP_FALLBACK_MESSAGE ||
+    draft === FAILED_TOOL_FALLBACK_MESSAGE ||
+    isUnsafeUserVisibleText(draft) ||
+    // Only a progress acknowledgement fits work that has just been accepted.
+    !(hasInFlightActionClaim(draft) || PROGRESS_ONLY_ANSWER_REJECT.test(draft))
+  )
+    return undefined;
+  return draft;
+}
+
+/**
  * Tool-turn reply guarantee (post-pass of {@link runPlannerLoop}). A finished
  * turn that executed at least one successful non-terminal tool but carries no
  * usable final message — undefined, blank, the handled-step placeholder, or
@@ -8418,6 +8481,13 @@ async function ensureToolTurnFinalMessage(
   // and pay for another model call without adding effect evidence.
   if (!unusable) return result;
   if (!hasSuccessfulNonTerminalToolStep(result.trajectory)) return result;
+  // An accepted handoff has nothing more to report this turn. Deliver Stage
+  // 1's held acknowledgement instead of a forced synthesis, a rescue and the
+  // host's reply recovery with its grounding review (live 2026-10-07,
+  // step-1791372774381-joasgc: spawn accepted at +16.2 s, ack at +25.5 s after
+  // ~50K more tokens and a 429).
+  const heldAck = heldAsyncHandoffAck(result.trajectory);
+  if (heldAck) return { ...result, finalMessage: heldAck };
   if (
     params.deferInternalReplyRecoveryToCaller === true &&
     result.evaluator?.decision === "FINISH" &&
