@@ -2173,6 +2173,67 @@ describe("AcpService", () => {
     expect(responses.at(-1)?.length ?? 0).toBeLessThan(2_000);
   });
 
+  it("keeps a data:image URI's base64 bytes out of text tool output", async () => {
+    // A page with an inline image, read back as text, carried the image's
+    // base64 in a text block where the image-block note never applied.
+    const create = nextProc();
+    const service = new AcpService(runtime());
+    const toolOutputs: string[] = [];
+    service.onSessionEvent((_sid, event, payload) => {
+      const record = payload as { toolCall?: { output?: string } };
+      if (event === "tool_running" && record.toolCall?.output) {
+        toolOutputs.push(record.toolCall.output);
+      }
+    });
+    await service.start();
+    const spawned = service.spawnSession({
+      name: "s-uri",
+      agentType: "codex",
+      workdir: "/tmp/acp-test",
+    });
+    await waitForSpawn(create);
+    closeOk(create);
+    const { sessionId } = await spawned;
+
+    const prompt = nextProc();
+    const sent = service.sendPrompt(sessionId, "check the page source");
+    await waitForSpawn(prompt);
+    const bytes = "iVBORw0KGgo".repeat(5_000);
+    const page = `<body><img alt="frog" src="data:image/png;base64,${bytes}="></body>`;
+    const update = {
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId,
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "read-2",
+          status: "completed",
+          title: "Read index.html",
+          content: [{ type: "content", content: { type: "text", text: page } }],
+        },
+      },
+    };
+    prompt.proc.stdout.emit("data", Buffer.from(`${JSON.stringify(update)}\n`));
+    prompt.proc.stdout.emit(
+      "data",
+      Buffer.from(
+        `{"jsonrpc":"2.0","id":"req-1","result":{"stopReason":"end_turn"},"sessionId":"${sessionId}"}\n`,
+      ),
+    );
+    closeOk(prompt);
+    const result = await sent;
+
+    const omitted = `[image/png data omitted: ${bytes.length + 1} base64 chars; the image is this tool call's source, named in its input]`;
+    expect(toolOutputs.at(-1)).toContain(omitted);
+    expect(toolOutputs.join("")).not.toContain("iVBORw0KGgoiVBORw0KGgo");
+    // The surrounding text is kept; only the URI becomes the note.
+    expect(result.response).toContain(
+      `<body><img alt="frog" src="${omitted}"></body>`,
+    );
+    expect(result.response).not.toContain("iVBORw0KGgoiVBORw0KGgo");
+  });
+
   it("CLI sendPrompt leaves a truncated turn resumable instead of emitting task_complete", async () => {
     const create = nextProc();
     const service = new AcpService(runtime());

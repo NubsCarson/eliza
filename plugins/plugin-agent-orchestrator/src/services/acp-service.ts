@@ -6552,9 +6552,16 @@ export function extractUsageUpdate(
  * four reads put 0.5 MB each into the task timeline's tool_running events
  * and, through the captured transcript, 1.8 MB into one task_complete reply.
  * Every streamed chunk then re-read and rewrote that document, and a text
- * verifier cannot read image bytes anyway.
+ * verifier cannot read image bytes anyway. A base64 `data:image/...` URI inside
+ * text output (a page's source, a printed file) gets the same note.
  */
 function withoutInlineImageBytes(value: unknown, depth = 0): unknown {
+  if (typeof value === "string") {
+    return value.replace(
+      INLINE_IMAGE_DATA_URI,
+      (_uri, mime: string, data: string) => omittedImageNote(mime, data.length),
+    );
+  }
   if (depth > 8 || value === null || typeof value !== "object") return value;
   if (Array.isArray(value)) {
     return value.map((entry) => withoutInlineImageBytes(entry, depth + 1));
@@ -6563,16 +6570,20 @@ function withoutInlineImageBytes(value: unknown, depth = 0): unknown {
   if (record.type === "image" && typeof record.data === "string") {
     const mime =
       typeof record.mimeType === "string" ? record.mimeType : "image";
-    return {
-      ...record,
-      data: `[${mime} data omitted: ${record.data.length} base64 chars; the image is this tool call's source, named in its input]`,
-    };
+    return { ...record, data: omittedImageNote(mime, record.data.length) };
   }
   const out: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(record)) {
     out[key] = withoutInlineImageBytes(entry, depth + 1);
   }
   return out;
+}
+
+const INLINE_IMAGE_DATA_URI =
+  /data:(image\/[\w.+-]+)(?:;[\w.+=-]+)*;base64,([A-Za-z0-9+/]+=*)/g;
+
+function omittedImageNote(mime: string, base64Chars: number): string {
+  return `[${mime} data omitted: ${base64Chars} base64 chars; the image is this tool call's source, named in its input]`;
 }
 
 function stringifyMaybe(value: unknown): string {
