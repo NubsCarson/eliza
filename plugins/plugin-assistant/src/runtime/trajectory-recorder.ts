@@ -126,19 +126,39 @@ async function atomicWriteFile(
   }
 }
 
-async function atomicWriteJson(
+/**
+ * Compact JSON for a recorded trajectory. Stages were cloned and projected when
+ * recorded, so only the small header is re-projected here instead of cloning
+ * the whole (often multi-megabyte) record again for every stage write.
+ */
+function serializeRecordedTrajectory(
+  trajectory: RecordedTrajectory,
   filePath: string,
-  value: unknown,
-  logger?: RecorderLogger,
-): Promise<void> {
-  const serialized = JSON.stringify(value, null, 2);
+): string {
+  const record: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(trajectory)) {
+    record[key] = key === "stages" ? value : cloneTrajectoryValue(value);
+  }
+  const serialized = JSON.stringify(record);
   if (serialized === undefined) {
     throw new ElizaError("Trajectory artifact is not JSON-serializable", {
       code: "TRAJECTORY_ARTIFACT_INVALID",
       context: { filePath },
     });
   }
-  await atomicWriteFile(filePath, serialized, logger);
+  return serialized;
+}
+
+const DEFAULT_TRAJECTORY_WRITE_DELAY_MS = 5_000;
+
+/** Wait before a recorded stage is written; 0 writes every stage at once. */
+function resolveTrajectoryWriteDelayMs(): number {
+  const raw = process.env.ELIZA_TRAJECTORY_WRITE_DELAY_MS?.trim();
+  if (!raw) return DEFAULT_TRAJECTORY_WRITE_DELAY_MS;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0
+    ? value
+    : DEFAULT_TRAJECTORY_WRITE_DELAY_MS;
 }
 
 function formatTimestamp(ms: number | undefined): string {
@@ -495,6 +515,12 @@ class JsonFileTrajectoryRecorder implements TrajectoryRecorder {
   private readonly redactText: ToolDiagnosticTextRedactor;
   private readonly active = new Map<string, MutableTrajectory>();
   private readonly flushQueues = new Map<string, Promise<void>>();
+  /** A queued write that has not serialized yet; later requests share it. */
+  private readonly queuedFlushes = new Map<string, Promise<void>>();
+  private readonly deferredFlushes = new Map<
+    string,
+    ReturnType<typeof setTimeout>
+  >();
 
   constructor(opts: CreateJsonFileRecorderOptions = {}) {
     this.rootDir = opts.rootDir ?? resolveTrajectoryDir();
@@ -597,6 +623,13 @@ class JsonFileTrajectoryRecorder implements TrajectoryRecorder {
     trajectory.stages.push(recordedStage);
     applyMetricsForStage(trajectory.metrics, recordedStage);
 
+    // Stage files are diagnostic: a turn's stages share one deferred write and
+    // endTrajectory stays the durability boundary for the complete record.
+    const delayMs = resolveTrajectoryWriteDelayMs();
+    if (delayMs > 0) {
+      this.scheduleDeferredFlush(trajectory, delayMs);
+      return;
+    }
     await this.queueFlushTrajectory(trajectory);
   }
 
@@ -635,6 +668,7 @@ class JsonFileTrajectoryRecorder implements TrajectoryRecorder {
       trajectory.metrics.finalDecision = "FINISH";
     }
 
+    this.cancelDeferredFlush(trajectoryId);
     try {
       await this.queueFlushTrajectory(trajectory);
     } finally {
@@ -643,6 +677,7 @@ class JsonFileTrajectoryRecorder implements TrajectoryRecorder {
       // late recordStage calls keep resurrecting a half-dead record.
       this.active.delete(trajectoryId);
       this.flushQueues.delete(trajectoryId);
+      this.queuedFlushes.delete(trajectoryId);
     }
   }
 
@@ -694,15 +729,56 @@ class JsonFileTrajectoryRecorder implements TrajectoryRecorder {
     return out;
   }
 
+  private scheduleDeferredFlush(
+    trajectory: MutableTrajectory,
+    delayMs: number,
+  ): void {
+    const trajectoryId = trajectory.trajectoryId;
+    if (this.deferredFlushes.has(trajectoryId)) return;
+    const timer = setTimeout(() => {
+      this.deferredFlushes.delete(trajectoryId);
+      void this.queueFlushTrajectory(trajectory).catch((err) => {
+        // error-policy:J7 A stage file is diagnostic; report it without
+        // touching the turn, and endTrajectory still writes the full record.
+        this.reportError?.("TrajectoryRecorder.stageFlush", err, {
+          trajectoryId,
+        });
+        this.logger?.warn?.(
+          { err: (err as Error).message, trajectoryId },
+          "[TrajectoryRecorder] deferred stage flush failed",
+        );
+      });
+    }, delayMs);
+    // A pending diagnostic write never keeps the process alive.
+    (timer as { unref?: () => void }).unref?.();
+    this.deferredFlushes.set(trajectoryId, timer);
+  }
+
+  private cancelDeferredFlush(trajectoryId: string): void {
+    const timer = this.deferredFlushes.get(trajectoryId);
+    if (timer === undefined) return;
+    clearTimeout(timer);
+    this.deferredFlushes.delete(trajectoryId);
+  }
+
   private queueFlushTrajectory(trajectory: MutableTrajectory): Promise<void> {
     const trajectoryId = trajectory.trajectoryId;
-    const snapshot = cloneTrajectoryValue(trajectory);
+    // A queued write serializes the record when it starts, so a request made
+    // before then is already covered by it.
+    const queued = this.queuedFlushes.get(trajectoryId);
+    if (queued) return queued;
     const previous = this.flushQueues.get(trajectoryId) ?? Promise.resolve();
     // error-policy:J5 rejection-suppression — a prior flush's failure (already
-    // surfaced inside flushSnapshot) must not chain-block this snapshot's flush.
-    const next = previous
+    // surfaced inside flushRecord) must not chain-block this record's flush.
+    const next: Promise<void> = previous
       .catch(() => undefined)
-      .then(() => this.flushSnapshot(snapshot));
+      .then(() => {
+        if (this.queuedFlushes.get(trajectoryId) === next) {
+          this.queuedFlushes.delete(trajectoryId);
+        }
+        return this.flushRecord(trajectory);
+      });
+    this.queuedFlushes.set(trajectoryId, next);
     this.flushQueues.set(trajectoryId, next);
     // error-policy:J5 rejection-suppression — the returned `next` is observed by
     // the caller; this branch only cleans up the queue map without re-surfacing.
@@ -716,24 +792,26 @@ class JsonFileTrajectoryRecorder implements TrajectoryRecorder {
     return next;
   }
 
-  private async flushSnapshot(snapshot: RecordedTrajectory): Promise<void> {
+  private async flushRecord(trajectory: RecordedTrajectory): Promise<void> {
     const filePath = path.join(
       this.rootDir,
-      snapshot.agentId,
-      trajectoryFileName(snapshot.trajectoryId),
+      trajectory.agentId,
+      trajectoryFileName(trajectory.trajectoryId),
     );
-    await atomicWriteJson(filePath, snapshot, this.logger);
-    if (!this.markdownEnabled) return;
+    // Both artifacts are rendered before the first await: these strings are
+    // this write's snapshot of the live record.
+    const serialized = serializeRecordedTrajectory(trajectory, filePath);
+    const markdown = this.markdownEnabled
+      ? renderTrajectoryMarkdown(trajectory)
+      : undefined;
+    await atomicWriteFile(filePath, serialized, this.logger);
+    if (markdown === undefined) return;
     const markdownPath = path.join(
       this.markdownDir,
-      snapshot.agentId,
-      `${snapshot.trajectoryId}.md`,
+      trajectory.agentId,
+      `${trajectory.trajectoryId}.md`,
     );
-    await atomicWriteFile(
-      markdownPath,
-      renderTrajectoryMarkdown(snapshot),
-      this.logger,
-    );
+    await atomicWriteFile(markdownPath, markdown, this.logger);
   }
 
   private async collectAllFiles(): Promise<
