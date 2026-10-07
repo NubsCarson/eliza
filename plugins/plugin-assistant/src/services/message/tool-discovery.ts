@@ -94,6 +94,29 @@ function renderDiscoveryNameIndex(
   return factored.length < literal.length ? factored : literal;
 }
 
+/** Routing summaries for every family in an authorized catalog. */
+function routingIndex(catalog: ReturnType<typeof buildActionCatalog>) {
+  return catalog.parents.map((parent) => ({
+    name: parent.name,
+    routingHint:
+      parent.routingHint ||
+      parent.source.descriptionCompressed ||
+      parent.source.description,
+    children: parent.childNames,
+  }));
+}
+
+/** True when loading left the planner's native tool names unchanged. */
+function sameToolSurface(
+  before: readonly string[],
+  after: readonly string[],
+): boolean {
+  return (
+    after.length === before.length &&
+    after.every((name) => before.includes(name))
+  );
+}
+
 export function createPlannerToolDiscoveryAction(
   authorizedActions: readonly Action[],
   onDiscover: (actions: Action[], requestedNames: readonly string[]) => void,
@@ -206,6 +229,9 @@ export function createPlannerToolDiscoveryAction(
         query = undefined;
         contexts = undefined;
       }
+      // A load without a planner query searches the current task.
+      const searchesCurrentTask =
+        (mode === undefined || mode === "load") && query === undefined;
       const emptyLoad =
         mode !== "describe" &&
         query === undefined &&
@@ -333,11 +359,45 @@ export function createPlannerToolDiscoveryAction(
           contexts: searchContexts,
         });
         const selected = selection.actions;
+        const exposedBefore = options?.exposedToolNames?.();
         if (mode !== "describe" && selected.length > 0)
           onDiscover(
             selected,
             selected.map((action) => action.name),
           );
+        const exposedAfter = options?.exposedToolNames?.();
+        // The planner runs a task search for tools it lacks. When every match
+        // is already exposed the call adds nothing, yet "Selected matching
+        // tools enabled" with completeMatches read as "nothing else exists":
+        // after a web-app build request, "yeah do it" reloaded WEB_FETCH,
+        // WEB_SEARCH and ATTACHMENT (the intent's "web" scoped the search) and
+        // the reply said no deploy action existed while TASKS was authorized
+        // (live 2026-10-07, step-1791393701819-vx66yx). Report that nothing
+        // was added and return the authorized index to pick a family by name.
+        if (
+          searchesCurrentTask &&
+          selected.length > 0 &&
+          exposedBefore !== undefined &&
+          exposedAfter !== undefined &&
+          sameToolSurface(exposedBefore, exposedAfter)
+        ) {
+          const alreadyLoadedTools = selected.map((action) => action.name);
+          return {
+            success: true,
+            transcriptVisibility: "internal",
+            modelReplyRequired: true,
+            text: `Nothing new loaded: the current-task search matched only ${alreadyLoadedTools.join(", ")}, already in this request's tool list. This does not prove another capability is unavailable. ${catalogIndex ? "Choose the family for the requested outcome from the authorized index below" : "Read mode=describe,names=[] and choose the family for the requested outcome"}, then load it with exact names. No domain work ran.`,
+            data: {
+              readOnlyOperation: true,
+              alreadyLoadedTools,
+              loadedOperationCount: 0,
+              loadedTools: [],
+              ...(catalogIndex
+                ? { catalog: routingIndex(catalogFor(freshActions)) }
+                : {}),
+            },
+          };
+        }
         return {
           success: true,
           transcriptVisibility: "internal",
@@ -433,14 +493,7 @@ export function createPlannerToolDiscoveryAction(
             text: "Complete authorized name index. Summaries are for routing; use mode=describe with exact names for full descriptions, or mode=describe,names=[] for all descriptions. No tools were loaded or executed.",
             data: {
               readOnlyOperation: true,
-              catalog: completeCatalog.parents.map((parent) => ({
-                name: parent.name,
-                routingHint:
-                  parent.routingHint ||
-                  parent.source.descriptionCompressed ||
-                  parent.source.description,
-                children: parent.childNames,
-              })),
+              catalog: routingIndex(completeCatalog),
             },
           };
         }
@@ -511,8 +564,7 @@ export function createPlannerToolDiscoveryAction(
         exposedBefore !== undefined &&
         exposedAfter !== undefined &&
         names.every((name) => exposedBefore.includes(name)) &&
-        exposedAfter.length === exposedBefore.length &&
-        exposedAfter.every((name) => exposedBefore.includes(name))
+        sameToolSurface(exposedBefore, exposedAfter)
       ) {
         const alreadyLoadedTools = [...new Set(names)];
         return {
