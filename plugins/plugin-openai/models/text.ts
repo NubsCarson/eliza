@@ -2561,6 +2561,44 @@ function selectRequestModelName(
   return fallbackModelName;
 }
 
+/**
+ * Whether a failed call should be re-sent once to the configured fallback
+ * model: its first attempt went to the primary, failed with a temporary 429,
+ * and the primary is now held while the fallback is free — the state in which
+ * every later call already goes to the fallback. Undefined when the first
+ * attempt cannot qualify (no fallback, or the primary was already held).
+ */
+function fallbackModelRetry(
+  runtime: IAgentRuntime,
+  params: GenerateTextParams,
+  getModelFn: ModelNameGetter
+): ((error: unknown) => boolean) | undefined {
+  const primaryModelName = resolveRequestedModelName(
+    params as GenerateTextParamsWithOpenAIOptions,
+    runtime,
+    getModelFn
+  );
+  const fallbackModelName = resolveFallbackModelName(runtime, primaryModelName);
+  const models = runtimeRateLimitCooldowns(runtime);
+  if (
+    !fallbackModelName ||
+    selectRequestModelName(models, primaryModelName, fallbackModelName) !== primaryModelName
+  ) {
+    return undefined;
+  }
+  return (error) => {
+    const failure = RetryError.isInstance(error) ? error.lastError : error;
+    const status =
+      (failure as { statusCode?: number; status?: number } | undefined)?.statusCode ??
+      (failure as { status?: number } | undefined)?.status;
+    return (
+      status === 429 &&
+      !isPermanentQuotaError(failure) &&
+      selectRequestModelName(models, primaryModelName, fallbackModelName) === fallbackModelName
+    );
+  };
+}
+
 function noteRateLimitCooldown(
   models: Map<string, number>,
   modelName: string,
@@ -3119,9 +3157,13 @@ async function generateTextByModelType(
   const modelName = getSetting(runtime, "OPENROUTER_FALLBACK_MODEL")?.trim();
   const apiKey = getSetting(runtime, "OPENROUTER_API_KEY")?.trim();
   const canFallback = isCerebrasMode(runtime) && !!modelName && !!apiKey;
+  // The 429 that starts the primary's hold is answered in this call by the
+  // configured fallback model, which serves every later call during the hold,
+  // instead of failing the call up to the runtime's model-tier hop.
+  const retryOnFallbackModel = fallbackModelRetry(runtime, params, getModelFn);
   let delivered = false;
   const observedParams =
-    canFallback && params.onStreamChunk
+    (canFallback || retryOnFallbackModel) && params.onStreamChunk
       ? {
           ...params,
           [MODEL_PROVIDER_ATTEMPTS]: params[MODEL_PROVIDER_ATTEMPTS],
@@ -3131,6 +3173,14 @@ async function generateTextByModelType(
           },
         }
       : params;
+  const yieldRateLimit = (error: unknown) => {
+    if (!canFallback || delivered || params.signal?.aborted) return false;
+    const failure = RetryError.isInstance(error) ? error.lastError : error;
+    const status =
+      (failure as { statusCode?: number; status?: number } | undefined)?.statusCode ??
+      (failure as { status?: number } | undefined)?.status;
+    return status === 429;
+  };
   try {
     return await generateTextAtEndpoint(
       runtime,
@@ -3138,16 +3188,27 @@ async function generateTextByModelType(
       modelType,
       getModelFn,
       undefined,
-      (error) => {
-        if (!canFallback || delivered || params.signal?.aborted) return false;
-        const failure = RetryError.isInstance(error) ? error.lastError : error;
-        const status =
-          (failure as { statusCode?: number; status?: number } | undefined)?.statusCode ??
-          (failure as { status?: number } | undefined)?.status;
-        return status === 429;
-      }
+      yieldRateLimit
     );
-  } catch (error) {
+  } catch (primaryError) {
+    let error = primaryError;
+    if (retryOnFallbackModel?.(error) && !delivered && !params.signal?.aborted) {
+      try {
+        return await generateTextAtEndpoint(
+          runtime,
+          observedParams,
+          modelType,
+          getModelFn,
+          undefined,
+          yieldRateLimit,
+          true
+        );
+      } catch (fallbackError) {
+        // error-policy:J4 the fallback's failure is the call's outcome; a 429
+        // still reaches the OpenRouter lane below, and nothing is retried twice.
+        error = fallbackError;
+      }
+    }
     // error-policy:J4 operator-approved alternate inference preserves the
     // complete request after rate limiting, only before any output delivery.
     if (!canFallback || !modelName || !apiKey || delivered || params.signal?.aborted) throw error;
@@ -3175,7 +3236,8 @@ async function generateTextAtEndpoint(
   modelType: ModelTypeName,
   getModelFn: ModelNameGetter,
   endpoint?: { baseURL: string; apiKey: string; modelName: string; provider: "openrouter" },
-  yieldRateLimit?: (error: unknown) => boolean
+  yieldRateLimit?: (error: unknown) => boolean,
+  sameCallRetry = false
 ): Promise<string | TextStreamResult> {
   const paramsWithAttachments = params as GenerateTextParamsWithOpenAIOptions;
   // Keep retries and their failures bound to this call's endpoint/credential,
@@ -3196,6 +3258,23 @@ async function generateTextAtEndpoint(
       "[OpenAI] primary model is rate limited; serving this request with the configured fallback model"
     );
   }
+  // One record per call the fallback answers, at warn: the dev supervisor
+  // keeps only Warn/Error lines from the API child in bot.log.
+  const noteFallbackServed = (): void => {
+    if (modelName === primaryModelName) return;
+    const holdMs = (modelCooldowns.get(primaryModelName) ?? 0) - Date.now();
+    logger.warn(
+      {
+        src: "plugin:openai",
+        modelType,
+        primaryModel: primaryModelName,
+        fallbackModel: modelName,
+        sameCallRetry,
+        primaryHoldSeconds: Math.max(0, Math.ceil(holdMs / 1000)),
+      },
+      "[OpenAI] configured fallback model served this call while the primary model is rate limited"
+    );
+  };
   logger.debug(`[OpenAI] Using ${modelType} model: ${modelName}`);
   const providerOptions = resolveProviderOptions(
     params,
@@ -3529,6 +3608,7 @@ async function generateTextAtEndpoint(
         provider: usageProvider,
         model: modelName,
       });
+      noteFallbackServed();
       if (buffered.usage) {
         emitModelUsageEvent(
           runtime,
@@ -3714,13 +3794,17 @@ async function generateTextAtEndpoint(
       }
     };
     // Before any text/tool delta is exposed, a provider 429 is a failed
-    // dispatch, not a partial response. Surface it to the same-call fallback.
+    // dispatch, not a partial response. Surface it to the same-call fallback:
+    // the configured fallback model once the primary is held, or OpenRouter.
     if (
       capturedStreamError &&
       (firstItem === undefined || firstItem.done) &&
       !endpoint &&
-      getSetting(runtime, "OPENROUTER_FALLBACK_MODEL") &&
-      getSetting(runtime, "OPENROUTER_API_KEY")
+      ((modelName === primaryModelName &&
+        selectRequestModelName(modelCooldowns, primaryModelName, fallbackModelName) !==
+          modelName) ||
+        (getSetting(runtime, "OPENROUTER_FALLBACK_MODEL") &&
+          getSetting(runtime, "OPENROUTER_API_KEY")))
     ) {
       const failure = RetryError.isInstance(capturedStreamError)
         ? capturedStreamError.lastError
@@ -3922,6 +4006,7 @@ async function generateTextAtEndpoint(
         }
         settleStructuredText(streamError);
         if (streamError) throw streamError;
+        noteFallbackServed();
       })(),
       text: textPromise,
       ...(shouldReturnNativeResult ? { toolCalls: restoredToolCallsPromise } : {}),
@@ -3999,6 +4084,7 @@ async function generateTextAtEndpoint(
     provider: usageProvider,
     model: modelName,
   });
+  noteFallbackServed();
 
   if (result.usage) {
     emitModelUsageEvent(

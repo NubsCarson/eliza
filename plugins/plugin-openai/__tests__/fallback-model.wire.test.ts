@@ -1,8 +1,9 @@
 /**
  * Operator fallback model at the HTTP boundary: a loopback provider rejects
  * the primary model with a long Retry-After and serves the fallback model.
- * After the first 429 the same runtime's next requests go to the fallback for
- * the cooldown window, without a hold error. Real HTTP fixture; no live model.
+ * The 429ed call is answered by the fallback in the same call, and the same
+ * runtime's next requests go straight to the fallback for the cooldown window,
+ * without a hold error. Real HTTP fixture; no live model.
  */
 import { createServer, type Server } from "node:http";
 import type { IAgentRuntime } from "@elizaos/core";
@@ -88,12 +89,12 @@ function runtime(settings: Record<string, string> = {}): IAgentRuntime {
 }
 
 describe("fallback model while the primary is rate limited", () => {
-  it("serves the next requests with OPENAI_FALLBACK_MODEL after the primary's 429", async () => {
+  it("serves the 429ed and the next requests with OPENAI_FALLBACK_MODEL", async () => {
     const agent = runtime({ OPENAI_FALLBACK_MODEL: "gemma-4-31b" });
     await expect(
       handleTextSmall(agent, { prompt: "first", model: "qwen-3.8-27b", stream: false })
-    ).rejects.toMatchObject({ statusCode: 429 });
-    expect(requestedModels).toEqual(["qwen-3.8-27b"]);
+    ).resolves.toBe("served by fallback");
+    expect(requestedModels).toEqual(["qwen-3.8-27b", "gemma-4-31b"]);
 
     const second = await handleTextSmall(agent, {
       prompt: "second",
@@ -107,7 +108,7 @@ describe("fallback model while the primary is rate limited", () => {
       stream: false,
     });
     expect(third).toBe("served by fallback");
-    expect(requestedModels).toEqual(["qwen-3.8-27b", "gemma-4-31b", "gemma-4-31b"]);
+    expect(requestedModels).toEqual(["qwen-3.8-27b", "gemma-4-31b", "gemma-4-31b", "gemma-4-31b"]);
   });
 
   it("keeps the hold error when no fallback is configured", async () => {
