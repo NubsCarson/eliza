@@ -28,9 +28,12 @@ describe("financial holding grounding", () => {
     ],
     ["per-unit rate", "each guess draws 0.01 usdc per guess from the wallet."],
     ["requirement", "the wallet needs 0.5 eth for gas."],
-  ])("does not read a price or payment flow as a held balance: %s", (_, reply) => {
-    expect(egress(reply, "yeah do it")).toEqual({ verdict: "allow" });
-  });
+  ])(
+    "does not read a price or payment flow as a held balance: %s",
+    (_, reply) => {
+      expect(egress(reply, "yeah do it")).toEqual({ verdict: "allow" });
+    },
+  );
 
   it.each([
     ["You hold 12 SOL.", "what's in my wallet?"],
