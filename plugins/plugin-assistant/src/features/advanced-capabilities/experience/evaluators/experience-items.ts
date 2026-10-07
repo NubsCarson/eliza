@@ -650,6 +650,7 @@ Rules:
 - Max 3. Do not duplicate existing.
 - Keep operational lessons grounded in tool outcomes, corrections, failed assumptions, discoveries, or explicit remember-this.
 - Skip ordinary chat, one-off requests, generic observations, stable user facts/preferences; other evaluators handle those.
+- Skip lessons that a tool, route, or capability is unavailable, or that the agent should refuse or state it cannot act. Availability differs by room and changes with deployments; one failed or missing call does not prove a capability is absent.
 - Skip synthetic summaries, benchmark scaffolding, agent-generated summaries.
 - Never store secrets/credentials/API keys/passwords/tokens/private keys.
 - Domain comes from conversation.

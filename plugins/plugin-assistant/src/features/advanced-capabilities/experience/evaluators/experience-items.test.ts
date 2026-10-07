@@ -465,6 +465,30 @@ describe("experiencePatternEvaluator", () => {
     ).toHaveBeenCalledWith(expect.stringContaining("[REDACTED]"), 5);
   });
 
+  it("asks the extractor to skip lessons about one room's tool availability or refusing", async () => {
+    const runtime = makeRuntime();
+    const message = makeMemory("build and deploy a tiny page");
+    const prepared = await experiencePatternEvaluator.prepare?.({
+      runtime,
+      message,
+      state: makeState(),
+      options: {},
+    });
+    if (!prepared) throw new Error("Missing prepared context");
+    // Live: a false refusal became a 0.9 lesson to "state inability to deploy".
+    expect(
+      experiencePatternEvaluator.prompt({
+        runtime,
+        message,
+        state: makeState(),
+        options: {},
+        prepared,
+      }),
+    ).toContain(
+      "Skip lessons that a tool, route, or capability is unavailable, or that the agent should refuse or state it cannot act.",
+    );
+  });
+
   it("reuses the complete shared transcript without dropping long history or provenance", async () => {
     const older = makeMemory(
       `EARLY_LESSON ${"complete detail ".repeat(4000)} END_LESSON`,
