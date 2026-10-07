@@ -102,6 +102,10 @@ describe("TASKS:send", () => {
 
     expect(result?.success).toBe(false);
     expect(result?.error).toBe("NO_INPUT");
+    // The planner needs the reason and where a delegated result comes from,
+    // not a bare code it retries until the repeated-failure limit.
+    expect(result?.text).toContain("no input text was given");
+    expect(result?.text).toContain("follow-up message");
     expect(sendCallback).not.toHaveBeenCalled();
   });
 

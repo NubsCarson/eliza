@@ -1356,7 +1356,8 @@ async function runCreateLegacy(
   const widgetBlock = threadId
     ? `\n\n[TASK:${threadId}]${taskTitle}[/TASK]`
     : "";
-  const proseText = `Created task agent${results.length > 1 ? "s" : ""}.${widgetBlock}`;
+  const createdText = `Created task agent${results.length > 1 ? "s" : ""}.`;
+  const proseText = `${createdText}${widgetBlock}`;
   await callbackText(callback, proseText);
 
   // The creation ack is the complete answer to a single-operation turn:
@@ -1364,10 +1365,23 @@ async function runCreateLegacy(
   // double-messaging with the evaluator's paraphrase.
   return {
     success: true,
-    text: proseText,
+    // The planner-facing result states the delegation contract as plain
+    // status, like spawn_agent's: the agent owns the request and its verified
+    // result is routed back as a follow-up message. A bare "Created task
+    // agent." read to the evaluator as build/deploy still pending, so the
+    // planner kept calling TASKS (live 2026-10-07: three input-less sends to
+    // the finished session, then the repeated-failure limit replaced the
+    // reply with a generic error).
+    text: `${createdText} The delegated work continues asynchronously — its verified result is not available yet and will arrive as a follow-up message.${widgetBlock}`,
     userFacingText: proseText,
     verifiedUserFacing: true,
     turnComplete: true,
+    // Same terminal flag as spawn_agent: the delegated agent owns the rest of
+    // the request, and the router posts its verified outcome. Another planner
+    // pass this turn can only re-delegate or poke the session, never finish
+    // the work. (turnComplete alone is not honored when Stage 1 declared
+    // intents, which app-build turns always do.)
+    continueChain: false,
     data: {
       agents: results,
       taskId: threadId,
@@ -2319,7 +2333,13 @@ async function runSend(
     // Planner-input error: the failure reaches the model via the ActionResult
     // and the planner corrects or reports — posting the raw diagnostic mid-turn
     // produced a bare "Failed to send to agent: …" message before the answer.
-    return errorResult("NO_INPUT");
+    // A bare code left the planner retrying the same input-less send to "wait
+    // for" a delegated task (live 2026-10-07: three in a row, then the
+    // repeated-failure limit), so say why and where the result comes from.
+    return errorResult(
+      "NO_INPUT",
+      "Nothing was sent to the task agent because no input text was given. A running task's result arrives as a follow-up message when it finishes; list_agents reports its current status.",
+    );
   } catch (error) {
     // error-policy:J1 send action boundary → structured failure to the planner;
     // no raw callback text (the turn's final message reports honestly).

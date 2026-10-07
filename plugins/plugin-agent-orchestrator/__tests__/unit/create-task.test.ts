@@ -163,7 +163,15 @@ describe("TASKS:create", () => {
     expect(result?.success).toBe(true);
     // Without an OrchestratorTaskService, no [TASK:…] widget block is appended;
     // the callback still receives the prose summary.
-    expect(result?.text).toBe("Created task agent.");
+    expect(result?.userFacingText).toBe("Created task agent.");
+    // The planner-facing text states the async delegation contract, and the
+    // turn ends here like spawn_agent's: the router posts the verified
+    // result, so another planner pass can only re-delegate or poke the
+    // finished session (live 2026-10-07: TASKS:NO_INPUT x3).
+    expect(result?.text).toBe(
+      "Created task agent. The delegated work continues asynchronously — its verified result is not available yet and will arrive as a follow-up message.",
+    );
+    expect(result?.continueChain).toBe(false);
     expect(result?.data?.taskId).toBeNull();
     expect(result?.data?.agents).toEqual([
       {
