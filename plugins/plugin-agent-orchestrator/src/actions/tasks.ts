@@ -2571,10 +2571,16 @@ async function runSend(
     // A bare code left the planner retrying the same input-less send to "wait
     // for" a delegated task (live 2026-10-07: three in a row, then the
     // repeated-failure limit), so say why and where the result comes from.
-    return errorResult(
-      "NO_INPUT",
-      "Nothing was sent to the task agent because no input text was given. A running task's result arrives as a follow-up message when it finishes; list_agents reports its current status.",
-    );
+    // The failure depends only on the call's own arguments, so an identical
+    // repeat cannot succeed: retryable:false lets the planner skip it with
+    // feedback instead of re-running it into the repeated-failure limit.
+    return {
+      ...errorResult(
+        "NO_INPUT",
+        "Nothing was sent to the task agent because no input text was given. A running task's result arrives as a follow-up message when it finishes; list_agents reports its current status.",
+      ),
+      data: { retryable: false },
+    };
   } catch (error) {
     // error-policy:J1 send action boundary → structured failure to the planner;
     // no raw callback text (the turn's final message reports honestly).
