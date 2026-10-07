@@ -44,10 +44,13 @@ vi.mock("@elizaos/core", async (importOriginal) => {
 
 const PUBLIC_IP = "93.184.216.34";
 
-async function runFetch(parameters: ActionParameters): Promise<ActionResult> {
+async function runFetch(
+  parameters: ActionParameters,
+  roomId?: string,
+): Promise<ActionResult> {
   const result = await webFetchAction.handler(
-    {} as IAgentRuntime,
-    {} as Memory,
+    { agentId: "web-fetch-agent" } as IAgentRuntime,
+    (roomId === undefined ? {} : { roomId }) as Memory,
     {} as State,
     { parameters },
   );
@@ -657,7 +660,7 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
     });
     expect(result.data).toMatchObject({
       kind: "json",
-      truncated: false,
+      truncated: true,
       status: 200,
     });
   });
@@ -682,6 +685,7 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
     expect(pages.length).toBe(Math.ceil(releaseJson.length / PAGE));
     expect(server.dispatched()).toBe(1);
     expect(readViewOf(result).slice.completeness).toBe("complete");
+    expect(result.data).toMatchObject({ truncated: false });
     const lastStart = readViewOf(result).slice.range.start;
     expect(result.text).toMatch(
       new RegExp(
@@ -829,12 +833,248 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
     });
     expect(fallback.text).toBe(text);
   });
+
+  /** The `path: type` lines of a first page's JSON outline, root excluded. */
+  function outlinePaths(result: ActionResult): Map<string, string> {
+    const text = result.text ?? "";
+    const start = text.indexOf("\nJSON outline (");
+    if (start === -1) throw new Error(`no JSON outline in ${text}`);
+    const lines = text
+      .slice(start + 1, text.indexOf("\n\n", start))
+      .split("\n");
+    const paths = new Map<string, string>();
+    for (const line of lines.slice(2)) {
+      if (line.startsWith("(")) continue;
+      const split = line.lastIndexOf(": ");
+      paths.set(line.slice(0, split), line.slice(split + 2));
+    }
+    return paths;
+  }
+
+  it("lists quoted outline paths that extract resolves exactly as written", async () => {
+    const reactions = {
+      "+1": 3,
+      "a.b": "dotted",
+      'say "hi"': "quoted",
+      "back\\slash": "escaped",
+    };
+    const issue = JSON.stringify([
+      { title: "issue", reactions, events: release[0]?.assets },
+    ]);
+    const issueUrl = "https://api.example.test/issues";
+    serveBodies({
+      [issueUrl]: () =>
+        new Response(issue, {
+          headers: { "content-type": "application/json" },
+        }),
+    });
+    const first = await runFetch({ url: issueUrl });
+    const paths = outlinePaths(first);
+    expect([...paths]).toEqual(
+      expect.arrayContaining([
+        ['0.reactions."+1"', "number"],
+        ['0.reactions."a.b"', "string(6 chars)"],
+        ['0.reactions."say \\"hi\\""', "string(6 chars)"],
+        ['0.reactions."back\\\\slash"', "string(7 chars)"],
+      ]),
+    );
+
+    for (const [key, value] of Object.entries(reactions)) {
+      const path = `0.reactions.${JSON.stringify(key)}`;
+      const field = await runFetch({ url: issueUrl, extract: path });
+      expect(field.text, path).toBe(JSON.stringify(value));
+      expect(field.data, path).toMatchObject({ extract_resolved: true });
+    }
+    for (const path of paths.keys()) {
+      const field = await runFetch({ url: issueUrl, extract: path });
+      expect(field.data, path).toMatchObject({ extract_resolved: true });
+    }
+  });
+
+  it("gives a paged extract's outline full paths from the response root and continues the same extract", async () => {
+    const server = serveBodies({ [releaseUrl]: jsonResponse });
+    const assets = JSON.stringify(release[0]?.assets);
+    expect(assets.length).toBeGreaterThan(PAGE);
+
+    const first = await runFetch({ url: releaseUrl, extract: "$[0].assets" });
+    expect(first.success).toBe(true);
+    expect(first.data).toMatchObject({
+      extract_resolved: true,
+      truncated: true,
+    });
+    expect(first.text).toContain(
+      "This body is the JSON value at extract path 0.assets.",
+    );
+    expect(first.text).not.toContain("(root):");
+    const paths = outlinePaths(first);
+    expect(paths.get("0.assets.0")).toBe("object(3 keys)");
+    expect(paths.get("0.assets.0.uploader.login")).toBe("string(7 chars)");
+    expect(pageOf(first)).toBe(assets.slice(0, PAGE));
+
+    const login = await runFetch({
+      url: releaseUrl,
+      extract: "0.assets.0.uploader.login",
+    });
+    expect(login.text).toBe('"someone"');
+    expect(login.data).toMatchObject({ extract_resolved: true });
+
+    const nextCall = /Read the next page with WEB_FETCH (\{.*?\})\./.exec(
+      first.text ?? "",
+    )?.[1];
+    expect(nextCall).toBeDefined();
+    const before = server.dispatched();
+    const second = await runFetch(JSON.parse(nextCall ?? "{}"));
+    expect(second.success, second.text).toBe(true);
+    expect(pageOf(second)).toBe(assets.slice(PAGE, PAGE * 2));
+    expect(server.dispatched()).toBe(before);
+  });
+
+  it("serves a fresh page 0 at the new revision when offset 0 names a stale revision", async () => {
+    let body = releaseJson;
+    const server = serveBodies({
+      [releaseUrl]: () =>
+        new Response(body, { headers: { "content-type": "application/json" } }),
+    });
+    const stale = readViewOf(await runFetch({ url: releaseUrl })).reference
+      .revision;
+    if (!stale) throw new Error("first page carried no revision");
+
+    __resetWebFetchContinuationsForTests();
+    body = JSON.stringify([{ ...release[0], tag_name: "v9.9.9" }]);
+    const fresh = await runFetch({
+      url: releaseUrl,
+      offset: 0,
+      expectedRevision: stale,
+    });
+    expect(fresh.success, fresh.text).toBe(true);
+    expect(readViewOf(fresh).reference.revision).toBe(sha256(body));
+    expect(pageOf(fresh)).toBe(body.slice(0, PAGE));
+    expect(fresh.text).toContain(
+      `The body changed since revision ${stale.slice(0, 12)}`,
+    );
+    expect(fresh.data).toMatchObject({ superseded_revision: stale });
+    expect(server.dispatched()).toBe(2);
+
+    __resetWebFetchContinuationsForTests();
+    body = '{"tag_name":"v10"}';
+    const small = await runFetch({
+      url: releaseUrl,
+      offset: 0,
+      expectedRevision: stale,
+    });
+    expect(small.success, small.text).toBe(true);
+    expect(small.text).toBe(body);
+    expect(small.data).toMatchObject({
+      truncated: false,
+      superseded_revision: stale,
+    });
+  });
+
+  it("keeps the 8 most recently used paged bodies and refetches an evicted one", async () => {
+    const urls = Array.from(
+      { length: 9 },
+      (_, index) => `https://api.example.test/page-${index}`,
+    );
+    const server = serveBodies(
+      Object.fromEntries(
+        urls.map((url, index) => [
+          url,
+          () =>
+            new Response(`${index}`.repeat(PAGE * 2), {
+              headers: { "content-type": "text/plain" },
+            }),
+        ]),
+      ),
+    );
+    const revisions: string[] = [];
+    const firstPage = async (url: string) => {
+      const view = readViewOf(await runFetch({ url }));
+      revisions[urls.indexOf(url)] = view.reference.revision ?? "";
+    };
+    const continueFrom = async (index: number) => {
+      const before = server.dispatched();
+      const result = await runFetch({
+        url: urls[index] ?? "",
+        offset: PAGE,
+        expectedRevision: revisions[index],
+      });
+      expect(result.success, result.text).toBe(true);
+      expect(pageOf(result)).toBe(`${index}`.repeat(PAGE));
+      return server.dispatched() - before;
+    };
+
+    for (const url of urls.slice(0, 8)) await firstPage(url);
+    expect(await continueFrom(0)).toBe(0);
+    await firstPage(urls[8] ?? "");
+    expect(server.dispatched()).toBe(9);
+    expect(await continueFrom(0)).toBe(0);
+    expect(await continueFrom(8)).toBe(0);
+    expect(await continueFrom(1)).toBe(1);
+  });
+
+  it("expires a retained body 15 minutes after its last use", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const startedAt = new Date("2026-10-07T12:00:00.000Z").getTime();
+    vi.setSystemTime(startedAt);
+    const server = serveBodies({ [releaseUrl]: jsonResponse });
+    const revision = readViewOf(await runFetch({ url: releaseUrl })).reference
+      .revision;
+    const next = () =>
+      runFetch({ url: releaseUrl, offset: PAGE, expectedRevision: revision });
+
+    vi.setSystemTime(startedAt + 15 * 60_000 - 1);
+    expect((await next()).success).toBe(true);
+    expect(server.dispatched()).toBe(1);
+    vi.setSystemTime(startedAt + 20 * 60_000);
+    expect((await next()).success).toBe(true);
+    expect(server.dispatched()).toBe(1);
+
+    vi.setSystemTime(startedAt + 35 * 60_000);
+    const refetched = await next();
+    expect(refetched.success).toBe(true);
+    expect(pageOf(refetched)).toBe(releaseJson.slice(PAGE, PAGE * 2));
+    expect(server.dispatched()).toBe(2);
+  });
+
+  it("serves a retained body only to the room that fetched it", async () => {
+    const server = serveBodies({ [releaseUrl]: jsonResponse });
+    const revision = readViewOf(await runFetch({ url: releaseUrl }, "room-a"))
+      .reference.revision;
+    const next = { url: releaseUrl, offset: PAGE, expectedRevision: revision };
+
+    expect((await runFetch(next, "room-a")).success).toBe(true);
+    expect(server.dispatched()).toBe(1);
+    const other = await runFetch(next, "room-b");
+    expect(other.success).toBe(true);
+    expect(pageOf(other)).toBe(releaseJson.slice(PAGE, PAGE * 2));
+    expect(server.dispatched()).toBe(2);
+  });
 });
 
 describe("coding-tools WEB_FETCH extract addressing", () => {
   const weather = JSON.stringify({
     current_condition: [{ temp_C: "5", weatherDesc: [{ value: "Sunny" }] }],
     weather: [{ date: "2026-10-07" }],
+  });
+
+  it.each([
+    ['"a.b".c', { "a.b": { c: 1 }, a: { b: { c: 2 } } }, "1"],
+    ['"say \\"hi\\""', { 'say "hi"': "quoted" }, '"quoted"'],
+    ['"q"', { '"q"': "literal quotes" }, '"literal quotes"'],
+    ['"q"', { '"q"': "literal quotes", q: "outline key" }, '"outline key"'],
+    ['"a"b"', { '"a"b"': 4 }, "4"],
+  ])("resolves the quoted-segment path %s", async (extract, json, expected) => {
+    usePinnedRoutes({
+      "https://public.example.test/quoted": new Response(JSON.stringify(json), {
+        headers: { "content-type": "application/json" },
+      }),
+    });
+    const result = await runFetch({
+      url: "https://public.example.test/quoted",
+      extract,
+    });
+    expect(result.text).toBe(expected);
+    expect(result.data).toMatchObject({ extract_resolved: true });
   });
 
   it.each([

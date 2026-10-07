@@ -115,39 +115,106 @@ const MAX_JSON_EXTRACT_DEPTH = 16;
 const MAX_JSON_EXTRACT_PATH_LENGTH = 1024;
 const MAX_JSON_EXTRACT_SEGMENT_LENGTH = 256;
 
+/** Index of the quote closing the JSON string literal opened at `open`. */
+function closingQuoteIndex(path: string, open: number): number {
+  for (let index = open + 1; index < path.length; index++) {
+    if (path[index] === "\\") index++;
+    else if (path[index] === '"') return index;
+  }
+  return -1;
+}
+
 /**
- * Model-written paths often use JSONPath spellings for array items
- * (`current_condition[0]`, `$.items[2].name`). Address them as the equivalent
- * dotted path, but only after the literal path missed so a key that really
- * contains brackets keeps its exact meaning.
+ * Splits an extract path into property keys. A segment is bare text up to the
+ * next "." or, with `quotedSegments`, a JSON string literal: the spelling
+ * jsonOutline gives a key outside [\w$-] (`reactions."+1"`, `"a.b"`,
+ * `"say \"hi\""`), so every outline path resolves exactly as written. A
+ * segment that opens a quote but is not one whole literal stays bare text.
  */
-function resolveExtractPath(root: unknown, path: string): unknown {
-  const literal = resolveJsonPath(root, path);
-  if (literal !== undefined) return literal;
+function splitExtractPath(
+  path: string,
+  quotedSegments: boolean,
+): string[] | undefined {
+  if (path.length === 0 || path.length > MAX_JSON_EXTRACT_PATH_LENGTH)
+    return undefined;
+  const keys: string[] = [];
+  let start = 0;
+  for (;;) {
+    let key: string | undefined;
+    let end = -1;
+    const close =
+      quotedSegments && path[start] === '"'
+        ? closingQuoteIndex(path, start)
+        : -1;
+    if (
+      close !== -1 &&
+      (close + 1 === path.length || path[close + 1] === ".")
+    ) {
+      try {
+        key = JSON.parse(path.slice(start, close + 1)) as string;
+        end = close + 1;
+      } catch {
+        // error-policy:J3 not a JSON string literal (e.g. a bad escape), so
+        // the segment is read as bare text like any other.
+        key = undefined;
+      }
+    }
+    if (key === undefined) {
+      const dot = path.indexOf(".", start);
+      end = dot === -1 ? path.length : dot;
+      key = path.slice(start, end);
+      if (key.length === 0) return undefined;
+    }
+    if (key.length > MAX_JSON_EXTRACT_SEGMENT_LENGTH) return undefined;
+    keys.push(key);
+    if (keys.length > MAX_JSON_EXTRACT_DEPTH) return undefined;
+    if (end === path.length) return keys;
+    start = end + 1;
+  }
+}
+
+/** The extract path that names `keys`; the inverse of splitExtractPath. */
+function formatExtractPath(keys: readonly string[]): string {
+  return keys
+    .map((key) => (/^[\w$-]+$/.test(key) ? key : JSON.stringify(key)))
+    .join(".");
+}
+
+/**
+ * Resolves an extract path in the outline's own syntax first. A path that
+ * misses is then read with every "." as a separator (a key that really begins
+ * with a quote keeps its literal meaning), and last as a JSONPath spelling of
+ * array items (`current_condition[0]`, `$.items[2].name`), so a key that
+ * really contains brackets is never reinterpreted while it exists.
+ */
+function resolveExtractPath(
+  root: unknown,
+  path: string,
+): { value: unknown; keys: string[] } | undefined {
   const dotted = path
     .replace(/^\$(?=\.|\[|$)/, "")
     .replace(/\[(\d+)\]/g, ".$1")
     .replace(/^\./, "");
-  return dotted !== path ? resolveJsonPath(root, dotted) : undefined;
+  const candidates = [
+    splitExtractPath(path, true),
+    path.includes('"') ? splitExtractPath(path, false) : undefined,
+    dotted !== path ? splitExtractPath(dotted, true) : undefined,
+  ];
+  for (const keys of candidates) {
+    if (!keys) continue;
+    const value = resolveJsonKeys(root, keys);
+    if (value !== undefined) return { value, keys };
+  }
+  return undefined;
 }
 
-function resolveJsonPath(root: unknown, path: string): unknown {
-  if (path.length === 0 || path.length > MAX_JSON_EXTRACT_PATH_LENGTH)
-    return undefined;
-  const segments = path.split(".");
-  if (segments.length === 0 || segments.length > MAX_JSON_EXTRACT_DEPTH)
-    return undefined;
+function resolveJsonKeys(root: unknown, keys: readonly string[]): unknown {
   let current = root;
-  for (const segment of segments) {
-    if (
-      segment.length === 0 ||
-      segment.length > MAX_JSON_EXTRACT_SEGMENT_LENGTH
-    )
-      return undefined;
+  for (const key of keys) {
     if (current === null || typeof current !== "object") return undefined;
     let descriptor: PropertyDescriptor | undefined;
     try {
-      descriptor = Object.getOwnPropertyDescriptor(current as object, segment);
+      descriptor = Object.getOwnPropertyDescriptor(current as object, key);
     } catch {
       return undefined;
     }
@@ -163,7 +230,12 @@ function extractBody(
   body: string,
   contentType: string,
   extract: string | undefined,
-): { value: string; kind: WebFetchKind; extractResolved?: boolean } {
+): {
+  value: string;
+  kind: WebFetchKind;
+  extractResolved?: boolean;
+  extractPath?: string;
+} {
   const type = contentType.toLowerCase();
   const trimmed = body.trim();
   const unresolved = extract ? { extractResolved: false } : {};
@@ -176,17 +248,19 @@ function extractBody(
   ) {
     try {
       const parsed = JSON.parse(body) as unknown;
-      const selected = extract ? resolveExtractPath(parsed, extract) : parsed;
+      const selected = extract
+        ? resolveExtractPath(parsed, extract)
+        : undefined;
       // A fuzzy or unresolved extract path must not hard-fail the fetch: fall back
       // to the full JSON so the model can still read it and pick out what it needs,
       // rather than surfacing an io_error for a best-effort path hint. The
       // result reports the miss so the model never mistakes the whole
       // document for the field it asked for.
-      const jsonValue = extract && selected === undefined ? parsed : selected;
       return {
-        value: JSON.stringify(jsonValue),
+        value: JSON.stringify(selected ? selected.value : parsed),
         kind: "json",
         ...(extract ? { extractResolved: selected !== undefined } : {}),
+        ...(selected ? { extractPath: formatExtractPath(selected.keys) } : {}),
       };
     } catch {
       // error-policy:J4 Malformed JSON falls back to raw text extraction rather than failing
@@ -238,6 +312,8 @@ interface FetchedBody {
   revision: string;
   kind: WebFetchKind;
   extractResolved?: boolean;
+  /** Outline-syntax path of the JSON value `text` holds, when extract resolved. */
+  extractPath?: string;
   metadata: {
     final_url: string;
     status: number;
@@ -250,6 +326,8 @@ interface FetchedBody {
  * Bodies that were paged, so their continuation reads exactly what the first
  * page came from even when the endpoint is live (prices, weather). Insertion
  * order is recency; a fresh fetch whose hash matches restores evicted ones.
+ * Entries belong to the agent and room that fetched them; any other reader
+ * gets a fresh fetch that must hash to the same revision.
  */
 const continuationBodies = new Map<
   string,
@@ -257,15 +335,20 @@ const continuationBodies = new Map<
 >();
 
 function continuationKey(
+  scope: string,
   revision: string,
   url: string,
   extract: string | undefined,
 ): string {
-  return `${revision}\u0000${url}\u0000${extract ?? ""}`;
+  return `${scope}\u0000${revision}\u0000${url}\u0000${extract ?? ""}`;
 }
 
-function rememberBody(body: FetchedBody): void {
-  const key = continuationKey(body.revision, body.url, body.extract);
+function continuationScope(runtime: IAgentRuntime, message: Memory): string {
+  return `${runtime.agentId ?? ""}\u0000${message.roomId ?? ""}`;
+}
+
+function rememberBody(scope: string, body: FetchedBody): void {
+  const key = continuationKey(scope, body.revision, body.url, body.extract);
   continuationBodies.delete(key);
   continuationBodies.set(key, {
     body,
@@ -279,6 +362,7 @@ function rememberBody(body: FetchedBody): void {
 }
 
 function recallBody(
+  scope: string,
   revision: string,
   url: string,
   extract: string | undefined,
@@ -287,7 +371,7 @@ function recallBody(
   for (const [key, entry] of continuationBodies) {
     if (entry.expiresAt <= now) continuationBodies.delete(key);
   }
-  const key = continuationKey(revision, url, extract);
+  const key = continuationKey(scope, revision, url, extract);
   const entry = continuationBodies.get(key);
   if (!entry) return undefined;
   continuationBodies.delete(key);
@@ -345,12 +429,13 @@ function describeJsonValue(value: unknown): string {
 /**
  * Breadth-first map of extract-ready dotted paths, so a model holding only the
  * first page can address a field that lies beyond it. Arrays are described by
- * their length and first item.
+ * their length and first item. `basePath` is where `value` sits in the
+ * response, so the listed paths resolve from the response root as written.
  */
-function jsonOutline(root: unknown): string {
-  const lines = [`(root): ${describeJsonValue(root)}`];
+function jsonOutline(value: unknown, basePath: string): string {
+  const lines = [`${basePath || "(root)"}: ${describeJsonValue(value)}`];
   const queue: { path: string; value: unknown; depth: number }[] = [
-    { path: "", value: root, depth: 0 },
+    { path: basePath, value, depth: 0 },
   ];
   let unlisted = 0;
   for (let index = 0; index < queue.length; index++) {
@@ -367,7 +452,7 @@ function jsonOutline(root: unknown): string {
         unlisted++;
         continue;
       }
-      const segment = /^[\w$-]+$/.test(key) ? key : JSON.stringify(key);
+      const segment = formatExtractPath([key]);
       const childPath = path ? `${path}.${segment}` : segment;
       lines.push(`${childPath}: ${describeJsonValue(child)}`);
       queue.push({ path: childPath, value: child, depth: depth + 1 });
@@ -377,7 +462,16 @@ function jsonOutline(root: unknown): string {
   return lines.join("\n");
 }
 
-function bodyResultData(body: FetchedBody): Record<string, unknown> {
+/**
+ * `truncated` is true exactly when the result's readView is
+ * partial-recoverable: characters after this text exist and are not shown.
+ * `supersededRevision` is the stale revision an offset-0 read replaced.
+ */
+function bodyResultData(
+  body: FetchedBody,
+  truncated: boolean,
+  supersededRevision?: string,
+): Record<string, unknown> {
   return {
     action: "WEB_FETCH",
     url: body.url,
@@ -385,7 +479,8 @@ function bodyResultData(body: FetchedBody): Record<string, unknown> {
     retrieved_at_basis:
       "HTTP retrieval completed; not the source publication or market update time",
     kind: body.kind,
-    truncated: false,
+    truncated,
+    ...(supersededRevision ? { superseded_revision: supersededRevision } : {}),
     ...(body.extract !== undefined && body.extractResolved !== undefined
       ? {
           extract_resolved: body.extractResolved,
@@ -408,6 +503,7 @@ function pagedBodyResult(
   body: FetchedBody,
   offset: number,
   pageChars: number,
+  supersededRevision?: string,
 ): ActionResult {
   const total = body.text.length;
   if (offset >= total) {
@@ -439,15 +535,24 @@ function pagedBodyResult(
     start > 0
       ? ` Characters 0-${start} are on the earlier pages of this revision.`
       : "";
+  const superseded = supersededRevision
+    ? ` The body changed since revision ${supersededRevision.slice(0, 12)}, so this is a fresh read at a new revision; do not join it with pages of the old one.`
+    : "";
+  const jsonHint =
+    body.kind !== "json"
+      ? ""
+      : body.extractPath
+        ? ` This body is the JSON value at extract path ${body.extractPath}. To read one field of it whole instead, pass extract with the field's full path from the response root (${body.extractPath}.<field path>, array indexes as numbers).`
+        : ' To read one JSON field whole instead, pass extract with a dotted path (array indexes as numbers, e.g. "0.name").';
   const header = hasMore
-    ? `[WEB_FETCH partial body: ${shown}.${earlier} The remaining ${total - end} characters are not shown here; they are kept exactly for continuation. Read the next page with WEB_FETCH ${nextCall}.${body.kind === "json" ? ' To read one JSON field whole instead, pass extract with a dotted path (array indexes as numbers, e.g. "0.name").' : ""}]`
+    ? `[WEB_FETCH partial body: ${shown}.${earlier}${superseded} The remaining ${total - end} characters are not shown here; they are kept exactly for continuation. Read the next page with WEB_FETCH ${nextCall}.${jsonHint}]`
     : start > 0
       ? `[WEB_FETCH partial body: ${shown}; final page.${earlier}]`
       : `[WEB_FETCH body: ${shown}; complete.]`;
   let outline = "";
   if (hasMore && start === 0 && body.kind === "json") {
     try {
-      outline = `JSON outline (extract path: type):\n${jsonOutline(JSON.parse(body.text))}\n`;
+      outline = `JSON outline (${body.extractPath ? "full extract path from the response root" : "extract path"}: type):\n${jsonOutline(JSON.parse(body.text), body.extractPath ?? "")}\n`;
     } catch {
       // error-policy:J3 the outline is an addressing aid; the page and
       // continuation remain complete without it.
@@ -476,7 +581,7 @@ function pagedBodyResult(
     `[WEB_FETCH] paged ${body.url} ${start}-${end}/${total} revision=${body.revision.slice(0, 12)}`,
   );
   return successActionResult(`${header}\n${outline}\n${page}`, {
-    ...bodyResultData(body),
+    ...bodyResultData(body, hasMore, supersededRevision),
     readView,
   });
 }
@@ -528,8 +633,8 @@ export const webFetchAction: Action = {
   ],
   validate: async () => isCodingWebFetchEnabled(),
   handler: async (
-    _runtime: IAgentRuntime,
-    _message: Memory,
+    runtime: IAgentRuntime,
+    message: Memory,
     _state?: State,
     options?: unknown,
     _callback?: HandlerCallback,
@@ -580,8 +685,9 @@ export const webFetchAction: Action = {
       });
     }
     const pageChars = resolveWebFetchPageChars();
+    const scope = continuationScope(runtime, message);
     if (expectedRevision) {
-      const retained = recallBody(expectedRevision, url, extract);
+      const retained = recallBody(scope, expectedRevision, url, extract);
       if (retained) return pagedBodyResult(retained, offset, pageChars);
     }
 
@@ -623,6 +729,9 @@ export const webFetchAction: Action = {
         ...(extracted.extractResolved !== undefined
           ? { extractResolved: extracted.extractResolved }
           : {}),
+        ...(extracted.extractPath !== undefined
+          ? { extractPath: extracted.extractPath }
+          : {}),
         metadata: {
           final_url: response.url,
           status: response.status,
@@ -630,29 +739,38 @@ export const webFetchAction: Action = {
           retrieved_at: retrievedAt,
         },
       };
-      if (expectedRevision && body.revision !== expectedRevision) {
+      // A changed body cannot continue a read past its start, but page 0 has
+      // no earlier pages to disagree with: serve it at the new revision.
+      const supersededRevision =
+        expectedRevision && body.revision !== expectedRevision
+          ? expectedRevision
+          : undefined;
+      if (supersededRevision && offset > 0) {
         return failureToActionResult(
           {
             reason: "stale_read",
-            message: `the body at ${url} changed since revision ${expectedRevision.slice(0, 12)} (now ${body.revision.slice(0, 12)}), so its earlier pages cannot be continued exactly; fetch again without offset and expectedRevision to start a fresh read`,
+            message: `the body at ${url} changed since revision ${supersededRevision.slice(0, 12)} (now ${body.revision.slice(0, 12)}), so its earlier pages cannot be continued exactly; fetch again without offset and expectedRevision to start a fresh read`,
           },
           {
             action: "WEB_FETCH",
             url,
-            expected_revision: expectedRevision,
+            expected_revision: supersededRevision,
             current_revision: body.revision,
           },
         );
       }
       if (offset === 0 && wellFormed.length <= pageChars) {
-        return successActionResult(wellFormed, bodyResultData(body));
+        return successActionResult(
+          wellFormed,
+          bodyResultData(body, false, supersededRevision),
+        );
       }
-      rememberBody(body);
-      return pagedBodyResult(body, offset, pageChars);
+      rememberBody(scope, body);
+      return pagedBodyResult(body, offset, pageChars, supersededRevision);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const detail = error instanceof Error ? error.message : String(error);
       const result = failureToActionResult(
-        { reason: "io_error", message: withUpstreamFallbackHint(message, url) },
+        { reason: "io_error", message: withUpstreamFallbackHint(detail, url) },
         { action: "WEB_FETCH", url },
       );
       return result;
