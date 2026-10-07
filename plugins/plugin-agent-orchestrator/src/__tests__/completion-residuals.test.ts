@@ -12,6 +12,7 @@ import {
   mkdirSync,
   mkdtempSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -756,6 +757,40 @@ describe("outOfBoundsActions — the session tool ledger (live 2026-10-07 bubble
           "1 action(s) outside the task's workdir (host commands or writes)",
         items: ["ran: sudo -n kubectl apply -f k.yaml"],
       },
+    ]);
+  });
+});
+
+describe("collectCompletionResiduals — stray paths in a shared route checkout (live 2026-10-07 bubble-pop)", () => {
+  it("lists files changed since spawn outside the served directories, without blocking", async () => {
+    const { workdir } = makeRepo();
+    // Already untracked at spawn, and older than it.
+    mkdirSync(join(workdir, "output"), { recursive: true });
+    writeFileSync(join(workdir, "output", "old.html"), "old\n");
+    const old = new Date(Date.now() - 60 * 60 * 1000);
+    utimesSync(join(workdir, "output", "old.html"), old, old);
+    const spawnedAtMs = Date.now() - 1_000;
+    mkdirSync(join(workdir, "data", "apps", "bubble-pop"), { recursive: true });
+    writeFileSync(
+      join(workdir, "data", "apps", "bubble-pop", "index.html"),
+      "<h1>pop</h1>\n",
+    );
+    mkdirSync(join(workdir, "k8s"), { recursive: true });
+    writeFileSync(join(workdir, "k8s", "bubble-pop-noslash.yaml"), "kind: x\n");
+    writeFileSync(join(workdir, "output", "bubble-pop-live.html"), "live\n");
+
+    const result = await collectCompletionResiduals({
+      workdir,
+      repoExpected: false,
+      sharedRouteWorkdir: true,
+      servedLocalPaths: ["data/apps/"],
+      spawnedAtMs,
+    });
+    expect(result.status).toBe("clean");
+    expect(result.gitLegsSkipped).toBe("shared_route_workdir");
+    expect(result.strayPaths?.sort()).toEqual([
+      "k8s/bubble-pop-noslash.yaml",
+      "output/bubble-pop-live.html",
     ]);
   });
 });
