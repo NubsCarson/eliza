@@ -234,6 +234,7 @@ import {
   isSessionPromptable,
   SessionCapError,
   type SessionInfo,
+  SessionNotFoundError,
   type SpawnResult,
   type SubscriptionExecutionAuthorization,
   subscriptionExecutionAuthorizationFromMetadata,
@@ -6636,10 +6637,7 @@ export class OrchestratorTaskService extends Service {
       throw new Error("ACP service unavailable; cannot stop active session");
     }
     try {
-      // Mark the stop administrative BEFORE stopping so the swarm
-      // coordinator's `stopped` synthesis reads it as lifecycle plumbing.
-      await markSessionAdministrativelyStopped(acp, sessionId, "user_stop");
-      await acp.stopSession(sessionId);
+      await this.stopAcpSession(acp, sessionId, "user_stop");
     } catch (err) {
       // error-policy:J2 mark the session stop_failed for observability, then
       // rethrow the original failure so the caller sees it.
@@ -6909,14 +6907,7 @@ export class OrchestratorTaskService extends Service {
     await Promise.all(
       active.map(async (session) => {
         try {
-          // Mark the stop administrative BEFORE stopping so the swarm
-          // coordinator's `stopped` synthesis reads it as lifecycle plumbing.
-          await markSessionAdministrativelyStopped(
-            acp,
-            session.sessionId,
-            "task_lifecycle",
-          );
-          await acp.stopSession(session.sessionId);
+          await this.stopAcpSession(acp, session.sessionId, "task_lifecycle");
         } catch (err) {
           // error-policy:J1 collect per-session stop failures; the loop throws a
           // structured RecoveryConflictError afterward when any session failed.
@@ -6945,6 +6936,31 @@ export class OrchestratorTaskService extends Service {
           failures.length === 1 ? "" : "s"
         }`,
       );
+    }
+  }
+
+  /**
+   * Stop one task session through ACP. A session ACP has no record of (its
+   * subprocess ended with an earlier runtime) has nothing left to stop, so it
+   * counts as stopped; every other stop failure propagates to the caller.
+   */
+  private async stopAcpSession(
+    acp: AcpService,
+    sessionId: string,
+    reason: string,
+  ): Promise<void> {
+    // Mark the stop administrative BEFORE stopping so the swarm
+    // coordinator's `stopped` synthesis reads it as lifecycle plumbing.
+    await markSessionAdministrativelyStopped(acp, sessionId, reason);
+    try {
+      await acp.stopSession(sessionId);
+    } catch (err) {
+      if (!(err instanceof SessionNotFoundError)) throw err;
+      // error-policy:J4 only an unknown session proves nothing is left to stop;
+      // the caller records it stopped instead of failing the task operation.
+      this.log("warn", "Unknown ACP session counted as stopped", {
+        sessionId,
+      });
     }
   }
 

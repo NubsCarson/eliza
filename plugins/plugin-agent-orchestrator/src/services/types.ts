@@ -227,6 +227,22 @@ export class SessionCapError extends Error {
 }
 
 /**
+ * Thrown by `AcpService` when an operation names a session its store has no
+ * record of, e.g. a durable task session whose subprocess ended with an earlier
+ * runtime. Typed so the orchestrator can count stopping such a session as
+ * stopped without string-matching the message.
+ */
+export class SessionNotFoundError extends Error {
+  readonly code = "SESSION_NOT_FOUND" as const;
+  readonly sessionId: string;
+  constructor(sessionId: string) {
+    super(`acpx session not found: ${sessionId}`);
+    this.name = "SessionNotFoundError";
+    this.sessionId = sessionId;
+  }
+}
+
+/**
  * Thrown by the orchestrator's admission queue when a cap-parked spawn would
  * exceed `ELIZA_ACP_ADMISSION_QUEUE_DEPTH`. Distinct from `SessionCapError`: the
  * cap is transient (a slot will free), but a full queue is back-pressure the

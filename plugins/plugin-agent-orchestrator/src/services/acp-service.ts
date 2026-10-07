@@ -167,6 +167,7 @@ import {
   type SessionEventCallback,
   type SessionEventName,
   type SessionInfo,
+  SessionNotFoundError,
   type SessionSlotClass,
   type SessionStore,
   type SpawnOptions,
@@ -5081,7 +5082,7 @@ export class AcpService extends Service {
 
   private async requireSession(sessionId: string): Promise<SessionInfo> {
     const session = await this.store.get(sessionId);
-    if (!session) throw new Error(`acpx session not found: ${sessionId}`);
+    if (!session) throw new SessionNotFoundError(sessionId);
     return session;
   }
 

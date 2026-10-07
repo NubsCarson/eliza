@@ -189,7 +189,7 @@ class FakeAcp {
 }
 
 function runtime(
-  acp?: FakeAcp,
+  acp?: FakeAcp | AcpService,
   settings: Record<string, string> = {},
 ): IAgentRuntime {
   return {
@@ -207,7 +207,7 @@ function runtime(
 }
 
 function makeServiceWithStore(
-  acp?: FakeAcp,
+  acp?: FakeAcp | AcpService,
   settings: Record<string, string> = {},
 ): {
   service: OrchestratorTaskService;
@@ -2123,6 +2123,41 @@ describe("OrchestratorTaskService — task status guards", () => {
     );
     const detail = must(await service.getTask(task.id), "detail");
     expect(detail.status).toBe("interrupted");
+  });
+
+  it("archives and stops a task whose session ACP no longer knows", async () => {
+    // Real AcpService with an empty session store: the durable `ready` session
+    // outlived the runtime that owned its subprocess.
+    const acp = new AcpService(runtime());
+    const { service, store } = makeServiceWithStore(acp);
+    const task = await service.createTask(createInput());
+    await addStoredSession(store, task.id);
+
+    const archived = must(await service.archiveTask(task.id), "archived");
+    expect(archived.status).toBe("archived");
+    expect(must(archived.sessions[0], "session").status).toBe("stopped");
+
+    const other = await service.createTask(createInput());
+    const otherSessionId = await addStoredSession(store, other.id, "gone");
+    expect(await service.stopTaskAgent(other.id, otherSessionId)).toBe(true);
+    expect(
+      must((await service.getTask(other.id))?.sessions[0], "session").status,
+    ).toBe("stopped");
+  });
+
+  it("still fails archive when a real ACP stop error occurs", async () => {
+    const acp = new AcpService(runtime());
+    vi.spyOn(acp, "stopSession").mockRejectedValue(new Error("kill EPERM"));
+    const { service, store } = makeServiceWithStore(acp);
+    const task = await service.createTask(createInput());
+    await addStoredSession(store, task.id);
+
+    await expect(service.archiveTask(task.id)).rejects.toThrow(
+      /Failed to stop 1 active session/,
+    );
+    const detail = must(await service.getTask(task.id), "detail");
+    expect(detail.archivedAt).toBeNull();
+    expect(must(detail.sessions[0], "session").status).toBe("stop_failed");
   });
 });
 
