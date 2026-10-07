@@ -339,8 +339,12 @@ export function createPlannerToolDiscoveryAction(
         // A discovery query can name its domain without repeating `contexts`.
         // Match whole registered domain phrases, not arbitrary description words;
         // unknown domains keep global search and exact catalog loads stay available.
+        // The planner did not author a current-task search's text: a domain
+        // word in the request ("build a web app ... and deploy it") must not
+        // scope out the owner of the requested outcome; intent domains only
+        // add members.
         const inferredContexts =
-          scopedContexts === undefined
+          scopedContexts === undefined && !searchesCurrentTask
             ? inferActionSearchContexts(
                 freshActions,
                 query ?? taskQuery,
@@ -368,6 +372,7 @@ export function createPlannerToolDiscoveryAction(
               ? options?.taskIntents
               : undefined,
           contexts: searchContexts,
+          explicitDiscovery: true,
         });
         const selected = selection.actions;
         const exposedBefore = options?.exposedToolNames?.();

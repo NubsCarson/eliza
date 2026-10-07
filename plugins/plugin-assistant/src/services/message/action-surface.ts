@@ -327,6 +327,9 @@ export function retrieveContextualPlannerActions(args: {
   contextAliases?: (context: string) => readonly string[] | undefined;
   /** Initial routing may defer ambiguous domains; explicit discovery stays global. */
   deferUnscopedBootstrap?: boolean;
+  /** Explicit discovery: a domain inferred from intent wording adds its
+   * members to the ranked search instead of replacing it. */
+  explicitDiscovery?: boolean;
 }): {
   actions: Action[];
   matchCount: number;
@@ -454,14 +457,15 @@ export function retrieveContextualPlannerActions(args: {
   if (!args.query.trim()) return selectMatches(domainRelevant);
   // Narrow each requested domain independently. A recognized notes operation
   // must not erase a calendar intent whose operation wording has no name match.
-  const searchDomains = domains.size > 0 ? [...domains] : [undefined];
+  const searchDomains: Array<string | undefined> =
+    domains.size > 0 ? [...domains] : [undefined];
   const selected = new Set<Action>();
   const operationQuery =
     args.intents?.filter((intent) => intent.trim()).join("\n") || args.query;
   for (const domain of searchDomains) {
     const candidates =
       domain === undefined
-        ? domainRelevant
+        ? matches
         : domainRelevant.filter((action) =>
             actionDiscoveryContexts(action).some(
               (context) => normalizeContextId(context) === domain,
@@ -689,6 +693,21 @@ export function retrieveContextualPlannerActions(args: {
         if (wanted.has(action.name)) selected.add(action);
       continue;
     }
+    // In explicit discovery, a domain word inferred from the intent wording,
+    // with no Stage-1 domain declared and none of its operations requested,
+    // adds that domain's members; it does not replace the ranked intent.
+    // "Build a web app page ... and deploy it as a live page" inferred `web`,
+    // DISCOVER_ACTIONS {} loaded only WEB_FETCH, WEB_SEARCH and ATTACHMENT,
+    // and TASKS, whose routing hint covers pages hosted at a live link, was
+    // never eligible (live 2026-10-07, step-1791393701819-vx66yx). The global
+    // ranking competes for the slots the domain members leave.
+    if (
+      args.explicitDiscovery &&
+      domain !== undefined &&
+      declaredDomains.size === 0 &&
+      !searchDomains.includes(undefined)
+    )
+      searchDomains.push(undefined);
     // A family word ("message") is not a request for every sibling operation.
     // Keep its authorized umbrella when the operation is unresolved. Explicit
     // child words ("inbox", "triage") still select their complete definitions,
@@ -724,7 +743,7 @@ export function retrieveContextualPlannerActions(args: {
   // A selected context with no registry matches must still permit global lookup.
   const relevant =
     selected.size > 0
-      ? domainRelevant.filter((action) => selected.has(action))
+      ? matches.filter((action) => selected.has(action))
       : domainRelevant;
   const names = new Set(relevant.map((action) => action.name));
   const retrieved = relevant.filter(

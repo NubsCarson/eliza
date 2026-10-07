@@ -4,6 +4,7 @@ import type { Action, IAgentRuntime, Memory } from "@elizaos/core";
 import { promoteSubactionsToActions } from "@elizaos/core";
 import { describe, expect, it } from "vitest";
 import { memoryAction } from "../../actions/memories.ts";
+import { retrieveContextualPlannerActions } from "./action-surface.ts";
 import { createPlannerToolDiscoveryAction } from "./tool-discovery.ts";
 
 const runtime = {} as IAgentRuntime;
@@ -157,12 +158,14 @@ describe("loading tools that are already exposed", () => {
   });
 });
 
-// Live 2026-10-07 (step-1791393701819-vx66yx): after a web-app build request,
-// the owner's follow-up "yeah do it" carried the resolved intent below. The
-// planner held web reads only, called DISCOVER_ACTIONS {} and got the same
-// three tools back as "Selected matching tools enabled", then told the owner
-// no deploy action existed while TASKS was authorized.
-describe("current-task search that matches only exposed tools", () => {
+// Live 2026-10-07 (step-1791393701819-vx66yx, Eliza Research, Stage-1
+// contexts ['general']): after a web-app build request, the owner's follow-up
+// "yeah do it" carried the resolved intent below. The planner held web reads
+// only and called DISCOVER_ACTIONS {}. "web" in the intent inferred the web
+// domain, the search ranked only web-context tools and returned the same
+// three, and the reply told the owner no deploy action existed while TASKS
+// was authorized. Metadata below mirrors the registered actions' contexts.
+describe("current-task search for a web page build", () => {
   const followUp = { content: { text: "yeah do it" } } as Memory;
   const buildIntent =
     "Build a web app page explaining the thoughts/analysis on the eliza-plugin-homonym plugin (3 word guesses, x402 $0.01 base usdc micro-payments, triple-homonym detection, evm agent spend-cap edge case, 0 stars single-author) and deploy it as a live page, then return the shipped URL";
@@ -170,10 +173,17 @@ describe("current-task search that matches only exposed tools", () => {
     {
       name: "TASKS",
       description:
-        "Delegate coding work to coding sub-agents. Also the path for a web app/page/site the user wants built and hosted with a live link.",
+        "Delegate coding work to coding sub-agents. Also the path for a web app/page/site/interactive HTML the user wants built and hosted with a live link: use create — the spawn contract publishes it to the configured host and reports the live URL.",
       routingHint:
-        "building a web app/page/site the user wants hosted at a live link -> TASKS action=create",
+        'building a web app/page/site/interactive HTML the user wants hosted at a live link ("make me a website", "host it and give me the link") -> TASKS action=create',
       contexts: ["code", "automation", "agent_internal", "connectors"],
+      tags: ["domain:coding", "resource:coding-task", "capability:delegate"],
+    },
+    {
+      name: "SHELL",
+      description:
+        "Run shell commands with complete foreground output and manage background shell sessions.",
+      contexts: ["code", "terminal", "automation"],
     },
     {
       name: "WEB_FETCH",
@@ -207,8 +217,19 @@ describe("current-task search that matches only exposed tools", () => {
     "WEB_SEARCH",
     "RESTORE_CONTEXT",
   ];
+  const everyTool = [
+    ...livePlannerTools,
+    ...liveCatalog
+      .map((action) => action.name)
+      .filter((name) => !livePlannerTools.includes(name)),
+  ];
 
-  function liveDiscovery(exposed: string[], catalogIndex = true) {
+  function liveDiscovery(
+    exposed: string[],
+    catalogIndex = true,
+    turn: Memory = followUp,
+    taskIntents: string[] = [buildIntent],
+  ) {
     const discovery = createPlannerToolDiscoveryAction(
       liveCatalog,
       (actions) => {
@@ -219,16 +240,45 @@ describe("current-task search that matches only exposed tools", () => {
       {
         catalogIndex,
         deferNameIndex: true,
-        taskIntents: [buildIntent],
+        taskIntents,
         exposedToolNames: () => [...exposed],
       },
     );
     return (parameters: Record<string, unknown>) =>
-      discovery.handler?.(runtime, followUp, undefined, { parameters });
+      discovery.handler?.(runtime, turn, undefined, { parameters });
   }
 
-  it("reports the no-op and returns the index that names TASKS", async () => {
+  it("keeps the build owner and coding tools eligible beside the web reads", async () => {
     const exposed = [...livePlannerTools];
+    const result = await liveDiscovery(exposed)({});
+    expect(result?.success).toBe(true);
+    expect(result?.text).toContain("Selected matching tools enabled");
+    expect(result?.data?.loadedTools).toEqual(
+      expect.arrayContaining(["TASKS", "SHELL"]),
+    );
+    expect(exposed).toEqual(expect.arrayContaining(["TASKS", "SHELL"]));
+  });
+
+  it("does not scope a direct build request to the web by its wording", async () => {
+    const exposed = [...livePlannerTools];
+    const result = await liveDiscovery(
+      exposed,
+      true,
+      {
+        content: {
+          text: "can u build a web app page explaining ur thoughts on that plugin and deploy it",
+        },
+      } as Memory,
+      [
+        "Build a web app page explaining thoughts on the eliza-plugin-homonym plugin and deploy it as a live page",
+      ],
+    )({});
+    expect(result?.data).not.toHaveProperty("inferredContexts");
+    expect(result?.data?.loadedTools).toContain("TASKS");
+  });
+
+  it("reports the no-op and returns the index when every match is loaded", async () => {
+    const exposed = [...everyTool];
     const call = liveDiscovery(exposed);
     const result = await call({});
     expect(result?.success).toBe(true);
@@ -238,42 +288,60 @@ describe("current-task search that matches only exposed tools", () => {
     expect(result?.data).toMatchObject({ loadedOperationCount: 0 });
     expect(result?.data?.loadedTools).toEqual([]);
     expect(result?.data?.alreadyLoadedTools).toEqual(
-      expect.arrayContaining(["ATTACHMENT", "WEB_FETCH", "WEB_SEARCH"]),
+      expect.arrayContaining(["TASKS", "WEB_FETCH", "WEB_SEARCH"]),
     );
-    expect(result?.data?.alreadyLoadedTools).toHaveLength(3);
     expect(result?.data?.catalog).toContainEqual(
       expect.objectContaining({
         name: "TASKS",
         routingHint: expect.stringContaining("live link"),
       }),
     );
-    expect(exposed).toEqual(livePlannerTools);
-    // The named family then loads through the ordinary exact-name path.
-    const load = await call({ names: ["TASKS"] });
-    expect(load?.data?.loadedTools).toEqual(["TASKS"]);
-    expect(exposed).toContain("TASKS");
+    expect(exposed).toEqual(everyTool);
   });
 
   it("points a host without the index at the complete catalog read", async () => {
-    const result = await liveDiscovery([...livePlannerTools], false)({});
+    const result = await liveDiscovery([...everyTool], false)({});
     expect(result?.text).toContain("mode=describe,names=[]");
     expect(result?.data).not.toHaveProperty("catalog");
     expect(result?.data?.loadedTools).toEqual([]);
   });
 
   it("still enables a task match the planner did not hold", async () => {
-    const exposed = livePlannerTools.filter((name) => name !== "WEB_FETCH");
+    const exposed = everyTool.filter((name) => name !== "WEB_FETCH");
     const result = await liveDiscovery(exposed)({});
     expect(result?.text).toContain("Selected matching tools enabled");
     expect(result?.data?.loadedTools).toContain("WEB_FETCH");
     expect(result?.data).not.toHaveProperty("alreadyLoadedTools");
   });
 
-  it("keeps an explicit planner query's result unchanged", async () => {
+  it("keeps an explicit planner query scoped to the domain it names", async () => {
     const result = await liveDiscovery([...livePlannerTools])({
       query: "fetch a web page",
     });
     expect(result?.text).toContain("Selected matching tools enabled");
+    expect(result?.data?.inferredContexts).toEqual(["web"]);
+    expect(result?.data?.loadedTools).not.toContain("TASKS");
     expect(result?.data).not.toHaveProperty("alreadyLoadedTools");
+  });
+
+  it("leaves the initial routing bootstrap narrowed to the inferred domain", () => {
+    for (const bootstrap of [
+      { deferUnscopedBootstrap: true },
+      {
+        selectedActions: liveCatalog.filter(
+          (action) => action.name === "TERMINAL_SHELL",
+        ),
+      },
+    ]) {
+      const names = retrieveContextualPlannerActions({
+        actions: liveCatalog,
+        query: buildIntent,
+        intents: [buildIntent],
+        contexts: ["general"],
+        ...bootstrap,
+      }).actions.map((action) => action.name);
+      expect(names).not.toContain("TASKS");
+      expect(names).toContain("WEB_FETCH");
+    }
   });
 });
