@@ -10,6 +10,7 @@
  */
 
 import { parseDurationMs } from "@elizaos/core";
+import type { CharacterFailureTemplates } from "@elizaos/host/protocol";
 import * as zod from "zod";
 import {
   BlockStreamingChunkSchema,
@@ -478,6 +479,22 @@ export const AgentModelSchema = z.union([
     })
     .strict(),
 ]);
+/** Per-agent failure-reply overrides; keys bound to `CharacterFailureTemplates`. */
+const AgentFailureTemplatesSchema = z
+  .object({
+    authFailedReply: z.string().optional(),
+    insufficientCreditsReply: z.string().optional(),
+    missingCapabilityFailureReply: z.string().optional(),
+    noModelProviderReply: z.string().optional(),
+    plannerExhaustionFailureReply: z.string().optional(),
+    rateLimitedReply: z.string().optional(),
+    transientFailureReply: z.string().optional(),
+  } satisfies Record<
+    keyof CharacterFailureTemplates,
+    zod.ZodOptional<zod.ZodString>
+  >)
+  .strict()
+  .optional();
 export const AgentEntrySchema = z
   .object({
     id: z.string(),
@@ -495,6 +512,7 @@ export const AgentEntrySchema = z
     heartbeat: HeartbeatSchema,
     identity: IdentitySchema,
     groupChat: GroupChatSchema,
+    templates: AgentFailureTemplatesSchema,
     subagents: z
       .object({
         allowAgents: z.array(z.string()).optional(),

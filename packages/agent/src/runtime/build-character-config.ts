@@ -15,6 +15,7 @@ import {
   normalizeCharacterLanguage,
 } from "@elizaos/core";
 import {
+  type CharacterFailureTemplates,
   type ElizaConfig,
   getDefaultStylePreset,
   resolveStylePresetByAvatarIndex,
@@ -28,6 +29,39 @@ import {
 } from "./advanced-capabilities-config.ts";
 import { defaultCharacterSystemTemplate } from "./default-character-prompt.js";
 import { projectConnectorSettings } from "./project-connector-settings.ts";
+
+/** The failure-reply keys the message service reads; config may set no others. */
+const FAILURE_TEMPLATE_KEYS = Object.keys({
+  authFailedReply: true,
+  insufficientCreditsReply: true,
+  missingCapabilityFailureReply: true,
+  noModelProviderReply: true,
+  plannerExhaustionFailureReply: true,
+  rateLimitedReply: true,
+  transientFailureReply: true,
+} satisfies Record<keyof CharacterFailureTemplates, true>) as Array<
+  keyof CharacterFailureTemplates
+>;
+
+/**
+ * Overlay the agent entry's failure replies on the preset's, key by key. The
+ * config file is loaded unvalidated, so only known keys with non-blank string
+ * values are kept; a blank entry value falls through to the preset.
+ */
+function mergeFailureTemplates(
+  preset: CharacterFailureTemplates | undefined,
+  entry: CharacterFailureTemplates | undefined,
+): CharacterFailureTemplates | undefined {
+  const merged: CharacterFailureTemplates = {};
+  for (const key of FAILURE_TEMPLATE_KEYS) {
+    const value = [entry?.[key], preset?.[key]].find(
+      (candidate): candidate is string =>
+        typeof candidate === "string" && candidate.trim() !== "",
+    );
+    if (value !== undefined) merged[key] = value;
+  }
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
 
 /**
  * Build a Character object from the runtime ElizaConfig.
@@ -87,10 +121,11 @@ export function buildCharacterFromConfig(config: ElizaConfig): Character {
   // `character.templates.{authFailed,insufficientCredits,noModelProvider,
   // rateLimited,transientFailure}Reply` only after every model call has already
   // failed, so without this the persona drops into voice-neutral framework text
-  // at the worst possible moment. Sourced from the preset alone: `AgentConfig`
-  // has no `templates` field (its Zod schema is `.strict()`), so there is no
-  // config-level spelling to prefer here.
-  const templates = bundledPreset?.templates;
+  // at the worst possible moment. The agent entry overrides the preset per key.
+  const templates = mergeFailureTemplates(
+    bundledPreset?.templates,
+    agentEntry?.templates,
+  );
   const messageExamples =
     agentEntry?.messageExamples ?? bundledPreset?.messageExamples;
   const advancedMemory =
