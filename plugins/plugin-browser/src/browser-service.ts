@@ -8,9 +8,9 @@
  * resolved by availability.
  *
  * Built-in targets:
- *   - `workspace` — Eliza's electrobun-embedded BrowserView (with a JSDOM
- *     web-mode fallback when the desktop bridge isn't configured). Always
- *     registered by this plugin's `start`. Always available.
+ *   - `workspace` — Eliza's electrobun-embedded BrowserView. Always
+ *     registered by this plugin's `start`; available only when the desktop
+ *     bridge (`ELIZA_BROWSER_WORKSPACE_URL`) is configured.
  *
  * Optional targets registered by other plugins:
  *   - `computeruse` — registered by `@elizaos/plugin-computeruse` on plugin
@@ -68,6 +68,17 @@ import type {
 } from "./workspace/browser-workspace-types.js";
 
 export const BROWSER_SERVICE_TYPE = "browser";
+
+/** Subactions that start or move a browser session. */
+const NAVIGATION_SUBACTIONS = ["open", "navigate"] as const;
+
+/**
+ * Exposure gates ask once per BROWSER family member (the umbrella and each
+ * promoted subaction) on every planner surface build, and some targets check
+ * availability over the network. Those asks share one probe for this window;
+ * registry changes discard it.
+ */
+const NAVIGATION_PROBE_REUSE_MS = 2_000;
 
 export type BrowserTargetKind = "app" | "stagehand" | "external";
 
@@ -209,6 +220,8 @@ export class BrowserService extends Service {
   private readonly targetOrder: string[] = [];
   private nativeClientTransport: NativeBrowserClientTransport | null = null;
   private nativeSocketTarget: NativeSocketBrowserTarget | null = null;
+  private navigationProbe: { at: number; result: Promise<boolean> } | null =
+    null;
 
   setNativeClientTransport(
     transport: NativeBrowserClientTransport | null,
@@ -246,6 +259,7 @@ export class BrowserService extends Service {
     this.nativeClientTransport = null;
     this.targets.clear();
     this.targetOrder.length = 0;
+    this.navigationProbe = null;
   }
 
   static override async start(runtime: IAgentRuntime): Promise<BrowserService> {
@@ -300,6 +314,7 @@ export class BrowserService extends Service {
       this.targetOrder.push(target.id);
     }
     this.targets.set(target.id, target);
+    this.navigationProbe = null;
     logger.debug(
       `[BrowserService] registered target "${target.id}" (${target.name})`,
     );
@@ -310,8 +325,44 @@ export class BrowserService extends Service {
     if (removed) {
       const idx = this.targetOrder.indexOf(id);
       if (idx >= 0) this.targetOrder.splice(idx, 1);
+      this.navigationProbe = null;
     }
     return removed;
+  }
+
+  /**
+   * Whether an unpinned dispatch could open or navigate a page right now: an
+   * available target that automatic routing would consider and that supports
+   * the subaction, exactly as `executeSelected` selects one. A registered
+   * target is not enough; the app workspace needs its desktop bridge and the
+   * device Chromium needs a connected profile.
+   */
+  hasNavigationTarget(): Promise<boolean> {
+    const now = Date.now();
+    if (
+      this.navigationProbe &&
+      now - this.navigationProbe.at < NAVIGATION_PROBE_REUSE_MS
+    ) {
+      return this.navigationProbe.result;
+    }
+    const result = this.probeNavigationTargets();
+    this.navigationProbe = { at: now, result };
+    return result;
+  }
+
+  private async probeNavigationTargets(): Promise<boolean> {
+    for (const subaction of NAVIGATION_SUBACTIONS) {
+      const command: BrowserWorkspaceCommand = { subaction };
+      const candidates = await this.resolveTargets(undefined, command);
+      if (
+        candidates.some(
+          (target) => !target.supports || target.supports(command),
+        )
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   listTargets(): BrowserTarget[] {

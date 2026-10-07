@@ -842,7 +842,20 @@ export const browserAction: Action = {
   // Wait for the browser result before the model writes its reply. A speculative
   // Stage-1 acknowledgement would race the result and duplicate text/voice.
   suppressEarlyReply: true,
-  validate: async () => true,
+  // Offered only when a browser can act. The requesting native Browser is
+  // its own target; otherwise some target must be able to open or navigate a
+  // page, or every call fails UNAVAILABLE before dispatch (live 2026-10-07: a
+  // headless host whose only targets were the unbridged app workspace and an
+  // unconnected device Chromium ranked BROWSER above WEB_FETCH for "check
+  // github"). Without the service the handler drives the workspace directly.
+  validate: async (runtime, message) => {
+    if (asRecord(message?.content?.metadata)?.uiBrowserSurface === "native") {
+      return true;
+    }
+    const browserService =
+      runtime.getService<BrowserService>(BROWSER_SERVICE_TYPE);
+    return browserService ? browserService.hasNavigationTarget() : true;
+  },
   handler: async (
     runtime,
     message,
