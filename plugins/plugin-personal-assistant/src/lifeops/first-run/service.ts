@@ -337,6 +337,10 @@ export class FirstRunService {
     seeded: ScheduledTask[];
     skipped: string[];
   }> {
+    const runner = this.resolveRunner();
+    // Moves existing rows only, so it needs no completed owner setup: the
+    // live install's pack predates that gate and its record is still pending.
+    await this.reanchorOwnerLocalDefaults(runner);
     const record = await this.stateStore.read();
     if (record.status !== "complete") return { seeded: [], skipped: [] };
     const facts = await this.factStore.read();
@@ -352,7 +356,6 @@ export class FirstRunService {
       channel,
     });
 
-    const runner = this.resolveRunner();
     const seededAtIso = new Date().toISOString();
     const seeded: ScheduledTask[] = [];
     const skipped: string[] = [];
@@ -364,7 +367,6 @@ export class FirstRunService {
       }
       seeded.push(await this.scheduleAndMark(runner, input, seededAtIso));
     }
-    await this.reanchorOwnerLocalDefaults(runner);
     if (seeded.length > 0) {
       logger.info(
         {

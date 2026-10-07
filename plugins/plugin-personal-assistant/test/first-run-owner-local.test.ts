@@ -81,11 +81,11 @@ describe("first-run owner pokes follow the owner's local time", () => {
     });
   });
 
+  // The live pack (seeded 2026-08-27) predates the completed-setup gate on
+  // boot seeding: its first-run record is still pending.
   it("re-anchors an already-seeded gm baked in UTC on the next boot", async () => {
     const runtime = createMinimalRuntimeStub();
     const stateStore = createFirstRunStateStore(runtime);
-    await stateStore.begin("defaults");
-    await stateStore.complete();
     const seededStore = createSeededDefaultsStore(runtime);
     for (const key of Object.values(DEFAULT_PACK_IDEMPOTENCY_KEYS))
       await seededStore.markSeeded(key, "2026-08-27T01:41:25.494Z");
