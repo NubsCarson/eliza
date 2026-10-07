@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
-import type { ActionResult, IAgentRuntime, Memory, UUID } from "@elizaos/core";
+import type {
+  ActionResult,
+  IAgentRuntime,
+  JsonObject,
+  Memory,
+  UUID,
+} from "@elizaos/core";
 import { createTestRuntime } from "@elizaos/testing/runtime";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { triggerAction } from "../src/actions/trigger.ts";
@@ -23,7 +29,7 @@ afterAll(async () => {
   await fixture?.cleanup();
 });
 
-function run(parameters: Record<string, unknown>): Promise<ActionResult> {
+function run(parameters: JsonObject): Promise<ActionResult> {
   const message = {
     entityId: fixture.runtime.agentId,
     agentId: fixture.runtime.agentId,
