@@ -1,7 +1,8 @@
 /**
  * Verifies the completion evaluator's verification-aware framing against the
- * REAL OrchestratorTaskService + in-memory store: a relayed completion for a
- * task still in `validating` carries a verification-pending note, a task
+ * REAL OrchestratorTaskService + in-memory store: a first completion for a
+ * task still in `validating` relays as the result with no pending note, a
+ * completion that answers the verifier's re-engage posts nothing, a task
  * knocked back by a failed verification carries a provisional note, and a
  * verified-`done` (or record-less) completion relays exactly as before.
  */
@@ -126,11 +127,42 @@ async function relayFor(world: {
 }
 
 describe("sub-agent completion: verification-aware framing", () => {
-  it("frames a relay as verification-pending while the task is validating", async () => {
+  it("relays the first completion with no note while verification runs", async () => {
     const world = await makeWorld({ status: "validating" });
     const reply = await relayFor(world);
-    expect(reply).toContain("The answer is 42.");
-    expect(reply).toContain("verification of this result is still running");
+    expect(reply).toBe("The answer is 42.");
+  });
+
+  it("posts nothing for a completion that answers a verification re-engage", async () => {
+    // Live 2026-10-07 (frog-flip): two re-engaged completions of an already
+    // relayed result each posted "<url>" plus a canned pending note.
+    for (const autoVerifyAttempts of [1, 2]) {
+      const world = await makeWorld({
+        status: "validating",
+        autoVerifyAttempts,
+      });
+      const result = await subAgentCompletionResponseEvaluator.evaluate({
+        runtime: world.runtime,
+        message: makeCompletion("done.", world.sessionId),
+        messageHandler: makeHandler(),
+      } as unknown as Parameters<
+        typeof subAgentCompletionResponseEvaluator.evaluate
+      >[0]);
+      expect(result.processMessage).toBe("IGNORE");
+      expect(result.clearReply).toBe(true);
+      expect(result.reply).toBeUndefined();
+    }
+  });
+
+  it("relays a completion that arrives after verification parked the task", async () => {
+    // At the attempt cap the verifier escalates instead of re-prompting, so a
+    // later completion answers the user's own follow-up.
+    const world = await makeWorld({
+      status: "validating",
+      autoVerifyAttempts: 3,
+    });
+    const reply = await relayFor(world);
+    expect(reply).toBe("The answer is 42.");
   });
 
   it("frames a relay as provisional after a failed verification (re-engage in flight)", async () => {
@@ -167,14 +199,15 @@ describe("sub-agent completion: verification-aware framing", () => {
     );
   });
 
-  it("combines the pending-verification note with disclosed-risk caveats", async () => {
+  it("keeps disclosed-risk caveats on a relay while verification runs", async () => {
     const world = await makeWorld({
       status: "validating",
       disclosedRisks: ["needs a prod smoke test"],
     });
     const reply = await relayFor(world);
-    expect(reply).toContain("verification of this result is still running");
-    expect(reply).toContain("the worker flagged: needs a prod smoke test");
+    expect(reply).toBe(
+      "The answer is 42.\n\nNote: the worker flagged: needs a prod smoke test.",
+    );
   });
 
   it("preserves current behavior when no durable record backs the session", async () => {
