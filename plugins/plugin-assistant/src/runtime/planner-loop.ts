@@ -10557,8 +10557,27 @@ function userSafeCapturedAnswerCandidate(
   if (hasInFlightActionClaim(candidate)) {
     return undefined;
   }
-  if (PROGRESS_ONLY_ANSWER_REJECT.test(candidate)) return undefined;
+  if (
+    PROGRESS_ONLY_ANSWER_REJECT.test(candidate) &&
+    isBareProgressAcknowledgement(candidate)
+  )
+    return undefined;
   return candidate;
+}
+
+/**
+ * The opener gate exists for an acknowledgement with nothing behind it ("On
+ * it.", "Checking the price now."). A reply that continues past its opener is
+ * an answer: live 2026-10-07 (step-1791372774381-joasgc) "on it. kicked off
+ * the bubble pop build at <url> ... will ping you when it's live." was
+ * discarded after a successful spawn, leaving the turn with zero deliveries.
+ */
+function isBareProgressAcknowledgement(candidate: string): boolean {
+  if (candidate.length <= 64) return true;
+  const sentences = candidate
+    .split(/(?<=[.!?…])\s+|\n+/u)
+    .filter((sentence) => sentence.trim());
+  return sentences.length <= 1 && candidate.split(/\s+/u).length <= 15;
 }
 
 const CLARIFICATION_REQUEST =
