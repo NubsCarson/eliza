@@ -3,18 +3,24 @@
  * with a room index for exact storage-backed reads when a permitted
  * memory-read action exists. Current dialogue stays in RECENT_MESSAGES;
  * relevant-conversations independently recalls matching historical evidence.
- * No authorized body is replaced by the index, shortened or dropped under an
- * estimated budget; a genuine model input boundary rejects explicitly.
- * Automation/page rooms are excluded and owner-private disclosure is checked
- * before identity expansion or history reads.
+ * The provider renders one of two complete representations and never a
+ * shortened or partial body set: every authorized body inline, or — only when
+ * that rendering exceeds the inline limit AND a permitted memory-read action
+ * can page every stored body back — a body-free room manifest naming each
+ * room, its message count and the exact read contract. Without such an action
+ * the bodies stay inline and a genuine model input boundary rejects
+ * explicitly. Automation/page rooms are excluded and owner-private disclosure
+ * is checked before identity expansion or history reads.
  */
 import {
   actionGateRejection,
   buildCrossWorldConversationAccessContext,
+  getModelFallbackChain,
   getValidationKeywordTerms,
   type IAgentRuntime,
   type Media,
   type Memory,
+  ModelType,
   markOwnerExclusiveDisclosureUsed,
   OWNER_PRIVATE_DESTINATION_DISCLOSURE_BASIS,
   type Provider,
@@ -34,6 +40,7 @@ import {
   isPageScopedConversationMetadata,
 } from "../api/conversation-metadata.ts";
 import {
+  formatRelativeTimestamp,
   formatRelativeTimestampPrefix,
   formatSpeakerLabel,
   roomSourceTag,
@@ -54,12 +61,68 @@ function attachmentPromptSummary(attachments: readonly Media[]): string {
     .join(" ");
 }
 
+/** Operator override (positive integer) for the inline rendering's size limit, in characters. */
+export const RECENT_CONVERSATIONS_MAX_INLINE_CHARS_SETTING =
+  "RECENT_CONVERSATIONS_MAX_INLINE_CHARS";
+/**
+ * Inline limit when no override is set and some reachable planner model
+ * declares no context window: ~27K estimated tokens, about 20% of a 131K
+ * window (live: Cerebras registers no window, while a 1M-char history was
+ * rejected at 297K tokens against its 131,072-token limit).
+ */
+export const DEFAULT_RECENT_CONVERSATIONS_MAX_INLINE_CHARS = 96_000;
+/** Share of the smallest declared planner window the inline history may fill. */
+const INLINE_WINDOW_SHARE = 0.2;
+/** Inverse of core `estimateTokensFromChars` (3.5 chars per estimated token). */
+const CHARS_PER_ESTIMATED_TOKEN = 3.5;
+
+/**
+ * Smallest context window declared by every model the planner can reach
+ * through its fallback chain, or undefined when any reachable registration
+ * leaves its window undeclared (an unknown window must not widen the limit).
+ */
+function declaredPlannerWindowTokens(
+  runtime: IAgentRuntime,
+): number | undefined {
+  const chain = new Set(getModelFallbackChain(ModelType.ACTION_PLANNER));
+  const windows = (runtime.getModelRegistrations?.() ?? [])
+    .filter((registration) => chain.has(registration.modelType))
+    .map((registration) => registration.metadata?.contextWindowTokens);
+  if (windows.length === 0) return undefined;
+  const declared = windows.filter(
+    (tokens): tokens is number =>
+      typeof tokens === "number" && Number.isFinite(tokens) && tokens > 0,
+  );
+  return declared.length === windows.length ? Math.min(...declared) : undefined;
+}
+
+/** Explicit setting, else a share of the declared planner window, else the default. */
+export function resolveRecentConversationsMaxInlineChars(
+  runtime: IAgentRuntime,
+): number {
+  const raw = runtime.getSetting(RECENT_CONVERSATIONS_MAX_INLINE_CHARS_SETTING);
+  const configured =
+    typeof raw === "number" || (typeof raw === "string" && raw.trim())
+      ? Number(raw)
+      : Number.NaN;
+  if (Number.isSafeInteger(configured) && configured > 0) return configured;
+  const windowTokens = declaredPlannerWindowTokens(runtime);
+  return windowTokens === undefined
+    ? DEFAULT_RECENT_CONVERSATIONS_MAX_INLINE_CHARS
+    : Math.max(
+        1,
+        Math.floor(
+          windowTokens * INLINE_WINDOW_SHARE * CHARS_PER_ESTIMATED_TOKEN,
+        ),
+      );
+}
+
 export const recentConversationsProvider: Provider = {
   name: "recent-conversations",
   description:
-    "Complete authorized cross-platform conversation history with a room index for storage-backed recall.",
+    "Complete authorized cross-platform conversation history, or a complete room manifest with an exact read contract when the history exceeds the inline limit.",
   descriptionCompressed:
-    "authorized cross platform conversation history room index stored recall",
+    "authorized cross platform conversation history room index manifest stored recall",
   dynamic: true,
   // Cross-room originals load for selected recall contexts; current-room
   // dialogue remains available independently through RECENT_MESSAGES.
@@ -144,8 +207,9 @@ export const recentConversationsProvider: Provider = {
         });
         return rejection === undefined;
       });
-      // Complete authorized bodies are always inline. A recall action adds a
-      // room index for exact reads; it never replaces the bodies.
+      // Read the complete authorized set: it is either rendered inline in full
+      // or, when oversize and a recall action exists, counted per room for a
+      // body-free manifest. It is never truncated to a partial body set.
       const memories = await runtime.getMemoriesByRoomIds({
         tableName: "messages",
         roomIds,
@@ -221,22 +285,99 @@ export const recentConversationsProvider: Provider = {
           `${roomSourceTag(room)} ${formatRelativeTimestampPrefix(memory.createdAt)}${formatSpeakerLabel(runtime, memory)}: ${[body, attachments].filter(Boolean).join(" ")}`,
         );
       }
-      if (recallAction) {
+      const recallCall = recallAction
+        ? `${recallAction.name}${recallAction.name === "MEMORY" ? " action=search" : ""}`
+        : undefined;
+      if (recallCall) {
         lines.push(
           "",
-          `Room index for exact reads with ${recallAction.name}${recallAction.name === "MEMORY" ? " action=search" : ""}, type=messages and a roomId below:`,
+          `Room index for exact reads with ${recallCall}, type=messages and a roomId below:`,
           ...rooms.map((room) => `- ${room.label} roomId=${room.id}`),
         );
       }
-      // No `overflowText`: an estimated budget must not swap these bodies for
-      // a body-free index. A genuine model input boundary rejects explicitly.
+      const inlineText = lines.join("\n");
+      const maxInlineChars = resolveRecentConversationsMaxInlineChars(runtime);
+      const oversize = inlineText.length > maxInlineChars;
+      if (!oversize || !recallCall) {
+        if (oversize) {
+          // No permitted action can read these bodies back, so a manifest
+          // would make them unreachable. Keep them complete; past the real
+          // model boundary the planner rejects with a typed overflow.
+          runtime.logger.warn(
+            {
+              src: "recent-conversations",
+              inlineChars: inlineText.length,
+              maxInlineChars,
+              messageCount: sorted.length,
+              roomCount: rooms.length,
+            },
+            "Cross-room history exceeds the inline limit but no permitted memory-read action exists; keeping every body inline",
+          );
+        }
+        // No `overflowText`: an estimated budget must not swap these bodies
+        // for a body-free index. A genuine model input boundary rejects.
+        return {
+          text: inlineText,
+          values: {
+            recentConversationCount: sorted.length,
+            recentConversationRoomCount: rooms.length,
+            recentConversationsInline: true,
+          },
+          data: { rooms, inline: true, ...(oversize ? { oversize } : {}) },
+        };
+      }
+
+      // Oversize with a permitted reader: one atomic body-free manifest. Every
+      // authorized room with stored messages is listed with its exact count,
+      // and the read contract pages each room completely on demand.
+      const stats = new Map<string, { count: number; newest: number }>();
+      for (const memory of sorted) {
+        const entry = stats.get(memory.roomId) ?? { count: 0, newest: 0 };
+        entry.count += 1;
+        entry.newest = Math.max(entry.newest, memory.createdAt ?? 0);
+        stats.set(memory.roomId, entry);
+      }
+      const indexedRooms = rooms
+        .filter((room) => stats.has(room.id))
+        .sort(
+          (left, right) =>
+            (stats.get(right.id)?.newest ?? 0) -
+            (stats.get(left.id)?.newest ?? 0),
+        );
+      runtime.logger.debug(
+        {
+          src: "recent-conversations",
+          inlineChars: inlineText.length,
+          maxInlineChars,
+          messageCount: sorted.length,
+          roomCount: indexedRooms.length,
+        },
+        "Cross-room history exceeds the inline limit; providing the complete room manifest with on-demand reads",
+      );
+      const manifestText = [
+        `Stored conversation manifest (bodies not inline: the complete authorized cross-room history is ${inlineText.length} characters, above the ${maxInlineChars}-character inline limit):`,
+        `${sorted.length} stored message(s) across ${indexedRooms.length} authorized room(s). Every body remains stored and readable on demand. This is a room index, not a summary or a claim about what was said.`,
+        "Use current dialogue and relevant recalled evidence for continuity. If an answer needs history not already present, select the memory context and read it before answering; do not guess or treat this index as empty history.",
+        `Read with ${recallCall}, author=any, type=messages and an exact roomId below. query optionally narrows by text; an empty or omitted query reads the whole room. Request a limit and follow nextOffset/snapshot with identical filters until the needed range is complete. Never treat a page as all history.`,
+        ...indexedRooms.map((room) => {
+          const entry = stats.get(room.id);
+          const newest = formatRelativeTimestamp(entry?.newest);
+          return `- ${room.label} roomId=${room.id} messages=${entry?.count ?? 0}${newest ? ` newest=${newest}` : ""}`;
+        }),
+      ].join("\n");
       return {
-        text: lines.join("\n"),
+        text: manifestText,
         values: {
           recentConversationCount: sorted.length,
           recentConversationRoomCount: rooms.length,
+          recentConversationsInline: false,
         },
-        data: { rooms },
+        data: {
+          rooms,
+          inline: false,
+          inlineChars: inlineText.length,
+          maxInlineChars,
+        },
       };
     } catch (error) {
       // error-policy:J4 expose retrieval failure before a direct response can mistake it for empty history.

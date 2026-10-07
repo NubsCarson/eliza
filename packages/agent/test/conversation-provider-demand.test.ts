@@ -177,6 +177,40 @@ it("loads cross-room originals only for their selected context while preserving 
     expect(JSON.stringify(read)).toContain(
       JSON.stringify(original).slice(1, -1),
     );
+    // Over the inline limit the bodies are replaced atomically by a manifest
+    // whose own read contract, executed as written, returns the exact original.
+    runtime.setSetting("RECENT_CONVERSATIONS_MAX_INLINE_CHARS", "200");
+    const oversize = await recentConversationsProvider.get(
+      runtime,
+      message,
+      emptyState,
+    );
+    runtime.setSetting("RECENT_CONVERSATIONS_MAX_INLINE_CHARS", null);
+    expect(oversize.text).not.toContain("END ORIGINAL");
+    expect(oversize.text).not.toContain(corrected);
+    expect(oversize.text).toContain(
+      "Read with MEMORY action=search, author=any, type=messages",
+    );
+    expect(oversize.text).toContain(`roomId=${sourceRoomId} messages=1`);
+    const manifestRead = await memoryAction.handler(
+      runtime,
+      message,
+      emptyState,
+      {
+        parameters: {
+          action: "search",
+          author: "any",
+          type: "messages",
+          roomId: sourceRoomId,
+          query: "",
+          limit: 50,
+        },
+      },
+    );
+    expect(manifestRead).toMatchObject({ success: true });
+    expect(JSON.stringify(manifestRead)).toContain(
+      JSON.stringify(original).slice(1, -1),
+    );
     // Membership changes invalidate the same previously attested turn.
     const guest = randomUUID() as UUID;
     await runtime.createEntities([
