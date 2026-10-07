@@ -808,6 +808,7 @@ export function preferredOperationNames(
     create: ["create", "add", "write", "save"],
     update: ["update", "edit", "change", "modify", "replace"],
     delete: ["delete", "remove", "erase"],
+    cancel: ["cancel"],
     get: ["get", "read", "retrieve"],
     next: ["next", "upcoming"],
     open: ["open", "navigate"],
@@ -832,6 +833,9 @@ export function preferredOperationNames(
     wanted.add(operation);
     if (operation === "search") wanted.add("list");
     if (operation === "update") wanted.add("patch");
+    // Families without a CANCEL operation cancel by deleting ("cancel the
+    // meeting" is CALENDAR_DELETE_EVENT); families with one keep both.
+    if (operation === "cancel") wanted.add("delete");
     if (operation === "get") {
       wanted.add("read");
       wanted.add("list");

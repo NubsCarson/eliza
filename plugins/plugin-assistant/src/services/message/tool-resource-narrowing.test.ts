@@ -172,3 +172,37 @@ it.each([
     ]),
   ]).toEqual(expected);
 });
+
+const CANCEL_OR_DELETE = [
+  "OWNER_REMINDERS_CANCEL",
+  "OWNER_REMINDERS_DELETE",
+  "TRIGGER_DELETE",
+  "CALENDAR_DELETE_EVENT",
+];
+
+// Live 2026-10-07 (battery P5c2): the planner's discovery query for "never
+// mind, cancel the electric one" kept OWNER_REMINDERS_DELETE and TRIGGER_DELETE
+// but dropped OWNER_REMINDERS_CANCEL, and the planner picked TRIGGER_DELETE.
+it.each([
+  // Operation filtering only; resource narrowing happens in action-surface.
+  ["cancel delete reminder pay electric bill", [...CANCEL_OR_DELETE]],
+  ["cancel the reminder", [...CANCEL_OR_DELETE]],
+  ["cancel the call with theo", [...CANCEL_OR_DELETE]],
+  [
+    "delete the reminder",
+    ["OWNER_REMINDERS_DELETE", "TRIGGER_DELETE", "CALENDAR_DELETE_EVENT"],
+  ],
+])("keeps cancel and delete operations for %s", (query, expected) => {
+  expect(
+    [
+      ...preferredOperationNames(query, [
+        "OWNER_REMINDERS_CREATE",
+        "OWNER_REMINDERS_CANCEL",
+        "OWNER_REMINDERS_DELETE",
+        "TRIGGER_DELETE",
+        "CALENDAR_DELETE_EVENT",
+        "CALENDAR_CREATE_EVENT",
+      ]),
+    ].sort(),
+  ).toEqual([...expected].sort());
+});
