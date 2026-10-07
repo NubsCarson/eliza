@@ -1,13 +1,22 @@
 /** Exercises current and historical calendar requests at the actual argument-validation boundary. */
 
-import { type Action, validateToolArgs } from "@elizaos/core";
+import {
+  type Action,
+  type ActionParameterSchema,
+  validateToolArgs,
+} from "@elizaos/core";
 import { describe, expect, it } from "vitest";
 import {
   createCalendarActionRunner,
   normalizeCalendarDetails,
 } from "./actions/calendar-handler";
 import type { CalendarActionDeps } from "./actions/deps";
-import { CALENDAR_CREATE_DETAILS_PARAMETER_SCHEMA } from "./calendar-action-schema";
+import {
+  CALENDAR_CREATE_DETAILS_PARAMETER_SCHEMA,
+  CALENDAR_DELETE_DETAILS_PARAMETER_SCHEMA,
+  CALENDAR_DETAILS_PARAMETER_SCHEMA,
+  CALENDAR_UPDATE_DETAILS_PARAMETER_SCHEMA,
+} from "./calendar-action-schema";
 
 function deps(): CalendarActionDeps {
   return {
@@ -129,6 +138,85 @@ describe("calendar argument compatibility", () => {
         args: call,
       });
     }
+  });
+
+  it("gives update and delete a locator-sized details schema that still accepts their fields", () => {
+    // The complete details object made up most of CALENDAR_DELETE_EVENT's
+    // 15,965 characters in step-1791361785273-19ihr5.
+    const size = (schema: ActionParameterSchema) =>
+      JSON.stringify(schema).length;
+    expect(size(CALENDAR_DETAILS_PARAMETER_SCHEMA)).toBeGreaterThan(8_000);
+    expect(size(CALENDAR_DELETE_DETAILS_PARAMETER_SCHEMA)).toBeLessThan(1_500);
+    expect(size(CALENDAR_UPDATE_DETAILS_PARAMETER_SCHEMA)).toBeLessThan(2_500);
+    const child = (name: string, details: ActionParameterSchema) =>
+      ({
+        name,
+        description: "Change an existing event.",
+        validate: async () => true,
+        handler: async () => undefined,
+        parameters: [
+          { name: "targetKind", description: "", schema: { type: "string" } },
+          { name: "target", description: "", schema: { type: "string" } },
+          { name: "details", description: "", schema: details },
+        ],
+      }) as Action;
+    const target = { targetKind: "query", target: "Tailor appointment" };
+    const remove = {
+      ...target,
+      details: {
+        date: "2026-09-18",
+        timeZone: "UTC",
+        recurrenceScope: "instance",
+        notifyAttendees: true,
+        calendarId: "primary",
+        grantId: "eliza-calendar",
+      },
+    };
+    const update = {
+      ...target,
+      details: {
+        ...remove.details,
+        start: "2026-09-18T18:00:00",
+        end: "2026-09-18T19:00:00",
+        durationMinutes: 45,
+        newTitle: "Tailor (moved)",
+        location: "4 Pine St",
+        clearFields: ["description"],
+        recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=TH"],
+      },
+    };
+    for (const [action, args] of [
+      [
+        child(
+          "CALENDAR_DELETE_EVENT",
+          CALENDAR_DELETE_DETAILS_PARAMETER_SCHEMA,
+        ),
+        remove,
+      ],
+      [
+        child(
+          "CALENDAR_UPDATE_EVENT",
+          CALENDAR_UPDATE_DETAILS_PARAMETER_SCHEMA,
+        ),
+        update,
+      ],
+    ] as const) {
+      expect(validateToolArgs(action, args), action.name).toMatchObject({
+        valid: true,
+        errors: [],
+        args,
+      });
+    }
+    // Creation-only fields stay on the create schema.
+    expect(
+      validateToolArgs(
+        child(
+          "CALENDAR_DELETE_EVENT",
+          CALENDAR_DELETE_DETAILS_PARAMETER_SCHEMA,
+        ),
+        { ...target, details: { attendees: ["ron@example.org"] } },
+      ).valid,
+    ).toBe(false);
   });
 
   it("accepts a historical timestamp alias before normalizing its value", () => {

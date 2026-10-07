@@ -405,6 +405,71 @@ export const CALENDAR_SEARCH_DETAILS_PARAMETER_SCHEMA: ActionParameterSchema = {
   additionalProperties: false,
 };
 
+/** A promoted delete names its event with targetKind/target, so its details
+ * carry only the target's current day and scope. The complete umbrella
+ * details (every create field and alias) made one CALENDAR_DELETE_EVENT tool
+ * ~16K characters (live 2026-10-07, step-1791361785273-19ihr5). Lookups
+ * always include hidden calendars, so that switch is not offered. */
+export const CALENDAR_DELETE_DETAILS_PARAMETER_SCHEMA: ActionParameterSchema = {
+  type: "object",
+  properties: {
+    date: {
+      type: "string",
+      description:
+        "Local YYYY-MM-DD day the target event is on now, only when the user named it; never a move's destination day. A bare weekday means its next occurrence.",
+    },
+    ...Object.fromEntries(
+      Object.entries(CALENDAR_DETAILS_PARAMETER_SCHEMA.properties ?? {}).filter(
+        ([key]) => key === "timeZone",
+      ),
+    ),
+    recurrenceScope: {
+      type: "string",
+      description:
+        "Recurring target only: instance, this_and_following or series, as the user asked.",
+    },
+    notifyAttendees: {
+      type: "boolean",
+      description: "Set true only when the user asks to notify the guests.",
+    },
+    calendarId: {
+      type: "string",
+      description:
+        "Exact calendarId from the Calendar result that returned the target; otherwise omit.",
+    },
+    grantId: {
+      type: "string",
+      description:
+        "Exact grantId from the Calendar result that returned the target; otherwise omit.",
+    },
+  },
+  additionalProperties: false,
+};
+
+/** An update adds its requested replacements to the delete locator fields. */
+export const CALENDAR_UPDATE_DETAILS_PARAMETER_SCHEMA: ActionParameterSchema = {
+  type: "object",
+  properties: {
+    ...CALENDAR_DELETE_DETAILS_PARAMETER_SCHEMA.properties,
+    ...Object.fromEntries(
+      Object.entries(CALENDAR_DETAILS_PARAMETER_SCHEMA.properties ?? {}).filter(
+        ([key]) =>
+          [
+            "start",
+            "end",
+            "durationMinutes",
+            "newTitle",
+            "description",
+            "location",
+            "clearFields",
+            "recurrence",
+          ].includes(key),
+      ),
+    ),
+  },
+  additionalProperties: false,
+};
+
 /** Historical argument spellings normalized at the calendar handler boundary. */
 export const CALENDAR_DETAIL_ALIASES = {
   calendarId: ["calendarid", "calendar_id"],
