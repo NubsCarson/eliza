@@ -29,7 +29,9 @@ import {
 import { createAdvancedMemoryPlugin } from "../features/advanced-memory/index";
 import { createAssistantPlugin } from "../index.ts";
 import {
+  applyHistoryRetentionReview,
   HISTORY_CONTINUITY_SOURCE_COUNT,
+  type HistoryRetentionPrepared,
   validateHistoryRetention,
   visibleHistoryEventIds,
 } from "../runtime/history-retention.ts";
@@ -40,6 +42,7 @@ import {
   stageEvaluatorOutput,
 } from "./evaluator-progress.ts";
 import {
+  HISTORY_RETENTION_REVIEW_WINDOW,
   historyRetentionContext,
   historyRetentionEvaluator,
 } from "./history-retention.ts";
@@ -675,6 +678,87 @@ describe("durable background memory", () => {
     } finally {
       clock.mockRestore();
     }
+  });
+
+  it("reviews a long unreviewed backlog one bounded window per run", async () => {
+    const { runtime, message } = await setup();
+    await runtime.registerPlugin(createAdvancedMemoryPlugin());
+    // setup() already stored one turn; the backlog plus the current turn make
+    // the room two windows and a remainder long.
+    const total = HISTORY_RETENTION_REVIEW_WINDOW * 2 + 50;
+    const allSources = total + 2;
+    for (let index = 0; index < total; index += 1) {
+      await runtime.upsertMemory(
+        {
+          id: stringToUuid(`backlog-${index}`),
+          roomId: message.roomId,
+          entityId: message.entityId,
+          agentId: runtime.agentId,
+          content: {
+            text: `backlog line ${index}`,
+            channelType: ChannelType.DM,
+          },
+          createdAt: 1000 + index,
+        },
+        "messages",
+      );
+    }
+    const source: Memory = {
+      ...message,
+      id: stringToUuid("backlog-current"),
+      content: { ...message.content, channelType: ChannelType.DM },
+      createdAt: 1000 + total + 1,
+    };
+    await runtime.upsertMemory(source, "messages");
+    const prepare = historyRetentionEvaluator.prepare;
+    if (!prepare) throw new Error("History retention must prepare evidence");
+    let progressState: unknown;
+    const reviewedCounts: number[] = [];
+    for (let run = 0; run < 4; run += 1) {
+      const prepared = (await prepare({
+        runtime,
+        message: source,
+        state,
+        options: {
+          phase: "post_turn",
+          extraction: {
+            evidenceId: `evidence-${run}`,
+            messages: [source],
+            progressState,
+            referenceRevisions: {},
+          },
+        },
+      } as never)) as {
+        review: HistoryRetentionPrepared;
+        newSourceCount: number;
+      };
+      const window = Math.min(
+        HISTORY_RETENTION_REVIEW_WINDOW,
+        allSources - reviewedCounts.reduce((sum, count) => sum + count, 0),
+      );
+      expect(prepared.newSourceCount).toBe(window);
+      expect(prepared.review.candidates.length).toBeLessThanOrEqual(
+        HISTORY_RETENTION_REVIEW_WINDOW,
+      );
+      if (window === 0) break;
+      progressState = applyHistoryRetentionReview(prepared.review, {
+        sourceSetId: prepared.review.sourceSetId,
+        complete: true,
+        retainSourceIds: [],
+        deferSourceIds: prepared.review.candidates.map(({ id }) => id),
+        uncertainSourceIds: [],
+        dependencyGroups: [],
+      });
+      reviewedCounts.push(window);
+    }
+    expect(reviewedCounts).toEqual([
+      HISTORY_RETENTION_REVIEW_WINDOW,
+      HISTORY_RETENTION_REVIEW_WINDOW,
+      52,
+    ]);
+    expect((progressState as { reviewedCount: number }).reviewedCount).toBe(
+      allSources,
+    );
   });
 
   it.each([

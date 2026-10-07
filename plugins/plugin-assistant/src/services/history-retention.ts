@@ -32,6 +32,9 @@ import { isProgressiveContextChannel } from "./message/channel-protocol";
 import { appendPriorDialogueEvents } from "./message/dialogue-context.ts";
 
 export const HISTORY_RETENTION_EVALUATOR = "historyRetention";
+/** Maximum unreviewed sources one background retention review classifies; see
+ * prepare(). Unreviewed sources stay complete and inline in model context. */
+export const HISTORY_RETENTION_REVIEW_WINDOW = 200;
 
 interface Prepared {
   review: HistoryRetentionPrepared;
@@ -202,11 +205,22 @@ export const historyRetentionEvaluator: Evaluator<
     const selectedMessageIds = new Set(
       evidence.messages.map((record) => String(record.id)),
     );
-    let reviewEnd = previous?.reviewedCount ?? 0;
+    const reviewedCount = previous?.reviewedCount ?? 0;
+    let reviewEnd = reviewedCount;
     for (const [i, source] of sources.entries()) {
       if (selectedMessageIds.has(source.event.id.replace(/^history:/, "")))
         reviewEnd = Math.max(reviewEnd, i + 1);
     }
+    // Each run reviews a bounded, ordered window of unreviewed sources. A room
+    // with a long unreviewed backlog (a group channel joining the protocol,
+    // an imported history) otherwise asks one classification for thousands
+    // of sources, which small models cannot return completely, so the review
+    // never commits. Nothing is skipped: the checkpoint advances one window
+    // per run and unreviewed sources stay inline until their turn.
+    reviewEnd = Math.min(
+      reviewEnd,
+      reviewedCount + HISTORY_RETENTION_REVIEW_WINDOW,
+    );
     const byId = new Map(rows.map((row) => [row.id, row]));
     const linkedEventGroups: string[][] = [];
     for (const reply of rows) {
@@ -234,7 +248,7 @@ export const historyRetentionEvaluator: Evaluator<
       review,
       context,
       selectedMessageIds,
-      newSourceCount: reviewEnd - (previous?.reviewedCount ?? 0),
+      newSourceCount: reviewEnd - reviewedCount,
     };
   },
   resolveOutputWhen: ({ prepared }) => prepared.newSourceCount === 0,
