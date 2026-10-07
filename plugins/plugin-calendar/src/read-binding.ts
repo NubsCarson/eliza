@@ -20,7 +20,7 @@ export const calendarReadBindingField: ResponseHandlerFieldEvaluator<
 > = {
   name: "calendarReadBindings",
   description:
-    "Bind each requested Calendar read to its one-based Stage-1 intent ID (intent:1, etc.): feed is a bounded agenda/date range, next_event is the single next ongoing or upcoming event relative to now, search_events is an event-content search. Execution is required only for an unconditional read; use conditional when it depends on a prerequisite or user condition, and preserve that condition for normal planning. A next-week agenda is feed; opening Calendar is navigation, not a read. Use [] for unrelated or unclear reads; preserve every other intent.",
+    "Bind each requested Calendar read to its one-based Stage-1 intent ID (intent:1, etc.): feed is a bounded agenda/date range, next_event is the single next ongoing or upcoming event relative to now, search_events is an event-content search. Bind only when the requested outcome is Calendar data itself. Finding an event to move, reschedule, rename, update, delete or cancel belongs to that change, which locates its own target: keep the change as its own intent, never restate it as a search, and use [] for it. A brief, rundown or digest and reminders, todos or tasks are not Calendar reads; use []. Execution is required only for an unconditional read; use conditional when it depends on a prerequisite or user condition, and preserve that condition for normal planning. A next-week agenda is feed; opening Calendar is navigation, not a read. Use [] for unrelated or unclear reads; preserve every other intent.",
   priority: 40,
   schema: {
     type: "array",
@@ -67,27 +67,52 @@ export const calendarReadBindingField: ResponseHandlerFieldEvaluator<
     }
     return value as RequestedRead[];
   },
-  handle({ value, parsed, message, turnSignal }) {
+  handle({ runtime, value, parsed, message, turnSignal }) {
     turnSignal.throwIfAborted();
     const intents = Array.isArray(parsed.intents) ? parsed.intents : [];
     const valid = value.every((binding) =>
       Boolean(intents[Number(binding.intentId.slice("intent:".length)) - 1]),
     );
+    // Stage 1's own domain routing outranks a read binding that no selected
+    // domain serves. Live 2026-10-07 (step-1791372682775-lmc2nv) a reminder
+    // cancel routed to [simple, todos] also bound search_events, and the
+    // forced Calendar search ran before the reminder was looked for.
+    const domains = (Array.isArray(parsed.contexts) ? parsed.contexts : [])
+      .map(String)
+      .filter((context) => context !== "general" && context !== "simple");
+    const readContexts = runtime.actions
+      .filter((action) =>
+        value.some(
+          (binding) => action.name === CALENDAR_READ_ACTIONS[binding.operation],
+        ),
+      )
+      .flatMap((action) => action.contexts ?? []);
+    const routed =
+      domains.length === 0 ||
+      readContexts.length === 0 ||
+      domains.some((context) => readContexts.includes(context));
     return {
       mutateResult(result) {
-        result.calendarReadBindings = valid
-          ? value.map((binding) => ({
-              ...binding,
-              sourceMessageId: String(message.id),
-              roomId: message.roomId,
-              actorId: message.entityId,
-              requestedAt: Number(message.createdAt),
-            }))
-          : [];
+        result.calendarReadBindings =
+          valid && routed
+            ? value.map((binding) => ({
+                ...binding,
+                sourceMessageId: String(message.id),
+                roomId: message.roomId,
+                actorId: message.entityId,
+                requestedAt: Number(message.createdAt),
+              }))
+            : [];
       },
       ...(!valid
         ? { debug: ["Calendar read binding did not name a current intent"] }
-        : {}),
+        : !routed
+          ? {
+              debug: [
+                `Calendar read binding ignored: Stage-1 contexts ${JSON.stringify(domains)} do not include a context the bound read serves`,
+              ],
+            }
+          : {}),
     };
   },
 };
