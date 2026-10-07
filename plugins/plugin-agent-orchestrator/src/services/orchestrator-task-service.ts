@@ -4906,6 +4906,31 @@ export class OrchestratorTaskService extends Service {
         },
       );
 
+      if (verdict.contextOverflow) {
+        // The provider refused the judge prompt at its context limit. This
+        // completion's evidence rebuilds the identical request, so neither a
+        // judge retry nor a worker re-report (which is asked for the same
+        // evidence) can pass it. Park it for a human with the classified
+        // reason instead of resending it.
+        await this.store.addEvent({
+          id: randomUUID(),
+          taskId,
+          sessionId,
+          eventType: "goal_verify_context_overflow",
+          summary: verdict.summary,
+          data: {
+            verifier: LLM_GOAL_VERIFIER_NAME,
+            retryable: false,
+            promptChars: verdict.contextOverflow.promptChars,
+          },
+          timestamp: Date.now(),
+          createdAt: nowIso(),
+        });
+        await this.advanceTaskStatus(taskId, "awaiting_user");
+        this.emitChange(taskId);
+        return;
+      }
+
       if (verdict.inconclusive) {
         await this.retryInconclusiveVerification({
           taskId,

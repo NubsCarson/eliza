@@ -233,6 +233,81 @@ describe("buildCompletionEvidenceString (typed bundle, #8894)", () => {
     expect(evidence).toContain("## GROUND TRUTH");
   });
 
+  // Live 2026-10-07 cat-dice: the reply is the whole turn's transcript. Three
+  // screenshot reads made it 1,065,026 chars, and the verifier request was
+  // rejected at 733,225 tokens against a 131,000-token limit.
+  it("bounds a transcript reply's tool outputs and keeps the final report", () => {
+    const image = `[{"type":"content","content":{"type":"image","data":"${"iVBORw0KGgo".repeat(52_000)}","mimeType":"image/png"}}]`;
+    const report =
+      "**https://nubilio.org/apps/cat-dice/** is live: a 3D cat die you click to roll.";
+    const summary = [
+      "Rendering the gallery.",
+      `[tool output: Read .scratch/gallery.png]\n${image}\n[/tool output]`,
+      "[tool output: curl]\n200 https://nubilio.org/apps/cat-dice/\n[/tool output]",
+      report,
+    ].join("\n");
+    const path = "/state/trajectories/t1/completion-evidence.jsonl";
+    const evidence = buildCompletionEvidenceString({
+      summary,
+      verifiedUrls: ["https://nubilio.org/apps/cat-dice/"],
+      fsVerifiedFiles: ["data/apps/cat-dice/index.html"],
+      screenshots: [],
+      trajectoryPath: path,
+    });
+    expect(summary.length).toBeGreaterThan(570_000);
+    expect(evidence.length).toBeLessThan(5_000);
+    expect(evidence).toContain(
+      `[excerpt of a ${summary.length}-char transcript; each cut states what it omitted; complete text: the task_complete event and bundle.summary in ${path}]`,
+    );
+    expect(evidence).toContain(report);
+    expect(evidence).toContain("200 https://nubilio.org/apps/cat-dice/");
+    expect(evidence).toContain("[tool output: Read .scratch/gallery.png]");
+    expect(evidence).toContain(
+      `[omitted ${image.length + 2 - 2_000} of ${image.length + 2} chars here; complete text: the task_complete event and bundle.summary in ${path}]`,
+    );
+    expect(evidence).toContain("## VERIFIED URLS");
+    expect(evidence).toContain("- data/apps/cat-dice/index.html");
+  });
+
+  it("bounds a long reply around its end, naming the omitted span", () => {
+    const report = "FINAL REPORT: all four criteria verified.";
+    const summary = `${"narration line\n".repeat(10_000)}${report}`;
+    const evidence = buildCompletionEvidenceString({
+      summary,
+      verifiedUrls: [],
+      screenshots: [],
+    });
+    expect(evidence.length).toBeLessThan(27_000);
+    expect(evidence.endsWith(report)).toBe(true);
+    expect(evidence).toContain(
+      `[omitted ${summary.length - 26_000} of ${summary.length} chars here; complete text: the task_complete event]`,
+    );
+  });
+
+  it("bounds oversized file contents and mined check lines with their references", () => {
+    const content = `<html>${"<p>cat</p>".repeat(10_000)}</html>`;
+    const testLines = Array.from(
+      { length: 2_000 },
+      (_, i) => `✓ case ${i} passed`,
+    ).join("\n");
+    const evidence = buildCompletionEvidenceString({
+      summary: "done",
+      fsVerifiedFiles: ["data/apps/big/index.html"],
+      fsVerifiedFileContents: [{ path: "data/apps/big/index.html", content }],
+      toolOutput: { test: `${testLines}\nTests  2000 passed (2000)` },
+      verifiedUrls: [],
+      screenshots: [],
+    });
+    expect(evidence).toContain(
+      `[omitted ${content.length - 40_000} of ${content.length} chars here; complete text: data/apps/big/index.html in the session workdir]`,
+    );
+    expect(evidence).toContain(
+      "chars here; complete text: the session's recorded tool_running events]",
+    );
+    expect(evidence).toContain("Tests  2000 passed (2000)");
+    expect(evidence).toContain("</html>");
+  });
+
   it("keeps an oversized appended section complete", () => {
     const evidence = appendCompletionEvidenceSection(
       "existing",

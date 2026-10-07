@@ -451,6 +451,46 @@ describe("verifyGoalCompletion (orchestration paths)", () => {
     expect(result.inconclusive).toBe(true);
   });
 
+  it("classifies a provider context-length rejection as a terminal overflow", async () => {
+    // The shape plugin-openai surfaces for Cerebras (live 2026-10-07).
+    const rejection = Object.assign(
+      new Error(
+        "Bad Request: Please reduce the length of the messages or completion. Current length is 733225 while limit is 131000",
+      ),
+      { statusCode: 400 },
+    );
+    const result = await verifyGoalCompletion(
+      makeMockRuntime({ shouldThrow: rejection }),
+      {
+        goal: "x",
+        acceptanceCriteria: ["c1"],
+        completionEvidence: "evidence",
+      },
+    );
+    expect(result.inconclusive).toBe(true);
+    expect(result.passed).toBe(false);
+    expect(result.contextOverflow).toEqual({
+      promptChars: expect.any(Number),
+    });
+    expect(result.contextOverflow?.promptChars).toBeGreaterThan(0);
+    expect(result.summary).toMatch(
+      /^Verifier prompt \(\d+ chars\) exceeds the model's context window: .*limit is 131000$/,
+    );
+  });
+
+  it("does not classify an ordinary provider failure as an overflow", async () => {
+    const result = await verifyGoalCompletion(
+      makeMockRuntime({
+        shouldThrow: Object.assign(new Error("Bad Request: invalid schema"), {
+          statusCode: 400,
+        }),
+      }),
+      { goal: "x", acceptanceCriteria: ["c1"], completionEvidence: "e" },
+    );
+    expect(result.inconclusive).toBe(true);
+    expect(result.contextOverflow).toBeUndefined();
+  });
+
   it("returns a passed verdict on a clean model response", async () => {
     const runtime = makeMockRuntime({
       response: '{"passed": true, "summary": "all good", "missing": []}',

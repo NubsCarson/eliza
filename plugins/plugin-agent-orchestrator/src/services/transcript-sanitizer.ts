@@ -10,6 +10,8 @@
  * implementation instead of a router-private copy the synthesis path lacked.
  */
 
+import { tailWellFormed, truncateWellFormed } from "@elizaos/core";
+
 /** The closing marker captureTerminalToolOutput appends to every block. */
 const TOOL_OUTPUT_END_MARKER = "[/tool output]";
 
@@ -55,6 +57,80 @@ export function stripToolTranscript(text: string): string {
     .join("")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+}
+
+/**
+ * Bounded excerpt of one text for a model prompt: at most `headChars` from the
+ * start and `tailChars` from the end stay verbatim, and the cut between them
+ * states exactly how much was omitted and where the complete text lives.
+ * Text within the bound is returned unchanged.
+ */
+export function boundedExcerpt(
+  text: string,
+  bound: { headChars: number; tailChars: number; reference: string },
+): string {
+  if (text.length <= bound.headChars + bound.tailChars) return text;
+  const head = truncateWellFormed(text, bound.headChars);
+  const tail = tailWellFormed(text, bound.tailChars);
+  const omitted = text.length - head.length - tail.length;
+  return `${head}\n[omitted ${omitted} of ${text.length} chars here; complete text: ${bound.reference}]\n${tail}`;
+}
+
+/**
+ * Bound the orchestrator's captured tool-output envelopes inside a transcript
+ * headed for a model prompt. Each body longer than `maxBodyChars` becomes a
+ * {@link boundedExcerpt} (half head, half tail) carrying the exact omitted
+ * count and `reference`; the envelope markers, titles, and all prose between
+ * envelopes are kept verbatim. Linear scan with the same envelope grammar as
+ * {@link stripToolTranscript}, including an unterminated trailing block.
+ */
+export function excerptToolTranscript(
+  text: string,
+  bound: { maxBodyChars: number; reference: string },
+): string {
+  const opener = "[tool output:";
+  const fragments: string[] = [];
+  let cursor = 0;
+  while (cursor < text.length) {
+    const blockStart = text.indexOf(opener, cursor);
+    if (blockStart < 0) break;
+    const titleEnd = text.indexOf("]", blockStart + opener.length);
+    if (titleEnd < 0) break;
+    const blockEnd = text.indexOf(TOOL_OUTPUT_END_MARKER, titleEnd + 1);
+    const bodyEnd = blockEnd < 0 ? text.length : blockEnd;
+    const body = text.slice(titleEnd + 1, bodyEnd);
+    fragments.push(
+      text.slice(cursor, titleEnd + 1),
+      boundedExcerpt(body, {
+        headChars: Math.ceil(bound.maxBodyChars / 2),
+        tailChars: Math.floor(bound.maxBodyChars / 2),
+        reference: bound.reference,
+      }),
+    );
+    cursor = bodyEnd;
+  }
+  fragments.push(text.slice(cursor));
+  return fragments.join("");
+}
+
+/**
+ * A transcript bounded for a model prompt: tool-output bodies first
+ * ({@link excerptToolTranscript}), then the whole result ({@link boundedExcerpt}).
+ * When anything was cut, a first line states the complete transcript's length
+ * and where it lives, since each cut's own count is relative to what it cut.
+ */
+export function boundedTranscriptExcerpt(
+  text: string,
+  bound: {
+    maxBodyChars: number;
+    headChars: number;
+    tailChars: number;
+    reference: string;
+  },
+): string {
+  const excerpt = boundedExcerpt(excerptToolTranscript(text, bound), bound);
+  if (excerpt === text) return text;
+  return `[excerpt of a ${text.length}-char transcript; each cut states what it omitted; complete text: ${bound.reference}]\n${excerpt}`;
 }
 
 /**

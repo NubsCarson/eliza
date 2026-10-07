@@ -1449,6 +1449,92 @@ describe("deterministic completion-residuals gate", () => {
     expect(fake.sent.at(-1)?.text).toContain("not counted as a failed attempt");
   });
 
+  // Live 2026-10-07 cat-dice: the judge prompt carried the whole 1,065,026-char
+  // turn transcript (three screenshot reads), Cerebras rejected it at 733,225
+  // tokens against a 131,000-token limit, and the inconclusive retry
+  // re-engaged the worker to re-report the same evidence.
+  it("a provider context-length rejection parks the task without re-engaging the worker", async () => {
+    const fake = makeFakeAcp();
+    const store = new OrchestratorTaskStore({ backend: "memory" });
+    const { taskId, sessionId } = await seedTaskWithSession(store, [
+      "tests pass",
+    ]);
+    const useModel = vi.fn(async () => {
+      throw Object.assign(
+        new Error(
+          "Bad Request: Please reduce the length of the messages or completion. Current length is 733225 while limit is 131000",
+        ),
+        { statusCode: 400 },
+      );
+    });
+    const runtime = {
+      ...makeRuntime(fake.service, () => ""),
+      useModel,
+    };
+    const service = createService(runtime as never, { store });
+    await service.start();
+
+    fake.emit(sessionId, "task_complete", { response: "done with evidence" });
+    await vi.waitFor(async () => {
+      expect((await store.getTask(taskId))?.task.status).toBe(
+        "waiting_on_user",
+      );
+    });
+
+    const doc = await store.getTask(taskId);
+    const overflow = doc?.events.find(
+      (event) => event.eventType === "goal_verify_context_overflow",
+    );
+    expect(overflow?.data).toMatchObject({
+      verifier: "llm-goal-verifier",
+      retryable: false,
+      promptChars: expect.any(Number),
+    });
+    expect(overflow?.summary).toContain("limit is 131000");
+    expect(
+      doc?.events.some(
+        (event) => event.eventType === "goal_verify_inconclusive",
+      ),
+    ).toBe(false);
+    expect(useModel).toHaveBeenCalledTimes(1);
+    expect(fake.service.sendToSession).not.toHaveBeenCalled();
+    expect(doc?.task.metadata.autoVerifyAttempts).toBeUndefined();
+  });
+
+  it("the judge prompt carries a transcript's tool outputs as bounded excerpts", async () => {
+    const fake = makeFakeAcp();
+    const store = new OrchestratorTaskStore({ backend: "memory" });
+    const { taskId, sessionId } = await seedTaskWithSession(store, [
+      "tests pass",
+    ]);
+    const runtime = makeRuntime(fake.service, () =>
+      JSON.stringify({ passed: true, summary: "verified", missing: [] }),
+    );
+    const service = createService(runtime as never, { store });
+    await service.start();
+
+    const screenshot = `[{"type":"content","content":{"type":"image","data":"${"iVBORw0KGgo".repeat(52_000)}","mimeType":"image/png"}}]`;
+    const report = "All done: Test Files 3 passed (3).";
+    fake.emit(sessionId, "task_complete", {
+      response: `Checking the render.\n[tool output: Read shot.png]\n${screenshot}\n[/tool output]\n${report}`,
+    });
+    await vi.waitFor(async () => {
+      expect((await store.getTask(taskId))?.task.status).toBe("done");
+    });
+
+    const [, params] = (
+      runtime.useModel as ReturnType<typeof vi.fn>
+    ).mock.calls.at(-1) as [unknown, { prompt: string }];
+    expect(params.prompt.length).toBeLessThan(12_000);
+    expect(params.prompt).toContain(report);
+    expect(params.prompt).toContain("[tool output: Read shot.png]");
+    expect(params.prompt).toMatch(
+      new RegExp(
+        `\\[omitted ${screenshot.length + 2 - 2_000} of ${screenshot.length + 2} chars here; complete text: the task_complete event`,
+      ),
+    );
+  });
+
   it("an unexpected auto-verifier exception cannot leave the task validating", async () => {
     const fake = makeFakeAcp();
     const store = new OrchestratorTaskStore({ backend: "memory" });
