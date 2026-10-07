@@ -842,6 +842,51 @@ describe("runLifeOperationHandler definition update targeting", () => {
     },
   );
 
+  // Live 2026-10-07 (step-1791376818451-7gr5ad): an API-room reminder was
+  // confirmed as "i'll ping you here" while every in_app delivery landed in
+  // the app DM room 0d4ae72e. Only an app-chat request may call it "here".
+  it.each([
+    ["agent_message_api", "describe in_app as 'in the app', never 'here'"],
+    ["discord", "describe in_app as 'in the app', never 'here'"],
+    ["client_chat", "describe in_app as 'here' or 'in this app'"],
+  ])(
+    "names the in_app destination truthfully for a %s request",
+    async (source, wording) => {
+      serviceState.extraDefinitions.push({
+        definition: {
+          id: "def-destination",
+          title: "Stretch",
+          cadence: { kind: "daily", windows: ["morning"] },
+          windowPolicy: { timezone: "UTC", windows: [] },
+          updatedAt: "2026-07-01T18:00:00.000Z",
+        },
+      });
+      const renderReply = vi
+        .spyOn(assistant, "renderGroundedActionReply")
+        .mockResolvedValue({ kind: "model", text: "Renamed." });
+      const text = 'Rename "Stretch" to "Evening stretch"';
+      await runLifeOperationHandler(
+        makeRuntime(() => ""),
+        { ...makeMessage(text), content: { text, source } } as Memory,
+        undefined,
+        {
+          parameters: {
+            action: "update",
+            kind: "definition",
+            target: "Stretch",
+            title: "Evening stretch",
+            intent: text,
+          },
+        },
+      );
+      const rule = renderReply.mock.calls[0]?.[0].additionalRules?.find(
+        (candidate) =>
+          candidate.startsWith("In ordinary reminder confirmations"),
+      );
+      expect(rule).toContain(wording);
+    },
+  );
+
   it("persists an explicit destination timezone and resolves the local clock in that zone", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(NOW);

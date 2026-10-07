@@ -46,6 +46,7 @@ import {
   ElizaError,
   extractUserText,
   logger,
+  MESSAGE_SOURCE_CLIENT_CHAT,
   NoModelProviderConfiguredError,
   normalizeEffectReceipt,
   readTaskExtractionRequestIntents,
@@ -1963,6 +1964,13 @@ async function renderLifeActionReply(args: {
     fallback,
     context,
   });
+  // in_app reminders reach the owner's app chat, not the requesting room.
+  // Live 2026-10-07: API-room requests got "i'll ping you here" and every
+  // delivery landed in the app DM room 0d4ae72e.
+  const inAppDestination =
+    message.content.source === MESSAGE_SOURCE_CLIENT_CHAT
+      ? "describe in_app as 'here' or 'in this app'"
+      : "describe in_app as 'in the app', never 'here': it reaches the owner's app chat, not this conversation";
   return renderGroundedActionReply({
     runtime,
     message,
@@ -1978,7 +1986,7 @@ async function renderLifeActionReply(args: {
       "Prefer phrases like tomorrow morning, every night, 7 am, or the user's own wording over robotic schedule language.",
       "Never surface raw ISO timestamps unless the user used raw ISO timestamps.",
       "When confirming a saved reminder, use one short natural sentence with the saved message, timing, and notification destination. Use 'at' for an exact saved time, not 'around'; format that time in created.timezone without seconds or field labels. Do not invent a new reminder message.",
-      "In ordinary reminder confirmations, describe in_app as 'here' or 'in this app' and sms as 'by text'; use ordinary names for other destinations. Do not add channel codes, internal IDs, definition/cadence labels, or storage/runtime/lifecycle status narration. Mention a real limitation only when it affects the owner's requested destination; never invent one.",
+      `In ordinary reminder confirmations, ${inAppDestination}, and describe sms as 'by text'; use ordinary names for other destinations. Do not add channel codes, internal IDs, definition/cadence labels, or storage/runtime/lifecycle status narration. Mention a real limitation only when it affects the owner's requested destination; never invent one.`,
       "Confirm only the saved reminder and channels in this reply's context. Never claim it was added to Apple Reminders or another native app unless created.nativeAppleReminderId is non-null. A saved notification plan does not mean a notification has already been delivered.",
       "If this is a preview, make clear it is not saved yet and the user can confirm or change it naturally.",
       "If this is reply-only, do not pretend you saved or changed anything.",
