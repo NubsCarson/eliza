@@ -60,7 +60,10 @@ import {
   type SerializableSpawnOpts,
 } from "./admission-queue.js";
 import { assignAgentName } from "./agent-name-assignment.js";
-import { deriveChildTerminalResult } from "./child-terminal-result.js";
+import {
+  deriveChildTerminalResult,
+  isChildTerminalEvent,
+} from "./child-terminal-result.js";
 import {
   extractWriteLedger,
   verifyClaimedFiles,
@@ -228,6 +231,7 @@ import {
   TASK_SUPERVISOR_SERVICE_TYPE,
   type TaskSupervisorService,
 } from "./task-supervisor-service.js";
+import { boundedExcerpt } from "./transcript-sanitizer.js";
 import {
   AdmissionQueueFullError,
   type ApprovalPreset,
@@ -978,6 +982,33 @@ function parseUsage(data: unknown): ParsedUsage | null {
     state,
     sourceEventId: str(data.sourceEventId),
   };
+}
+
+/**
+ * The event data the task timeline stores. A `stopped` or `cancelled` event
+ * carries the session's whole accumulated output, every earlier turn
+ * included: 1.8 MB per close on the 2026-10-07 bubble-pop task, stored again
+ * in its childTerminalResult, so three closes were 10.4 MB of a 16.7 MB
+ * document that every streamed chunk re-read and rewrote. Each turn's
+ * complete reply is on its own task_complete event, so the timeline keeps a
+ * bounded excerpt. Listeners still receive the complete live event.
+ */
+function storedEventData(
+  event: string,
+  data: Record<string, unknown>,
+): Record<string, unknown> {
+  if (event !== "stopped" && event !== "cancelled") return data;
+  const stored = { ...data };
+  for (const key of ["response", "finalText"]) {
+    const value = stored[key];
+    if (typeof value !== "string") continue;
+    stored[key] = boundedExcerpt(value, {
+      headChars: 4_000,
+      tailChars: 16_000,
+      reference: "this session's task_complete events",
+    });
+  }
+  return stored;
 }
 
 function describeEvent(event: string, data: unknown): string {
@@ -1808,8 +1839,15 @@ export class OrchestratorTaskService extends Service {
             : {}),
         });
       }
-      const rawData = isRecord(data) ? data : { value: data };
-      const taskDoc = await this.store.getTask(taskId);
+      const rawData = storedEventData(
+        event,
+        isRecord(data) ? data : { value: data },
+      );
+      // Only a terminal event derives a child result; a streamed chunk must
+      // not re-read the whole task document.
+      const taskDoc = isChildTerminalEvent(event)
+        ? await this.store.getTask(taskId)
+        : null;
       const childTerminalResult = taskDoc
         ? deriveChildTerminalResult(taskDoc, {
             eventType: event,

@@ -1668,6 +1668,46 @@ describe("OrchestratorTaskService — event bridge session status", () => {
     });
   });
 
+  it("stores an excerpt of a close's accumulated output, not all of it", async () => {
+    // Live 2026-10-07 bubble-pop: each close's `stopped` stored the whole
+    // session output (1.8 MB) twice, and every streamed chunk then re-read and
+    // rewrote the 16.7 MB document; verifier verdicts waited 6-8 minutes.
+    const { service, acp, taskId, sessionId } = await withSpawnedSession();
+    await drive(acp, sessionId, "task_complete", { response: "shipped it" });
+    const output = `HEAD-OF-TURN-1\n${"x".repeat(1_800_000)}\nbubble pop is live`;
+    await drive(acp, sessionId, "stopped", { sessionId, response: output });
+
+    const stop = must(
+      (await service.getTask(taskId))?.events.find(
+        (event) => event.eventType === "stopped",
+      ),
+      "stop event",
+    );
+    const response = String(stop.data.response);
+    expect(response.length).toBeLessThan(21_000);
+    expect(response).toContain("HEAD-OF-TURN-1");
+    expect(response).toContain("bubble pop is live");
+    expect(response).toContain(
+      "complete text: this session's task_complete events",
+    );
+    expect(JSON.stringify(stop.data.childTerminalResult).length).toBeLessThan(
+      22_000,
+    );
+  });
+
+  it("reads no task document to record a streamed chunk", async () => {
+    const acp = new FakeAcp();
+    const { service, store } = makeServiceWithStore(acp);
+    await service.start();
+    const task = await service.createTask(createInput());
+    const detail = must(await service.spawnAgentForTask(task.id), "spawn");
+    const sessionId = must(detail.sessions[0], "session").sessionId;
+    const getTask = vi.spyOn(store, "getTask");
+    await drive(acp, sessionId, "message", { text: "popping bubbles" });
+    expect(getTask).not.toHaveBeenCalled();
+    getTask.mockRestore();
+  });
+
   it("keeps verifier feedback out of the corrected retry's evidence", async () => {
     const acp = new FakeAcp();
     const store = new OrchestratorTaskStore({ backend: "memory" });
