@@ -777,6 +777,24 @@ function claimQuoteContext(
 const UNCERTAIN_EMPTY_CLAIM_LEAD_PATTERN =
   /\bi\s+(?:cannot|can\s+not|can['’]t|do\s+not|don['’]t|am\s+not\s+able\s+to)\s+(?:say|conclude|confirm|verify|establish|assert|tell)(?:\s+(?:for\s+(?:certain|sure)|with\s+confidence))?\s+(?:that\s+)?$/i;
 
+/** True unless the claim at `index` is a quoted example, a conditional, explicit uncertainty or a question. */
+function claimIsAssertedAt(
+  text: string,
+  { projection, spans }: ReturnType<typeof claimQuoteContext>,
+  index: number,
+): boolean {
+  const quote = spans.find((span) => span.start <= index && index < span.end);
+  if (quote?.example) return false;
+  const prefix = quote
+    ? projection.slice(0, quote.start) + text.slice(quote.start + 1, index)
+    : projection.slice(0, index);
+  return (
+    !CONDITIONAL_EMPTY_CLAIM_LEAD_PATTERN.test(prefix) &&
+    !UNCERTAIN_EMPTY_CLAIM_LEAD_PATTERN.test(prefix) &&
+    !sideEffectClaimSentenceIsQuestion(text, index)
+  );
+}
+
 // A negated mutation of existing records does not assert an empty collection.
 // Keep the exception within its own clause so a later absence claim still runs.
 const NO_RECORD_CHANGE_CLAUSE =
@@ -800,28 +818,11 @@ export function emptyTrackedStateClaimScopes(
   const text = reply
     .trim()
     .replace(NO_RECORD_CHANGE_CLAUSE, (clause) => " ".repeat(clause.length));
-  const { projection, spans } = claimQuoteContext(text);
+  const quotes = claimQuoteContext(text);
   if (!text.trim()) return scopes;
   for (const pattern of EMPTY_TRACKED_STATE_CLAIM_PATTERNS) {
-    let quoteIndex = 0;
     for (const match of text.matchAll(pattern)) {
-      while (
-        quoteIndex < spans.length &&
-        spans[quoteIndex].end <= match.index
-      ) {
-        quoteIndex++;
-      }
-      const candidate = spans[quoteIndex];
-      const quote =
-        candidate && candidate.start <= match.index ? candidate : undefined;
-      if (quote?.example) continue;
-      const prefix = quote
-        ? projection.slice(0, quote.start) +
-          text.slice(quote.start + 1, match.index)
-        : projection.slice(0, match.index);
-      if (CONDITIONAL_EMPTY_CLAIM_LEAD_PATTERN.test(prefix)) continue;
-      if (UNCERTAIN_EMPTY_CLAIM_LEAD_PATTERN.test(prefix)) continue;
-      if (sideEffectClaimSentenceIsQuestion(text, match.index)) continue;
+      if (!claimIsAssertedAt(text, quotes, match.index)) continue;
       const sentenceStart =
         Math.max(
           text.lastIndexOf(".", match.index),
@@ -850,6 +851,61 @@ export function emptyTrackedStateClaimScopes(
 }
 export function replyClaimsEmptyTrackedWorkState(reply: string): boolean {
   return emptyTrackedStateClaimScopes(reply).length > 0;
+}
+
+// Item-level twin of the collection claims above: assertions that ONE tracked
+// item is absent ("nothing to cancel"), will not happen ("it won't go off at
+// 6:02"), never persisted ("it didn't stick") or is still live. Live
+// 2026-10-07 (step-1791366166432-2urc1s) a trigger-store miss became "it won't
+// go off at 6:02. nothing to flip." while the owner reminder stayed active and
+// fired; step-1791366212767-kjm9fv shipped "nothing to cancel" with no read.
+// A leading pronoun subject belongs to the match, so an uncertainty lead ("I
+// can't confirm that it won't go off") ends where the claim starts.
+const TRACKED_ITEM_SUBJECT = String.raw`(?:(?:it|that(?:\s+one)?|this(?:\s+one)?|they)\s+)?`;
+const TRACKED_ITEM_STATE_CLAIM_PATTERNS: readonly RegExp[] = [
+  String.raw`(?:there(?:['’]s|\s+is)\s+)?nothing\s+(?:left\s+|else\s+)?to\s+(?:cancel|delete|remove|flip|turn\s+off|switch\s+off|disable|stop|snooze|skip|move|reschedule|undo|archive|edit|update|change|clear)`,
+  String.raw`there(?:['’]s|\s+is|\s+are)\s+no\s+(?:(?:matching|such|existing)\s+)?(?:reminders?|alarms?|events?|meetings?|appointments?|todos?|to[- ]dos?|notes?|entry|entries)`,
+  String.raw`(?:it|that(?:\s+one)?)(?:['’]s|\s+is)\s+not\s+(?:on|in)\s+(?:your|the)\s+(?:calendar|todos?|to[- ]dos?|notes|reminders|list)`,
+  String.raw`${TRACKED_ITEM_SUBJECT}(?:won['’]t|will\s+not|(?:isn['’]t|is\s+not|['’]s\s+not|not)\s+going\s+to)\s+(?:go\s+off|fire|ring|ping\s+you|remind\s+you)`,
+  String.raw`(?:it|that(?:\s+one)?)(?:['’]s\s+not|\s+is\s+not|\s+isn['’]t)\s+coming\s+up`,
+  String.raw`${TRACKED_ITEM_SUBJECT}(?:never\s+(?:actually\s+|really\s+)?(?:got\s+(?:added|saved|set|created|scheduled)|saved|went\s+in|stuck)|(?:didn['’]t|did\s+not)\s+(?:actually\s+)?(?:stick|save|go\s+in|get\s+(?:added|saved|set|created))|(?:may|might|must)\s+not\s+have\s+(?:stuck|saved|gone\s+(?:in|through)))`,
+  String.raw`(?:(?:it|that(?:\s+one)?|this(?:\s+one)?|they)(?:['’]s|['’]re|\s+is|\s+are)?\s+)?still\s+(?:live|active|armed|scheduled|set)`,
+].map((source) => new RegExp(String.raw`\b${source}\b`, "gi"));
+
+export type TrackedItemFamily = "reminders" | "calendar" | "todos" | "notes";
+
+// The reply's own nouns name the family a claim is about ("it won't go off"
+// refers to the reminder named beside it). Without one the wording is not
+// about a tracked item ("the job won't fire twice").
+const TRACKED_ITEM_FAMILY_NOUNS: ReadonlyArray<[TrackedItemFamily, RegExp]> = [
+  ["reminders", /\b(?:reminders?|alarms?)\b/i],
+  ["calendar", /\b(?:calendars?|meetings?|appointments?)\b/i],
+  ["todos", /\b(?:todos?|to[- ]dos?)\b/i],
+  ["notes", /\bnotes?\b/i],
+];
+
+/**
+ * The tracked-item families whose item state the reply asserts, under the
+ * same quotation, question, conditional and uncertainty policy as the empty
+ * collection detector; empty when it asserts none. Such a claim needs a read
+ * or cancel of that family in this turn: a miss in another tool's store
+ * proves nothing about it.
+ */
+export function trackedItemStateClaimFamilies(
+  reply: string,
+): TrackedItemFamily[] {
+  const text = reply.trim();
+  if (!text) return [];
+  const quotes = claimQuoteContext(text);
+  const asserted = TRACKED_ITEM_STATE_CLAIM_PATTERNS.some((pattern) =>
+    [...text.matchAll(pattern)].some((match) =>
+      claimIsAssertedAt(text, quotes, match.index),
+    ),
+  );
+  if (!asserted) return [];
+  return TRACKED_ITEM_FAMILY_NOUNS.filter(([, noun]) =>
+    noun.test(quotes.projection),
+  ).map(([family]) => family);
 }
 // ── Progress-promise detection ──────────────────────────────────────────────
 // A short reply whose ENTIRE content is a promise to do work ("On it.",

@@ -54,6 +54,8 @@ import {
   emptyTrackedStateClaimScopes,
   replyClaimsCompletedSideEffect,
   replyClaimsEmptyTrackedWorkState,
+  type TrackedItemFamily,
+  trackedItemStateClaimFamilies,
 } from "./side-effect-claims.ts";
 import {
   getSourceReplyBinding,
@@ -71,7 +73,8 @@ export type PlannedReplyClaimKind =
   | "financial_holding"
   | "stated_time"
   | "view_navigation"
-  | "empty_tracked_state";
+  | "empty_tracked_state"
+  | "tracked_item_state";
 
 /** Discard stale or malformed optional projections; legacy full evidence remains usable. */
 export function parseReplyRecoveryHistorySelection(
@@ -276,6 +279,8 @@ export function appliedEffectReceiptIdsForReply(
 /**
  * An action result grounds only the capability it actually proves.
  * Empty tracked-work claims require a `resource:tracked-work` read action.
+ * Tracked-item state claims require a successful read or cancel of every
+ * claimed family in this turn.
  * Completion claims require exact action-owned or evaluator-authored text bound to an active
  * committed receipt from this turn — applied, or a replayed no-op proving the
  * desired state was already committed; bare success, previews, non-replayed
@@ -300,6 +305,17 @@ export function plannedReplyHasClaimGroundingReceipt(args: {
       action,
     ]),
   );
+  if (args.kind === "tracked_item_state") {
+    const families = trackedItemStateClaimFamilies(args.reply);
+    return (
+      families.length > 0 &&
+      families.every((family) =>
+        args.results.some((result) =>
+          resultReadsOrCancelsFamily(result, family, actionsByName),
+        ),
+      )
+    );
+  }
   return args.results.some((result, resultIndex) => {
     if (
       args.kind === "empty_tracked_state" &&
@@ -375,6 +391,43 @@ export function plannedReplyHasClaimGroundingReceipt(args: {
     }
     return false;
   });
+}
+
+// Tags that place an action's store in a tracked-item family. TRIGGER carries
+// none: its store is not where owner reminders live (live 2026-10-07,
+// step-1791366166432-2urc1s), so its misses ground no reminder claim.
+const TRACKED_ITEM_FAMILY_TAGS: Record<TrackedItemFamily, readonly string[]> = {
+  reminders: ["domain:reminders", "resource:scheduled-item"],
+  calendar: ["domain:calendar"],
+  todos: ["domain:todos"],
+  notes: ["resource:notes"],
+};
+
+/**
+ * A successful call of a tool in `family` that read its store or changed an
+ * existing item there (a cancel archives through an update). A create proves
+ * only the item it made; a failure or not-found proves nothing.
+ */
+function resultReadsOrCancelsFamily(
+  result: ActionResult,
+  family: TrackedItemFamily,
+  actionsByName: ReadonlyMap<string, Action>,
+): boolean {
+  if (result.success !== true) return false;
+  const name =
+    typeof result.data?.actionName === "string" ? result.data.actionName : "";
+  const tags = actionsByName.get(normalizeActionIdentifier(name))?.tags ?? [];
+  if (!TRACKED_ITEM_FAMILY_TAGS[family].some((tag) => tags.includes(tag)))
+    return false;
+  const applied = (result.effectReceipts ?? []).filter(
+    (receipt) => receipt.outcome === "applied",
+  );
+  return !(
+    applied.length > 0 &&
+    applied.every((receipt) =>
+      receipt.operation.toLowerCase().split(/[._]/).includes("create"),
+    )
+  );
 }
 
 /** Egress decision for a planner-composed final reply (see below). */
@@ -660,6 +713,19 @@ export function evaluatePlannedReplyEgress(args: {
       verdict: "reject",
       kind: "completed_side_effect",
     };
+  }
+  // Grounding this claim allows only itself; an empty-collection claim in the
+  // same reply is still checked below.
+  if (
+    trackedItemStateClaimFamilies(reply).length > 0 &&
+    !plannedReplyHasClaimGroundingReceipt({
+      kind: "tracked_item_state",
+      reply,
+      results: args.actionResults,
+      actions: args.actions,
+    })
+  ) {
+    return { verdict: "reject", kind: "tracked_item_state" };
   }
   if (replyClaimsEmptyTrackedWorkState(reply)) {
     if (
