@@ -5,7 +5,7 @@
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { toTaskThreadDetail } from "../../src/services/orchestrator-task-mapper.js";
 import {
   FileTaskStore,
@@ -251,8 +251,13 @@ class FakeSqlAdapter {
     );
     const limit = sql.match(/LIMIT (\d+)/);
     if (limit) rows = rows.slice(0, Number(limit[1]));
-    if (sql.startsWith("SELECT id, updated_at")) {
-      return rows.map((row) => ({ id: row.id, updated_at: row.updated_at }));
+    if (sql.startsWith("SELECT id,")) {
+      return rows.map((row) => ({
+        id: row.id,
+        status: row.status,
+        title: row.title,
+        updated_at: row.updated_at,
+      }));
     }
     return rows.map((row) => ({ document: row.document }));
   }
@@ -1121,6 +1126,12 @@ describe("RuntimeDbTaskStore", () => {
       },
     };
     const store = new RuntimeDbTaskStore(capturing);
+    // Every write lands in the same millisecond, so updated_at alone cannot
+    // tell this store's last write from another writer's.
+    vi.useFakeTimers({
+      now: new Date("2026-10-07T12:00:00Z"),
+      toFake: ["Date"],
+    });
     const active = await store.createTask(createInput({ title: "building" }));
     const done = await store.createTask(createInput({ title: "shipped" }));
     await store.updateTask(active.task.id, { status: "active" });
@@ -1150,6 +1161,7 @@ describe("RuntimeDbTaskStore", () => {
     expect(documentReads).toHaveLength(1);
     await store.listTaskHeaders({ statuses: ["active"] });
     expect(documentReads).toHaveLength(1);
+    vi.useRealTimers();
   });
 
   it("works against an adapter that only exposes query()", async () => {

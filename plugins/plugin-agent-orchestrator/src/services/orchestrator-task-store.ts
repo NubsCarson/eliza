@@ -1374,7 +1374,7 @@ export class RuntimeDbTaskStore {
 
   /** Same filter as {@link listTaskDocuments}, reading only the indexed
    * columns; a document is read only when its header is not yet known at the
-   * row's current `updated_at`. */
+   * row's current `updated_at`, status and title. */
   async listTaskHeaders(
     filter: TaskListFilter = {},
   ): Promise<OrchestratorTaskHeader[]> {
@@ -1382,14 +1382,21 @@ export class RuntimeDbTaskStore {
     const query = listQuery(filter);
     if (!query) return [];
     const rows = await this.exec().all(
-      `SELECT id, updated_at FROM orchestrator_tasks ${query.where} ORDER BY last_activity_at DESC ${query.limit}`,
+      `SELECT id, status, title, updated_at FROM orchestrator_tasks ${query.where} ORDER BY last_activity_at DESC ${query.limit}`,
       query.params,
     );
     const headers: OrchestratorTaskHeader[] = [];
     for (const row of rows) {
       if (!isRecord(row) || typeof row.id !== "string") continue;
       const known = this.headers.get(row.id);
-      if (known && known.updatedAt === row.updated_at) {
+      // updated_at has millisecond resolution: another writer's change in the
+      // same millisecond still shows in the row's status or title.
+      if (
+        known &&
+        known.updatedAt === row.updated_at &&
+        known.status === row.status &&
+        known.title === row.title
+      ) {
         headers.push({ ...known });
         continue;
       }
