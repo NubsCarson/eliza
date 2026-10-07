@@ -184,6 +184,11 @@ export const stepWriteQueues = new WeakMap<
   Map<string, Promise<void>>
 >();
 export const lastWritePromises = new WeakMap<object, Promise<void>>();
+// Release handles for the capture batch waiting at the tail of an owner queue.
+const deferredStepWriteReleases = new WeakMap<
+  object,
+  Map<string, () => void>
+>();
 let cachedSqlRaw:
   | ((query: string) => {
       queryChunks: object[];
@@ -1948,6 +1953,8 @@ export function enqueueStepWrite(
   work: () => Promise<void>,
 ): Promise<void> {
   const runtimeKey = runtime as object;
+  // Any later write on this owner is an ordering barrier for a deferred batch.
+  releaseDeferredStepWrites(runtime, stepId);
   let perStep = stepWriteQueues.get(runtimeKey);
   if (!perStep) {
     perStep = new Map<string, Promise<void>>();
@@ -2003,6 +2010,71 @@ export function enqueueStepWrite(
     void error;
   });
   return current;
+}
+/** Default wait before a queued capture batch writes; see ELIZA_TRAJECTORY_WRITE_DELAY_MS. */
+export const DEFAULT_TRAJECTORY_WRITE_DELAY_MS = 5_000;
+export function resolveTrajectoryWriteDelayMs(): number {
+  const raw = process.env.ELIZA_TRAJECTORY_WRITE_DELAY_MS?.trim();
+  if (!raw) return DEFAULT_TRAJECTORY_WRITE_DELAY_MS;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0
+    ? value
+    : DEFAULT_TRAJECTORY_WRITE_DELAY_MS;
+}
+/**
+ * Queue work that waits up to `delayMs` at the tail of its owner queue so later
+ * captures can join it. Any other write on the owner, an explicit flush or
+ * shutdown releases it at once, so queue order and durability boundaries hold.
+ */
+export function enqueueDeferredStepWrite(
+  runtime: IAgentRuntime,
+  stepId: string,
+  delayMs: number,
+  work: () => Promise<void>,
+): Promise<void> {
+  if (delayMs <= 0) return enqueueStepWrite(runtime, stepId, work);
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  const current = enqueueStepWrite(runtime, stepId, async () => {
+    await gate;
+    await work();
+  });
+  const runtimeKey = runtime as object;
+  let releases = deferredStepWriteReleases.get(runtimeKey);
+  if (!releases) {
+    releases = new Map();
+    deferredStepWriteReleases.set(runtimeKey, releases);
+  }
+  const ownerReleases = releases;
+  const release = (): void => {
+    clearTimeout(timer);
+    if (ownerReleases.get(stepId) === release) {
+      ownerReleases.delete(stepId);
+      if (ownerReleases.size === 0)
+        deferredStepWriteReleases.delete(runtimeKey);
+    }
+    open();
+  };
+  const timer = setTimeout(release, delayMs);
+  // A pending diagnostic batch never keeps the process alive; stop drains it.
+  (timer as { unref?: () => void }).unref?.();
+  ownerReleases.set(stepId, release);
+  return current;
+}
+/** Start deferred batches now: one owner's, or every owner's when omitted. */
+export function releaseDeferredStepWrites(
+  runtime: IAgentRuntime,
+  stepId?: string,
+): void {
+  const releases = deferredStepWriteReleases.get(runtime as object);
+  if (!releases) return;
+  if (stepId !== undefined) {
+    releases.get(stepId)?.();
+    return;
+  }
+  for (const release of [...releases.values()]) release();
 }
 export function createBaseTrajectory(
   stepId: string,
@@ -2376,16 +2448,18 @@ async function loadAllStepsFromDedicatedTable(
       trajectoryId,
     });
     if (rows.length === 0) return null;
-    return rows.map((row, index) => {
-      const record = asRecord(row);
-      if (!record) {
-        throw new ElizaError("Stored trajectory step row is invalid", {
-          code: "TRAJECTORY_STEP_ROW_INVALID",
-          context: { trajectoryId, index },
-        });
-      }
-      return stepRowToPersistedStep(record);
-    });
+    return deriveChildStepLinks(
+      rows.map((row, index) => {
+        const record = asRecord(row);
+        if (!record) {
+          throw new ElizaError("Stored trajectory step row is invalid", {
+            code: "TRAJECTORY_STEP_ROW_INVALID",
+            context: { trajectoryId, index },
+          });
+        }
+        return stepRowToPersistedStep(record);
+      }),
+    );
   } catch (error) {
     if (
       error instanceof ElizaError &&
@@ -2402,6 +2476,44 @@ async function loadAllStepsFromDedicatedTable(
       context: { trajectoryId },
     });
   }
+}
+// Parents whose loaded childSteps include links their stored payload lacks.
+const derivedChildLinkSteps = new WeakSet<PersistedStep>();
+/**
+ * A child row's parent_step_id is the durable link: starting a child does not
+ * rewrite its (often large) parent payload, so loads append the missing IDs in
+ * ordinal order and terminalization persists them.
+ */
+function deriveChildStepLinks(steps: PersistedStep[]): PersistedStep[] {
+  const byId = new Map(steps.map((step) => [step.stepId, step]));
+  const linked = new Map<PersistedStep, Set<string>>();
+  for (const step of steps) {
+    const parentStepId = step.parentStepId;
+    if (!parentStepId || parentStepId === step.stepId) continue;
+    const parent = byId.get(parentStepId);
+    if (!parent) continue;
+    let children = linked.get(parent);
+    if (!children) {
+      children = new Set(parent.childSteps ?? []);
+      linked.set(parent, children);
+    }
+    if (children.has(step.stepId)) continue;
+    children.add(step.stepId);
+    if (!derivedChildLinkSteps.has(parent)) {
+      parent.childSteps = [...(parent.childSteps ?? [])];
+      derivedChildLinkSteps.add(parent);
+    }
+    parent.childSteps?.push(step.stepId);
+  }
+  return steps;
+}
+/** Step IDs whose childSteps were derived on load and are not yet stored. */
+export function stepsWithDerivedChildLinks(
+  trajectory: PersistedTrajectory,
+): string[] {
+  return trajectory.steps
+    .filter((step) => derivedChildLinkSteps.has(step))
+    .map((step) => step.stepId);
 }
 export function stepRowToPersistedStep(
   row: Record<string, unknown>,
@@ -3494,16 +3606,20 @@ export async function saveTrajectory(
     trajectory.createdAt || new Date(summary.startTime).toISOString();
   const updatedAt =
     trajectory.updatedAt || new Date(endTime ?? summary.endTime).toISOString();
-  const boundedSteps = trajectory.steps.map((step) =>
-    normalizeStepForPersistence(trajectory.id, step),
-  );
-  // Conditional captures update dedicated step rows. Keep their validation
-  // above, but build the complete compatibility snapshot only if it is written.
-  // Otherwise every small child update serializes all prior model payloads.
+  // Conditional captures update dedicated step rows. Normalize only the rows
+  // written, and every step only when the compatibility snapshot is written;
+  // otherwise each small update re-validates all prior model payloads.
+  let boundedSteps: PersistedStep[] | undefined;
+  const normalizeAllSteps = (): PersistedStep[] => {
+    boundedSteps ??= trajectory.steps.map((step) =>
+      normalizeStepForPersistence(trajectory.id, step),
+    );
+    return boundedSteps;
+  };
   let serializedLegacySteps: string | undefined;
   const serializeLegacySteps = (): string => {
     if (serializedLegacySteps !== undefined) return serializedLegacySteps;
-    const legacySteps = boundedSteps.map((step) => {
+    const legacySteps = normalizeAllSteps().map((step) => {
       if (typeof step.script !== "string") return step;
       const capped = capScriptForPersistence(step.script);
       return {
@@ -3551,9 +3667,21 @@ export async function saveTrajectory(
   );
   const replaceAllSteps = options.changedStepIds === undefined;
   const changedStepIds = new Set(options.changedStepIds ?? []);
+  // Upserts and explicit snapshot updates serialize every step anyway.
+  const writesLegacySnapshot =
+    replaceAllSteps ||
+    options.updateLegacySnapshot === true ||
+    !(
+      options.requireActiveExisting === true ||
+      options.expectedUpdatedAt !== undefined
+    );
   const stepsToPersist = replaceAllSteps
-    ? boundedSteps
-    : boundedSteps.filter((step) => changedStepIds.has(step.stepId));
+    ? normalizeAllSteps()
+    : writesLegacySnapshot
+      ? normalizeAllSteps().filter((step) => changedStepIds.has(step.stepId))
+      : trajectory.steps
+          .filter((step) => changedStepIds.has(step.stepId))
+          .map((step) => normalizeStepForPersistence(trajectory.id, step));
   const updateLegacyStepsSql =
     replaceAllSteps || options.updateLegacySnapshot
       ? "steps_json = EXCLUDED.steps_json,"
