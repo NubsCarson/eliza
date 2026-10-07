@@ -149,7 +149,8 @@ export const DEFAULT_CONTEXT_DEFINITIONS: readonly ContextDefinition[] =
     {
       id: "tasks",
       label: "Tasks",
-      description: "Todos, reminders, habits, routines and tracked progress.",
+      description:
+        "Timed reminders and alarms, todos, habits, routines and tracked progress.",
       sensitivity: "personal",
       cacheScope: "agent",
       subcontexts: ["goals", "todos", "productivity"],
@@ -167,7 +168,8 @@ export const DEFAULT_CONTEXT_DEFINITIONS: readonly ContextDefinition[] =
     {
       id: "todos",
       label: "Todos",
-      description: "Task lists and reminders.",
+      description:
+        "Checklist items with no set time; timed reminders and alarms are under tasks.",
       parent: "tasks",
       sensitivity: "personal",
       cacheScope: "agent",
