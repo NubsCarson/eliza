@@ -136,6 +136,14 @@ export const DEFAULT_CONTEXT_DEFINITIONS: readonly ContextDefinition[] =
       description: "Events, appointments and availability.",
       sensitivity: "private",
       cacheScope: "turn",
+      aliases: [
+        "event",
+        "events",
+        "appointment",
+        "appointments",
+        "meeting",
+        "meetings",
+      ],
       roleGate: { minRole: "ADMIN" },
     },
     {
@@ -153,6 +161,10 @@ export const DEFAULT_CONTEXT_DEFINITIONS: readonly ContextDefinition[] =
         "Timed reminders and alarms, todos, habits, routines and tracked progress.",
       sensitivity: "personal",
       cacheScope: "agent",
+      // Domain words for intent inference only; the Stage-1 catalog does not
+      // render aliases, and an action's own context id (SCHEDULED_TASKS and
+      // REMINDERS declare `reminders`) still outranks an alias match.
+      aliases: ["reminder", "reminders", "alarm", "alarms"],
       subcontexts: ["goals", "todos", "productivity"],
       roleGate: { minRole: "ADMIN" },
     },
