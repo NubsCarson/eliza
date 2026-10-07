@@ -2456,9 +2456,23 @@ export async function runV5MessageRuntimeStage1(
             },
           };
         }
-        const preservedAnswer = prePatchStageOneReplyIsUngroundedAppliedClaim
-          ? undefined
-          : prePatchStageOneReply?.trim();
+        // A draft written beside declared work, or before a read Stage 1 bound
+        // as required, describes an operation that never ran. It is not a
+        // completed answer to degrade to (live kjm9fv delivered "nothing to
+        // cancel" for an active reminder); the failure reply reports the stop.
+        const stageOneDraftAwaitsExecution =
+          messageHandler.plan.intents?.some((intent) => intent.trim()) ===
+            true ||
+          (Array.isArray(messageHandler.plan.calendarReadBindings) &&
+            messageHandler.plan.calendarReadBindings.some(
+              (binding) =>
+                isRecord(binding) && binding.execution === "required",
+            ));
+        const preservedAnswer =
+          prePatchStageOneReplyIsUngroundedAppliedClaim ||
+          stageOneDraftAwaitsExecution
+            ? undefined
+            : prePatchStageOneReply?.trim();
         if (
           !preservedAnswer ||
           PROGRESS_ONLY_ANSWER_REJECT.test(preservedAnswer)

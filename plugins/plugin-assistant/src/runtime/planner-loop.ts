@@ -751,6 +751,18 @@ async function runPlannerLoopIterations(
   // seed an extra evaluation before ordinary action planning.
   const canEvaluatePlannerTerminal =
     !codingMode && requiresIntentEvaluation && requireNonTerminalToolCall;
+  // Judging the draft in place of the first planner call is a shortcut for
+  // previews and confirmation questions. A Calendar read Stage 1 bound as
+  // required is an operation the draft never ran: live 2026-10-07
+  // (step-1791366335180-fii8zp) a "nothing to cancel" draft was judged with no
+  // read of the event. Such a turn plans first; a planner REPLY proposal is
+  // still judged by the same evaluation.
+  const calendarReadBindings = plannerContext.metadata?.calendarReadBindings;
+  const stageOneDraftAwaitsExecution =
+    Array.isArray(calendarReadBindings) &&
+    calendarReadBindings.some(
+      (binding) => isPlainObject(binding) && binding.execution === "required",
+    );
   // Per-turn required-tool miss budget (see
   // PlannerLoopParams.requiredToolMissBudgetOverride). Honored ONLY when a
   // shape-guarded Stage-1 answer is available to finish with: the reduced
@@ -1254,6 +1266,7 @@ async function runPlannerLoopIterations(
         !postToolReplySeed &&
         requireNonTerminalToolCall &&
         canEvaluateUnexecutedReply &&
+        !stageOneDraftAwaitsExecution &&
         isPlainObject(stageOnePlan)
           ? getNonEmptyString(stageOnePlan.reply)
           : undefined;
@@ -2015,6 +2028,25 @@ async function runPlannerLoopIterations(
               error,
             );
             if (unavailable) return unavailable;
+            getStreamingContext()?.abortSignal?.throwIfAborted();
+            // error-policy:J4 judging the unexecuted Stage-1 draft replaced
+            // only the first planner call. A judgment that failed before any
+            // output (live kjm9fv: STRUCTURED_OUTPUT_STALLED) approves nothing,
+            // so plan the request instead of handing the caller a draft whose
+            // operation never ran.
+            if (
+              initialStageOneReply !== undefined &&
+              (error instanceof ElizaError || isModelProviderError(error))
+            ) {
+              params.runtime.logger?.warn?.(
+                {
+                  iteration,
+                  code: error instanceof ElizaError ? error.code : undefined,
+                },
+                "[planner-loop] Stage-1 draft evaluation failed before output; planning the request instead",
+              );
+              continue;
+            }
             throw error;
           }
           const pendingCompletionCorrection = correctPendingSuccessfulFinish(

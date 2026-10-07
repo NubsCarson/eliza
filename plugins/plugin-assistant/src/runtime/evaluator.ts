@@ -305,25 +305,29 @@ function finalizeEvaluatorOutput(
 ): EvaluatorOutput {
   const normalized = canonicalOutcomeCoverageIntentIds(
     sanitizeOutputMessage(
-      repairFinishWithUnservedDeclaredIntents(
-        repairFinishWithProgressPromise(
-          repairFinishedToolTurnWithoutUserMessage(
-            repairMissingEvaluatorMessage(
-              repairMissingEvaluatorSuccess(
-                rejectEvaluatorInvocationMessage(
-                  recoverEvaluatorTextOutput(
-                    parseEvaluatorOutput(raw),
-                    raw,
-                    trajectory,
+      repairFinishWithUnattemptedRequiredCalendarRead(
+        repairFinishWithUnservedDeclaredIntents(
+          repairFinishWithProgressPromise(
+            repairFinishedToolTurnWithoutUserMessage(
+              repairMissingEvaluatorMessage(
+                repairMissingEvaluatorSuccess(
+                  rejectEvaluatorInvocationMessage(
+                    recoverEvaluatorTextOutput(
+                      parseEvaluatorOutput(raw),
+                      raw,
+                      trajectory,
+                    ),
                   ),
+                  trajectory,
                 ),
+                context,
                 trajectory,
               ),
-              context,
               trajectory,
             ),
             trajectory,
           ),
+          context,
           trajectory,
         ),
         context,
@@ -2131,8 +2135,18 @@ function calendarReadOperationRan(
   step: PlannerStep | undefined,
   binding: CalendarReadBinding,
 ): step is PlannerStep & { toolCall: PlannerToolCall } {
-  if (!step?.toolCall || step.terminalOnly || step.result?.success !== true)
-    return false;
+  return (
+    step?.result?.success === true &&
+    calendarReadOperationAttempted(step, binding)
+  );
+}
+
+/** Whether a step called the bound operation, by name, whatever its result. */
+function calendarReadOperationAttempted(
+  step: PlannerStep | undefined,
+  binding: CalendarReadBinding,
+): step is PlannerStep & { toolCall: PlannerToolCall } {
+  if (!step?.toolCall || step.terminalOnly || !step.result) return false;
   const expected = CALENDAR_READ_ACTIONS[binding.operation];
   return Boolean(
     expected &&
@@ -2366,9 +2380,16 @@ function calendarCoverageReview(
       const peers = calendarReadOperationPeers(binding, claimable);
       const steps = (entries: typeof ran) =>
         entries.map(({ id }) => id).join(", ");
+      // "No successful result" read as "the lookup didn't come back" for a
+      // read that never ran (live fii8zp). Say which of the two it was.
+      const attempted = evidence.some(({ step }) =>
+        calendarReadOperationAttempted(step, binding),
+      );
       unconfirmed.push(
         ran.length === 0
-          ? `- ${label}: no successful ${operation} result exists in this turn.`
+          ? attempted
+            ? `- ${label}: ${operation} was attempted in this turn but did not succeed.`
+            : `- ${label}: ${operation} was not run in this turn, so nothing was looked up; do not describe a lookup as attempted or failed.`
           : confirming.length > 0 && peers.length > 0
             ? `- ${label}: ${steps(confirming)} (${operation}) ran, but ${binding.operation} is also bound for ${peers.join(", ")}. A result proves only the intent it was run for; cite it only for that intent.`
             : confirming.length > 0
@@ -2561,6 +2582,61 @@ function repairFinishWithUnservedDeclaredIntents(
     decision: "CONTINUE",
     messageToUser: undefined,
     thought: `Stage 1 declared ${intents.length} intents (${intents.join("; ")}) but only ${served} tool operation(s) succeeded — continuing with the ${UNSERVED_INTENTS_THOUGHT_MARKER}.`,
+  };
+}
+
+const UNATTEMPTED_CALENDAR_READ_THOUGHT_MARKER =
+  "required Calendar read not yet run";
+
+/**
+ * Live 2026-10-07 (step-1791366335180-fii8zp): Stage 1 bound "cancel the theo
+ * call" to a required search_events read, no step ran at all, and the
+ * evaluator finished with "the lookup didn't come back". Before any work, a
+ * required read is outstanding work, not a blocker or a failed lookup.
+ * Continue once so the planner runs it. Once work ran, the existing coverage
+ * review judges what that work did and did not confirm.
+ */
+function repairFinishWithUnattemptedRequiredCalendarRead(
+  output: EvaluatorOutput,
+  context: ContextObject,
+  trajectory: PlannerTrajectory,
+): EvaluatorOutput {
+  if (output.decision !== "FINISH") return output;
+  const original = trajectory.modelBaseContext ?? context;
+  const bindings = original.metadata?.calendarReadBindings;
+  if (!Array.isArray(bindings)) return output;
+  if (
+    (trajectory.evaluatorOutputs ?? []).some((prior) =>
+      (prior?.thought ?? "").includes(UNATTEMPTED_CALENDAR_READ_THOUGHT_MARKER),
+    ) ||
+    evaluatorEvidenceSteps(trajectory).some(
+      ({ step }) => step.toolCall && !step.terminalOnly && step.result,
+    )
+  )
+    return output;
+  const unattempted = claimableCalendarReadBindings(
+    bindings,
+    original,
+    trajectory,
+  ).filter((binding) => binding.execution === "required");
+  if (unattempted.length === 0) return output;
+  return {
+    ...output,
+    success: false,
+    decision: "CONTINUE",
+    messageToUser: undefined,
+    copyToClipboard: undefined,
+    effectReceiptIds: undefined,
+    plannerReply: undefined,
+    requestFullyCovered: false,
+    thought: `${UNATTEMPTED_CALENDAR_READ_THOUGHT_MARKER}: ${unattempted
+      .map(
+        (binding) =>
+          `${binding.intentId} needs ${CALENDAR_READ_ACTIONS[binding.operation] ?? binding.operation}`,
+      )
+      .join(
+        "; ",
+      )}. No step attempted it, so nothing about its result is known. Run it before answering.`,
   };
 }
 
