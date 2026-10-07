@@ -130,6 +130,7 @@ async function createHarness(options: {
   evaluatorFailure?: Error;
   onEvaluator?: () => void;
   plannerCall?: () => ReturnType<typeof plannerCalendarCall>;
+  templates?: Record<string, string>;
 }): Promise<Harness> {
   const runtime = createSQLiteTestRuntime({
     plugins: [createAssistantPlugin()],
@@ -138,6 +139,7 @@ async function createHarness(options: {
       name: "Preserved Result Integration",
       bio: "Exercises the planner-loop failure rescue seam.",
       settings: {},
+      ...(options.templates ? { templates: options.templates } : {}),
     }),
 
     logLevel: "fatal",
@@ -1729,6 +1731,92 @@ describe("planner-loop death after a completed tool", () => {
     // The loop failure is still reported — the rescue is a degrade, not a
     // success mask.
     expect(harness.reportedScopes).toContain("MessageService.plannerLoop");
+  });
+
+  const FAILURE_TEMPLATES = {
+    transientFailureReply:
+      "something broke before i could answer. try again in a sec.",
+    plannerExhaustionFailureReply:
+      "ran out of attempts before i could finish that. try again or narrow it down.",
+  };
+  const outputStopped = () =>
+    new ElizaError(
+      "[openai] Model output did not complete successfully (length).",
+      {
+        code: "MODEL_OUTPUT_INCOMPLETE",
+        context: { provider: "openai", finishReason: "length" },
+      },
+    );
+
+  it.each([
+    {
+      failure: "an unexpected error",
+      error: EVALUATOR_FAILURE,
+      template: "transientFailureReply" as const,
+      kind: "handler_error",
+    },
+    {
+      failure: "an output-limit stop",
+      error: outputStopped(),
+      template: "plannerExhaustionFailureReply" as const,
+      kind: "planner_exhaustion",
+    },
+  ])(
+    "voices $failure after a completed tool with the character's own line",
+    async ({ error, template, kind }) => {
+      const harness = await createHarness({
+        actionResult: {
+          success: true,
+          text: DIAGNOSTIC,
+          userFacingText: USER_FACING,
+          verifiedUserFacing: true,
+        },
+        evaluatorFailure: error,
+        templates: FAILURE_TEMPLATES,
+      });
+
+      const result = await new DefaultMessageService().handleMessage(
+        harness.runtime,
+        makeMessage(harness.runtime, "look up the eliza-test entry"),
+        harness.callback,
+      );
+
+      expect(result.responseContent?.text).toBe(
+        `${USER_FACING}\n\n${FAILURE_TEMPLATES[template]}`,
+      );
+      expect(result.requestFulfilled).toBe(false);
+      expect(result.outcome).toMatchObject({
+        status: "failed",
+        error: { kind, code: "PLANNER_INTERRUPTED_AFTER_ACTION" },
+      });
+      expect(visibleTexts(harness.callbacks)).toEqual([
+        result.responseContent?.text,
+      ]);
+    },
+  );
+
+  it("replans once after an output-limit stop, then voices planner exhaustion", async () => {
+    let plans = 0;
+    const harness = await createHarness({
+      actionResult: { success: true },
+      plannerCall: () => {
+        plans++;
+        throw outputStopped();
+      },
+      templates: FAILURE_TEMPLATES,
+    });
+
+    const result = await new DefaultMessageService().handleMessage(
+      harness.runtime,
+      makeMessage(harness.runtime, "look up the eliza-test entry"),
+      harness.callback,
+    );
+
+    expect(plans).toBe(2);
+    expect(result.responseContent).toMatchObject({
+      text: FAILURE_TEMPLATES.plannerExhaustionFailureReply,
+      failureKind: "planner_exhaustion",
+    });
   });
 
   it.each([ChannelType.DM, ChannelType.VOICE_DM])(

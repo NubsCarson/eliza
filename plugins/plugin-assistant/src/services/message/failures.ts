@@ -10,6 +10,7 @@ import type {
 import {
   addHeader,
   buildFailureReplyPrompt,
+  classifyStructuredFailureCause,
   conversationMessagesHeader,
   getRecentMessagesData,
   INSUFFICIENT_CREDITS_REPLY,
@@ -23,10 +24,50 @@ import {
   sanitizeUserVisibleModelOutput,
   stripReasoningBlocks,
 } from "@elizaos/core";
+import { isModelOutputLimitError } from "../../runtime/planner-loop.ts";
 import type { FailureReplyAttempt, StrategyResult } from "./contracts.js";
 import { labelHistorySources } from "./history-wire.ts";
 import { reportRejectedUserVisibleModelOutput } from "./stage1-output.ts";
 import { hasTextGenerationHandler } from "./trajectory-stages.ts";
+
+/** A response stopped at its output ceiling exhausted budget; it is not a transient outage. */
+export function classifyMessageFailureCause(
+  error: unknown,
+): StructuredFailureCause {
+  return isModelOutputLimitError(error)
+    ? "planner_exhaustion"
+    : classifyStructuredFailureCause(error);
+}
+
+// Permanent causes never fall back to the retry-inviting transient line.
+const CHARACTER_FAILURE_TEMPLATES: Record<
+  StructuredFailureCause,
+  readonly string[]
+> = {
+  missing_capability: ["missingCapabilityFailureReply"],
+  planner_exhaustion: [
+    "plannerExhaustionFailureReply",
+    "transientFailureReply",
+  ],
+  context_overflow: ["contextOverflowFailureReply"],
+  handler_error: ["transientFailureReply"],
+  persistence_error: ["transientFailureReply"],
+  transient: ["transientFailureReply"],
+};
+
+/** The character's own line for a failure cause; undefined leaves the caller's built-in default. */
+export function characterFailureTemplate(
+  runtime: IAgentRuntime,
+  state: State,
+  cause: StructuredFailureCause,
+): string | undefined {
+  for (const name of CHARACTER_FAILURE_TEMPLATES[cause]) {
+    const tmpl = runtime.character.templates?.[name];
+    const text = typeof tmpl === "function" ? tmpl({ state }) : tmpl;
+    if (text) return text;
+  }
+  return undefined;
+}
 
 /** An apology cannot repair provider rejection or an exhausted rate-limit window. */
 function terminalProviderFailure(
@@ -284,34 +325,26 @@ export class MessageFailures {
         // cannot succeed until the capability is enabled (#17027 AC6).
         // Dedicated template when present; otherwise the built-in
         // capability-unavailable default.
-        const tmpl = runtime.character.templates?.missingCapabilityFailureReply;
         replyText =
-          (typeof tmpl === "function" ? tmpl({ state }) : tmpl) ||
+          characterFailureTemplate(runtime, state, cause) ||
           "I can't do that here right now - it needs a capability that isn't available in this setup.";
       } else if (cause === "planner_exhaustion") {
         // Retryable budget exhaustion. Dedicated template first; the
         // legacy transientFailureReply remains a voice-compatible
         // fallback only for this recoverable class.
-        const tmpl = runtime.character.templates?.plannerExhaustionFailureReply;
-        const fallbackTmpl = runtime.character.templates?.transientFailureReply;
         replyText =
-          (typeof tmpl === "function" ? tmpl({ state }) : tmpl) ||
-          (typeof fallbackTmpl === "function"
-            ? fallbackTmpl({ state })
-            : fallbackTmpl) ||
+          characterFailureTemplate(runtime, state, cause) ||
           "I ran out of attempts before I could finish that.";
       } else if (cause === "context_overflow") {
         // The provider rejected the call at its context limit; retrying the
         // identical request cannot succeed, so the honest reply asks for a
         // smaller ask instead of the generic "try again".
-        const tmpl = runtime.character.templates?.contextOverflowFailureReply;
         replyText =
-          (typeof tmpl === "function" ? tmpl({ state }) : tmpl) ||
+          characterFailureTemplate(runtime, state, cause) ||
           "That needed more context than my model can take in one call - try a smaller range or a narrower request.";
       } else {
-        const tmpl = runtime.character.templates?.transientFailureReply;
         replyText =
-          (typeof tmpl === "function" ? tmpl({ state }) : tmpl) ||
+          characterFailureTemplate(runtime, state, cause) ||
           "Something went wrong on my end. Please try again.";
       }
     }

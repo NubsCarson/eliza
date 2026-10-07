@@ -117,6 +117,10 @@ import {
   resolvePlannedReplyEgress,
 } from "./egress-policy.js";
 import {
+  characterFailureTemplate,
+  classifyMessageFailureCause,
+} from "./failures.ts";
+import {
   withBackgroundHistory,
   withHistoryReadEvidence,
 } from "./history-discovery.js";
@@ -2410,7 +2414,15 @@ export async function runV5MessageRuntimeStage1(
             sanitizedPartial?.kind === "text"
               ? sanitizedPartial.text
               : undefined;
+          // The character voices the stop; the neutral notice remains only
+          // for characters that define no line for this cause.
+          const failureCause = classifyMessageFailureCause(error);
           const notice =
+            characterFailureTemplate(
+              args.runtime,
+              plannerState,
+              failureCause,
+            )?.trim() ||
             "The request remains incomplete because processing stopped unexpectedly. Recorded tool outcomes are preserved; remaining work has not been completed.";
           const text = [safePartial, notice].filter(Boolean).join("\n\n");
           endStatus = "errored";
@@ -2427,7 +2439,10 @@ export async function runV5MessageRuntimeStage1(
                 text,
                 thought: messageHandler.thought,
                 terminalFailure: {
-                  kind: "handler_error",
+                  kind:
+                    failureCause === "transient"
+                      ? "handler_error"
+                      : failureCause,
                   code: "PLANNER_INTERRUPTED_AFTER_ACTION",
                   transient: false,
                   message: notice,
