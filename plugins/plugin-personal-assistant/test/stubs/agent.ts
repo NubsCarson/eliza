@@ -12,6 +12,8 @@ export { checkRateLimit } from "../../../../packages/agent/src/api/rate-limiter.
 // real limiter (self-contained, in-memory) so route e2e tests run the genuine
 // dispatch path instead of a bypass.
 export { AUTONOMY_NOTIFICATION_DELIVERY } from "../../../../packages/agent/src/runtime/agent-event-service.ts";
+// The trigger action reads the owner item lookup by this real service type.
+export { OWNER_ITEM_LOOKUP_SERVICE } from "../../../../packages/agent/src/triggers/types.ts";
 
 export class DatabaseSync {}
 

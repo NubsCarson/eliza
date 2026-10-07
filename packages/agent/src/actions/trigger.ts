@@ -63,7 +63,12 @@ import {
   parseCronExpression,
   parseScheduledAtIso,
 } from "../triggers/scheduling.ts";
-import type { TriggerTaskMetadata } from "../triggers/types.ts";
+import {
+  OWNER_ITEM_LOOKUP_SERVICE,
+  type OwnerItemLookup,
+  type OwnerItemMatch,
+  type TriggerTaskMetadata,
+} from "../triggers/types.ts";
 
 type AutonomyRoomService = {
   getAutonomousRoomId?(): UUID;
@@ -73,6 +78,34 @@ function isAutonomyRoomService(
   service: unknown,
 ): service is AutonomyRoomService {
   return typeof service === "object" && service !== null;
+}
+
+function isOwnerItemLookup(service: unknown): service is OwnerItemLookup {
+  return (
+    typeof (service as Partial<OwnerItemLookup> | null)
+      ?.findActiveOwnerItems === "function"
+  );
+}
+
+// Owner reminders, todos and alarms kept by another family are not trigger
+// tasks. The lookup only enriches a miss, so its own failure leaves the miss
+// as it was.
+async function findOwnerItems(
+  runtime: IAgentRuntime,
+  ownerEntityId: string,
+  name: string,
+): Promise<OwnerItemMatch[]> {
+  const service = runtime.getService(OWNER_ITEM_LOOKUP_SERVICE);
+  if (!isOwnerItemLookup(service)) return [];
+  return service
+    .findActiveOwnerItems(ownerEntityId, name)
+    .catch((error: unknown) => {
+      runtime.logger.warn(
+        { src: "trigger", error: String(error) },
+        "Owner item lookup failed after a trigger miss",
+      );
+      return [];
+    });
 }
 
 const TRIGGER_OPS = [
@@ -527,16 +560,31 @@ async function resolveTriggerRef(
         : "You don't have any reminders set right now.",
     );
   }
+  // A trigger miss says nothing about reminders kept by another family, so
+  // the miss carries no user-facing claim about them. Live 2026-10-07 (P5c2,
+  // step-1791366166432-2urc1s): TRIGGER_DELETE "pay the electric bill" missed
+  // an OWNER_REMINDERS reminder, the canned "You don't have any reminders set"
+  // became "it won't go off at 6:02", and the reminder fired later. Naming the
+  // family that holds the name lets the planner switch to it in the same turn.
+  const ownerItems =
+    query && message
+      ? await findOwnerItems(runtime, message.entityId, query)
+      : [];
+  const held = ownerItems
+    .map((item) => `${item.family} item "${item.title}"`)
+    .join(", ");
   return failed(
     op,
-    all.length
-      ? `No trigger matched. Active triggers: ${names}. Pass taskId or a displayName fragment.`
-      : "No triggers exist.",
+    held
+      ? `No trigger matched. That name is the owner's active ${held}, kept by a separate family that TRIGGER operations cannot change; use that family's operations (load it by name when it is not loaded).`
+      : all.length
+        ? `No trigger matched. Active triggers: ${names}. Pass taskId or a displayName fragment.`
+        : "No triggers exist.",
     "TRIGGER_NOT_FOUND",
-    { readOnlyOperation: true },
-    all.length
-      ? `I couldn't find a reminder matching that — it may have already gone off. The ones still set are: ${names}.`
-      : "You don't have any reminders set right now.",
+    {
+      readOnlyOperation: true,
+      ...(ownerItems.length > 0 ? { ownerItems } : {}),
+    },
   );
 }
 
@@ -1222,12 +1270,17 @@ export const triggerAction: Action = {
     "ENABLE_REMINDER",
     "STOP_REMINDER",
   ],
+  // Owner reminders, todos and alarms saved through OWNER_* families are not
+  // trigger tasks, and these operations never see them. A description that
+  // claimed "user reminders" sent a live owner-reminder cancel to
+  // TRIGGER_DELETE although OWNER_REMINDERS_DELETE was loaded beside it
+  // (2026-10-07, P5c2).
   routingHint:
-    "reminders, alarms, timers, and one-off or recurring scheduled prompts ('remind me in N minutes / at TIME to …', 'every morning …') -> TRIGGER_CREATE; this is the core fallback when OWNER_REMINDERS is unavailable. When OWNER_REMINDERS is exposed, explicit owner-reminder creation belongs to OWNER_REMINDERS instead. For a one-off relative delay pass delaySeconds or delayMinutes only. For a RECURRING request ('every morning/day/week at …') pass cronExpression ALONE — no delaySeconds/delayMinutes/scheduledAtIso, those express a single fire. PAUSE/RESUME: 'pause the X reminder', 'stop reminding me about X', 'turn X back on' -> toggle (enabled:false to pause, enabled:true to resume) — pausing is NOT delete, the trigger is kept and can be resumed. Do NOT use TASKS_* (those spawn coding sub-agents) and do NOT declare reminders unavailable because OWNER_REMINDERS is absent.",
+    "agent automations and scheduled prompts ('every morning check X', a workflow on a schedule) -> TRIGGER_CREATE. Reminders, alarms and timers ('remind me in N minutes / at TIME to …') use TRIGGER only as the core fallback when OWNER_REMINDERS is unavailable; when OWNER_REMINDERS is exposed, the owner's reminders — create, cancel, delete, snooze, list — belong to OWNER_REMINDERS, whose items TRIGGER operations never see. For a one-off relative delay pass delaySeconds or delayMinutes only. For a RECURRING request ('every morning/day/week at …') pass cronExpression ALONE — no delaySeconds/delayMinutes/scheduledAtIso, those express a single fire. PAUSE/RESUME a trigger: 'pause the X trigger', 'turn X back on' -> toggle (enabled:false to pause, enabled:true to resume) — pausing is NOT delete, the trigger is kept and can be resumed. Do NOT use TASKS_* (those spawn coding sub-agents) and do NOT declare reminders unavailable because OWNER_REMINDERS is absent.",
   description:
-    "Recurring/scheduled trigger lifecycle AND user reminders. Action-based dispatch (create / update / delete / run / toggle / list). Use toggle to PAUSE or RESUME a reminder ('pause the X reminder', 'resume X', 'turn X back on', 'stop reminding me about X') — pausing keeps the trigger and is not a delete. Use create for 'remind me in N minutes/at TIME to …' and any scheduled prompt. Use list for 'what reminders do I have' / 'when does my next reminder fire' — reminders are NOT calendar events and never appear in the calendar feed. Supports relative delay (delaySeconds — one-off), a one-off time (scheduledAtIso), interval, and cron (recurring 'every …' schedules).",
+    "Agent automation triggers: scheduled prompts and workflow runs saved as triggers. Action-based dispatch (create / update / delete / run / toggle / list) over triggers only — owner reminders, todos and alarms kept by OWNER_REMINDERS / OWNER_TODOS / OWNER_ALARMS are separate items these operations never see, so manage those through their own family whenever it is available. Without OWNER_REMINDERS, triggers are also the user's reminders ('remind me in N minutes/at TIME to …', 'pause the X reminder'). Use toggle to PAUSE or RESUME a trigger — pausing keeps it and is not a delete. Use list for which triggers are scheduled and when the next one fires — triggers are NOT calendar events and never appear in the calendar feed. Supports relative delay (delaySeconds — one-off), a one-off time (scheduledAtIso), interval, and cron (recurring 'every …' schedules).",
   descriptionCompressed:
-    "reminders + scheduled prompts: create (remind me in N / at TIME; every X -> cron) update delete run toggle (pause/resume a reminder) list ('what reminders do i have' / 'when's my next reminder' -> list)",
+    "agent automation triggers + scheduled prompts (reminders only when OWNER_REMINDERS is unavailable; never sees owner reminders/todos/alarms): create (in N / at TIME; every X -> cron) update delete run toggle (pause/resume) list",
   suppressPostActionContinuation: true,
 
   validate: async (
