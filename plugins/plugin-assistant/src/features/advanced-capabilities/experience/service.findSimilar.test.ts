@@ -120,6 +120,43 @@ describe("ExperienceService.findSimilarExperiences — shared recall embed fail-
     await service.stop();
   });
 
+  test("related experiences obey the query floors and share its limit", async () => {
+    embedRecallQuery.mockResolvedValue([1, 0, 0]);
+    const linked = Array.from(
+      { length: 6 },
+      (_, index) => `00000000-0000-0000-0000-00000000f00${index}` as UUID,
+    );
+    const now = Date.now();
+    const memories = [
+      experienceMemory(EXP_OLD, now, {
+        embedding: [1, 0, 0],
+        confidence: 0.9,
+        relatedExperiences: linked,
+      }),
+      ...linked.map((id, index) =>
+        experienceMemory(id, now, {
+          embedding: [0, 1, 0],
+          // Two linked lessons sit below the provider's 0.6 floor.
+          confidence: index < 2 ? 0.4 : 0.9,
+        }),
+      ),
+    ];
+    const { runtime } = makeRuntime();
+    vi.mocked(runtime.getMemories).mockResolvedValue(memories);
+    const service = await ExperienceService.start(runtime);
+    const floor = {
+      query: "situation",
+      minConfidence: 0.6,
+      includeRelated: true,
+    };
+    const unbounded = await service.queryExperiences(floor);
+    expect(unbounded.map((e) => e.id)).toEqual([EXP_OLD, ...linked.slice(2)]);
+    expect(unbounded.every((e) => e.confidence >= 0.6)).toBe(true);
+    const bounded = await service.queryExperiences({ ...floor, limit: 3 });
+    expect(bounded.map((e) => e.id)).toEqual([EXP_OLD, ...linked.slice(2, 4)]);
+    await service.stop();
+  });
+
   test("a null recall embed (timeout/error) falls open to the recency/quality sort, never calling useModel directly", async () => {
     embedRecallQuery.mockResolvedValue(null);
     const { runtime, useModel } = makeRuntime();

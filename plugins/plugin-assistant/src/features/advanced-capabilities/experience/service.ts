@@ -886,7 +886,10 @@ export class ExperienceService extends Service {
       results = limit === undefined ? candidates : candidates.slice(0, limit);
     }
 
-    // Include related experiences if requested
+    // Include related experiences if requested. They pass the same filters
+    // and share the caller's limit: a link is not evidence that a
+    // below-floor lesson applies (live: 24 lessons at confidence 0.4 rode
+    // in through links past minConfidence 0.6 into every planner call).
     if (query.includeRelated) {
       const relatedIds = new Set<UUID>();
       for (const exp of results) {
@@ -897,17 +900,19 @@ export class ExperienceService extends Service {
         }
       }
 
-      const related = Array.from(relatedIds)
-        .map((id) => this.experiences.get(id))
-        .filter((exp): exp is Experience => exp !== undefined)
-        .filter(
-          (exp) =>
-            (query.includeInactive ||
-              exp.extractionStatus !== "source_invalidated") &&
-            !results.some((r) => r.id === exp.id),
-        );
+      const related = this.applyFilters(
+        Array.from(relatedIds)
+          .map((id) => this.experiences.get(id))
+          .filter((exp): exp is Experience => exp !== undefined)
+          .filter((exp) => !results.some((r) => r.id === exp.id)),
+        query,
+      );
 
-      results.push(...related);
+      results.push(
+        ...(limit === undefined
+          ? related
+          : related.slice(0, Math.max(0, limit - results.length))),
+      );
     }
 
     if (trackAccess) {
