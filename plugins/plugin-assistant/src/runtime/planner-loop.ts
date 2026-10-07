@@ -8737,22 +8737,52 @@ async function rescueReplyFromSuccessfulResults(
     );
   }
   try {
+    const messages = buildStageChatMessages({
+      contextSegments: renderContextObject(
+        trajectory.modelBaseContext ?? params.context,
+      ).promptSegments,
+      stageLabel: "reply_recovery",
+      instructions: instructions.join("\n"),
+      dynamicBlocks: [],
+      stepMessages:
+        trajectory.modelHistory ??
+        trajectoryStepsToMessages(completeSteps, {
+          redactText: redactDiagnosticText,
+        }),
+    });
+    const startedAt = Date.now();
     const raw = await params.runtime.useModel(ModelType.TEXT_LARGE, {
-      messages: buildStageChatMessages({
-        contextSegments: renderContextObject(
-          trajectory.modelBaseContext ?? params.context,
-        ).promptSegments,
-        stageLabel: "reply_recovery",
-        instructions: instructions.join("\n"),
-        dynamicBlocks: [],
-        stepMessages:
-          trajectory.modelHistory ??
-          trajectoryStepsToMessages(completeSteps, {
-            redactText: redactDiagnosticText,
-          }),
-      }),
+      messages,
     });
     const usage = extractUsage(raw);
+    // The rescue ran outside every recorded stage, so only [InferenceTiming]
+    // showed its call (live 2026-10-07, step-1791393701819-vx66yx).
+    if (params.recorder && params.trajectoryId) {
+      const endedAt = Date.now();
+      await params.recorder
+        .recordStage(params.trajectoryId, {
+          stageId: `stage-reply-recovery-rescue-${startedAt}`,
+          kind: "replyRecovery",
+          parentStageId: params.parentStageId,
+          startedAt,
+          endedAt,
+          latencyMs: endedAt - startedAt,
+          model: {
+            modelType: String(ModelType.TEXT_LARGE),
+            modelName: extractModelName(raw),
+            provider: extractProviderName(raw),
+            messages,
+            response: typeof raw === "string" ? raw : (raw.text ?? ""),
+            usage,
+          },
+        })
+        .catch((err: unknown) =>
+          // error-policy:J7 trajectory capture cannot change the rescue.
+          params.runtime.reportError?.("PlannerLoop.recordReplyRecovery", err, {
+            trajectoryId: params.trajectoryId,
+          }),
+        );
+    }
     if (
       usage?.promptTokens !== undefined &&
       usage.completionTokens !== undefined
