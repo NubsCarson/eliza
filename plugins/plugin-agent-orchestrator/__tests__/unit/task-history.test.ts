@@ -380,6 +380,80 @@ describe("TASKS:history", () => {
     });
   });
 
+  it("counts task header rows, not task documents, when no search is given", async () => {
+    // Live 2026-09-09 a "count, window active" history parsed every
+    // unarchived task document (199 documents, 32 MB, by 2026-10-07).
+    const now = Date.now();
+    const headers = [
+      { id: "task-active", status: "active", lastActivityAt: now },
+      { id: "task-blocked", status: "blocked", lastActivityAt: now - 1 },
+      { id: "task-done", status: "done", lastActivityAt: now },
+    ].map((header) => ({
+      ...header,
+      title: header.id,
+      originalRequest: header.id,
+      archived: false,
+      updatedAt: new Date(now).toISOString(),
+      activeSessionCount: 0,
+    }));
+    const listTaskHeaders = vi.fn(
+      async (filter: { statuses?: readonly string[] }) =>
+        headers.filter(
+          (header) =>
+            !filter.statuses || filter.statuses.includes(header.status),
+        ),
+    );
+    const listTasks = vi.fn(async () => {
+      throw new Error("a count must not read task documents");
+    });
+
+    const result = await taskHistoryAction.handler(
+      runtimeWithServices({ taskService: { listTasks, listTaskHeaders } }),
+      memory({ text: "how many tasks are active" }),
+      state,
+      { parameters: { action: "history", metric: "count", window: "active" } },
+      callback(),
+    );
+
+    expect(result?.success).toBe(true);
+    expect(result?.text).toBe(
+      "I found 2 orchestrator tasks matching window active tasks right now.",
+    );
+    expect(listTasks).not.toHaveBeenCalled();
+    expect(listTaskHeaders).toHaveBeenCalledWith({
+      includeArchived: false,
+      statuses: [
+        "open",
+        "active",
+        "waiting_on_user",
+        "blocked",
+        "validating",
+        "interrupted",
+      ],
+    });
+    expect(result?.data?.count).toBe(2);
+    expect(result?.data?.taskIds).toEqual(["task-active", "task-blocked"]);
+  });
+
+  it("still reads task documents for a count with a search", async () => {
+    // The search also matches summary and session fields, which headers lack.
+    const listTaskHeaders = vi.fn(async () => []);
+    const listTasks = vi.fn(async () => [
+      task({ id: "task-billing", title: "Billing", summary: "invoice fix" }),
+    ]);
+
+    const result = await taskHistoryAction.handler(
+      runtimeWithServices({ taskService: { listTasks, listTaskHeaders } }),
+      memory({ text: "how many invoice tasks" }),
+      state,
+      { parameters: { action: "history", metric: "count", search: "invoice" } },
+      callback(),
+    );
+
+    expect(result?.data?.count).toBe(1);
+    expect(listTaskHeaders).not.toHaveBeenCalled();
+  });
+
   it("falls back to ACP session history when the durable task service is absent", async () => {
     const acpService = serviceMock({
       listSessions: vi.fn(() => [
