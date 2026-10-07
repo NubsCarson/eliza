@@ -51,7 +51,13 @@ export interface GuardedTextHttpOptions {
   body?: string;
   headers?: Record<string, string>;
   timeoutMs?: number;
-  maxBytes?: number;
+  /** Body byte ceiling, or one chosen from the response's content type. */
+  maxBytes?: number | ((contentType: string) => number);
+  /**
+   * Past the ceiling, stop reading and return what was read with
+   * `truncated: true` instead of throwing.
+   */
+  truncateAtLimit?: boolean;
 }
 
 export interface GuardedTextHttpResult {
@@ -60,7 +66,27 @@ export interface GuardedTextHttpResult {
   url: string;
   contentType: string;
   text: string;
-  truncated: false;
+  /** True when reading stopped at `maxBytes` before the body ended. */
+  truncated: boolean;
+  /** Decoded body bytes received; at most `maxBytes`. */
+  bytesRead: number;
+  /** The byte ceiling applied to this response. */
+  maxBytes: number;
+  /** Content-Length of a body sent without content encoding, when declared. */
+  declaredBytes?: number;
+}
+
+/**
+ * The body's byte length when the server declared it for the bytes the reader
+ * sees: with a content encoding, Content-Length counts the encoded bytes.
+ */
+function declaredBodyBytes(headers: Headers): number | undefined {
+  const encoding = headers.get("content-encoding")?.trim().toLowerCase();
+  if (encoding && encoding !== "identity") return undefined;
+  const raw = headers.get("content-length")?.trim();
+  if (!raw || !/^\d+$/.test(raw)) return undefined;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) ? value : undefined;
 }
 
 function isTextualContentType(contentType: string): boolean {
@@ -84,12 +110,14 @@ function isTextualContentType(contentType: string): boolean {
 async function readTextWithinLimit(
   response: Response,
   maxBytes: number,
-): Promise<string> {
-  if (!response.body) return "";
+  truncateAtLimit: boolean,
+): Promise<{ text: string; bytesRead: number; truncated: boolean }> {
+  if (!response.body) return { text: "", bytesRead: 0, truncated: false };
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   const chunks: Uint8Array[] = [];
   let bytes = 0;
+  let truncated = false;
 
   try {
     while (true) {
@@ -97,9 +125,15 @@ async function readTextWithinLimit(
       if (done) break;
       if (bytes + value.byteLength > maxBytes) {
         await reader.cancel();
-        throw new Error(
-          `Response body exceeds the ${maxBytes}-byte safety ceiling`,
-        );
+        if (!truncateAtLimit) {
+          throw new Error(
+            `Response body exceeds the ${maxBytes}-byte safety ceiling`,
+          );
+        }
+        chunks.push(value.subarray(0, maxBytes - bytes));
+        bytes = maxBytes;
+        truncated = true;
+        break;
       }
       chunks.push(value);
       bytes += value.byteLength;
@@ -112,8 +146,10 @@ async function readTextWithinLimit(
   for (const chunk of chunks) {
     text += decoder.decode(chunk, { stream: true });
   }
-  text += decoder.decode();
-  return text;
+  // A cut can split a UTF-8 sequence; its partial bytes are dropped rather
+  // than flushed as U+FFFD.
+  if (!truncated) text += decoder.decode();
+  return { text, bytesRead: bytes, truncated };
 }
 
 /**
@@ -206,17 +242,24 @@ export async function guardedTextHttpRequest(
       void guarded.response.body?.cancel().catch(() => {});
       throw new Error(`Unsupported content type: ${contentType || "unknown"}`);
     }
-    const text = await readTextWithinLimit(
+    const maxBytes =
+      typeof options.maxBytes === "function"
+        ? options.maxBytes(contentType)
+        : (options.maxBytes ?? DEFAULT_MAX_BYTES);
+    const read = await readTextWithinLimit(
       guarded.response,
-      options.maxBytes ?? DEFAULT_MAX_BYTES,
+      maxBytes,
+      options.truncateAtLimit === true,
     );
+    const declaredBytes = declaredBodyBytes(guarded.response.headers);
     return {
       ok: guarded.response.ok,
       status: guarded.response.status,
       url: guarded.finalUrl,
       contentType,
-      text,
-      truncated: false,
+      ...read,
+      maxBytes,
+      ...(declaredBytes !== undefined ? { declaredBytes } : {}),
     };
   } finally {
     await guarded.release();

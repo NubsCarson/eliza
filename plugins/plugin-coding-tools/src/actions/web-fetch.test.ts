@@ -256,11 +256,14 @@ describe("coding-tools WEB_FETCH", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("rejects a response beyond the complete-capture ceiling without partial text", async () => {
+  it("returns the first window of a text response past its 256 KB ceiling with the exact cut facts", async () => {
     usePinnedRoutes({
       "https://public.example.test/large.txt": new Response(
         "x".repeat(300_000),
-        { status: 200, headers: { "content-type": "text/plain" } },
+        {
+          status: 200,
+          headers: { "content-type": "text/plain", "content-length": "300000" },
+        },
       ),
     });
 
@@ -268,9 +271,19 @@ describe("coding-tools WEB_FETCH", () => {
       url: "https://public.example.test/large.txt",
     });
 
-    expect(result.success).toBe(false);
-    expect(result.text).toContain("safety ceiling");
-    expect(result.text).not.toContain("x".repeat(100));
+    expect(result.success, result.text).toBe(true);
+    expect(result.text).toMatch(
+      /^\[WEB_FETCH partial body: characters 0-16000 of 262144 \(text\)\. The response body \(300000 bytes\) is larger than the 262144-byte read ceiling for HTML and text: reading stopped at 262144 bytes and only its first 262144 characters were kept for paging; nothing after them was read\. To get the rest, narrow the request: /,
+    );
+    expect(result.text).not.toContain("x".repeat(16_001));
+    expect(result.data).toMatchObject({
+      kind: "text",
+      truncated: true,
+      response_truncated: true,
+      bytes_read: 262_144,
+      byte_ceiling: 262_144,
+      declared_bytes: 300_000,
+    });
   });
 
   it.each([
@@ -1049,6 +1062,225 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
     expect(pageOf(other)).toBe(releaseJson.slice(PAGE, PAGE * 2));
     expect(server.dispatched()).toBe(2);
   });
+
+  /** A releases page shaped like api.github.com's: each release carries up
+   * to 1,000 asset records of ~1.5 KB, so one release is ~1.5 MB. */
+  function githubReleases(count: number): Record<string, unknown>[] {
+    return Array.from({ length: count }, (_, index) => ({
+      tag_name: `v${count - index}.0.0`,
+      name: `Release ${count - index}`,
+      html_url: `https://github.com/o/r/releases/tag/v${count - index}.0.0`,
+      prerelease: index % 2 === 1,
+      draft: false,
+      published_at: `2026-09-${String(26 - index).padStart(2, "0")}T00:00:00Z`,
+      assets: Array.from({ length: 1_000 }, (_, id) => ({
+        id,
+        name: `evidence-${id}.png`,
+        browser_download_url: `https://github.com/o/r/releases/download/v${index}/${"e".repeat(1_400)}-${id}.png`,
+      })),
+    }));
+  }
+
+  it("parses a JSON body past 256 KB whole and answers a comma list of fields from it", async () => {
+    // Live: /releases/latest is 1,499,694 bytes and failed as an io_error at
+    // the old 262,144-byte ceiling for every content type.
+    const [latest] = githubReleases(1);
+    const latestJson = JSON.stringify(latest);
+    expect(latestJson.length).toBeGreaterThan(1_400_000);
+    const latestUrl = "https://api.example.test/releases/latest";
+    serveBodies({
+      [latestUrl]: () =>
+        new Response(latestJson, {
+          headers: { "content-type": "application/json; charset=utf-8" },
+        }),
+    });
+
+    const result = await runFetch({
+      url: latestUrl,
+      extract: "tag_name, name, published_at, html_url, prerelease, draft",
+    });
+
+    expect(result.success, result.text).toBe(true);
+    expect(JSON.parse(result.text ?? "")).toEqual({
+      tag_name: "v1.0.0",
+      name: "Release 1",
+      published_at: "2026-09-26T00:00:00Z",
+      html_url: "https://github.com/o/r/releases/tag/v1.0.0",
+      prerelease: false,
+      draft: false,
+    });
+    expect(result.data).toMatchObject({
+      kind: "json",
+      truncated: false,
+      extract_resolved: true,
+    });
+    expect(result.data).not.toHaveProperty("response_truncated");
+    expect(result.data).not.toHaveProperty("extract_unresolved");
+  });
+
+  it("maps * over a multi-megabyte releases page so one small call answers for every item", async () => {
+    const releases = githubReleases(4);
+    const body = JSON.stringify(releases);
+    expect(body.length).toBeGreaterThan(5_000_000);
+    const listUrl = "https://api.example.test/releases?per_page=4";
+    serveBodies({
+      [listUrl]: () =>
+        new Response(body, {
+          headers: { "content-type": "application/json" },
+        }),
+    });
+
+    const result = await runFetch({
+      url: listUrl,
+      extract: "*.tag_name, *.prerelease",
+    });
+
+    expect(result.success, result.text).toBe(true);
+    expect(JSON.parse(result.text ?? "")).toEqual({
+      "*.tag_name": ["v4.0.0", "v3.0.0", "v2.0.0", "v1.0.0"],
+      "*.prerelease": [false, true, false, true],
+    });
+    expect(result.data).toMatchObject({ extract_resolved: true });
+  });
+
+  it("cuts a JSON body past the 8 MiB ceiling to a first window and says how to narrow the request", async () => {
+    const body = JSON.stringify(githubReleases(6));
+    expect(body.length).toBeGreaterThan(8 * 1024 * 1024);
+    const listUrl = "https://api.example.test/releases?per_page=6";
+    serveBodies({
+      [listUrl]: () =>
+        new Response(body, {
+          headers: { "content-type": "application/json" },
+        }),
+    });
+
+    const result = await runFetch({
+      url: listUrl,
+      extract: "*.tag_name",
+    });
+
+    expect(result.success, result.text).toBe(true);
+    expect(result.text).toContain(
+      "The response body (size not declared) is larger than the 8388608-byte read ceiling for JSON: reading stopped at 8388608 bytes and only its first 262144 characters were kept for paging; nothing after them was read. A JSON body is parsed only when read whole, so this one was not parsed and extract did not apply. To get the rest, narrow the request: a more specific URL, a single-item endpoint, or fewer items per page (per_page/limit).",
+    );
+    expect(pageOf(result)).toBe(body.slice(0, PAGE));
+    expect(result.data).toMatchObject({
+      kind: "text",
+      truncated: true,
+      response_truncated: true,
+      bytes_read: 8 * 1024 * 1024,
+      byte_ceiling: 8 * 1024 * 1024,
+      extract_resolved: false,
+      extract_note: expect.stringContaining("did not apply"),
+    });
+    expect(readViewOf(result).slice.range).not.toHaveProperty("total");
+  });
+
+  it("pages a cut window to its last page and marks that page as source loss, not complete", async () => {
+    const server = serveBodies({
+      "https://public.example.test/cut.txt": () =>
+        new Response("z".repeat(400_000), {
+          headers: { "content-type": "text/plain" },
+        }),
+    });
+    const pages: string[] = [];
+    let result = await runFetch({ url: "https://public.example.test/cut.txt" });
+    for (let guard = 0; guard < 30; guard++) {
+      expect(result.success, result.text).toBe(true);
+      pages.push(pageOf(result));
+      const view = readViewOf(result);
+      if (!view.slice.hasMore) break;
+      result = await runFetch({
+        url: "https://public.example.test/cut.txt",
+        offset: view.slice.nextOffset,
+        expectedRevision: view.reference.revision,
+      });
+    }
+
+    expect(pages.join("")).toBe("z".repeat(262_144));
+    expect(server.dispatched()).toBe(1);
+    expect(readViewOf(result).slice).toMatchObject({
+      completeness: "partial-source-loss",
+      hasMore: false,
+      reason: "response body cut at the 262144-byte read ceiling",
+    });
+    expect(result.text).toMatch(
+      /^\[WEB_FETCH partial body: characters \d+-262144 of 262144 \(text\); last page that was read\./,
+    );
+    expect(result.text).not.toContain("complete");
+    expect(result.data).toMatchObject({
+      truncated: false,
+      response_truncated: true,
+    });
+  });
+
+  it("pages a * extract without a root outline and continues the same extract from the kept copy", async () => {
+    const server = serveBodies({ [releaseUrl]: jsonResponse });
+    const names = JSON.stringify(
+      release.map((item) => item.assets.map((asset) => asset.uploader)),
+    );
+    expect(names.length).toBeGreaterThan(PAGE);
+
+    const first = await runFetch({
+      url: releaseUrl,
+      extract: "*.assets.*.uploader",
+    });
+    expect(first.success, first.text).toBe(true);
+    expect(pageOf(first)).toBe(names.slice(0, PAGE));
+    expect(first.text).not.toContain("JSON outline");
+    expect(first.text).toContain(
+      'This body is what extract "*.assets.*.uploader" built',
+    );
+    expect(first.data).toMatchObject({ extract_resolved: true });
+
+    const view = readViewOf(first);
+    const second = await runFetch({
+      url: releaseUrl,
+      extract: "*.assets.*.uploader",
+      offset: view.slice.nextOffset,
+      expectedRevision: view.reference.revision,
+    });
+    expect(second.success, second.text).toBe(true);
+    expect(pageOf(second)).toBe(names.slice(PAGE, PAGE * 2));
+    expect(server.dispatched()).toBe(1);
+  });
+
+  it("holds retained bodies to two JSON ceilings of characters, evicting the oldest first", async () => {
+    const big = (fill: string) => JSON.stringify(fill.repeat(6_000_000));
+    const urls = ["a", "b", "c"].map(
+      (fill) => `https://api.example.test/big-${fill}`,
+    );
+    const server = serveBodies(
+      Object.fromEntries(
+        urls.map((url, index) => [
+          url,
+          () =>
+            new Response(big("abc"[index] ?? ""), {
+              headers: { "content-type": "application/json" },
+            }),
+        ]),
+      ),
+    );
+    const revisions: string[] = [];
+    for (const url of urls) {
+      const view = readViewOf(await runFetch({ url }));
+      revisions.push(view.reference.revision ?? "");
+    }
+    expect(server.dispatched()).toBe(3);
+    const continueFrom = async (index: number) => {
+      const before = server.dispatched();
+      const result = await runFetch({
+        url: urls[index] ?? "",
+        offset: PAGE,
+        expectedRevision: revisions[index],
+      });
+      expect(result.success, result.text).toBe(true);
+      return server.dispatched() - before;
+    };
+    expect(await continueFrom(2)).toBe(0);
+    expect(await continueFrom(1)).toBe(0);
+    expect(await continueFrom(0)).toBe(1);
+  });
 });
 
 describe("coding-tools WEB_FETCH extract addressing", () => {
@@ -1094,6 +1326,155 @@ describe("coding-tools WEB_FETCH extract addressing", () => {
     expect(result.success).toBe(true);
     expect(result.text).toBe(expected);
     expect(result.data).toMatchObject({ extract_resolved: true });
+  });
+
+  const releases = JSON.stringify([
+    {
+      tag_name: "v2",
+      prerelease: false,
+      assets: [{ name: "a" }, { name: "b" }],
+    },
+    { tag_name: "v2-beta", prerelease: true, assets: [], body: "notes" },
+    { tag_name: "v1", prerelease: false, assets: [{ name: "c" }] },
+  ]);
+
+  async function fetchJson(json: string, extract: string) {
+    usePinnedRoutes({
+      "https://public.example.test/json": new Response(json, {
+        headers: { "content-type": "application/json" },
+      }),
+    });
+    return runFetch({ url: "https://public.example.test/json", extract });
+  }
+
+  it.each([
+    ["*.tag_name", releases, ["v2", "v2-beta", "v1"]],
+    ["$[*].tag_name", releases, ["v2", "v2-beta", "v1"]],
+    ["*.assets.*.name", releases, [["a", "b"], [], ["c"]]],
+    ["*.body", releases, [null, "notes", null]],
+    [
+      "rates.*.value",
+      JSON.stringify({ rates: { usd: { value: 1 }, eur: { value: 0.9 } } }),
+      { usd: 1, eur: 0.9 },
+    ],
+    ['"*"', JSON.stringify({ "*": "star key", a: 2 }), "star key"],
+  ])("maps the * path %s", async (extract, json, expected) => {
+    const result = await fetchJson(json, extract);
+    expect(result.success, result.text).toBe(true);
+    expect(JSON.parse(result.text ?? "")).toEqual(expected);
+    expect(result.data).toMatchObject({ extract_resolved: true });
+  });
+
+  it.each([
+    [
+      "*.tag_name, *.prerelease",
+      releases,
+      {
+        "*.tag_name": ["v2", "v2-beta", "v1"],
+        "*.prerelease": [false, true, false],
+      },
+    ],
+    [
+      'name, "a,b", 0',
+      JSON.stringify({ name: "n", "a,b": 1, "0": "zero" }),
+      { name: "n", '"a,b"': 1, "0": "zero" },
+    ],
+    ["x, y", JSON.stringify({ "x, y": "one key", x: 1, y: 2 }), "one key"],
+    ["tag_name,", JSON.stringify({ tag_name: "v2" }), "v2"],
+  ])("answers the path list %s", async (extract, json, expected) => {
+    const result = await fetchJson(json, extract);
+    expect(result.success, result.text).toBe(true);
+    expect(JSON.parse(result.text ?? "")).toEqual(expected);
+    expect(result.data).toMatchObject({ extract_resolved: true });
+  });
+
+  it("reports each path of a list that misses and keeps the paths that resolved", async () => {
+    const result = await fetchJson(
+      JSON.stringify({ tag_name: "v2", draft: false }),
+      "tag_name, nme, draft",
+    );
+    expect(JSON.parse(result.text ?? "")).toEqual({
+      tag_name: "v2",
+      draft: false,
+    });
+    expect(result.data).toMatchObject({
+      extract_resolved: false,
+      extract_note: expect.stringContaining(
+        "the body holds only the paths that did",
+      ),
+      extract_unresolved: {
+        nme: 'the response root is object(2 keys) with no "nme"',
+      },
+    });
+  });
+
+  it("names * for a field asked of an array and never passes the whole array off as the fields", async () => {
+    const list = await fetchJson(releases, "tag_name, name");
+    expect(list.text).toBe(releases);
+    expect(list.data).toMatchObject({
+      extract_resolved: false,
+      extract_note: expect.stringContaining("did not resolve"),
+      extract_unresolved: {
+        tag_name:
+          'the response root is array(3) with no "tag_name"; *.tag_name reads it from every item',
+        name: 'the response root is array(3) with no "name"; *.name reads it from every item',
+      },
+    });
+
+    const single = await fetchJson(releases, "assets.name");
+    expect(single.data).toMatchObject({
+      extract_resolved: false,
+      extract_unresolved: {
+        "assets.name":
+          'the response root is array(3) with no "assets"; *.assets.name reads it from every item',
+      },
+    });
+
+    const none = await fetchJson(releases, "*.nope");
+    expect(none.data).toMatchObject({
+      extract_resolved: false,
+      extract_unresolved: {
+        "*.nope": '* is object(3 keys) with no "nope"',
+      },
+    });
+
+    const index = await fetchJson(releases, "7.tag_name");
+    expect(index.data).toMatchObject({
+      extract_unresolved: {
+        "7.tag_name": "the response root is array(3) with no index 7",
+      },
+    });
+  });
+
+  it("holds a path list to the extract result ceiling instead of multiplying the body", async () => {
+    const json = JSON.stringify({ big: "b".repeat(3_000_000) });
+    const result = await fetchJson(json, 'big, $.big, "big"');
+    expect(result.success, result.text).toBe(true);
+    expect(result.data).toMatchObject({
+      extract_resolved: false,
+      extract_unresolved: {
+        '"big"': expect.stringContaining("not included"),
+      },
+    });
+    const view = (result.data as { readView: ReadView }).readView;
+    expect(view.slice.range.total).toBe(
+      JSON.stringify({ big: "", "$.big": "" }).length + 6_000_000,
+    );
+  });
+
+  it("parses a text/plain body as JSON when extract asks for a path", async () => {
+    usePinnedRoutes({
+      "https://public.example.test/raw.json": new Response(
+        JSON.stringify({ version: "2.0.3" }),
+        { headers: { "content-type": "text/plain; charset=utf-8" } },
+      ),
+    });
+    const result = await runFetch({
+      url: "https://public.example.test/raw.json",
+      extract: "version",
+    });
+    expect(result.text).toBe('"2.0.3"');
+    expect(result.data).toMatchObject({ kind: "json", extract_resolved: true });
   });
 
   it("says so when an extract path does not resolve", async () => {

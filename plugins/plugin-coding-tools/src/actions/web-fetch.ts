@@ -115,6 +115,25 @@ const MAX_JSON_EXTRACT_DEPTH = 16;
 const MAX_JSON_EXTRACT_PATH_LENGTH = 1024;
 const MAX_JSON_EXTRACT_SEGMENT_LENGTH = 256;
 
+/**
+ * Bytes read from an HTML or text response. A longer one is cut here and its
+ * first window is returned with the cut facts: a page is useful well before
+ * its end, and only the first window is kept for paging.
+ */
+const WEB_FETCH_MAX_BYTES = 256 * 1024;
+/**
+ * Bytes read from a JSON response (or any non-HTML one when extract is given),
+ * which has to be read whole to be parsed. GitHub caps a release at 1,000
+ * assets, and such a release object measures about 1.5 MB, so 8 MiB holds
+ * /releases/latest and a releases page of up to five full releases. Reading,
+ * parsing and re-serializing a real 7.7 MB releases page measured ~42 MB of
+ * transient heap. A larger body is cut like text, and the result says how to
+ * narrow the request.
+ */
+const WEB_FETCH_MAX_JSON_BYTES = 8 * 1024 * 1024;
+/** Characters an extract built from several paths may hold. */
+const MAX_JSON_EXTRACT_RESULT_CHARS = WEB_FETCH_MAX_JSON_BYTES;
+
 /** Index of the quote closing the JSON string literal opened at `open`. */
 function closingQuoteIndex(path: string, open: number): number {
   for (let index = open + 1; index < path.length; index++) {
@@ -123,6 +142,13 @@ function closingQuoteIndex(path: string, open: number): number {
   }
   return -1;
 }
+
+/**
+ * A bare `*` segment: every item of an array, or every value of an object.
+ * A key that is literally "*" is spelled as the string literal `"*"`.
+ */
+const ANY_SEGMENT: unique symbol = Symbol("*");
+type PathSegment = string | typeof ANY_SEGMENT;
 
 /**
  * Splits an extract path into property keys. A segment is bare text up to the
@@ -134,13 +160,13 @@ function closingQuoteIndex(path: string, open: number): number {
 function splitExtractPath(
   path: string,
   quotedSegments: boolean,
-): string[] | undefined {
+): PathSegment[] | undefined {
   if (path.length === 0 || path.length > MAX_JSON_EXTRACT_PATH_LENGTH)
     return undefined;
-  const keys: string[] = [];
+  const keys: PathSegment[] = [];
   let start = 0;
   for (;;) {
-    let key: string | undefined;
+    let key: PathSegment | undefined;
     let end = -1;
     const close =
       quotedSegments && path[start] === '"'
@@ -164,8 +190,10 @@ function splitExtractPath(
       end = dot === -1 ? path.length : dot;
       key = path.slice(start, end);
       if (key.length === 0) return undefined;
+      if (key === "*") key = ANY_SEGMENT;
     }
-    if (key.length > MAX_JSON_EXTRACT_SEGMENT_LENGTH) return undefined;
+    if (typeof key === "string" && key.length > MAX_JSON_EXTRACT_SEGMENT_LENGTH)
+      return undefined;
     keys.push(key);
     if (keys.length > MAX_JSON_EXTRACT_DEPTH) return undefined;
     if (end === path.length) return keys;
@@ -174,94 +202,269 @@ function splitExtractPath(
 }
 
 /** The extract path that names `keys`; the inverse of splitExtractPath. */
-function formatExtractPath(keys: readonly string[]): string {
+function formatExtractPath(keys: readonly PathSegment[]): string {
   return keys
-    .map((key) => (/^[\w$-]+$/.test(key) ? key : JSON.stringify(key)))
+    .map((key) =>
+      key === ANY_SEGMENT
+        ? "*"
+        : /^[\w$-]+$/.test(key)
+          ? key
+          : JSON.stringify(key),
+    )
     .join(".");
+}
+
+/**
+ * Splits `extract` on the commas that separate paths, leaving a comma inside
+ * a quoted segment (`"a,b".c`) to that segment.
+ */
+function splitExtractList(extract: string): string[] {
+  const paths: string[] = [];
+  let start = 0;
+  let segmentStart = true;
+  for (let index = 0; index < extract.length; index++) {
+    const char = extract[index];
+    if (char === '"' && segmentStart) {
+      const close = closingQuoteIndex(extract, index);
+      if (close !== -1) {
+        index = close;
+        segmentStart = false;
+        continue;
+      }
+    }
+    if (char === ",") {
+      paths.push(extract.slice(start, index));
+      start = index + 1;
+    }
+    if (char !== " ") segmentStart = char === "," || char === ".";
+  }
+  paths.push(extract.slice(start));
+  return paths.map((path) => path.trim()).filter((path) => path.length > 0);
+}
+
+type PathResolution =
+  | { value: unknown; keys: PathSegment[] }
+  | { miss: string; depth: number };
+
+/**
+ * Walks `keys` from `root`. `*` maps the rest of the path over every item of
+ * an array (keeping positions, null where an item lacks it) or every value of
+ * an object, and resolves while at least one of them does. A miss names where
+ * the walk stopped and what was there.
+ */
+function resolveJsonKeys(
+  root: unknown,
+  keys: readonly PathSegment[],
+): PathResolution {
+  const missAt = (at: number, current: unknown): PathResolution => {
+    const key = keys[at] as PathSegment;
+    const where =
+      at === 0 ? "the response root" : formatExtractPath(keys.slice(0, at));
+    const wanted =
+      key === ANY_SEGMENT
+        ? "items"
+        : Array.isArray(current) && /^\d+$/.test(key)
+          ? `index ${key}`
+          : JSON.stringify(key);
+    const mapped =
+      Array.isArray(current) && key !== ANY_SEGMENT && !/^\d+$/.test(key)
+        ? `; ${formatExtractPath([...keys.slice(0, at), ANY_SEGMENT, ...keys.slice(at)])} reads it from every item`
+        : "";
+    return {
+      miss: `${where} is ${describeJsonValue(current)} with no ${wanted}${mapped}`,
+      depth: at,
+    };
+  };
+  const walk = (current: unknown, at: number): PathResolution => {
+    if (at === keys.length) return { value: current, keys: [...keys] };
+    if (current === null || typeof current !== "object")
+      return missAt(at, current);
+    const key = keys[at] as PathSegment;
+    if (key === ANY_SEGMENT) {
+      const entries: [string, unknown][] = Array.isArray(current)
+        ? current.map((item, index) => [String(index), item])
+        : Object.entries(current as Record<string, unknown>);
+      let firstMiss: PathResolution | undefined;
+      let hits = 0;
+      const mapped = entries.map(([entryKey, item]): [string, unknown] => {
+        const resolved = walk(item, at + 1);
+        if ("miss" in resolved) {
+          firstMiss ??= resolved;
+          return [entryKey, null];
+        }
+        hits++;
+        return [entryKey, resolved.value];
+      });
+      if (firstMiss && hits === 0) return firstMiss;
+      return {
+        value: Array.isArray(current)
+          ? mapped.map(([, value]) => value)
+          : Object.fromEntries(mapped),
+        keys: [...keys],
+      };
+    }
+    let descriptor: PropertyDescriptor | undefined;
+    try {
+      descriptor = Object.getOwnPropertyDescriptor(current as object, key);
+    } catch {
+      return missAt(at, current);
+    }
+    if (!descriptor || !("value" in descriptor)) return missAt(at, current);
+    return walk(descriptor.value, at + 1);
+  };
+  return walk(root, 0);
 }
 
 /**
  * Resolves an extract path in the outline's own syntax first. A path that
  * misses is then read with every "." as a separator (a key that really begins
  * with a quote keeps its literal meaning), and last as a JSONPath spelling of
- * array items (`current_condition[0]`, `$.items[2].name`), so a key that
- * really contains brackets is never reinterpreted while it exists.
+ * array items (`current_condition[0]`, `$.items[2].name`, `$[*].name`), so a
+ * key that really contains brackets is never reinterpreted while it exists.
+ * A miss reports the reading that got furthest.
  */
-function resolveExtractPath(
-  root: unknown,
-  path: string,
-): { value: unknown; keys: string[] } | undefined {
+function resolveExtractPath(root: unknown, path: string): PathResolution {
   const dotted = path
     .replace(/^\$(?=\.|\[|$)/, "")
-    .replace(/\[(\d+)\]/g, ".$1")
+    .replace(/\[(\d+|\*)\]/g, ".$1")
     .replace(/^\./, "");
   const candidates = [
     splitExtractPath(path, true),
     path.includes('"') ? splitExtractPath(path, false) : undefined,
     dotted !== path ? splitExtractPath(dotted, true) : undefined,
   ];
+  let furthest: { miss: string; depth: number } | undefined;
   for (const keys of candidates) {
     if (!keys) continue;
-    const value = resolveJsonKeys(root, keys);
-    if (value !== undefined) return { value, keys };
+    const resolved = resolveJsonKeys(root, keys);
+    if ("value" in resolved) return resolved;
+    if (!furthest || resolved.depth > furthest.depth) furthest = resolved;
   }
-  return undefined;
-}
-
-function resolveJsonKeys(root: unknown, keys: readonly string[]): unknown {
-  let current = root;
-  for (const key of keys) {
-    if (current === null || typeof current !== "object") return undefined;
-    let descriptor: PropertyDescriptor | undefined;
-    try {
-      descriptor = Object.getOwnPropertyDescriptor(current as object, key);
-    } catch {
-      return undefined;
+  return (
+    furthest ?? {
+      miss: `not a valid path (an empty segment, over ${MAX_JSON_EXTRACT_DEPTH} segments, a segment over ${MAX_JSON_EXTRACT_SEGMENT_LENGTH} characters, or over ${MAX_JSON_EXTRACT_PATH_LENGTH} characters)`,
+      depth: -1,
     }
-    if (!descriptor || !("value" in descriptor)) return undefined;
-    current = descriptor.value;
-  }
-  return current;
+  );
 }
 
 type WebFetchKind = "html" | "json" | "text";
+
+interface ExtractedBody {
+  value: string;
+  kind: WebFetchKind;
+  extractResolved?: boolean;
+  /** Outline-syntax path of the single JSON value `value` holds. */
+  extractPath?: string;
+  /** `value` was built by extract: a `*` mapping or several paths. */
+  extractBuilt?: boolean;
+  /** Each extract path that did not resolve, with where it stopped. */
+  extractMisses?: Record<string, string>;
+}
+
+/**
+ * Applies `extract` to parsed JSON. One path (tried whole first, so a key
+ * that really contains a comma keeps its meaning) yields its value; several
+ * comma-separated paths yield an object keyed by path as written. The built
+ * object is held to MAX_JSON_EXTRACT_RESULT_CHARS so repeated paths cannot
+ * multiply the body; a path that would pass it is reported, not dropped.
+ */
+function extractJson(parsed: unknown, extract: string): ExtractedBody {
+  const whole = resolveExtractPath(parsed, extract);
+  if ("value" in whole) {
+    const built = whole.keys.includes(ANY_SEGMENT);
+    return {
+      value: JSON.stringify(whole.value),
+      kind: "json",
+      extractResolved: true,
+      ...(built
+        ? { extractBuilt: true }
+        : { extractPath: formatExtractPath(whole.keys) }),
+    };
+  }
+  const paths = [...new Set(splitExtractList(extract))];
+  // One path with stray commas ("tag_name,") reads as that path.
+  if (paths.length === 1 && paths[0] !== extract) {
+    return extractJson(parsed, paths[0] as string);
+  }
+  const misses = new Map<string, string>();
+  const entries: string[] = [];
+  if (paths.length < 2) misses.set(extract, whole.miss);
+  else {
+    let chars = 2;
+    for (const path of paths) {
+      const resolved = resolveExtractPath(parsed, path);
+      if ("miss" in resolved) {
+        misses.set(path, resolved.miss);
+        continue;
+      }
+      const entry = `${JSON.stringify(path)}:${JSON.stringify(resolved.value)}`;
+      if (chars + entry.length + 1 > MAX_JSON_EXTRACT_RESULT_CHARS) {
+        misses.set(
+          path,
+          `not included: with it the extract result would pass ${MAX_JSON_EXTRACT_RESULT_CHARS} characters; ask for it in a call of its own`,
+        );
+        continue;
+      }
+      entries.push(entry);
+      chars += entry.length + 1;
+    }
+  }
+  const extractMisses = Object.fromEntries(misses);
+  // A path list that resolves nowhere must not hard-fail the fetch: fall
+  // back to the full JSON so the model can still read it, with every miss
+  // reported so the whole document is never mistaken for the fields asked for.
+  if (entries.length === 0) {
+    return {
+      value: JSON.stringify(parsed),
+      kind: "json",
+      extractResolved: false,
+      extractMisses,
+    };
+  }
+  return {
+    value: `{${entries.join(",")}}`,
+    kind: "json",
+    extractResolved: misses.size === 0,
+    extractBuilt: true,
+    ...(misses.size > 0 ? { extractMisses } : {}),
+  };
+}
+
+/** Whether a response of this type is read under the JSON byte ceiling. */
+function readsAsJson(
+  contentType: string,
+  extract: string | undefined,
+): boolean {
+  const type = contentType.toLowerCase();
+  return (
+    type.includes("json") || (extract !== undefined && !type.includes("html"))
+  );
+}
 
 function extractBody(
   body: string,
   contentType: string,
   extract: string | undefined,
-): {
-  value: string;
-  kind: WebFetchKind;
-  extractResolved?: boolean;
-  extractPath?: string;
-} {
+): ExtractedBody {
   const type = contentType.toLowerCase();
   const trimmed = body.trim();
   const unresolved = extract ? { extractResolved: false } : {};
   if (type.includes("html")) {
     return { value: htmlToReadableText(body), kind: "html", ...unresolved };
   }
+  // extract names a JSON path, so a body served as text/plain (raw files)
+  // that looks like JSON is parsed for it.
   if (
     type.includes("json") ||
-    (!type && (trimmed.startsWith("{") || trimmed.startsWith("[")))
+    ((!type || extract !== undefined) &&
+      (trimmed.startsWith("{") || trimmed.startsWith("[")))
   ) {
     try {
       const parsed = JSON.parse(body) as unknown;
-      const selected = extract
-        ? resolveExtractPath(parsed, extract)
-        : undefined;
-      // A fuzzy or unresolved extract path must not hard-fail the fetch: fall back
-      // to the full JSON so the model can still read it and pick out what it needs,
-      // rather than surfacing an io_error for a best-effort path hint. The
-      // result reports the miss so the model never mistakes the whole
-      // document for the field it asked for.
-      return {
-        value: JSON.stringify(selected ? selected.value : parsed),
-        kind: "json",
-        ...(extract ? { extractResolved: selected !== undefined } : {}),
-        ...(selected ? { extractPath: formatExtractPath(selected.keys) } : {}),
-      };
+      return extract
+        ? extractJson(parsed, extract)
+        : { value: JSON.stringify(parsed), kind: "json" };
     } catch {
       // error-policy:J4 Malformed JSON falls back to raw text extraction rather than failing
       return { value: body.trim(), kind: "text", ...unresolved };
@@ -270,12 +473,37 @@ function extractBody(
   return { value: body.trim(), kind: "text", ...unresolved };
 }
 
+/**
+ * The bounded first window of a response cut at its byte ceiling. It ended
+ * early, so it is never parsed as JSON; HTML still becomes readable text.
+ */
+function cutBody(
+  body: string,
+  contentType: string,
+  extract: string | undefined,
+): ExtractedBody {
+  let end = Math.min(body.length, WEB_FETCH_MAX_BYTES);
+  if (end < body.length && isHighSurrogate(body.charCodeAt(end - 1))) end--;
+  const window = body.slice(0, end);
+  const html = contentType.toLowerCase().includes("html");
+  return {
+    value: html ? htmlToReadableText(window) : window.trim(),
+    kind: html ? "html" : "text",
+    ...(extract ? { extractResolved: false } : {}),
+  };
+}
+
 /** Characters of extracted body one WEB_FETCH result carries into the model. */
 export const DEFAULT_WEB_FETCH_PAGE_CHARS = 16_000;
 const MIN_WEB_FETCH_PAGE_CHARS = 1_000;
 const MAX_WEB_FETCH_PAGE_CHARS = 1_000_000;
 const CONTINUATION_TTL_MS = 15 * 60_000;
 const CONTINUATION_MAX_ENTRIES = 8;
+/**
+ * Characters all retained bodies may hold together (two bodies at the JSON
+ * ceiling); the most recent body is always kept.
+ */
+const CONTINUATION_MAX_CHARS = 2 * WEB_FETCH_MAX_JSON_BYTES;
 const JSON_OUTLINE_MAX_PATHS = 48;
 const JSON_OUTLINE_MAX_DEPTH = 3;
 const REVISION_PATTERN = /^[0-9a-f]{64}$/;
@@ -314,6 +542,17 @@ interface FetchedBody {
   extractResolved?: boolean;
   /** Outline-syntax path of the JSON value `text` holds, when extract resolved. */
   extractPath?: string;
+  /** `text` was built by extract (a `*` mapping or several paths). */
+  extractBuilt?: boolean;
+  extractMisses?: Record<string, string>;
+  /** Set when reading stopped at the byte ceiling; `text` is its first window. */
+  cut?: {
+    bytesRead: number;
+    maxBytes: number;
+    declaredBytes?: number;
+    /** Read under the JSON ceiling, to be parsed. */
+    json: boolean;
+  };
   metadata: {
     final_url: string;
     status: number;
@@ -354,10 +593,19 @@ function rememberBody(scope: string, body: FetchedBody): void {
     body,
     expiresAt: Date.now() + CONTINUATION_TTL_MS,
   });
-  while (continuationBodies.size > CONTINUATION_MAX_ENTRIES) {
-    const oldest = continuationBodies.keys().next().value;
-    if (oldest === undefined) break;
+  let chars = 0;
+  for (const entry of continuationBodies.values()) {
+    chars += entry.body.text.length;
+  }
+  while (
+    continuationBodies.size > 1 &&
+    (continuationBodies.size > CONTINUATION_MAX_ENTRIES ||
+      chars > CONTINUATION_MAX_CHARS)
+  ) {
+    const [oldest, entry] = continuationBodies.entries().next().value ?? [];
+    if (oldest === undefined || entry === undefined) break;
     continuationBodies.delete(oldest);
+    chars -= entry.body.text.length;
   }
 }
 
@@ -462,9 +710,35 @@ function jsonOutline(value: unknown, basePath: string): string {
   return lines.join("\n");
 }
 
+/** The exact facts of a cut response and how to get a body that fits. */
+function describeCut(cut: NonNullable<FetchedBody["cut"]>, kept: number) {
+  const size =
+    cut.declaredBytes !== undefined
+      ? `${cut.declaredBytes} bytes`
+      : "size not declared";
+  const json = cut.json
+    ? " A JSON body is parsed only when read whole, so this one was not parsed and extract did not apply."
+    : "";
+  return `The response body (${size}) is larger than the ${cut.maxBytes}-byte read ceiling for ${cut.json ? "JSON" : "HTML and text"}: reading stopped at ${cut.bytesRead} bytes and only its first ${kept} characters were kept for paging; nothing after them was read.${json} To get the rest, narrow the request: a more specific URL, a single-item endpoint, or fewer items per page (per_page/limit).`;
+}
+
+function extractNote(body: FetchedBody): string {
+  if (body.cut) {
+    return `extract "${body.extract}" did not apply: the response was cut at its read ceiling, so it was not parsed`;
+  }
+  if (body.kind !== "json") {
+    return `extract "${body.extract}" did not resolve (the response is ${body.kind}, not JSON); the whole response body is returned instead of that field`;
+  }
+  return body.extractBuilt
+    ? "some extract paths did not resolve (each is in extract_unresolved with where it stopped); the body holds only the paths that did"
+    : `extract "${body.extract}" did not resolve (see extract_unresolved for where it stopped); the whole response body is returned instead of the fields asked for`;
+}
+
 /**
  * `truncated` is true exactly when the result's readView is
  * partial-recoverable: characters after this text exist and are not shown.
+ * `response_truncated` is the separate fact that reading stopped at the byte
+ * ceiling, so nothing past the kept window exists to page.
  * `supersededRevision` is the stale revision an offset-0 read replaced.
  */
 function bodyResultData(
@@ -480,15 +754,24 @@ function bodyResultData(
       "HTTP retrieval completed; not the source publication or market update time",
     kind: body.kind,
     truncated,
+    ...(body.cut
+      ? {
+          response_truncated: true,
+          bytes_read: body.cut.bytesRead,
+          byte_ceiling: body.cut.maxBytes,
+          ...(body.cut.declaredBytes !== undefined
+            ? { declared_bytes: body.cut.declaredBytes }
+            : {}),
+        }
+      : {}),
     ...(supersededRevision ? { superseded_revision: supersededRevision } : {}),
     ...(body.extract !== undefined && body.extractResolved !== undefined
       ? {
           extract_resolved: body.extractResolved,
-          ...(body.extractResolved
-            ? {}
-            : {
-                extract_note: `extract "${body.extract}" did not resolve${body.kind === "json" ? "" : ` (the response is ${body.kind}, not JSON)`}; the whole response body is returned instead of that field`,
-              }),
+          ...(body.extractResolved ? {} : { extract_note: extractNote(body) }),
+          ...(body.extractMisses
+            ? { extract_unresolved: body.extractMisses }
+            : {}),
         }
       : {}),
   };
@@ -541,16 +824,21 @@ function pagedBodyResult(
   const jsonHint =
     body.kind !== "json"
       ? ""
-      : body.extractPath
-        ? ` This body is the JSON value at extract path ${body.extractPath}. To read one field of it whole instead, pass extract with the field's full path from the response root (${body.extractPath}.<field path>, array indexes as numbers).`
-        : ' To read one JSON field whole instead, pass extract with a dotted path (array indexes as numbers, e.g. "0.name").';
+      : body.extractBuilt
+        ? ` This body is what extract ${JSON.stringify(body.extract)} built; to shorten it, ask for fewer or deeper paths, or an index in place of *.`
+        : body.extractPath
+          ? ` This body is the JSON value at extract path ${body.extractPath}. To read one field of it whole instead, pass extract with the field's full path from the response root (${body.extractPath}.<field path>, array indexes as numbers).`
+          : ' To read only the fields you need instead, pass extract: a dotted path (array indexes as numbers, e.g. "0.name"), * for every item ("*.name"), or several paths comma-separated ("*.name, *.id").';
+  const cutNote = body.cut ? ` ${describeCut(body.cut, total)}` : "";
   const header = hasMore
-    ? `[WEB_FETCH partial body: ${shown}.${earlier}${superseded} The remaining ${total - end} characters are not shown here; they are kept exactly for continuation. Read the next page with WEB_FETCH ${nextCall}.${jsonHint}]`
-    : start > 0
-      ? `[WEB_FETCH partial body: ${shown}; final page.${earlier}]`
-      : `[WEB_FETCH body: ${shown}; complete.]`;
+    ? `[WEB_FETCH partial body: ${shown}.${earlier}${superseded}${cutNote} The remaining ${total - end} characters are not shown here; they are kept exactly for continuation. Read the next page with WEB_FETCH ${nextCall}.${jsonHint}]`
+    : body.cut
+      ? `[WEB_FETCH partial body: ${shown}; last page that was read.${earlier}${superseded}${cutNote}]`
+      : start > 0
+        ? `[WEB_FETCH partial body: ${shown}; final page.${earlier}]`
+        : `[WEB_FETCH body: ${shown}; complete.]`;
   let outline = "";
-  if (hasMore && start === 0 && body.kind === "json") {
+  if (hasMore && start === 0 && body.kind === "json" && !body.extractBuilt) {
     try {
       outline = `JSON outline (${body.extractPath ? "full extract path from the response root" : "extract path"}: type):\n${jsonOutline(JSON.parse(body.text), body.extractPath ?? "")}\n`;
     } catch {
@@ -567,14 +855,24 @@ function pagedBodyResult(
       resumability: "session-safe",
     },
     slice: {
-      range: { unit: "fragment", start, end, total },
+      // A cut response's own length is unknown, so it carries no total.
+      range: { unit: "fragment", start, end, ...(body.cut ? {} : { total }) },
       hasPrevious: start > 0,
       hasMore,
       ...(hasMore ? { nextOffset: end } : {}),
       revision: body.revision,
-      completeness: hasMore ? "partial-recoverable" : "complete",
+      completeness: hasMore
+        ? "partial-recoverable"
+        : body.cut
+          ? "partial-source-loss"
+          : "complete",
       sliceSha256: sha256Hex(page),
       sourceSha256: body.revision,
+      ...(body.cut && !hasMore
+        ? {
+            reason: `response body cut at the ${body.cut.maxBytes}-byte read ceiling`,
+          }
+        : {}),
     },
   });
   logger.debug(
@@ -601,7 +899,7 @@ export const webFetchAction: Action = {
   routingHint:
     "fetch ONE specific URL, JSON API, or data file whose address you have or can construct exactly -> WEB_FETCH; this is the exact-and-fresh path for live NOW-values: spot crypto price -> https://api.coingecko.com/api/v3/simple/price?ids=<coin>&vs_currencies=usd, current weather -> https://wttr.in/<city>?format=j1; to discover pages with no constructable URL -> WEB_SEARCH",
   description:
-    "Fetch one specific public HTTPS URL and return readable text. Supports HTML extraction, JSON, and plain text. Prefer this over WEB_SEARCH for live NOW-values (spot prices, exchange rates, current weather) by constructing the live API URL yourself. A long body returns one page plus the exact call (offset, expectedRevision) that reads the next page. Blocks private/internal hosts, redirects to private/internal hosts, non-HTTPS URLs, binary content, oversized reads, and timeouts.",
+    "Fetch one specific public HTTPS URL and return readable text. Supports HTML extraction, JSON, and plain text. Prefer this over WEB_SEARCH for live NOW-values (spot prices, exchange rates, current weather) by constructing the live API URL yourself. A long body returns one page plus the exact call (offset, expectedRevision) that reads the next page. Reads up to 256 KB of HTML/text and 8 MB of JSON; a larger body returns its first window and says it was cut. Blocks private/internal hosts, redirects to private/internal hosts, non-HTTPS URLs, binary content, and timeouts.",
   parameters: [
     {
       name: "url",
@@ -612,7 +910,7 @@ export const webFetchAction: Action = {
     {
       name: "extract",
       description:
-        "Optional dotted JSON path when the response is JSON (array indexes as numbers, e.g. 0.name).",
+        'Optional JSON fields to return instead of the whole JSON body. A dotted path, array indexes as numbers (0.name); * maps over every array item or object value (*.tag_name), so never list indexes one by one; several paths comma-separated return an object keyed by path ("*.tag_name, *.prerelease"). Quote a key with "." or "," as a JSON string ("a.b").',
       required: false,
       schema: { type: "string" },
     },
@@ -692,7 +990,13 @@ export const webFetchAction: Action = {
     }
 
     try {
-      const response = await guardedTextHttpRequest(url);
+      const response = await guardedTextHttpRequest(url, {
+        maxBytes: (contentType) =>
+          readsAsJson(contentType, extract)
+            ? WEB_FETCH_MAX_JSON_BYTES
+            : WEB_FETCH_MAX_BYTES,
+        truncateAtLimit: true,
+      });
       const retrievedAt = new Date().toISOString();
       if (!response.ok) {
         const result = failureToActionResult(
@@ -714,11 +1018,9 @@ export const webFetchAction: Action = {
         return result;
       }
 
-      const extracted = extractBody(
-        response.text,
-        response.contentType,
-        extract,
-      );
+      const extracted = response.truncated
+        ? cutBody(response.text, response.contentType, extract)
+        : extractBody(response.text, response.contentType, extract);
       const wellFormed = toWellFormedUnicode(extracted.value);
       const body: FetchedBody = {
         url,
@@ -731,6 +1033,22 @@ export const webFetchAction: Action = {
           : {}),
         ...(extracted.extractPath !== undefined
           ? { extractPath: extracted.extractPath }
+          : {}),
+        ...(extracted.extractBuilt ? { extractBuilt: true } : {}),
+        ...(extracted.extractMisses
+          ? { extractMisses: extracted.extractMisses }
+          : {}),
+        ...(response.truncated
+          ? {
+              cut: {
+                bytesRead: response.bytesRead,
+                maxBytes: response.maxBytes,
+                ...(response.declaredBytes !== undefined
+                  ? { declaredBytes: response.declaredBytes }
+                  : {}),
+                json: readsAsJson(response.contentType, extract),
+              },
+            }
           : {}),
         metadata: {
           final_url: response.url,
@@ -759,7 +1077,8 @@ export const webFetchAction: Action = {
           },
         );
       }
-      if (offset === 0 && wellFormed.length <= pageChars) {
+      // A cut body always pages: its header carries the cut facts.
+      if (offset === 0 && !body.cut && wellFormed.length <= pageChars) {
         return successActionResult(
           wellFormed,
           bodyResultData(body, false, supersededRevision),
