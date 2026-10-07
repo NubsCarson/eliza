@@ -3145,6 +3145,49 @@ const RESTORE_CONTEXT_TOOL: ToolDefinition = {
   },
 };
 
+/**
+ * Scopes that a restoration request can still read from this context. The
+ * restoration check rejects any other scope as repeated restoration, and the
+ * tool offers only these, so the model is never handed a scope whose call
+ * ends the turn (live 2026-10-07: after FACTS was restored, the background
+ * history deferral kept RESTORE_CONTEXT offered with scope=providers, and a
+ * second providers read threw out of the nested BROWSER planner).
+ */
+function restorableContextScopes(original: ContextObject): {
+  history: boolean;
+  providers: boolean;
+} {
+  return {
+    history:
+      selectCompletionContext(original).applied ||
+      projectBackgroundHistory(original).applied ||
+      referencePlannerQueryTokens(original).applied,
+    providers: projectDeferredProviders(original).available.length > 0,
+  };
+}
+
+function restoreContextToolFor(original: ContextObject): ToolDefinition {
+  const restorable = restorableContextScopes(original);
+  const parameters = RESTORE_CONTEXT_TOOL.parameters;
+  return {
+    ...RESTORE_CONTEXT_TOOL,
+    parameters: {
+      ...parameters,
+      properties: {
+        ...parameters?.properties,
+        scope: {
+          type: "string",
+          enum: [
+            ...(restorable.history ? ["history"] : []),
+            ...(restorable.providers ? ["providers"] : []),
+            "full",
+          ],
+        },
+      },
+    },
+  };
+}
+
 function renderPlannerModelInput(params: {
   context: ContextObject;
   trajectory: PlannerTrajectory;
@@ -4219,7 +4262,12 @@ async function dispatchPlannerModelCall(params: {
     // strips it before dispatch.
     modelParams.tools = withTurnScopeToolArg(
       renderedInput.sourceSelectionApplied
-        ? [...(params.tools ?? []), RESTORE_CONTEXT_TOOL]
+        ? [
+            ...(params.tools ?? []),
+            restoreContextToolFor(
+              params.trajectory.modelBaseContext ?? params.context,
+            ),
+          ]
         : params.tools,
       renderedInput.messages[0]?.role === "system" &&
         typeof renderedInput.messages[0].content === "string"
@@ -4754,6 +4802,7 @@ async function callPlanner(
         : readHistory
           ? "history"
           : "providers";
+    const restorable = restorableContextScopes(original);
     if (
       params.trajectory.codingMode ||
       (!params.tools?.length && !params.allowReplyContextProjection) ||
@@ -4763,13 +4812,8 @@ async function callPlanner(
           typeof call.params?.reason !== "string" || !call.params.reason.trim(),
       ) ||
       (!readHistory && !readProviders) ||
-      (!(
-        readHistory &&
-        (selectCompletionContext(original).applied ||
-          projectBackgroundHistory(original).applied ||
-          referencePlannerQueryTokens(original).applied)
-      ) &&
-        !(readProviders && projectDeferredProviders(original).available.length))
+      (!(readHistory && restorable.history) &&
+        !(readProviders && restorable.providers))
     ) {
       throw new ElizaError(
         "Original planner context is already complete; repeated restoration is invalid",
@@ -4778,7 +4822,7 @@ async function callPlanner(
     }
     const restored =
       readProviders &&
-      projectDeferredProviders(original).available.length &&
+      restorable.providers &&
       params.runtime.restoreProviderContext
         ? await params.runtime.restoreProviderContext(original)
         : original;
