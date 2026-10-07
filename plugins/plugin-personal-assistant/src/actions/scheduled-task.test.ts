@@ -246,6 +246,7 @@ function makeDefinitionDraftState(): State {
 }
 
 interface ListResultData {
+  scope: string;
   tasks: ScheduledTask[];
   dueWindow?: "overdue" | "today";
 }
@@ -290,6 +291,9 @@ describe("SCHEDULED_TASKS list — dueWindow filter", () => {
       "overdue-task",
     ]);
     expect(data.dueWindow).toBeUndefined();
+    // Live 2026-10-07 (step-1791366230750-rr2hxh): this list was reported as
+    // the owner's open reminders; the result names the stores it excludes.
+    expect(data.scope).toContain("OWNER_REMINDERS");
     // Unfiltered list must not pay the per-task next-fire projection cost.
     expect(resolveNextFireAtCalls).toEqual([]);
     expect(resolveDueDecisionCalls).toEqual([]);
