@@ -610,12 +610,36 @@ function hasClaudeApiKey(runtime?: IAgentRuntime): boolean {
   );
 }
 
+function readCodexAuth(codexHome?: string): Record<string, unknown> | null {
+  const home = codexHome?.trim() || path.join(getUserHomeDir(), ".codex");
+  const auth = readJsonFile(path.join(home, "auth.json"));
+  return auth && typeof auth === "object" && !Array.isArray(auth)
+    ? (auth as Record<string, unknown>)
+    : null;
+}
+
+/**
+ * True when `<codexHome>/auth.json` (default `~/.codex`) holds a ChatGPT-account
+ * login, the state `codex login` leaves: `auth_mode: "chatgpt"` with a token.
+ */
+export function hasCodexChatgptLogin(codexHome?: string): boolean {
+  const auth = readCodexAuth(codexHome);
+  if (auth?.auth_mode !== "chatgpt") return false;
+  const tokens = auth.tokens;
+  if (!tokens || typeof tokens !== "object" || Array.isArray(tokens)) {
+    return false;
+  }
+  const { access_token, refresh_token } = tokens as Record<string, unknown>;
+  return [access_token, refresh_token].some(
+    (token) => typeof token === "string" && token.trim().length > 0,
+  );
+}
+
 function hasCodexSubscriptionAuth(): boolean {
-  const authPath = path.join(getUserHomeDir(), ".codex", "auth.json");
-  const auth = readJsonFile(authPath);
-  if (!auth || typeof auth !== "object" || Array.isArray(auth)) return false;
-  const key = (auth as Record<string, unknown>).OPENAI_API_KEY;
-  return typeof key === "string" && key.trim().length > 0;
+  const key = readCodexAuth()?.OPENAI_API_KEY;
+  return (
+    (typeof key === "string" && key.trim().length > 0) || hasCodexChatgptLogin()
+  );
 }
 
 function hasCodexApiKey(runtime?: IAgentRuntime): boolean {

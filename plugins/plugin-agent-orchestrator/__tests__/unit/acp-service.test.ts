@@ -1884,7 +1884,11 @@ describe("AcpService", () => {
 
   it("retries managed Codex Landlock fallback when reconnecting a native session", async () => {
     const previousOverride = process.env.ELIZA_CODEX_ACP_LANDLOCK;
+    const previousCodexHome = process.env.CODEX_HOME;
     process.env.ELIZA_CODEX_ACP_LANDLOCK = "1";
+    // No Codex login: a ChatGPT login in the host's ~/.codex would drop the
+    // forwarded OPENAI_MODEL this test pins.
+    process.env.CODEX_HOME = join(tmpdir(), "acp-test-no-codex-login");
     try {
       const store = new InMemorySessionStore();
       const now = new Date();
@@ -1961,6 +1965,8 @@ describe("AcpService", () => {
       } else {
         process.env.ELIZA_CODEX_ACP_LANDLOCK = previousOverride;
       }
+      if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = previousCodexHome;
     }
   });
 

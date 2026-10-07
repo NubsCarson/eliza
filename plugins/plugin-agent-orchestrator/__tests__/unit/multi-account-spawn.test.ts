@@ -883,3 +883,91 @@ describe("claude model env (ELIZA_CLAUDE_MODEL_POWERFUL → ANTHROPIC_MODEL)", (
     expect(env.ANTHROPIC_MODEL).toBeUndefined();
   });
 });
+
+// The bot's own credentials stay out of children that have no use for them.
+describe("sub-agent env: the parent's own secrets", () => {
+  const KEYS = [
+    "ELIZA_API_TOKEN",
+    "ELIZA_CODE_API_KEY",
+    "ELIZA_OPENCODE_API_KEY",
+    "CEREBRAS_API_KEY",
+    "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
+    "CODEX_HOME",
+  ] as const;
+  const saved: Record<string, string | undefined> = {};
+  let codexHome: string;
+
+  beforeEach(() => {
+    for (const key of KEYS) saved[key] = process.env[key];
+    process.env.ELIZA_API_TOKEN = "parent-api-token";
+    process.env.ELIZA_CODE_API_KEY = "eliza-code-key";
+    process.env.ELIZA_OPENCODE_API_KEY = "opencode-key";
+    process.env.CEREBRAS_API_KEY = "csk-parent";
+    process.env.OPENAI_API_KEY = "csk-parent";
+    process.env.OPENAI_BASE_URL = "https://api.cerebras.ai/v1";
+    codexHome = fs.mkdtempSync(path.join(os.tmpdir(), "codex-home-"));
+    process.env.CODEX_HOME = codexHome;
+  });
+  afterEach(() => {
+    for (const key of KEYS) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+    fs.rmSync(codexHome, { recursive: true, force: true });
+  });
+
+  function writeCodexAuth(auth: Record<string, unknown>): void {
+    fs.writeFileSync(path.join(codexHome, "auth.json"), JSON.stringify(auth));
+  }
+
+  async function spawnEnv(agentType: string): Promise<NodeJS.ProcessEnv> {
+    const service = new AcpService(runtime());
+    await service.start();
+    await service.spawnSession({
+      agentType: agentType as never,
+      workdir: "/tmp/acp-test",
+    });
+    const env = firstNativeClient().opts.env ?? {};
+    await service.stop();
+    return env;
+  }
+
+  it.each(["claude", "codex"])(
+    "keeps the parent's API token and API-key backend keys from %s",
+    async (agentType) => {
+      writeCodexAuth({ auth_mode: "apikey", OPENAI_API_KEY: "sk-codex" });
+      const env = await spawnEnv(agentType);
+      expect(env.ELIZA_API_TOKEN).toBeUndefined();
+      expect(env.ELIZA_CODE_API_KEY).toBeUndefined();
+      expect(env.ELIZA_OPENCODE_API_KEY).toBeUndefined();
+      expect(env.CEREBRAS_API_KEY).toBeUndefined();
+    },
+  );
+
+  it("still hands eliza-code its own key, but not the parent API token", async () => {
+    const env = await spawnEnv("elizaos");
+    expect(env.ELIZA_API_TOKEN).toBeUndefined();
+    expect(env.ELIZA_CODE_API_KEY).toBe("eliza-code-key");
+    expect(env.CEREBRAS_API_KEY).toBe("csk-parent");
+  });
+
+  it("strips the forwarded OpenAI key and base URL for codex on an ambient ChatGPT login", async () => {
+    writeCodexAuth({
+      auth_mode: "chatgpt",
+      OPENAI_API_KEY: null,
+      tokens: { access_token: "at", refresh_token: "rt" },
+    });
+    const env = await spawnEnv("codex");
+    expect(env.CODEX_HOME).toBe(codexHome);
+    expect(env.OPENAI_API_KEY).toBeUndefined();
+    expect(env.OPENAI_BASE_URL).toBeUndefined();
+  });
+
+  it("keeps the OpenAI key for codex when its login is API-key mode", async () => {
+    writeCodexAuth({ auth_mode: "apikey", OPENAI_API_KEY: "sk-codex" });
+    const env = await spawnEnv("codex");
+    expect(env.OPENAI_API_KEY).toBe("csk-parent");
+    expect(env.OPENAI_BASE_URL).toBe("https://api.cerebras.ai/v1");
+  });
+});

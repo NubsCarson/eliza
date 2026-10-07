@@ -18,6 +18,7 @@ describe("isDeniedSubAgentEnvKey (customCredentials deny-list)", () => {
       "TERMINAL_RUN_TOKEN",
       "ELIZA_TERMINAL_RUN_TOKEN",
       "ELIZA_ACP_WARM_CLAIM_TOKEN",
+      "ELIZA_API_TOKEN",
       "GOPATH",
       "gomodcache",
       "GoCache",
@@ -52,6 +53,19 @@ describe("isDeniedSubAgentEnvKey (customCredentials deny-list)", () => {
       "PATH",
       "HOME",
     ]) {
+      expect(isDeniedSubAgentEnvKey(key)).toBe(false);
+    }
+  });
+
+  it("denies the parent's API-key backend keys to Claude Code and Codex only", () => {
+    for (const key of [
+      "ELIZA_CODE_API_KEY",
+      "ELIZA_OPENCODE_API_KEY",
+      "CEREBRAS_API_KEY",
+    ]) {
+      expect(isDeniedSubAgentEnvKey(key, "claude")).toBe(true);
+      expect(isDeniedSubAgentEnvKey(key, "codex")).toBe(true);
+      expect(isDeniedSubAgentEnvKey(key, "elizaos")).toBe(false);
       expect(isDeniedSubAgentEnvKey(key)).toBe(false);
     }
   });

@@ -461,7 +461,9 @@ describe("gateway mode OFF — byte-identical legacy env", () => {
       // Raw keys forward via the existing allowlist/prefix rules, untouched.
       OPENAI_API_KEY: RAW_OPENAI_KEY,
       ANTHROPIC_API_KEY: RAW_ANTHROPIC_KEY,
-      CEREBRAS_API_KEY: RAW_CEREBRAS_KEY,
+      // The parent's Cerebras key is for its API-key backends; Claude Code
+      // runs on its own login and never receives it.
+      CEREBRAS_API_KEY: undefined,
       // CODEX_API_KEY was never allowlisted for forwarding; stays absent.
       CODEX_API_KEY: undefined,
       // Only account selection injects the OAuth token, never host-env forwarding.

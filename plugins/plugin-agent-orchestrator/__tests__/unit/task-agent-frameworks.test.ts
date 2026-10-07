@@ -273,6 +273,36 @@ describe("getTaskAgentFrameworkState", () => {
     ).toBe(false);
   });
 
+  it.each([
+    ["a ChatGPT login", { access_token: "at", refresh_token: "rt" }, true],
+    [
+      "a ChatGPT login without tokens",
+      { access_token: "", refresh_token: "" },
+      false,
+    ],
+  ])(
+    "reads %s in ~/.codex/auth.json as Codex auth: %s",
+    async (_label, tokens, ready) => {
+      fs.mkdirSync(path.join(tempHome, ".codex"));
+      fs.writeFileSync(
+        path.join(tempHome, ".codex", "auth.json"),
+        JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null, tokens }),
+      );
+      const probe: TaskAgentFrameworkProbe = {
+        checkAvailableAgents: vi.fn(async () => [
+          { adapter: "OpenAI Codex", installed: true },
+        ]),
+        hasClaudeSubscriptionAuth: () => false,
+      };
+
+      const state = await getTaskAgentFrameworkState(runtime(), probe);
+
+      expect(
+        state.frameworks.find((item) => item.id === "codex")?.authReady,
+      ).toBe(ready);
+    },
+  );
+
   it("prefers Codex when a Codex-specific key is present", async () => {
     setEnv({ CODEX_API_KEY: "codex-test" });
 

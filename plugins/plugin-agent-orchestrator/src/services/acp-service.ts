@@ -150,6 +150,7 @@ import {
   stripSubscriptionApiEnvironment,
   subscriptionCodingAdapterCommand,
 } from "./subscription-coding-adapters.js";
+import { hasCodexChatgptLogin } from "./task-agent-frameworks.js";
 import { normalizeTaskAgentAdapter } from "./task-agent-routing.js";
 import {
   type AcpCapacity,
@@ -206,8 +207,9 @@ export function isCloudKeyForwardingEnabled(): boolean {
 export function forwardableSubAgentEnv(
   source: Record<string, string | undefined>,
   forwardCloudKey = isCloudKeyForwardingEnabled(),
+  agentType?: string,
 ): Record<string, string> {
-  return applySubAgentEnvPolicy(source, forwardCloudKey);
+  return applySubAgentEnvPolicy(source, forwardCloudKey, agentType);
 }
 
 type RuntimeLike = IAgentRuntime & {
@@ -5401,8 +5403,13 @@ export class AcpService extends Service {
     // Deny-list-filtered, allowlisted, casing-canonicalized host env (see
     // forwardableSubAgentEnv / canonicalForwardedEnvKey — Bun on Windows reports
     // OS vars like `Path` with native casing, which a child must not inherit
-    // alongside an uppercase duplicate).
-    let env: NodeJS.ProcessEnv = forwardableSubAgentEnv(process.env);
+    // alongside an uppercase duplicate). The agent type drops the parent's
+    // model keys a backend has no use for.
+    let env: NodeJS.ProcessEnv = forwardableSubAgentEnv(
+      process.env,
+      undefined,
+      agentType,
+    );
     // #14118: the raw owner cloud key is broker-gated by default. When an
     // operator opts INTO forwarding it and a key actually landed in the child
     // env, surface it — an autonomous child now holds the owner's Cloud bearer,
@@ -5428,7 +5435,7 @@ export class AcpService extends Service {
       // vetted process.env, so they MUST respect the same deny-list — otherwise
       // a caller could inject a secret the deny-list strips from process.env
       // forwarding (connector bot tokens, the vault passphrase).
-      if (isDeniedSubAgentEnvKey(key)) {
+      if (isDeniedSubAgentEnvKey(key, agentType)) {
         this.log("warn", "rejecting customCredential matching env deny-list", {
           key,
         });
@@ -5438,7 +5445,7 @@ export class AcpService extends Service {
     }
     for (const [key, value] of Object.entries(extra ?? {})) {
       if (typeof value !== "string") continue;
-      if (isDeniedSubAgentEnvKey(key)) {
+      if (isDeniedSubAgentEnvKey(key, agentType)) {
         this.log("warn", "rejecting spawn env matching env deny-list", {
           key,
         });
@@ -5527,10 +5534,17 @@ export class AcpService extends Service {
     }
     if (
       agentType === "codex" &&
-      typeof env.CODEX_HOME === "string" &&
-      isCodexSubscriptionHome(env.CODEX_HOME)
+      ((typeof env.CODEX_HOME === "string" &&
+        isCodexSubscriptionHome(env.CODEX_HOME)) ||
+        hasCodexChatgptLogin(env.CODEX_HOME))
     ) {
-      // A Codex ChatGPT subscription login lives in the injected CODEX_HOME.
+      // A Codex ChatGPT subscription login lives in the injected CODEX_HOME,
+      // or in the ambient one (`codex login` → ~/.codex/auth.json).
+      if (env.OPENAI_BASE_URL) {
+        // The parent's OpenAI-compatible endpoint (e.g. Cerebras) is not
+        // where a ChatGPT login authenticates.
+        delete env.OPENAI_BASE_URL;
+      }
       if (env.OPENAI_API_KEY) {
         // Codex treats a present env OPENAI_API_KEY as api-key mode, which
         // OVERRIDES that subscription login — silently defeating multi-account
