@@ -46,7 +46,10 @@ import {
 } from "../services/lane-planner.js";
 import type { TaskThreadDto } from "../services/orchestrator-task-mapper.js";
 import { OrchestratorTaskService } from "../services/orchestrator-task-service.js";
-import type { OrchestratorTaskStatus } from "../services/orchestrator-task-types.js";
+import {
+  type OrchestratorTaskStatus,
+  resolveMaxSpawnsPerOrigin,
+} from "../services/orchestrator-task-types.js";
 import { resolveTaskSpawnWorkdir } from "../services/project-binding.js";
 import {
   extractRepositoryUrlFromText,
@@ -1754,18 +1757,6 @@ function isSpawnCapRouter(service: unknown): service is SpawnCapRouter {
   );
 }
 
-/** Max sub-agent spawns per root user message before the orchestrator relays
- *  the best already-captured result instead of re-spawning — bounds the
- *  weak-model re-spawn loop. Default 3 (a legitimate spawn + a retry or two);
- *  override with ELIZA_MAX_SPAWNS_PER_ORIGIN. */
-function maxSpawnsPerOrigin(runtime: IAgentRuntime): number {
-  const raw =
-    runtime.getSetting?.("ELIZA_MAX_SPAWNS_PER_ORIGIN") ??
-    process.env.ELIZA_MAX_SPAWNS_PER_ORIGIN;
-  const n = Number.parseInt(String(raw ?? ""), 10);
-  return Number.isFinite(n) && n > 0 ? n : 3;
-}
-
 /** The registered project's localPath for a durable task, or null when the task
  * id is absent, the task is unbound, or its project id is stale. Used to lock a
  * follow-up spawn to the same repo the task was bound to. */
@@ -2025,7 +2016,7 @@ async function runSpawnAgent(
     const spawnRootMessageId = spawnRootIdFor(message, content);
     const spawnOriginKey = spawnOriginKeyFor(message, content, agentType);
     if (spawnCapRouter && spawnOriginKey) {
-      const cap = maxSpawnsPerOrigin(runtime);
+      const cap = resolveMaxSpawnsPerOrigin(runtime);
       if (spawnCapRouter.spawnCountForOrigin(spawnOriginKey) >= cap) {
         const best = spawnCapRouter.bestResultFor(spawnOriginKey);
         // Relay the captured deliverable when we have one (the router records

@@ -50,6 +50,7 @@ import {
 } from "./handoff-pending.js";
 import {
   readSessionRetryCount,
+  resolveMaxSpawnsPerOrigin,
   resolveStateLostRespawnCap,
   SESSION_RETRY_METADATA_KEY,
 } from "./orchestrator-task-types.js";
@@ -651,6 +652,11 @@ export class SubAgentRouter extends Service {
   private readonly parentAgentBuffers = new Map<string, string>();
   private readonly parentAgentDispatchCounts = new Map<string, number>();
   private readonly verifyRetryHandedOffSessions = new Set<string>();
+  // Sessions that already claimed their single verify-retry successor. Taken
+  // synchronously before the successor spawn is awaited (see
+  // retryIncompleteBuild), so a second report from the same session cannot
+  // dispatch a sibling successor while the first is still spawning.
+  private readonly verifyRetryClaimedSessions = new Set<string>();
   // Legacy-entity sweep memos (#15102). Rooms already swept this process, and
   // sessions whose origin room the spawn-time probe already resolved — both
   // FIFO-bounded like the per-session tracking maps above. A failed sweep
@@ -762,10 +768,9 @@ export class SubAgentRouter extends Service {
     deadUrls: readonly DeadUrl[],
   ): void {
     if (deadUrls.length > 0) return;
-    const originResultKey =
-      origin.parentConnectorMessageId ?? origin.spawnRootMessageId;
+    const originResultKey = originSpawnKey(origin, session.agentType);
     if (!originResultKey) return;
-    this.recordOriginResult(`${originResultKey}\0${session.agentType}`, {
+    this.recordOriginResult(originResultKey, {
       text,
       deliverable,
     });
@@ -909,6 +914,7 @@ export class SubAgentRouter extends Service {
     this.parentAgentBuffers.clear();
     this.parentAgentDispatchCounts.clear();
     this.verifyRetryHandedOffSessions.clear();
+    this.verifyRetryClaimedSessions.clear();
     this.sweptLegacyEntityRooms.clear();
     this.legacySweepProbedSessions.clear();
     this.loopState = createRouterLoopState({
@@ -1543,7 +1549,11 @@ export class SubAgentRouter extends Service {
     // back in, before surfacing the failure to the user. When a retry is
     // spawned, suppress this post — the retry's own task_complete reports.
     if (event === "task_complete" && deadUrls.length > 0) {
-      const retried = await this.retryIncompleteBuild(session, deadUrls);
+      const retried = await this.retryIncompleteBuild(
+        session,
+        deadUrls,
+        origin,
+      );
       if (retried) {
         this.verifyRetryHandedOffSessions.add(sessionId);
         this.captureOriginResultForCompletion(
@@ -2343,8 +2353,10 @@ export class SubAgentRouter extends Service {
    *
    * Bounded by ELIZA_BUILD_VERIFY_MAX_RETRIES (default 2; 0 disables).
    * The retry count rides on the spawned session's metadata so a whole
-   * lineage of retries shares one budget. Mirrors the APP-create
-   * verification-retry pattern.
+   * lineage of retries shares one budget. Each session spawns at most one
+   * successor, and every retry spends the per-root-origin spawn budget
+   * (ELIZA_MAX_SPAWNS_PER_ORIGIN). Mirrors the APP-create verification-retry
+   * pattern.
    */
   /**
    * Stamp `handedOffToSuccessorSessionId` on a session the router is about to
@@ -2431,6 +2443,7 @@ export class SubAgentRouter extends Service {
   private async retryIncompleteBuild(
     session: SessionInfo,
     dead: DeadUrl[],
+    origin: OriginInfo,
   ): Promise<boolean> {
     const maxRetriesRaw =
       readSetting(this.runtime, "ELIZA_BUILD_VERIFY_MAX_RETRIES") ?? "2";
@@ -2517,6 +2530,43 @@ ${originalTask}
 
 Do not report done until every referenced URL in the final page resolves without verification errors.`;
 
+    // A session hands its work to at most ONE verify-retry successor. A
+    // keep-alive session reports task_complete again whenever it is
+    // re-prompted (the task validator's corrective prompts), and each report
+    // re-verifies the same dead URLs; reports are handled concurrently, so
+    // before this claim each one spawned its own sibling successor while the
+    // first was still spawning (live 2026-10-07: three retry-1 siblings from
+    // one session, each retrying again — six sessions for one request). The
+    // successor's own task_complete reports the outcome, so a later report
+    // from the claimed session is suppressed like a handed-off one.
+    if (this.verifyRetryClaimedSessions.has(session.id)) {
+      this.log(
+        "info",
+        "verify-retry successor already dispatched for this session; suppressing duplicate report",
+        { sessionId: session.id, deadCount: dead.length },
+      );
+      return true;
+    }
+    // Router retries spend the same per-root-origin budget as planner
+    // re-spawns (ELIZA_MAX_SPAWNS_PER_ORIGIN): past it, report the failure
+    // honestly instead of spawning another session for the same request.
+    const spawnKey = originSpawnKey(origin, session.agentType);
+    const spawnCap = resolveMaxSpawnsPerOrigin(this.runtime);
+    if (spawnKey && this.spawnCountForOrigin(spawnKey) >= spawnCap) {
+      this.log("info", "verify-retry skipped: per-origin spawn cap reached", {
+        sessionId: session.id,
+        spawns: this.spawnCountForOrigin(spawnKey),
+        cap: spawnCap,
+      });
+      return false;
+    }
+    // Claimed before the first await, so concurrent reports cannot both pass.
+    this.verifyRetryClaimedSessions.add(session.id);
+    pruneOldestTracked(
+      this.verifyRetryClaimedSessions,
+      PARENT_AGENT_TRACKING_CAP,
+    );
+
     // Pre-stamp the retry decision BEFORE awaiting the spawn: the retry
     // subprocess can take seconds to become ready, and the original session's
     // teardown `stopped` fires inside that window — a post-spawn-only stamp
@@ -2545,6 +2595,7 @@ Do not report done until every referenced URL in the final page resolves without
             : {}),
         },
       });
+      if (spawnKey) this.noteSpawnForOrigin(spawnKey);
       this.log("info", "re-dispatched sub-agent after failed verification", {
         sessionId: session.id,
         retrySessionId: result.sessionId,
@@ -2563,9 +2614,10 @@ Do not report done until every referenced URL in the final page resolves without
       );
       return true;
     } catch (err) {
-      // The decision did not survive: clear the pending marker BEFORE
-      // returning so the caller's surfaced verification failure and any later
-      // genuine stop synthesize normally.
+      // The decision did not survive: release the claim and clear the pending
+      // marker BEFORE returning so the caller's surfaced verification failure
+      // and any later genuine stop synthesize normally.
+      this.verifyRetryClaimedSessions.delete(session.id);
       await this.clearHandoffPending(session.id, pendingToken);
       this.log(
         "warn",
@@ -2989,6 +3041,17 @@ export function sanitizeSuccessorMetadata(
     roomId: routingRoomId,
     [SUCCESSOR_ROOM_INHERITED_META_KEY]: true,
   };
+}
+
+/** The per-root-origin spawn-cap / best-result key, matching tasks.ts's
+ * `spawnOriginKeyFor` (root user message id + agent type). Undefined when the
+ * origin carries no message id. */
+function originSpawnKey(
+  origin: OriginInfo,
+  agentType: string,
+): string | undefined {
+  const root = origin.parentConnectorMessageId ?? origin.spawnRootMessageId;
+  return root ? `${root}\0${agentType}` : undefined;
 }
 
 // Stable across respawns: a new session is spawned each cascade iteration

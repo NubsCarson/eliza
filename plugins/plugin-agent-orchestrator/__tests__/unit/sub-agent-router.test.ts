@@ -1331,6 +1331,103 @@ describe("SubAgentRouter", () => {
       expect(handleMessage).not.toHaveBeenCalled();
     });
 
+    it("dispatches one verify-retry successor per session when it reports again mid-spawn", async () => {
+      // Live 2026-10-07: the task validator re-prompted a keep-alive session
+      // three times; each report re-verified the same dead URL while the first
+      // successor was still spawning, and each spawned its own sibling.
+      session = sessionWithTask(
+        `build a calculator at ${DEAD_URL}`,
+        undefined,
+        { keepAliveAfterComplete: true },
+      );
+      acp = makeAcpService(session);
+      const { runtime, handleMessage, spawnSession } = makeRuntime({
+        acp: acp.service,
+      });
+      let releaseSpawn: () => void = () => {};
+      const spawnGate = new Promise<void>((resolve) => {
+        releaseSpawn = resolve;
+      });
+      spawnSession.mockImplementation(async (o: { workdir?: string }) => {
+        await spawnGate;
+        return {
+          sessionId: "retry-session-id",
+          id: "retry-session-id",
+          name: "retry",
+          agentType: "codex",
+          workdir: o.workdir ?? "/tmp/wf",
+          status: "ready",
+        };
+      });
+      await SubAgentRouter.start(runtime);
+
+      acp.emit(SESSION_ID, "task_complete", {
+        response: `Done — the app is live at ${DEAD_URL}`,
+      });
+      await vi.waitFor(() => {
+        expect(spawnSession).toHaveBeenCalledTimes(1);
+      });
+      acp.emit(SESSION_ID, "task_complete", {
+        response: `Still live at ${DEAD_URL} — rate-limited, try again.`,
+      });
+      await vi.waitFor(() => {
+        expect(
+          (
+            runtime as { logger: { info: ReturnType<typeof vi.fn> } }
+          ).logger.info.mock.calls.some((call) =>
+            String(call[1] ?? call[0]).includes(
+              "verify-retry successor already dispatched",
+            ),
+          ),
+        ).toBe(true);
+      });
+      releaseSpawn();
+      await new Promise((r) => setTimeout(r, 50));
+
+      expect(spawnSession).toHaveBeenCalledTimes(1);
+      expect(handleMessage).not.toHaveBeenCalled();
+    });
+
+    it("counts verify-retry successors against the per-origin spawn budget", async () => {
+      session = sessionWithTask(`build a calculator at ${DEAD_URL}`);
+      acp = makeAcpService(session);
+      const { runtime, spawnSession } = makeRuntime({ acp: acp.service });
+      const router = await SubAgentRouter.start(runtime);
+
+      acp.emit(SESSION_ID, "task_complete", {
+        response: `Done — the app is live at ${DEAD_URL}`,
+      });
+      await vi.waitFor(() => {
+        expect(spawnSession).toHaveBeenCalledTimes(1);
+      });
+      await vi.waitFor(() => {
+        expect(router.spawnCountForOrigin(`${PARENT_MSG}\0codex`)).toBe(1);
+      });
+    });
+
+    it("reports the failure instead of retrying once the per-origin spawn budget is spent", async () => {
+      session = sessionWithTask(`build a calculator at ${DEAD_URL}`);
+      acp = makeAcpService(session);
+      const { runtime, handleMessage, spawnSession } = makeRuntime({
+        acp: acp.service,
+        setting: { ELIZA_MAX_SPAWNS_PER_ORIGIN: "1" },
+      });
+      const router = await SubAgentRouter.start(runtime);
+      // The planner already spent this request's single spawn.
+      router.noteSpawnForOrigin(`${PARENT_MSG}\0codex`);
+
+      acp.emit(SESSION_ID, "task_complete", {
+        response: `Done — the app is live at ${DEAD_URL}`,
+      });
+      await vi.waitFor(() => {
+        expect(handleMessage).toHaveBeenCalledTimes(1);
+      });
+
+      expect(spawnSession).not.toHaveBeenCalled();
+      const posted = handleMessage.mock.calls[0]?.[1];
+      expect(posted?.content?.text).toContain("[verification:");
+    });
+
     it("redacts loopback URLs from posted verification failures", async () => {
       process.env.ELIZA_BUILD_VERIFY_MAX_RETRIES = "0";
       session = sessionWithTask(`build a calculator at ${DEAD_URL}`);
