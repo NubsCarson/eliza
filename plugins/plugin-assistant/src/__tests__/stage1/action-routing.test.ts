@@ -3287,10 +3287,10 @@ describe("Stage 1 action routing", () => {
     // the general context) starts with discovery instead of preloading
     // every admitted operation; CHECK_RUNTIME stays discoverable.
     expect(plannerParams.tools?.map((tool) => tool.name)).toEqual([
-      "DISCOVER_ACTIONS",
-      "IGNORE",
       "REPLY",
+      "IGNORE",
       "STOP",
+      "DISCOVER_ACTIONS",
     ]);
     expect(JSON.stringify(plannerParams.messages)).not.toContain(
       "prior_dialogue_policy",

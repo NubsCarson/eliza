@@ -105,9 +105,12 @@ describe("umbrella alias consolidation on the planner wire", () => {
     const tools = collectPlannerTools(contextFor(actions), undefined, {
       canonicalFamilies: true,
     });
-    expect(tools.map((tool) => tool.name)).toEqual(
-      ["LEDGER", "REPLY", "IGNORE", "STOP"].sort(),
-    );
+    expect(tools.map((tool) => tool.name)).toEqual([
+      "REPLY",
+      "IGNORE",
+      "STOP",
+      "LEDGER",
+    ]);
     expect(collectCanonicalPlannerActions(actions)).toEqual([actions[0]]);
     const umbrella = tools.find((tool) => tool.name === "LEDGER");
     expect(JSON.stringify(umbrella?.parameters)).toContain(
@@ -156,9 +159,12 @@ describe("umbrella alias consolidation on the planner wire", () => {
     const tools = collectPlannerTools(contextFor(alias), undefined, {
       canonicalFamilies: true,
     });
-    expect(tools.map((tool) => tool.name)).toEqual(
-      ["LEDGER_CREATE", "REPLY", "IGNORE", "STOP"].sort(),
-    );
+    expect(tools.map((tool) => tool.name)).toEqual([
+      "REPLY",
+      "IGNORE",
+      "STOP",
+      "LEDGER_CREATE",
+    ]);
     expect(
       tools.find((tool) => tool.name === "LEDGER_CREATE")?.description,
     ).not.toContain(CONTRACTS_MARKER);
@@ -171,9 +177,12 @@ describe("umbrella alias consolidation on the planner wire", () => {
     const tools = collectPlannerTools(contextFor(actions), undefined, {
       canonicalFamilies: true,
     });
-    expect(tools.map((tool) => tool.name)).toEqual(
-      ["LEDGER", "REPLY", "IGNORE", "STOP"].sort(),
-    );
+    expect(tools.map((tool) => tool.name)).toEqual([
+      "REPLY",
+      "IGNORE",
+      "STOP",
+      "LEDGER",
+    ]);
     expect(
       aliasContracts(
         tools.find((tool) => tool.name === "LEDGER")?.description,
@@ -196,9 +205,13 @@ describe("umbrella alias consolidation on the planner wire", () => {
     const tools = collectPlannerTools(contextFor(actions), undefined, {
       canonicalFamilies: true,
     });
-    expect(tools.map((tool) => tool.name)).toEqual(
-      ["LEDGER", "LEDGER_CREATE", "REPLY", "IGNORE", "STOP"].sort(),
-    );
+    expect(tools.map((tool) => tool.name)).toEqual([
+      "REPLY",
+      "IGNORE",
+      "STOP",
+      "LEDGER",
+      "LEDGER_CREATE",
+    ]);
     expect(collectCanonicalPlannerActions(actions)).toEqual(actions);
   });
 
