@@ -2128,6 +2128,7 @@ async function runSpawnAgent(
       monetized: pickBoolean(params, content, "appMonetized") === true,
       memoryContent,
       approvalPreset,
+      model: pickString(params, content, "model"),
       metadata: {
         ...extraMetadata,
         ...(originConnectorMessageId ? { originConnectorMessageId } : {}),
@@ -5361,6 +5362,13 @@ export const tasksAction: Action & {
         type: "string" as const,
         enum: ["elizaos", "pi-agent", "codex", "claude"],
       },
+    },
+    {
+      name: "model",
+      description:
+        "Set ONLY when the user explicitly names a model for THIS task (e.g. 'use fable 5.1' -> claude-fable-5-1, 'use opus' -> claude-opus-5-5, 'use sonnet' -> claude-sonnet-5-5, or a codex model id), and set requestedBackend to the backend that runs it (claude for claude-*, codex for a codex model). Leave unset otherwise; the configured model applies.",
+      required: false,
+      schema: { type: "string" as const },
     },
     {
       name: "taskComplexity",

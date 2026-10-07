@@ -107,6 +107,42 @@ describe("TASKS operation contracts", () => {
     expect(tasksAction.parameters).toEqual(originalParameters);
   });
 
+  it("lets the planner name a per-task model that reaches the spawn", async () => {
+    // "use fable 5.1 for this" had no parameter to land in, so the configured
+    // default always ran.
+    for (const name of ["TASKS_CREATE", "TASKS_SPAWN_AGENT"]) {
+      expect(fields(name)).toContain("model");
+    }
+    for (const [name, op] of [
+      ["TASKS_CREATE", "create"],
+      ["TASKS_SPAWN_AGENT", "spawn_agent"],
+    ] as const) {
+      const svc = serviceMock();
+      const result = await operation(name).handler(
+        runtimeWith(svc),
+        memory({ text: "use fable 5.1 to refactor the countdown page" }),
+        state,
+        {
+          parameters: {
+            action: op,
+            task: "refactor the countdown page into an ES module",
+            requestedBackend: "claude",
+            model: "claude-fable-5-1",
+            workdir: process.cwd(),
+          },
+        },
+        callback(),
+      );
+      expect(result?.success).toBe(true);
+      expect(svc.spawnSession).toHaveBeenCalledWith(
+        expect.objectContaining({
+          agentType: "claude",
+          model: "claude-fable-5-1",
+        }),
+      );
+    }
+  });
+
   it("keeps workspace, issue, and lifecycle contracts distinct", () => {
     expect(fields("TASKS_MANAGE_ISSUES")).toEqual(
       expect.arrayContaining([
