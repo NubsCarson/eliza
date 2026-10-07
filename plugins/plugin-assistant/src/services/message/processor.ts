@@ -1566,9 +1566,15 @@ export class MessageProcessor {
     // The lexical gate selects memory extraction, not history indexing. A room
     // of plain Q&A would otherwise never get a reviewed-history checkpoint and
     // would render its complete transcript every turn. Only index lanes run.
+    // Queue that work only where a later turn can consume the checkpoint: the
+    // foreground projects reviewed history for the message's own progressive
+    // channel outside coding mode (pipeline Stage 1), and history review skips
+    // agent-authored triggers. Elsewhere the job would only re-read the room.
     const contextIndexOnly =
       !semanticSignal &&
-      isProgressiveContextChannel(message.content.channelType ?? room?.type);
+      opts.codingMode !== true &&
+      message.entityId !== runtime.agentId &&
+      isProgressiveContextChannel(message.content.channelType);
     // Delivery settlement precedes the durable enqueue. The foreground trajectory
     // waits for enqueueing and ordered legacy/hooks; TaskService owns subsequent
     // memory inference in a separate trajectory and reacquires the room to write.

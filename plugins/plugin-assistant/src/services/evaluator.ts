@@ -108,6 +108,21 @@ const EMPTY_STATE: State = {
 const BACKGROUND_JOB_INTERVAL_MS = 1000;
 /** Poll cadence while the provider rejects credits or credentials. */
 const PROVIDER_UNAVAILABLE_INTERVAL_MS = 900_000;
+/** Spacing between context-index continuation rounds. Each round may be one
+ * bounded review call; pacing keeps a backlog catch-up from issuing reviews
+ * back to back against the provider budget that foreground turns share. */
+export const CONTEXT_INDEX_CONTINUATION_INTERVAL_MS = 30_000;
+/** Continuation rounds one room owner's context index may take before a run
+ * finds it caught up. Past this, later turns advance the index as before. */
+export const CONTEXT_INDEX_CONTINUATION_LIMIT = 16;
+const CONTEXT_INDEX_CONTINUATION_KEYS = 1024;
+/** Service-internal run facts that drive bounded context-index continuation. */
+type ServiceRunResult = EvaluatorRunResult & {
+  /** Context-index lanes offered evidence or a continuation round. */
+  contextIndexOffered?: string[];
+  /** Context-index lanes that committed a model review in this run. */
+  contextIndexAdvanced?: string[];
+};
 function stringifyForPrompt(value: unknown): string {
   if (typeof value === "string") return value;
   return stringifyForModel(value);
@@ -276,9 +291,13 @@ function buildPrompt(params: {
     incremental &&
     params.roomTranscript !== null &&
     !selectedSourceIds.has(message.id);
-  const latestMessage = triggerDeferred
-    ? "(Job trigger is in a later evidence page. Its complete text and turn receipts remain deferred; extract only the selected source records below.)"
-    : (message.content.text ?? "");
+  const latestMessage = !triggerDeferred
+    ? (message.content.text ?? "")
+    : params.roomTranscript?.length
+      ? "(Job trigger is in a later evidence page. Its complete text and turn receipts remain deferred; extract only the selected source records below.)"
+      : // Index continuation: every source, the trigger included, was
+        // already acknowledged by these lanes' journals.
+        "(No new evidence records: the job trigger and its turn receipts were already processed.)";
   const responseTexts = (triggerDeferred ? [] : (options.responses ?? []))
     .map((response) => response.content.text)
     .filter(
@@ -762,6 +781,8 @@ export class EvaluatorService extends BaseService {
     return service;
   }
   private backgroundRunning = false;
+  /** Continuation rounds granted per room owner since its index last caught up. */
+  private readonly indexContinuations = new Map<string, number>();
   private isBackground(evaluator: RegisteredEvaluator): boolean {
     return (
       evaluator.background === true &&
@@ -1095,6 +1116,14 @@ export class EvaluatorService extends BaseService {
                 }
               }
             }
+            // An index-only continuation anchors on its trigger turn. Once that
+            // is deleted, nothing is left to anchor; later turns continue.
+            if (
+              !message &&
+              task.metadata?.contextIndexContinuation === true &&
+              task.metadata?.contextIndexOnly === true
+            )
+              return this.finishBackgroundTask(task);
             if (
               !message ||
               message.agentId !== task.agentId ||
@@ -1124,6 +1153,8 @@ export class EvaluatorService extends BaseService {
             // An index-only job runs only context-index lanes; memory
             // extraction keeps its own pending evidence for a semantic turn.
             const contextIndexOnly = task.metadata?.contextIndexOnly === true;
+            const indexContinuation =
+              task.metadata?.contextIndexContinuation === true;
             const result = await this.runSelected(
               this.runtime.evaluators.filter(
                 (entry) =>
@@ -1146,6 +1177,7 @@ export class EvaluatorService extends BaseService {
                 responses,
               },
               true,
+              indexContinuation,
             );
             // Exhausted credits or rejected credentials outlast exponential
             // backoff and would auto-pause the job, dropping its extraction.
@@ -1173,9 +1205,12 @@ export class EvaluatorService extends BaseService {
                   ...result.errors.map((entry) => entry.retryAt ?? 0),
                 ),
               });
+            const continueIndex = await this.continueContextIndex(task, result);
             // Name the cadence: a provider wait cleared the scheduler's base interval.
             if (result.hasMoreEvidence)
               return { nextInterval: BACKGROUND_JOB_INTERVAL_MS };
+            if (continueIndex)
+              return { nextInterval: CONTEXT_INDEX_CONTINUATION_INTERVAL_MS };
             return this.finishBackgroundTask(task);
           },
         ),
@@ -1205,6 +1240,84 @@ export class EvaluatorService extends BaseService {
         )
           await this.runtime.deleteTask(task.id as UUID);
         return { preserveTask: true };
+      },
+    );
+  }
+  /** A context index reviews at most one bounded window per run, while its
+   * journal may already have acknowledged far more history (a rejected
+   * checkpoint, a large backfill page). After a lane commits a model review,
+   * this job re-offers context-index lanes without new evidence in its later
+   * rounds; each lane's shouldRun decides whether a window remains. While
+   * other lanes still have pages, the index rides along in their merged
+   * calls. Otherwise the job becomes index-only and continues in paced
+   * rounds, capped per room owner (one checkpoint scope); past the cap,
+   * later turns advance the index one window each, as before. */
+  private async continueContextIndex(
+    task: Task,
+    result: ServiceRunResult,
+  ): Promise<boolean> {
+    const key = `${task.roomId}:${task.entityId}`;
+    if (!result.contextIndexAdvanced?.length) {
+      // Offered work and declined or resolved it: this owner's index caught up.
+      if (result.contextIndexOffered?.length)
+        this.indexContinuations.delete(key);
+      return false;
+    }
+    // Rounds kept alive by other lanes' pages cost no continuation budget.
+    const paced = !result.hasMoreEvidence;
+    const granted = this.indexContinuations.get(key) ?? 0;
+    if (paced && granted >= CONTEXT_INDEX_CONTINUATION_LIMIT) {
+      // Warn once per exhausted owner; the count stays past the limit until a
+      // run finds the index caught up. Default host log filters drop info.
+      if (granted === CONTEXT_INDEX_CONTINUATION_LIMIT) {
+        this.indexContinuations.set(key, granted + 1);
+        this.runtime.logger.warn(
+          {
+            src: "service:evaluator",
+            roomId: task.roomId,
+            limit: CONTEXT_INDEX_CONTINUATION_LIMIT,
+          },
+          "Context index continuation limit reached; later turns continue the review",
+        );
+      }
+      return false;
+    }
+    return this.runtime.roomHandlerQueue.withLease(
+      task.roomId as UUID,
+      async () => {
+        const current = await this.runtime.getTask(task.id as UUID);
+        // A source reconciliation revised this job during inference. That
+        // revision remains the wakeup and re-runs every lane.
+        if (
+          !current ||
+          current.metadata?.reconciliationRevision !==
+            task.metadata?.reconciliationRevision
+        )
+          return false;
+        if (
+          current.metadata?.contextIndexContinuation !== true ||
+          (paced && current.metadata?.contextIndexOnly !== true)
+        )
+          await this.runtime.updateTask(task.id as UUID, {
+            metadata: {
+              ...current.metadata,
+              contextIndexContinuation: true,
+              // Every other lane's evidence for this trigger is committed;
+              // later rounds run only the index.
+              ...(paced ? { contextIndexOnly: true } : {}),
+            },
+          });
+        if (paced) {
+          if (
+            !this.indexContinuations.has(key) &&
+            this.indexContinuations.size >= CONTEXT_INDEX_CONTINUATION_KEYS
+          ) {
+            const oldest = this.indexContinuations.keys().next().value;
+            if (oldest !== undefined) this.indexContinuations.delete(oldest);
+          }
+          this.indexContinuations.set(key, granted + 1);
+        }
+        return true;
       },
     );
   }
@@ -1742,7 +1855,8 @@ export class EvaluatorService extends BaseService {
     state: State | undefined,
     options: EvaluatorRunOptions,
     background = false,
-  ): Promise<EvaluatorRunResult> {
+    indexContinuation = false,
+  ): Promise<ServiceRunResult> {
     const candidates = this.sortEvaluators(selected);
     const incremental =
       options.phase === "post_turn"
@@ -1777,10 +1891,13 @@ export class EvaluatorService extends BaseService {
         state,
         options,
         background,
+        indexContinuation,
       );
       return {
         skipped: scopedResult.skipped && regularResult.skipped,
         hasMoreEvidence: regularResult.hasMoreEvidence,
+        contextIndexOffered: regularResult.contextIndexOffered,
+        contextIndexAdvanced: regularResult.contextIndexAdvanced,
         activeEvaluators: [
           ...scopedResult.activeEvaluators,
           ...regularResult.activeEvaluators,
@@ -1877,7 +1994,11 @@ export class EvaluatorService extends BaseService {
         snapshot &&
         (snapshot.messages.length > 0 ||
           snapshot.removedMessageIds.length > 0 ||
-          snapshot.pendingOutput !== undefined)
+          snapshot.pendingOutput !== undefined ||
+          // A continuation round re-offers a context index with no new
+          // evidence; its shouldRun decides whether acknowledged history
+          // still awaits a review window.
+          (indexContinuation && entry.contextIndex === true))
       );
     });
     const results = [
@@ -1898,6 +2019,12 @@ export class EvaluatorService extends BaseService {
       results.push(await this.runBatch(legacy, message, state, options));
     return {
       skipped: results.every((result) => result.skipped),
+      contextIndexOffered: pending
+        .filter((entry) => entry.contextIndex === true)
+        .map((entry) => entry.name),
+      contextIndexAdvanced: results.flatMap(
+        (result) => result.contextIndexAdvanced ?? [],
+      ),
       hasMoreEvidence: results.some(
         (result) =>
           result.hasMoreEvidence ||
@@ -1924,7 +2051,7 @@ export class EvaluatorService extends BaseService {
     progress?: Map<string, EvaluatorProgressSnapshot>,
     background = false,
     currentMessageOnly = false,
-  ): Promise<EvaluatorRunResult> {
+  ): Promise<ServiceRunResult> {
     setTrajectoryPurpose("evaluation");
     const preparation = await this.inRoom(message, background, async () => {
       const context: EvaluatorRunContext = {
@@ -2067,7 +2194,9 @@ export class EvaluatorService extends BaseService {
         )
       : legacyRoomTranscript;
     const schema = buildMergedSchema(freshEntries);
-    if (background && freshEntries.length)
+    // A restoration cursor must be a visible evidence record. A round with no
+    // new evidence (index continuation) has none, so it offers no request.
+    if (background && freshEntries.length && roomTranscript?.length)
       schema.properties = {
         ...schema.properties,
         restoreContextBefore: {
@@ -2330,6 +2459,16 @@ ${JSON.stringify(references.map(evaluatorEvidenceRecord))}`
     return {
       skipped: false,
       hasMoreEvidence: hasDeferredEvidence,
+      // A committed model review (fresh or staged) advanced a context index.
+      // A runtime-resolved section reviewed nothing new.
+      contextIndexAdvanced: preparedEntries
+        .filter(
+          ({ evaluator, resolvedOutput }) =>
+            evaluator.contextIndex === true &&
+            resolvedOutput === undefined &&
+            processedEvaluators.includes(evaluator.name),
+        )
+        .map(({ evaluator }) => evaluator.name),
       activeEvaluators: preparedEntries.map(({ evaluator }) => evaluator.name),
       processedEvaluators,
       results,

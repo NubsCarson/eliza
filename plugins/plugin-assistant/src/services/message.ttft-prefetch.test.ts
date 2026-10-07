@@ -660,14 +660,24 @@ describe("post-turn evaluation detachment", () => {
       id: number,
       text: string,
       channelType: string | undefined,
+      options: { codingMode?: boolean; agentAuthored?: boolean } = {},
     ) => {
       const input = userMessage(text);
       input.id =
         `00000000-0000-0000-0000-0000000001${String(id).padStart(2, "0")}` as UUID;
       if (channelType) input.content.channelType = channelType;
       else delete input.content.channelType;
+      if (options.agentAuthored) {
+        input.entityId = AGENT_ID;
+        input.content.metadata = { isAutonomous: true };
+      }
       enqueue.mockClear();
-      await service.handleMessage(runtime, input);
+      await service.handleMessage(
+        runtime,
+        input,
+        undefined,
+        options.codingMode ? { codingMode: true } : undefined,
+      );
       await drainPostDeliveryTasks(runtime);
       return enqueue.mock.calls.map((call) => (call as unknown[])[2]);
     };
@@ -689,6 +699,17 @@ describe("post-turn evaluation detachment", () => {
       expect.objectContaining({ semanticSignal: true }),
     ]);
     expect(semantic[0]).not.toHaveProperty("contextIndexOnly");
+    // Index work is queued only where a later turn consumes the checkpoint.
+    // Stage 1 projects reviewed history for the message's own channel type
+    // (a DM room does not stand in for it), never in coding mode, and history
+    // review skips agent-authored triggers.
+    expect(await turn(5, "capital of latvia", undefined)).toEqual([]);
+    expect(
+      await turn(6, "capital of latvia", "DM", { codingMode: true }),
+    ).toEqual([]);
+    expect(
+      await turn(7, "capital of latvia", "DM", { agentAuthored: true }),
+    ).toEqual([]);
     // Without a progressive-context channel, nothing is queued.
     runtime.getRoom = vi.fn(
       async () =>
