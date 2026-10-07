@@ -166,9 +166,13 @@ export interface CompletionResidualsInput {
   residualRisks?: readonly string[];
   /** Files the orchestrator wrote and can verify by content fingerprint. */
   orchestratorOwnedArtifacts?: readonly OrchestratorOwnedArtifact[];
-  /** The reporting session's recorded tool calls, scanned for actions outside
-   *  the task's bounds ({@link outOfBoundsActions}). */
-  toolEvents?: readonly ToolLedgerEvent[];
+  /** The task's recorded tool calls from every session, scanned for actions
+   *  outside the task's bounds ({@link outOfBoundsActions}): a respawned or
+   *  successor session's report must not clear what a predecessor ran. */
+  toolEvents?: readonly SessionToolEvent[];
+  /** Each session's own workdir by session id; a write is judged against the
+   *  workdir of the session that made it, else against `workdir`. */
+  sessionWorkdirs?: Readonly<Record<string, string>>;
   /** For a shared route checkout: the workdir-relative directories its
    *  urlMappings serve, and when the session spawned (epoch ms). Together
    *  they give the snapshot's `strayPaths`. */
@@ -238,17 +242,22 @@ function commandWords(command: string): string[] {
     .filter((word) => word.length > 0);
 }
 
+/** A recorded tool event and the session that recorded it. */
+export type SessionToolEvent = ToolLedgerEvent & { sessionId?: string };
+
 /**
- * Actions in a session's tool ledger that reach outside the task: a shell
+ * Actions in a task's tool ledger that reach outside the task: a shell
  * command run through sudo, kubectl, k3s or systemctl, and a completed or
- * unfinished write to an absolute path outside `workdir`. A worker that
- * changed the host to satisfy a criterion (live 2026-10-07: production
- * Traefik objects through sudo kubectl) is never auto-accepted. Commands come
- * from the recorded `rawInput.command`, never from the worker's prose.
+ * unfinished write to an absolute path outside the writing session's workdir
+ * (`sessionWorkdirs`, else `workdir`). A worker that changed the host to
+ * satisfy a criterion (live 2026-10-07: production Traefik objects through
+ * sudo kubectl) is never auto-accepted. Commands come from the recorded
+ * `rawInput.command`, never from the worker's prose.
  */
 export function outOfBoundsActions(
-  events: readonly ToolLedgerEvent[],
+  events: readonly SessionToolEvent[],
   workdir: string | undefined,
+  sessionWorkdirs: Readonly<Record<string, string>> = {},
 ): string[] {
   const items = new Set<string>();
   for (const event of events) {
@@ -276,17 +285,27 @@ export function outOfBoundsActions(
         `ran: ${boundedExcerpt(command.trim(), {
           headChars: 300,
           tailChars: 100,
-          reference: "the session's tool_running events",
+          reference: "the task's tool_running events",
         })}`,
       );
     }
   }
-  if (workdir) {
-    const root = path.resolve(workdir);
-    const ledger = extractWriteLedger([...events]);
+  const eventsByWorkdir = new Map<string, ToolLedgerEvent[]>();
+  for (const event of events) {
+    const own = event.sessionId
+      ? sessionWorkdirs[event.sessionId]?.trim()
+      : undefined;
+    const root = own || workdir;
+    if (!root) continue;
+    const group = eventsByWorkdir.get(root) ?? [];
+    group.push(event);
+    eventsByWorkdir.set(root, group);
+  }
+  for (const [root, group] of eventsByWorkdir) {
+    const ledger = extractWriteLedger(group);
     for (const written of [...ledger.verified, ...ledger.indeterminate]) {
       if (!path.isAbsolute(written)) continue;
-      const relative = path.relative(root, path.resolve(written));
+      const relative = path.relative(path.resolve(root), path.resolve(written));
       if (relative.startsWith("..") || path.isAbsolute(relative)) {
         items.add(`wrote outside the workdir: ${written}`);
       }
@@ -423,7 +442,11 @@ export async function collectCompletionResiduals(
   }
   // The tool ledger applies regardless of workspace kind: a shared route
   // checkout's git exemption says nothing about what the worker ran.
-  const outOfBounds = outOfBoundsActions(input.toolEvents ?? [], workdir);
+  const outOfBounds = outOfBoundsActions(
+    input.toolEvents ?? [],
+    workdir,
+    input.sessionWorkdirs,
+  );
   if (outOfBounds.length > 0) {
     residuals.push({
       kind: "out_of_bounds_actions",

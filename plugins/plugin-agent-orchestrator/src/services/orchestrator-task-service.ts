@@ -767,6 +767,21 @@ export function residualsOrchestratorOwnedArtifacts(
     : readOwnedArtifactsFromMetadata(session.metadata);
 }
 
+/** The task's tool ledger for the residuals gate: every session's recorded
+ * tool calls, since a respawned or successor session's report must not clear
+ * what a predecessor ran (live cd93ebb2 has two sessions), and each session's
+ * own workdir to judge its writes against. */
+function residualsToolLedger(
+  doc: OrchestratorTaskDocument,
+): Pick<CompletionResidualsInput, "toolEvents" | "sessionWorkdirs"> {
+  return {
+    toolEvents: doc.events,
+    sessionWorkdirs: Object.fromEntries(
+      doc.sessions.map((session) => [session.sessionId, session.workdir]),
+    ),
+  };
+}
+
 /** Spawn-time residuals context, parsed structurally from the reporting
  * session's metadata — every key is orchestrator-stamped at spawn
  * (`AcpService.spawnSession` / the TASKS spawn path), never worker-writable.
@@ -4183,6 +4198,7 @@ export class OrchestratorTaskService extends Service {
           ),
           ...residualsSpawnBaseline(workspaceSession),
           ...envelopeResidualLegs(doc.task.metadata),
+          ...residualsToolLedger(doc),
         })
       : undefined;
     // A repo-bound task whose workspace was GC'd after the completion-time
@@ -4572,9 +4588,7 @@ export class OrchestratorTaskService extends Service {
                 residualRisks: parse.envelope.residualRisks,
               }
             : {}),
-          toolEvents: doc.events.filter(
-            (event) => event.sessionId === sessionId,
-          ),
+          ...residualsToolLedger(doc),
         });
         await this.store.updateTask(taskId, {
           metadata: {

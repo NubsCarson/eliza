@@ -762,6 +762,29 @@ describe("outOfBoundsActions — the session tool ledger (live 2026-10-07 bubble
     ).toEqual(["wrote outside the workdir: /etc/traefik/x.yaml"]);
   });
 
+  it("judges each session's writes against that session's own workdir", () => {
+    const write = (sessionId: string, id: string, file: string) => ({
+      ...tool({
+        id,
+        kind: "edit",
+        status: "completed",
+        rawInput: { path: file },
+      }),
+      sessionId,
+    });
+    expect(
+      outOfBoundsActions(
+        [
+          write("first", "w1", "/a/index.html"),
+          write("second", "w2", "/b/index.html"),
+          write("second", "w3", "/a/stray.html"),
+        ],
+        "/b",
+        { first: "/a", second: "/b" },
+      ),
+    ).toEqual(["wrote outside the workdir: /a/stray.html"]);
+  });
+
   it("is a residual of the completion gate even in a shared route checkout", async () => {
     const result = await collectCompletionResiduals({
       workdir: "/nonexistent-shared-route",

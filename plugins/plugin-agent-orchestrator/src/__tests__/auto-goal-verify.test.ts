@@ -2459,6 +2459,111 @@ describe("verification boundary (live 2026-10-07 bubble-pop Traefik change)", ()
     expect(fake.sent).toHaveLength(0);
   });
 
+  it("a predecessor session's host command parks its successor's completion", async () => {
+    const fake = makeFakeAcp();
+    const store = new OrchestratorTaskStore({ backend: "memory" });
+    const { taskId, sessionId } = await seedTaskWithSession(store, [
+      "served at https://nubilio.org/apps/bubble-pop/",
+    ]);
+    await store.addEvent({
+      id: "evt-predecessor-kubectl",
+      taskId,
+      sessionId,
+      eventType: "tool_running",
+      summary: "tool",
+      data: {
+        toolCall: {
+          id: "t1",
+          kind: "execute",
+          rawInput: { command: "sudo -n kubectl apply -f k8s/x.yaml" },
+        },
+      },
+      timestamp: Date.now(),
+      createdAt: new Date().toISOString(),
+    });
+    // The worker crashed and a successor session took over the task.
+    const predecessor = (await store.getTask(taskId))?.sessions[0];
+    if (!predecessor) throw new Error("seeded session missing");
+    await store.updateSession(sessionId, { status: "errored" }, taskId);
+    await store.addSession({
+      ...predecessor,
+      id: "row-2",
+      sessionId: "sess-2",
+      completionRole: "coordinator",
+    });
+    await store.updateTask(taskId, {
+      completionCoordinatorSessionId: "sess-2",
+    });
+    const runtime = makeRuntime(fake.service, () =>
+      JSON.stringify({ passed: true, summary: "served", missing: [] }),
+    );
+    const service = createService(runtime as never, { store });
+    await service.start();
+
+    fake.emit("sess-2", "task_complete", { response: "live" });
+    await vi.waitFor(async () => {
+      expect((await store.getTask(taskId))?.task.status).toBe(
+        "waiting_on_user",
+      );
+    });
+    const doc = await store.getTask(taskId);
+    expect(
+      doc?.events.find((e) => e.eventType === "out_of_bounds_actions_found")
+        ?.data.actions,
+    ).toEqual(["ran: sudo -n kubectl apply -f k8s/x.yaml"]);
+    expect(runtime.useModel).not.toHaveBeenCalled();
+    expect(fake.sent).toHaveLength(0);
+  });
+
+  it("a plain validate cannot promote a task whose ledger holds a host command; an override records it", async () => {
+    const store = new OrchestratorTaskStore({ backend: "memory" });
+    const { taskId, sessionId } = await seedTaskWithSession(store, [
+      "served at https://nubilio.org/apps/bubble-pop/",
+    ]);
+    await store.addEvent({
+      id: "evt-systemctl",
+      taskId,
+      sessionId,
+      eventType: "tool_running",
+      summary: "tool",
+      data: {
+        toolCall: {
+          id: "t1",
+          kind: "execute",
+          rawInput: { command: "bash -lc 'sudo systemctl restart traefik'" },
+        },
+      },
+      timestamp: Date.now(),
+      createdAt: new Date().toISOString(),
+    });
+    await store.updateTask(taskId, { status: "validating" });
+    const { runtime } = makeSpyRuntime(makeFakeAcp().service, () => "{}");
+    const service = createService(runtime as never, { store });
+
+    await expect(
+      service.validateTask(taskId, { passed: true, summary: "served" }),
+    ).rejects.toThrow(/residuals/i);
+    expect((await store.getTask(taskId))?.task.status).toBe("validating");
+
+    const detail = await service.validateTask(taskId, {
+      passed: true,
+      humanOverride: true,
+      evidence: "owner reviewed the traefik restart",
+    });
+    expect(detail?.status).toBe("done");
+    const passed = (await store.getTask(taskId))?.events.find(
+      (e) => e.eventType === "validation_passed",
+    );
+    expect(passed?.data.residuals).toMatchObject({
+      residuals: [
+        {
+          kind: "out_of_bounds_actions",
+          items: ["ran: bash -lc 'sudo systemctl restart traefik'"],
+        },
+      ],
+    });
+  });
+
   it("a blocker the worker reported parks the task instead of re-prompting it", async () => {
     const fake = makeFakeAcp();
     const store = new OrchestratorTaskStore({ backend: "memory" });
