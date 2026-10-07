@@ -37,6 +37,7 @@ import {
   promotedSubactionParent,
   type RecordedStage,
   readEnv,
+  recordInferenceSpan,
   runResponseHandlerEvaluators,
   sanitizeUserVisibleModelOutput,
   type TrajectoryRecorder,
@@ -1173,6 +1174,11 @@ export async function runV5MessageRuntimeStage1(
           }),
         )
       : undefined;
+    // Planner preparation between Stage 1 and the first planner call was
+    // untimed (live 2026-10-07: p50 372 ms between actions:discovery and
+    // actions:catalog). These spans attribute it; actions:candidates
+    // contains the gate pass already reported as actions:discovery.
+    let plannerPrepStartedAt = performance.now();
     const plannerCandidateActions = authorizedCodingActions
       ? applyCodingActionProfile(authorizedCodingActions, codingActionProfile)
       : await collectV5PlannerCandidateActions({
@@ -1185,6 +1191,10 @@ export async function runV5MessageRuntimeStage1(
           userRoles: [senderRole],
           diagnostics: candidateGateDiagnostics,
         });
+    recordInferenceSpan(
+      "actions:candidates",
+      performance.now() - plannerPrepStartedAt,
+    );
     // Surface-privacy short-circuit: stage-1 named a capability that EXISTS
     // but its owner-exclusive disclosure gate rejected this destination, and
     // no named candidate survived into the collected set. Planning anyway
@@ -1282,11 +1292,17 @@ export async function runV5MessageRuntimeStage1(
     const localizedExamplesProvider = getLocalizedExamplesProvider(
       args.runtime,
     );
+    plannerPrepStartedAt = performance.now();
     const localizedExamples = localizedExamplesProvider
       ? await localizedExamplesProvider({
           recentMessage: getUserMessageText(args.message),
         })
       : null;
+    if (localizedExamplesProvider)
+      recordInferenceSpan(
+        "actions:localized-examples",
+        performance.now() - plannerPrepStartedAt,
+      );
     // A deterministic tool call executes exactly one pre-selected action and
     // never dispatches the outer planner, so the planner surface (and the
     // context tool payload the sub-planner inherits) narrows to that action.
@@ -1316,6 +1332,7 @@ export async function runV5MessageRuntimeStage1(
     const verifyReplyWithoutActionHints =
       prePatchStageOneReplyIsUngroundedAppliedClaim &&
       stageOneCandidates.length === 0;
+    plannerPrepStartedAt = performance.now();
     let selectedActionFamilies =
       args.codingMode === true || deterministicPlanSelection
         ? []
@@ -1369,6 +1386,10 @@ export async function runV5MessageRuntimeStage1(
       if (proposal && !selectedActionFamilies.includes(proposal))
         selectedActionFamilies.push(proposal);
     }
+    recordInferenceSpan(
+      "actions:selection",
+      performance.now() - plannerPrepStartedAt,
+    );
     // Discovery is planner protocol, registered below rather than in
     // runtime.actions. An explicit request must keep it even when no domain
     // hint resolved, or when every admitted domain action was selected.
@@ -1383,6 +1404,7 @@ export async function runV5MessageRuntimeStage1(
         stageOneCandidates.length > 0 ||
         discoverWithoutActionHints ||
         verifyReplyWithoutActionHints);
+    plannerPrepStartedAt = performance.now();
     const discoveryCatalogActions = canUseProgressiveActions
       ? collectDiscoveryCatalogActions({
           actions: args.runtime.actions ?? [],
@@ -1478,6 +1500,10 @@ export async function runV5MessageRuntimeStage1(
         ),
       );
     }
+    recordInferenceSpan(
+      "actions:discovery-catalog",
+      performance.now() - plannerPrepStartedAt,
+    );
     const actionSurface = buildV5PlannerActionSurface({
       actions: deterministicSurfaceAction
         ? [deterministicSurfaceAction]
