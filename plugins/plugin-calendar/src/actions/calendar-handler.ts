@@ -85,7 +85,11 @@ import {
   formatNextEventContextForUser,
 } from "../internal/format.js";
 import { GOOGLE_CONNECTOR_ACCOUNT_GRANT_PREFIX } from "../internal/google-delegates.js";
-import { parseCalendarNoteSource } from "../internal/note-source.js";
+import {
+  admitPlannerCalendarNoteSource,
+  notesReadSourceReferences,
+  parseCalendarNoteSource,
+} from "../internal/note-source.js";
 import {
   describeRecurrence,
   normalizeRecurrenceScope,
@@ -1176,6 +1180,8 @@ export function rejectedArgumentForCalendarServiceError(
       return "target";
     case "CALENDAR_ATTENDEE_ARGUMENT_INVALID":
       return "details.attendees";
+    case "CALENDAR_NOTE_SOURCE_UNGROUNDED":
+      return "details.sourceNote";
     case "ELIZA_CALENDAR_ATTENDEE_NOTIFICATIONS_UNSUPPORTED":
       return "details.notifyAttendees";
     case "ELIZA_CALENDAR_RECURRENCE_UNSUPPORTED":
@@ -1193,7 +1199,8 @@ function buildCalendarServiceErrorFallback(
     error.code === "CALENDAR_SEARCH_QUERY_REQUIRED" ||
     error.code === "CALENDAR_ATTENDEE_ARGUMENT_INVALID" ||
     error.code === "CALENDAR_ATTENDEE_IDENTITY_REQUIRED" ||
-    error.code === "CALENDAR_TARGET_SELECTOR_INVALID"
+    error.code === "CALENDAR_TARGET_SELECTOR_INVALID" ||
+    error.code === "CALENDAR_NOTE_SOURCE_UNGROUNDED"
   ) {
     return error.message;
   }
@@ -5539,6 +5546,48 @@ const calendarAction: CalendarHandlerAction = {
       if (subaction === "create_event") {
         // Reject malformed generated arguments before any lookup or model extraction.
         normalizeCalendarAttendees(details);
+        const authorizingUserTexts = calendarAuthorizingUserTexts(
+          state,
+          message,
+        );
+        // Note provenance is copied, never authored. Live 2026-10-07 the
+        // planner filled sourceNote for a plain "piano tuner friday at 3pm"
+        // request (agentId "remilio-nubilio", an all-zero hash); the service
+        // rejected it as a source conflict and paused the turn for user input
+        // the user could not give, before a replan created the event anyway.
+        const sourceNote = admitPlannerCalendarNoteSource({
+          value: details?.sourceNote,
+          notesReadReferences: notesReadSourceReferences(
+            (options as HandlerOptions | undefined)?.actionContext
+              ?.previousResults,
+          ),
+          authorizingUserTexts,
+        });
+        if (sourceNote.kind === "ungrounded") {
+          throw new CalendarServiceError(
+            400,
+            "details.sourceNote does not match a sourceNote returned by this turn's Notes read. Copy the complete sourceNote object from the Notes result for the note being scheduled, or omit sourceNote when the event is not created from a saved note. No calendar read or change occurred.",
+            "CALENDAR_NOTE_SOURCE_UNGROUNDED",
+          );
+        }
+        if (sourceNote.kind === "invented") {
+          // Nothing read or named a note, so this is not the user's
+          // provenance; omit it exactly as the update path omits planner fields.
+          runtime.logger.warn(
+            {
+              src: "action:calendar",
+              messageId: message.id,
+              roomId: message.roomId,
+              noteId: userReferenceLogView(
+                JSON.stringify(
+                  (details?.sourceNote as { noteId?: unknown } | undefined)
+                    ?.noteId ?? null,
+                ),
+              ),
+            },
+            "Ignoring planner-authored calendar sourceNote: no Notes read or user-named note grounds it",
+          );
+        }
         const calendarContext = await loadCreateEventCalendarContext(
           service,
           details,
@@ -5594,6 +5643,8 @@ const calendarAction: CalendarHandlerAction = {
         const createEventBuild = buildCreateEventRequest({
           details: {
             ...details,
+            sourceNote:
+              sourceNote.kind === "admitted" ? sourceNote.value : undefined,
             grantId: destination.key.grantId,
             calendarId: destination.key.calendarId,
             side: destination.key.side,
@@ -5601,7 +5652,7 @@ const calendarAction: CalendarHandlerAction = {
           extractedDetails,
           explicitTitle,
           inferredTitle,
-          authorizingUserTexts: calendarAuthorizingUserTexts(state, message),
+          authorizingUserTexts,
           // The outer planner identifies CALENDAR and supplies hints; this
           // domain-specific extraction has the authoritative calendar context,
           // timezone, and local-date anchors needed to normalize wall time.
@@ -7085,7 +7136,8 @@ const calendarAction: CalendarHandlerAction = {
           // escalating repeated missing guest details into a second reply.
           diagnosticOnly:
             error.code === "CALENDAR_ATTENDEE_IDENTITY_REQUIRED" ||
-            error.code === "CALENDAR_ATTENDEE_ARGUMENT_INVALID",
+            error.code === "CALENDAR_ATTENDEE_ARGUMENT_INVALID" ||
+            error.code === "CALENDAR_NOTE_SOURCE_UNGROUNDED",
           subaction: subaction ?? "none",
           status: error.status,
           code: error.code ?? `CALENDAR_SERVICE_${error.status}`,
@@ -7122,6 +7174,7 @@ const calendarAction: CalendarHandlerAction = {
             // its receipt and evaluation while allowing a corrected plan to finish.
             ...(error.code === "CALENDAR_TARGET_SELECTOR_INVALID" ||
             error.code === "CALENDAR_ATTENDEE_ARGUMENT_INVALID" ||
+            error.code === "CALENDAR_NOTE_SOURCE_UNGROUNDED" ||
             (error.code === "CALENDAR_SEARCH_QUERY_REQUIRED" &&
               explicitSubaction === "search_events" &&
               searchQueries.length === 0) ||
@@ -7159,6 +7212,7 @@ const calendarAction: CalendarHandlerAction = {
               error.code !== "CALENDAR_TARGET_SELECTOR_INVALID" &&
               error.code !== "CALENDAR_ATTENDEE_ARGUMENT_INVALID" &&
               error.code !== "CALENDAR_ATTENDEE_IDENTITY_REQUIRED" &&
+              error.code !== "CALENDAR_NOTE_SOURCE_UNGROUNDED" &&
               (subaction === "create_event" ||
                 subaction === "update_event" ||
                 subaction === "delete_event")

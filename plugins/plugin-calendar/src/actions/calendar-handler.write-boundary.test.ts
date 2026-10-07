@@ -4,7 +4,8 @@ import type {
   LifeOpsCalendarEvent,
   LifeOpsCalendarSummary,
 } from "@elizaos/contracts";
-import type { IAgentRuntime, Memory } from "@elizaos/core";
+import type { ActionResult, IAgentRuntime, Memory } from "@elizaos/core";
+import { ElizaError } from "@elizaos/core";
 import { describe, expect, it, vi } from "vitest";
 import { createCalendarActionRunner } from "./calendar-handler.js";
 import {
@@ -95,14 +96,16 @@ function fixture(
     })),
   };
   const reportError = vi.fn();
+  const logger = { warn: vi.fn() };
   const runtime = {
     reportError,
+    logger,
     agentId: "00000000-0000-4000-8000-000000000aaa",
     getService: (name: string) => (name === "calendar" ? service : null),
     getSetting: () => undefined,
     character: { name: "Eliza" },
   } as unknown as IAgentRuntime;
-  return { service, runtime, reportError };
+  return { service, runtime, reportError, logger };
 }
 async function create(
   extracted: Record<string, unknown>,
@@ -111,16 +114,23 @@ async function create(
     text: string;
     createdAt: number;
     details?: Record<string, unknown>;
+    previousResults?: ActionResult[];
+    prepareRejection?: Error;
   },
   sourceKey = key,
   calendars?: LifeOpsCalendarSummary[],
 ) {
-  const { runtime, service, reportError } = fixture(
+  const { runtime, service, reportError, logger } = fixture(
     events,
     "fresh",
     sourceKey,
     calendars,
   );
+  if (request?.prepareRejection) {
+    service.prepareCalendarEventCreate.mockRejectedValueOnce(
+      request.prepareRejection,
+    );
+  }
   const parsed = {
     grantId: key.grantId,
     calendarId: key.calendarId,
@@ -161,8 +171,11 @@ async function create(
       title: "Call dad",
       details: { start, end, ...request?.details },
     },
+    ...(request?.previousResults
+      ? { actionContext: { previousResults: request.previousResults } }
+      : {}),
   });
-  return { result, service, runJsonModel, schedule, reportError };
+  return { result, service, runJsonModel, schedule, reportError, logger };
 }
 
 describe("calendar conversational write boundary", () => {
@@ -547,6 +560,153 @@ describe("calendar conversational write boundary", () => {
       timeMax: end,
     });
   });
+  describe("planner-supplied note provenance", () => {
+    const requestedAt = Date.parse("2027-09-17T12:00:00Z");
+    const readSource = {
+      agentId: "00000000-0000-4000-8000-000000000aaa",
+      noteId: "note-6f1c2f9e-2b9a-4c1e-9a55-0d7f4f0b5e11",
+      contentHash: "5d41402abc4b2a76b9719d911017c592".repeat(2),
+    };
+    // Live 2026-10-07 (step-1791343285077-ubsddk) planner arguments verbatim.
+    const inventedSource = {
+      agentId: "remilio-nubilio",
+      noteId: "piano_tuner_visit_friday_3pm",
+      contentHash: "0".repeat(64),
+    };
+    const notesRead = (sourceNote: typeof readSource): ActionResult => ({
+      success: true,
+      data: {
+        actionName: "NOTES_GET",
+        op: "get",
+        notes: [
+          { id: sourceNote.noteId, title: "Call dad", body: "", sourceNote },
+        ],
+      },
+    });
+
+    it("creates without a user-input pause when no Notes read grounds an invented sourceNote", async () => {
+      const { result, service, logger, reportError } = await create(
+        { title: "Call dad", startAt: start, endAt: end },
+        [],
+        {
+          text: "put call dad on my calendar",
+          createdAt: requestedAt,
+          details: { sourceNote: inventedSource },
+        },
+      );
+      expect(result).toMatchObject({
+        success: true,
+        effectReceipts: [{ outcome: "applied" }],
+      });
+      expect(result.data?.awaitingUserInput).toBeUndefined();
+      expect(result.data?.requiresInput).toBeUndefined();
+      expect(service.prepareCalendarEventCreate).toHaveBeenCalledOnce();
+      expect(
+        service.prepareCalendarEventCreate.mock.calls[0]?.[1].sourceNote,
+      ).toBeUndefined();
+      expect(service.createCalendarEvent).toHaveBeenCalledOnce();
+      expect(
+        service.createCalendarEvent.mock.calls[0]?.[1].sourceNote,
+      ).toBeUndefined();
+      expect(logger.warn).toHaveBeenCalledOnce();
+      expect(reportError).not.toHaveBeenCalled();
+    });
+
+    it("passes an exact reference from this turn's Notes read to the service", async () => {
+      const { result, service, logger } = await create(
+        { title: "Call dad", startAt: start, endAt: end },
+        [],
+        {
+          text: "put my call dad note on the calendar",
+          createdAt: requestedAt,
+          details: { sourceNote: readSource },
+          previousResults: [notesRead(readSource)],
+        },
+      );
+      expect(result).toMatchObject({ success: true });
+      expect(service.prepareCalendarEventCreate).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ sourceNote: readSource }),
+      );
+      expect(logger.warn).not.toHaveBeenCalled();
+    });
+
+    it("returns a planner-repairable rejection for a reference the Notes read did not return", async () => {
+      const { result, service, runJsonModel, reportError } = await create(
+        { title: "Call dad", startAt: start, endAt: end },
+        [],
+        {
+          text: "put my call dad note on the calendar",
+          createdAt: requestedAt,
+          details: {
+            sourceNote: { ...readSource, contentHash: "0".repeat(64) },
+          },
+          previousResults: [notesRead(readSource)],
+        },
+      );
+      expect(result).toMatchObject({
+        success: false,
+        effectReceipts: [
+          {
+            outcome: "failed",
+            failure: {
+              code: "CALENDAR_NOTE_SOURCE_UNGROUNDED",
+              acceptance: "rejected",
+              retryable: false,
+            },
+          },
+        ],
+        data: {
+          error: "CALENDAR_NOTE_SOURCE_UNGROUNDED",
+          coachingFailure: true,
+          invalidParameterNames: ["details.sourceNote"],
+        },
+      });
+      expect(result.data?.awaitingUserInput).toBeUndefined();
+      expect(result.data?.requiresInput).toBeUndefined();
+      expect(runJsonModel).not.toHaveBeenCalled();
+      expect(service.getCalendarFeed).not.toHaveBeenCalled();
+      expect(service.prepareCalendarEventCreate).not.toHaveBeenCalled();
+      expect(reportError).toHaveBeenCalledWith(
+        "calendar:action",
+        expect.anything(),
+        expect.objectContaining({
+          diagnosticOnly: true,
+          code: "CALENDAR_NOTE_SOURCE_UNGROUNDED",
+        }),
+      );
+    });
+
+    it("lets the service verify a note the user named and still pauses on its conflict", async () => {
+      const { result, service, logger } = await create(
+        { title: "Call dad", startAt: start, endAt: end },
+        [],
+        {
+          text: `Schedule Call dad from note ${readSource.noteId}.`,
+          createdAt: requestedAt,
+          details: { sourceNote: readSource },
+          prepareRejection: new ElizaError(
+            "The source note changed or is unavailable. Read it again and reconcile the calendar draft before creating the event.",
+            { code: "CALENDAR_NOTE_SOURCE_CONFLICT", severity: "ephemeral" },
+          ),
+        },
+      );
+      expect(service.prepareCalendarEventCreate).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ sourceNote: readSource }),
+      );
+      expect(result).toMatchObject({
+        success: false,
+        data: {
+          error: "CALENDAR_NOTE_SOURCE_CONFLICT",
+          requiresInput: true,
+          awaitingUserInput: true,
+        },
+      });
+      expect(service.createCalendarEvent).not.toHaveBeenCalled();
+      expect(logger.warn).not.toHaveBeenCalled();
+    });
+  });
   it("excludes only the moved event and never calls stale coverage free", async () => {
     const { runtime, service } = fixture([busy]);
     const result = await evaluateCalendarWriteAvailability({
@@ -771,6 +931,25 @@ describe("calendar conversational update boundary", () => {
       expect(updateCalendarEvent).not.toHaveBeenCalled();
     },
   );
+  it("does not save a planner-invented sourceNote or attendee on a move", async () => {
+    // Live 2026-10-07 (step-1791343326959-qtmzpg) planner arguments verbatim.
+    const { result, updateCalendarEvent } = await update(
+      { startAt: "2027-09-18T17:00:00" },
+      true,
+      {
+        sourceNote: {
+          agentId: "message-handler:1791343327488",
+          noteId: "message-handler:1791343327488",
+          contentHash: "8b66480b".padEnd(64, "0"),
+        },
+        attendees: [{ email: "sam@theagent.ai" }],
+      },
+    );
+    expect(result.success).toBe(true);
+    expect(updateCalendarEvent).toHaveBeenCalledOnce();
+    expect(updateCalendarEvent.mock.calls[0][1].sourceNote).toBeUndefined();
+    expect(updateCalendarEvent.mock.calls[0][1].attendees).toBeUndefined();
+  });
   it("does not attach planner timing or timezone to an extracted rename", async () => {
     const { updateCalendarEvent } = await update(
       { title: "Renamed appointment" },
