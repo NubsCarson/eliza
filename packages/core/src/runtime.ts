@@ -77,6 +77,7 @@ import {
 	type SecretFragment,
 	type SecretFragmentTaintProfile,
 } from "./security/fragment-redaction.js";
+import { reportedModelFailureCode } from "./security/model-failure.ts";
 import {
 	collectPiiPromptText,
 	DEFAULT_PSEUDONYM_BLOCKLIST,
@@ -3836,7 +3837,7 @@ export class AgentRuntime implements IAgentRuntime {
 		}
 		this.inReportError = true;
 		try {
-			const normalized = toElizaError(error);
+			const normalized = toElizaError(error, reportedModelFailureCode(error));
 			const merged: Record<string, unknown> | undefined =
 				context || normalized.context
 					? { ...normalized.context, ...context }

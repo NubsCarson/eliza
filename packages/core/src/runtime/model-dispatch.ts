@@ -21,6 +21,7 @@ import {
 	describeModelCallError,
 	isModelProviderFallbackError,
 	isModelProviderRetryBudgetExhaustedError,
+	markModelCallFailure,
 } from "../security/model-failure.ts";
 import {
 	collectPiiPromptText,
@@ -2308,6 +2309,9 @@ export class RuntimeModelDispatch {
 					);
 				}
 				throwIfAborted();
+				if (handlerStartedAt !== null) {
+					markModelCallFailure(error);
+				}
 				// A model can unload between admission and dispatch. Record that
 				// real attempt, but retain the previous provider failure if absence
 				// is the only fallback outcome. Output/request errors stay decisive.
