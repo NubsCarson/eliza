@@ -33,8 +33,13 @@ export interface ChainingLoopConfig {
 	maxRepeatedToolCalls: number;
 	/** Optional successful recall-search ceiling; distinct searches are unbounded by default. */
 	maxMemorySearchRounds: number;
-	/** Explicit model window for diagnostic estimates; provider errors remain authoritative. */
-	contextWindowTokens: number;
+	/**
+	 * Explicit model window for planner input budgets; provider errors remain
+	 * authoritative. Unset by default so budgets fall back to the registered or
+	 * core default window rather than a claimed 1M (live: a 296K-token planner
+	 * request reached a 131K Cerebras model with the over-budget guard idle).
+	 */
+	contextWindowTokens?: number;
 	/** Optional model label for diagnostics; context limits are explicit metadata. */
 	contextWindowModelName?: string;
 	/** Token reserve kept free for model output and provider overhead. */
@@ -79,7 +84,6 @@ export const DEFAULT_CHAINING_LOOP_CONFIG: ChainingLoopConfig = {
 	maxTerminalOnlyContinuations: 2,
 	maxRepeatedToolCalls: 2,
 	maxMemorySearchRounds: Number.POSITIVE_INFINITY,
-	contextWindowTokens: 1_000_000,
 	compactionReserveTokens: 10_000,
 	maxTrajectoryPromptTokens: 1_500_000,
 };
