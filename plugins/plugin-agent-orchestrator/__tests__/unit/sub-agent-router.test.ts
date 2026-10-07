@@ -1627,6 +1627,65 @@ describe("SubAgentRouter", () => {
       expect(posted?.content?.text).not.toContain("[verification:");
     });
 
+    it("resolves a redirected page's sub-resources against the URL it was served from", async () => {
+      // Live 2026-10-07: the user asked for `.../apps/tip-calculator` (no
+      // trailing slash). The host 308s to `.../apps/tip-calculator/`, whose
+      // `script.js` lives under that directory. Resolving it against the
+      // claimed slashless URL probed `/apps/script.js` (404), declared a
+      // healthy app dead, and spawned verify-retry sessions.
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "https://example.test/apps/tip-calc") {
+          return new Response(null, {
+            status: 308,
+            headers: { location: "/apps/tip-calc/" },
+          });
+        }
+        if (url === "https://example.test/apps/tip-calc/") {
+          return new Response('<script src="script.js"></script>', {
+            status: 200,
+            headers: { "content-type": "text/html" },
+          });
+        }
+        if (url === "https://example.test/apps/tip-calc/script.js") {
+          return new Response("let tip = 0;", {
+            status: 200,
+            headers: { "content-type": "application/javascript" },
+          });
+        }
+        return new Response("not found", { status: 404 });
+      });
+      stubFetch(fetchMock);
+      session = sessionWithTask(
+        "build a tip calculator and deploy to https://example.test/apps/tip-calc",
+      );
+      acp = makeAcpService(session);
+      const { runtime, handleMessage, spawnSession } = makeRuntime({
+        acp: acp.service,
+      });
+      await SubAgentRouter.start(runtime);
+
+      acp.emit(SESSION_ID, "task_complete", {
+        response: "The tip calculator is deployed.",
+      });
+
+      await vi.waitFor(() => {
+        expect(handleMessage).toHaveBeenCalledTimes(1);
+      });
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        "https://example.test/apps/tip-calc/script.js",
+        expect.anything(),
+      );
+      expect(fetchMock).not.toHaveBeenCalledWith(
+        "https://example.test/apps/script.js",
+        expect.anything(),
+      );
+      expect(spawnSession).not.toHaveBeenCalled();
+      const posted = handleMessage.mock.calls[0]?.[1];
+      expect(posted?.content?.text).not.toContain("[verification:");
+    });
+
     it("stores verified reference URLs in metadata when completion text omits them", async () => {
       const appBase = "https://example.test/apps/reference-only/";
       const fetchMock = vi.fn(async () => {

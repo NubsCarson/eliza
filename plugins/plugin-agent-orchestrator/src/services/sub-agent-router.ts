@@ -3685,11 +3685,16 @@ export async function annotateUnverifiedUrls(
     `[verify] start @ ${new Date().toISOString()} — ${urls.length} url(s): ${urls.join(", ")}`,
   );
   // GET-probe a URL with a 4s timeout. On a 2xx HTML response also returns
-  // the body so the caller can follow the page's sub-resources. (GET, not
-  // HEAD: we need the body for HTML, and many static hosts reject HEAD.)
-  const probeOnce = async (
-    url: string,
-  ): Promise<{ status: string | null; html?: string; servedLive: boolean }> => {
+  // the body, and the URL it was served from after redirects, so the caller
+  // can follow the page's sub-resources. (GET, not HEAD: we need the body for
+  // HTML, and many static hosts reject HEAD.)
+  type ProbeResult = {
+    status: string | null;
+    html?: string;
+    servedFrom?: string;
+    servedLive: boolean;
+  };
+  const probeOnce = async (url: string): Promise<ProbeResult> => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 4000);
     try {
@@ -3742,7 +3747,12 @@ export async function annotateUnverifiedUrls(
         `[verify] probe ${url} → ${res.status} (${contentType.split(";")[0] || "?"}) @ ${new Date().toISOString()}`,
       );
       if (contentType.includes("text/html")) {
-        return { status: null, html: await res.text(), servedLive: true };
+        return {
+          status: null,
+          html: await res.text(),
+          servedFrom: res.url || url,
+          servedLive: true,
+        };
       }
       return { status: null, servedLive: true };
     } catch (err) {
@@ -3774,9 +3784,7 @@ export async function annotateUnverifiedUrls(
   const settleParsed = settleRaw ? Number.parseInt(settleRaw, 10) : 2500;
   const settleMs =
     Number.isFinite(settleParsed) && settleParsed >= 0 ? settleParsed : 2500;
-  const probe = async (
-    url: string,
-  ): Promise<{ status: string | null; html?: string; servedLive: boolean }> => {
+  const probe = async (url: string): Promise<ProbeResult> => {
     let result = await probeOnce(url);
     if (result.status !== null && settleMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, settleMs));
@@ -3807,9 +3815,13 @@ export async function annotateUnverifiedUrls(
         return;
       }
       // Follow the page's own declared dependencies — a 200 index.html
-      // that <link>s a missing style.css is still a broken app.
+      // that <link>s a missing style.css is still a broken app. Relative refs
+      // resolve against the URL the page was served from: a claimed
+      // `/apps/x` that redirects to `/apps/x/` serves `script.js` from
+      // `/apps/x/script.js`, which the claimed URL would misresolve.
       if (result.html) {
-        const subResources = extractSubResources(result.html, url);
+        const pageUrl = result.servedFrom ?? url;
+        const subResources = extractSubResources(result.html, pageUrl);
         await Promise.all(
           subResources.map(async (subUrl) => {
             const subResult = await probe(subUrl);
@@ -3819,7 +3831,7 @@ export async function annotateUnverifiedUrls(
               // IS a broken build. A cross-origin third party is not; keyed on
               // structured URL origins, never on narration text.
               const entry = { url: subUrl, status: subResult.status, via: url };
-              if (isThirdPartySubResource(subUrl, url, routeVerification)) {
+              if (isThirdPartySubResource(subUrl, pageUrl, routeVerification)) {
                 deadThirdParty.push(entry);
               } else {
                 dead.push(entry);

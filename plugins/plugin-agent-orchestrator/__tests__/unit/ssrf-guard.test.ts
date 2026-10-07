@@ -244,6 +244,23 @@ describe("safeFetch DNS-rebinding pin (#11028)", () => {
     );
   });
 
+  it("reports the URL the final response was served from after redirects", async () => {
+    // The pinned transport builds bare Responses whose `url` is empty; callers
+    // resolve the body's relative refs against `Response.url`, so it must name
+    // the final hop (`/apps/x/`), not stay empty or keep the requested URL.
+    setHostResolver(async () => [{ address: "93.184.216.34" }]);
+    const transport = vi.fn(async (url: string) =>
+      url === "http://a.example/apps/x"
+        ? fakeResponse(308, "/apps/x/")
+        : new Response("<script src='script.js'></script>", { status: 200 }),
+    );
+    setPinnedTransport(transport);
+
+    const res = await safeFetch("http://a.example/apps/x");
+    expect(res.status).toBe(200);
+    expect(res.url).toBe("http://a.example/apps/x/");
+  });
+
   it("still blocks a hostname whose vetting resolution is internal (pin never reached)", async () => {
     setHostResolver(async () => [{ address: "169.254.169.254" }]);
     const transport = vi.fn();
