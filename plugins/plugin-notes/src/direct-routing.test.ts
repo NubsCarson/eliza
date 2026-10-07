@@ -73,6 +73,24 @@ describe("Notes creation capability routing", () => {
     "Please take a quick note: call the plumber",
     "note to self: renew passport friday",
     "can you save a note: Hello.",
+    "jot down: get a birthday card saturday",
+    "jot these down: milk, eggs",
+    "jot this down in my notes: get a birthday card saturday",
+    // Dictated text after the delimiter is note content, not a request.
+    "Save a note: remind me to call mom",
+    "jot this down: remind me to call mom",
+    "save a note: set an alarm for 6",
+    'make a note "remind me to call mom"',
+    "Save a note titled 5:30 standup: remind me to bring slides",
+    // Conversational lead-ins, as LifeOps' reminder route accepts them.
+    "hey jot this down: get a birthday card saturday",
+    "ok, jot this down: get a birthday card saturday",
+    "hey Milady, make a note: get a birthday card saturday",
+    "also jot this down: get a birthday card saturday",
+    "could u pls jot this down: get a birthday card saturday",
+    "i need you to jot this down: get a birthday card saturday",
+    "help me make a note: get a birthday card saturday",
+    "I'd like you to save a note: get a birthday card saturday",
   ])("recognizes a direct creation request: %s", async (text) => {
     const ctx = await context();
     const route = getDirectActionRoutingRules(ctx.runtime).find(
@@ -102,6 +120,17 @@ describe("Notes creation capability routing", () => {
     "set a reminder to get a birthday card saturday",
     "make a note to remind me to get a birthday card saturday",
     "jot this down and put it on my calendar: dentist friday",
+    // A clock time's colon does not end the command.
+    "make a note at 5:30 to remind me to stretch",
+    "add a note to my calendar",
+    "could u pls remind me to get a birthday card saturday",
+    "ok, don't jot this down",
+    "help me jot down some ideas for my essay",
+    // Another store or place, an idiom, or a withdrawn request.
+    "Would you jot that down as a todo?",
+    "write it down in the shared google doc",
+    "take a note from my book and read it to me",
+    "jot this down? just kidding",
   ])("does not claim adjacent or reported work: %s", async (text) => {
     const ctx = await context();
     const route = getDirectActionRoutingRules(ctx.runtime).find(

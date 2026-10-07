@@ -49,10 +49,13 @@ describe("notesPlugin", () => {
     const notesLine = ownerCatalog
       .split("\n")
       .find((line) => line.startsWith("- notes: "));
-    expect(notesLine).toMatch(/jot\/write down/);
+    expect(notesLine).toMatch(/jot\/write down/i);
     expect(notesLine).toMatch(/not reminders/);
     expect(notesLine).toMatch(/dates in notes are content/);
-    expect(notesLine?.length).toBeLessThanOrEqual(110);
+    // ContextDefinition.descriptionCompressed: one clause, ~80 chars max.
+    expect(
+      contexts.get("notes")?.descriptionCompressed?.length,
+    ).toBeLessThanOrEqual(80);
     expect(nonOwnerCatalog).not.toContain("notes");
     for (const action of notesPlugin.actions ?? []) {
       expect(ownerCatalog).not.toContain(action.name);
