@@ -5519,11 +5519,14 @@ export class OrchestratorTaskService extends Service {
         "Cannot retry in a terminal session; use new-session mode",
       );
     }
+    // A retry turn is the user's (POST /tasks/:id/retry-turn): its result is
+    // relayed even when the session's earlier result already was.
     const sent = await this.sendToTaskAgent(
       taskId,
       sessionId,
       instruction,
       "validation_failed",
+      { userInput: true },
     );
     if (!sent) throw new Error("Failed to send retry instruction");
     if (planRevision) {
@@ -6587,6 +6590,7 @@ export class OrchestratorTaskService extends Service {
     sessionId: string,
     message: string,
     reason: GoalFollowUpReason = "user_message",
+    opts: { userInput?: boolean } = {},
   ): Promise<boolean> {
     const doc = await this.store.getTask(taskId);
     if (!doc) return false;
@@ -6610,13 +6614,15 @@ export class OrchestratorTaskService extends Service {
     });
     await this.store.updateSession(sessionId, { lastInputSentAt: Date.now() });
     try {
-      // Only a user's message is user input. The verifier's corrective and
-      // resume prompts are the orchestrator's own: a result the router already
+      // Only a user's message, or a send the caller marks as the user's (a
+      // retry turn), is user input. The verifier's corrective and resume
+      // prompts are the orchestrator's own: a result the router already
       // relayed is not relayed again for them (live 2026-10-07, cat-dice).
+      const userInput = opts.userInput ?? reason === "user_message";
       await acp.sendToSession(
         sessionId,
         followUp,
-        reason === "user_message" ? undefined : { internal: true },
+        userInput ? undefined : { internal: true },
       );
     } catch (err) {
       // error-policy:J2 mark the session send_failed for observability, then

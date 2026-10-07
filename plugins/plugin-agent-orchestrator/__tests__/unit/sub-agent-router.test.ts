@@ -8,6 +8,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { Content, HandlerCallback, Memory } from "@elizaos/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { OrchestratorTaskService } from "../../src/services/orchestrator-task-service.js";
+import { OrchestratorTaskStore } from "../../src/services/orchestrator-task-store.js";
 import {
   RESUME_CONTEXT_METADATA_KEY,
   readResumeContext,
@@ -3665,6 +3667,93 @@ describe("SubAgentRouter — one relay per user input", () => {
       expect(handleMessage).toHaveBeenCalledTimes(2);
     } finally {
       await router.stop();
+    }
+  });
+
+  it("relays a user's same-session retry turn, not the verifier's re-engage", async () => {
+    // POST /tasks/:id/retry-turn re-engages a kept-alive session whose result
+    // already reached the user; that retry's result must reach the user too.
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => ++now);
+    // AcpService stamps user input on every prompt that is not internal.
+    acp.service.sendToSession.mockImplementation(
+      async (_id: string, _input: string, opts?: { internal?: boolean }) => {
+        if (!opts?.internal) {
+          session.metadata = {
+            ...session.metadata,
+            lastUserInputAt: Date.now(),
+          };
+        }
+        return {};
+      },
+    );
+    const { runtime, handleMessage } = makeRuntime({ acp: acp.service });
+    delivering(handleMessage);
+    const store = new OrchestratorTaskStore({ backend: "memory" });
+    const tasks = new OrchestratorTaskService(runtime, { store });
+    const task = await tasks.createTask({
+      title: "cat dice",
+      goal: "build the cat dice app",
+    });
+    const at = Date.now();
+    await store.addSession({
+      id: `${SESSION_ID}-row`,
+      taskId: task.id,
+      sessionId: SESSION_ID,
+      framework: "codex",
+      label: "cat dice roller web app",
+      originalTask: "build the cat dice app",
+      goalPrompt: "build the cat dice app",
+      workdir: "/tmp/wf",
+      status: "ready",
+      decisionCount: 0,
+      autoResolvedCount: 0,
+      registeredAt: at,
+      lastActivityAt: at,
+      idleCheckCount: 0,
+      taskDelivered: true,
+      lastSeenDecisionIndex: 0,
+      spawnedAt: at,
+      retryCount: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      reasoningTokens: 0,
+      cacheTokens: 0,
+      costUsd: 0,
+      usageState: "unavailable",
+      metadata: {},
+      createdAt: new Date(at).toISOString(),
+      updatedAt: new Date(at).toISOString(),
+    });
+    await store.updateTask(task.id, { status: "active" });
+    const router = await SubAgentRouter.start(runtime);
+    try {
+      acp.emit(SESSION_ID, "task_complete", { response: "built cat dice" });
+      await settle();
+      expect(handleMessage).toHaveBeenCalledTimes(1);
+
+      // The verifier's corrective turn is the orchestrator's own.
+      await tasks.sendToTaskAgent(
+        task.id,
+        SESSION_ID,
+        "close the verification gaps",
+        "validation_failed",
+      );
+      acp.emit(SESSION_ID, "task_complete", { response: "gaps closed" });
+      await settle();
+      expect(handleMessage).toHaveBeenCalledTimes(1);
+
+      // The user's retry rides the same validation_failed framing.
+      await tasks.retryTaskTurn(task.id, {
+        sessionId: SESSION_ID,
+        instruction: "roll two dice, not one",
+      });
+      acp.emit(SESSION_ID, "task_complete", { response: "rolls two dice" });
+      await settle();
+      expect(handleMessage).toHaveBeenCalledTimes(2);
+    } finally {
+      await router.stop();
+      clock.mockRestore();
     }
   });
 
