@@ -24,17 +24,42 @@ import { NOTES_SURFACE } from "./surface.js";
  * itself advertises. Without this entry, "what notes do i have?" classified
  * into documents/contacts/memory and the NOTES action was never a candidate —
  * the read then honestly reported an absence from the wrong store.
+ *
+ * The Stage 1 catalog renders only this hint, beside `tasks` advertising
+ * reminders. It therefore names the dictation verbs and the boundary: "jot
+ * this down: get a birthday card saturday" is a note whose date is content,
+ * not a reminder request.
  */
 const NOTES_CONTEXT: ContextDefinition = {
   id: "notes",
   aliases: ["note"],
   label: "Notes",
-  description: "Saved notes.",
-  descriptionCompressed: "Saved notes.",
+  description:
+    "The user's saved notes: things to jot or write down, read back, search, edit or delete. A note is not a todo, reminder or calendar event; dates and times in note text are content unless a reminder or event is explicitly requested.",
+  descriptionCompressed:
+    "Saved notes to jot/write down and read back; not reminders/events, dates in notes are content.",
   sensitivity: "personal",
   cacheScope: "agent",
   roleGate: { minRole: "OWNER" },
 };
+
+/**
+ * A direct note-creation command, after an optional polite lead-in: the
+ * literal create/save/add-a-note form plus the everyday dictation phrasings
+ * ("jot this down:", "can u make a note to …", "note for me:"). Those are the
+ * ones that carry a date and otherwise lose the turn to reminders.
+ */
+const NOTE_CREATE_COMMAND =
+  /^\s*(?:(?:please|pls|plz)\s+)?(?:(?:can|could|would|will)\s+(?:you|u)\s+(?:please\s+)?)?(?:(?:create|save|add)\s+(?:(?:a|an|my|new)\s+)*notes?(?:\s|$|[,:])|(?:jot|write)\s+(?:this|that|it)\s+down(?=\s|$|[,.:;!?-])|(?:make|take)\s+a\s+(?:quick\s+)?note(?=\s|$|[,.:;!?])|note\s+(?:for|to)\s+(?:me|myself|self)\s*[:\-–—])/iu;
+
+/**
+ * "make a note to remind me at 5" also asks for a reminder. Forcing it into
+ * the note route would bury that request, so it keeps ordinary routing, which
+ * can select both domains.
+ */
+const EXPLICIT_SCHEDULING_REQUEST =
+  /\b(?:remind\s+(?:me|myself)|(?:set|add|create|schedule)\s+(?:(?:a|an|my)\s+)?(?:reminder|alarm)|(?:on|in|to)\s+(?:my|the)\s+calendar)\b/iu;
+
 export const notesPlugin: Plugin = {
   name: "@elizaos/plugin-notes",
   description:
@@ -49,11 +74,10 @@ export const notesPlugin: Plugin = {
       contexts: ["notes"],
       // A backend save does not depend on an open Notes view. Only direct
       // creation commands seed this operation; drafting, reported speech,
-      // explanations and other CRUD requests retain ordinary routing.
+      // explanations, reminders and other CRUD requests retain ordinary routing.
       matches: (text) =>
-        /^\s*(?:please\s+)?(?:create|save|add)\s+(?:(?:a|an|my|new)\s+)*notes?(?:\s|$|[,:])/iu.test(
-          text,
-        ),
+        NOTE_CREATE_COMMAND.test(text) &&
+        !EXPLICIT_SCHEDULING_REQUEST.test(text),
     });
     registerDirectActionRoutingRule(runtime, {
       id: "notes.read",

@@ -44,7 +44,15 @@ describe("notesPlugin", () => {
     const nonOwnerCatalog = formatAvailableContextsForPrompt(
       contexts.listAvailable(["USER"]),
     );
-    expect(ownerCatalog).toContain("notes: Saved notes.");
+    // Stage 1 sees only this line beside tasks' "reminders": it must carry the
+    // dictation verbs and say a dated note is not a reminder.
+    const notesLine = ownerCatalog
+      .split("\n")
+      .find((line) => line.startsWith("- notes: "));
+    expect(notesLine).toMatch(/jot\/write down/);
+    expect(notesLine).toMatch(/not reminders/);
+    expect(notesLine).toMatch(/dates in notes are content/);
+    expect(notesLine?.length).toBeLessThanOrEqual(110);
     expect(nonOwnerCatalog).not.toContain("notes");
     for (const action of notesPlugin.actions ?? []) {
       expect(ownerCatalog).not.toContain(action.name);
