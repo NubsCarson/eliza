@@ -15,17 +15,23 @@ import type {
   HandlerOptions,
   IAgentRuntime,
   Memory,
+  RoleName,
   Room,
   State,
   UUID,
 } from "@elizaos/core";
 import {
   ChannelType,
+  checkSenderRole,
   completeUserReferenceView,
   logger as coreLogger,
   ElizaError,
+  getUnresolvedSenderRoleFloor,
+  hasOwnerAccess,
+  isAgentSelf,
   MESSAGE_SOURCE_SUB_AGENT,
   MESSAGE_SOURCE_TRIGGER_PROMPT,
+  normalizeRole,
   stringToUuid,
   toWellFormedUnicode,
   unwrapUserMessageText,
@@ -37,7 +43,11 @@ import {
   type OrchestratorTaskType,
 } from "../services/acceptance-criteria.js";
 import { augmentTaskWithDeployGuidance } from "../services/app-deploy-guidance.js";
-import { resolveCodingBackendLogged } from "../services/coding-backend-routing.js";
+import {
+  isOwnerOnlyBackendDenied,
+  ORIGIN_SENDER_ROLE_METADATA_KEY,
+  resolveCodingBackendLogged,
+} from "../services/coding-backend-routing.js";
 import {
   collisionProviderFromWorkspaceService,
   LanePlannerService,
@@ -490,6 +500,57 @@ export function subscriptionAuthorizationForMessage(
   return createSubscriptionExecutionAuthorization(message.id, message.entityId);
 }
 
+/**
+ * Role of the user whose request a spawn serves, stamped on the session as
+ * {@link ORIGIN_SENDER_ROLE_METADATA_KEY} and used for owner-only routing. A
+ * routed sub-agent event speaks for no user, so it inherits the role stamped on
+ * the session that produced it; the agent's own turns and triggers have no
+ * sender to vouch for them. Anything unresolved is a non-owner.
+ */
+async function resolveOriginSenderRole(
+  runtime: IAgentRuntime,
+  message: Memory,
+  content: Record<string, unknown>,
+): Promise<RoleName> {
+  try {
+    if (content.source === MESSAGE_SOURCE_SUB_AGENT) {
+      const sessionId = plainString(
+        objectValue(content.metadata)?.subAgentSessionId,
+      );
+      const session = sessionId
+        ? await Promise.resolve(getAcpService(runtime)?.getSession(sessionId))
+        : undefined;
+      return normalizeRole(
+        plainString(session?.metadata?.[ORIGIN_SENDER_ROLE_METADATA_KEY]),
+      );
+    }
+    if (
+      content.source === MESSAGE_SOURCE_TRIGGER_PROMPT ||
+      isAgentSelf(runtime, message)
+    ) {
+      return "GUEST";
+    }
+    if (await hasOwnerAccess(runtime, message)) return "OWNER";
+    const checked = await checkSenderRole(runtime, message);
+    return checked
+      ? normalizeRole(checked.role)
+      : getUnresolvedSenderRoleFloor(message);
+  } catch (error) {
+    // error-policy:J1 an unresolvable role is a non-owner; the failure is
+    // reported, and owner-only routing stays closed.
+    runtime.reportError?.("TASKS.resolveOriginSenderRole", error, {
+      entityId: message.entityId,
+      roomId: message.roomId,
+    });
+    return "GUEST";
+  }
+}
+
+/** The fact a planner reads when an owner-only backend ask was not honoured. */
+function ownerOnlyFallbackNote(requested: string, used: string): string {
+  return ` The requested ${requested} backend runs only tasks the owner asks for, so this one runs on ${used}.`;
+}
+
 function pickRoutingString(
   params: Record<string, unknown>,
   content: Record<string, unknown>,
@@ -885,12 +946,15 @@ async function runCreateLegacy(
   // Backend routing (see resolveCodingBackend): explicit ask > character policy
   // > operator pin > planner guess. Per-task `framework:` prefixes (e.g.
   // "claude: do X") still override this per-part in the parseAgentPrefix step
-  // below — they are the most explicit per-subtask signal.
+  // below — they are the most explicit per-subtask signal — except that an
+  // owner-only backend needs an OWNER origin either way.
+  const originRole = await resolveOriginSenderRole(runtime, message, content);
   const routedBase = resolveCodingBackendLogged({
     runtime,
     explicit: pickString(params, content, "requestedBackend"),
     tag: pickString(params, content, "taskComplexity"),
     plannerGuess: pickString(params, content, "agentType"),
+    originRole,
   });
   const baseAgentType =
     routedBase?.agentType ??
@@ -900,6 +964,18 @@ async function runCreateLegacy(
         subtaskCount: tasks.length,
       })) ?? "codex",
     );
+  const parsePart = (
+    part: string,
+  ): { task: string; agentType: string; ownerOnlyDenied?: string } => {
+    const parsed = parseAgentPrefix(part, baseAgentType);
+    return isOwnerOnlyBackendDenied(runtime, parsed.agentType, originRole)
+      ? {
+          ...parsed,
+          agentType: baseAgentType,
+          ownerOnlyDenied: parsed.agentType,
+        }
+      : parsed;
+  };
   const explicitWorkdir = pickString(params, content, "workdir");
   const fallbackWorkdir = explicitWorkdir ?? process.cwd();
   const model = pickString(params, content, "model");
@@ -1116,7 +1192,7 @@ async function runCreateLegacy(
 
   const settled = await Promise.allSettled(
     tasks.map(async (part, index) => {
-      const parsed = parseAgentPrefix(part, baseAgentType);
+      const parsed = parsePart(part);
       const task = parsed.task;
       const agentType = parsed.agentType as AgentType;
       const label = baseLabel ?? labelFrom(task, index);
@@ -1194,6 +1270,7 @@ async function runCreateLegacy(
           workdirRoute: route,
           keepAliveAfterComplete,
           ...(durableRun ? smithersDurableRunMetadata(durableRun) : {}),
+          [ORIGIN_SENDER_ROLE_METADATA_KEY]: originRole,
         },
       });
       // Counted before the first prompt: the session's task_complete (and a
@@ -1369,7 +1446,7 @@ async function runCreateLegacy(
       continue;
     }
     const part = tasks[index];
-    const parsed = parseAgentPrefix(part, baseAgentType);
+    const parsed = parsePart(part);
     const agentType = parsed.agentType as AgentType;
     const label = baseLabel ?? labelFrom(parsed.task, index);
     const msg = failureMessage(outcome.reason);
@@ -1404,6 +1481,15 @@ async function runCreateLegacy(
   }
 
   const createdText = `Created task agent${results.length > 1 ? "s" : ""}.`;
+  const ownerOnlyDenied =
+    routedBase?.ownerOnlyDenied ??
+    tasks.map(parsePart).find((part) => part.ownerOnlyDenied)?.ownerOnlyDenied;
+  const ownerOnlyFallback = ownerOnlyDenied
+    ? {
+        requested: ownerOnlyDenied,
+        agentType: String(results[0]?.agentType ?? baseAgentType),
+      }
+    : undefined;
 
   // No callback and no user-facing text: the model phrases the turn's ack
   // from this result (or keeps its Stage-1 draft). The canned "Created task
@@ -1420,7 +1506,14 @@ async function runCreateLegacy(
     // planner kept calling TASKS (live 2026-10-07: three input-less sends to
     // the finished session, then the repeated-failure limit replaced the
     // reply with a generic error).
-    text: `${createdText} The delegated work continues asynchronously — its verified result is not available yet and will arrive as a follow-up message.`,
+    text: `${createdText} The delegated work continues asynchronously — its verified result is not available yet and will arrive as a follow-up message.${
+      ownerOnlyFallback
+        ? ownerOnlyFallbackNote(
+            ownerOnlyFallback.requested,
+            ownerOnlyFallback.agentType,
+          )
+        : ""
+    }`,
     // Same terminal flag as spawn_agent: the delegated agent owns the rest of
     // the request, and the router posts its verified outcome. Another planner
     // pass this turn can only re-delegate or poke the session, never finish
@@ -1430,6 +1523,7 @@ async function runCreateLegacy(
     data: {
       agents: results,
       taskId: threadId,
+      ...(ownerOnlyFallback ? { ownerOnlyFallback } : {}),
       suppressActionResultClipboard: true,
     },
   };
@@ -1900,11 +1994,14 @@ async function runSpawnAgent(
     // The pin does not unconditionally override: declared character routing or
     // an explicitly named backend takes precedence over it, while a bare
     // planner guess sits below the pin (it routinely guesses from context tokens).
+    // Owner-only backends need an OWNER origin at every step.
+    const originRole = await resolveOriginSenderRole(runtime, message, content);
     const routed = resolveCodingBackendLogged({
       runtime,
       explicit: pickString(params, content, "requestedBackend"),
       tag: pickString(params, content, "taskComplexity"),
       plannerGuess: pickString(params, content, "agentType"),
+      originRole,
     });
     const agentType = (routed?.agentType ??
       (await service.resolveAgentType?.({
@@ -2152,6 +2249,7 @@ async function runSpawnAgent(
         // sub-agent on a failed verification without reconstructing it.
         // SessionInfo itself doesn't carry initialTask; metadata does.
         initialTask: taskWithRouteHints,
+        [ORIGIN_SENDER_ROLE_METADATA_KEY]: originRole,
       },
     });
 
@@ -2261,7 +2359,11 @@ async function runSpawnAgent(
     // imperatives here.
     return {
       success: true,
-      text: `Spawned coding sub-agent "${label}" (${session.agentType}). It is working asynchronously — its result is not available yet and will arrive as a follow-up message.`,
+      text: `Spawned coding sub-agent "${label}" (${session.agentType}). It is working asynchronously — its result is not available yet and will arrive as a follow-up message.${
+        routed?.ownerOnlyDenied
+          ? ownerOnlyFallbackNote(routed.ownerOnlyDenied, session.agentType)
+          : ""
+      }`,
       // Terminate the planner loop after the first spawn fires.
       //
       // TASKS_SPAWN_AGENT is fire-and-forget: the action returns the
@@ -2289,6 +2391,14 @@ async function runSpawnAgent(
         status: session.status,
         label,
         ...(durableTaskId ? { durableTaskId } : {}),
+        ...(routed?.ownerOnlyDenied
+          ? {
+              ownerOnlyFallback: {
+                requested: routed.ownerOnlyDenied,
+                agentType: session.agentType,
+              },
+            }
+          : {}),
         deferredUserReply: deferUserReply,
         suppressActionResultClipboard: true,
       },
@@ -2324,7 +2434,7 @@ async function runSpawnAgent(
 
 async function runSend(
   runtime: IAgentRuntime,
-  _message: Memory,
+  message: Memory,
   state: State | undefined,
   params: Record<string, unknown>,
   content: Record<string, unknown>,
@@ -2357,6 +2467,18 @@ async function runSend(
       return errorResult(
         "NO_SESSION",
         "No active task-agent sessions; spawn an agent first.",
+      );
+    }
+
+    // Input to an owner-only session is work on that backend, so it needs an
+    // OWNER origin just like a spawn does.
+    if (
+      isOwnerOnlyBackendDenied(runtime, target.session.agentType, undefined) &&
+      (await resolveOriginSenderRole(runtime, message, content)) !== "OWNER"
+    ) {
+      return errorResult(
+        "OWNER_ONLY_SESSION",
+        `Nothing was sent: session ${target.session.id} runs on the ${target.session.agentType} backend, which takes input only from the owner.`,
       );
     }
 

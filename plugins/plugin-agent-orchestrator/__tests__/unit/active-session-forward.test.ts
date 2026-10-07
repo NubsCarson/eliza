@@ -426,3 +426,64 @@ describe("active-session forward handler", () => {
     expect(acp.sendPrompt).not.toHaveBeenCalled();
   });
 });
+
+// Owner-only backends (routing.coding.ownerOnly) run the owner's own
+// subscription login, so a room follow-up reaches them only from the owner.
+describe("active-session forward: owner-only sessions", () => {
+  function ownerOnlyRuntime(acp: ReturnType<typeof makeAcp>) {
+    return {
+      ...(makeRuntime(acp, {
+        TASK_AGENT_ROLE_POLICY: JSON.stringify({ default: "GUEST" }),
+        ELIZA_ADMIN_ENTITY_ID: "owner-1",
+      }) as Record<string, unknown>),
+      character: {
+        settings: {
+          routing: { coding: { default: "elizaos", ownerOnly: ["claude"] } },
+        },
+      },
+    } as never;
+  }
+  const sessions = () => [
+    session({ id: "s1", agentType: "claude", status: "ready" }),
+    session({
+      id: "s2",
+      name: "Bob",
+      agentType: "elizaos",
+      status: "ready",
+      metadata: { roomId: ROOM_1, label: "Bob" },
+    }),
+  ];
+
+  it("skips the owner-only session for a non-owner and still serves the rest", async () => {
+    const acp = makeAcp(sessions());
+    const handler = createActiveSessionForwardHandler(
+      ownerOnlyRuntime(acp),
+      inbox,
+    );
+    await handler(msg("Ada and Bob, please add tests"));
+    expect(acp.sendPrompt).toHaveBeenCalledTimes(1);
+    expect(acp.sendPrompt).toHaveBeenCalledWith(
+      "s2",
+      "Ada and Bob, please add tests",
+    );
+  });
+
+  it("forwards the owner's follow-up to the owner-only session", async () => {
+    const acp = makeAcp(sessions());
+    const handler = createActiveSessionForwardHandler(
+      ownerOnlyRuntime(acp),
+      inbox,
+    );
+    await handler(
+      msg("Ada and Bob, please add tests", { entityId: "owner-1" }),
+    );
+    expect(acp.sendPrompt).toHaveBeenCalledWith(
+      "s1",
+      "Ada and Bob, please add tests",
+    );
+    expect(acp.sendPrompt).toHaveBeenCalledWith(
+      "s2",
+      "Ada and Bob, please add tests",
+    );
+  });
+});

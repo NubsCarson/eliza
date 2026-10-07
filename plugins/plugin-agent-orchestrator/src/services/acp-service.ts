@@ -82,6 +82,10 @@ import {
   resolveCodingAccountStrategy,
   selectCodingAccount,
 } from "./coding-account-selection.js";
+import {
+  ORIGIN_SENDER_ROLE_METADATA_KEY,
+  ownerOnlySpawnFallback,
+} from "./coding-backend-routing.js";
 import { readConfigEnvKey, readConfigMcpServers } from "./config-env.js";
 import {
   CREDENTIAL_BRIDGE_TOKEN_ENV,
@@ -1987,9 +1991,46 @@ export class AcpService extends Service {
     const id = randomUUID();
     const credentialBridgeToken = createCredentialBridgeToken();
     const name = opts.name?.trim() || id;
-    const agentType =
+    const requestedAgentType =
       normalizeTaskAgentAdapter(opts.agentType ?? this.defaultAgent) ??
       this.defaultAgent;
+    // Fail closed on owner-only backends (routing.coding.ownerOnly — the owner's
+    // own subscription logins): every spawn path ends here, and only the TASKS
+    // paths stamp the origin sender's role, so a spawn without OWNER provenance
+    // runs the declared default instead, or is refused when there is none.
+    const ownerOnlyFallback = ownerOnlySpawnFallback(
+      this.runtime,
+      requestedAgentType,
+      opts.metadata,
+    );
+    if (ownerOnlyFallback === null) {
+      this.log("warn", "refusing owner-only backend without owner provenance", {
+        agentType: requestedAgentType,
+        originSenderRole:
+          opts.metadata?.[ORIGIN_SENDER_ROLE_METADATA_KEY] ?? null,
+      });
+      throw new ElizaError(
+        `The ${requestedAgentType} coding backend runs only tasks the owner asked for, and no other coding backend is configured.`,
+        {
+          code: "OWNER_ONLY_CODING_BACKEND",
+          context: { agentType: requestedAgentType },
+          severity: "ephemeral",
+        },
+      );
+    }
+    if (ownerOnlyFallback) {
+      this.log(
+        "warn",
+        "owner-only backend requested without owner provenance; running the routing default",
+        {
+          requested: requestedAgentType,
+          agentType: ownerOnlyFallback,
+          originSenderRole:
+            opts.metadata?.[ORIGIN_SENDER_ROLE_METADATA_KEY] ?? null,
+        },
+      );
+    }
+    const agentType = ownerOnlyFallback ?? requestedAgentType;
     const subscriptionExecutionAuthorization =
       subscriptionExecutionAuthorizationFromMetadata(
         opts.subscriptionExecutionAuthorization
@@ -2108,8 +2149,11 @@ export class AcpService extends Service {
         ...(gitIndexIsolation?.env ?? {}),
         [CREDENTIAL_BRIDGE_TOKEN_ENV]: credentialBridgeToken.token,
       };
-      let spawnModel =
-        agentType === "claude"
+      // A model picked for a refused owner-only backend does not apply to the
+      // fallback that runs instead.
+      let spawnModel = ownerOnlyFallback
+        ? undefined
+        : agentType === "claude"
           ? normalizeClaudeAcpModelId(opts.model)
           : opts.model;
 

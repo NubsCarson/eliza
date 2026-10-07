@@ -12,11 +12,15 @@
  *                   which it only fills when the user explicitly asked).
  *   2. character  — the agent author DECLARED routing in
  *                   `character.settings.routing.coding` — `byTag[tag]` first
- *                   (an opaque difficulty tag the planner emits), then `default`.
+ *                   (an opaque difficulty tag the planner emits), then
+ *                   `ownerDefault` when the OWNER asked, then `default`.
  *   3. pin        — the operator's `ELIZA_ACP_DEFAULT_AGENT` deployment default.
  *   4. planner    — the planner's heuristic `agentType` guess (kept last because
  *                   it routinely guesses from context tokens — the reason the pin
  *                   historically overrode it).
+ *
+ * Every step skips a backend outside the `allow` lock-list, and — unless the
+ * origin sender is the OWNER — a backend on the `ownerOnly` list.
  *
  * Selection is identity-only: it returns a backend id, never a credential.
  * Credential materialization stays in the account/provider substrate. There is
@@ -52,14 +56,34 @@ export interface BackendAxisRouting {
    * request can otherwise override the pin.
    */
   allow?: string[];
+  /**
+   * Backends that run only for work an OWNER asked for — e.g. claude/codex on
+   * the owner's own subscription login, which other users must never spend.
+   * For any other origin every candidate in this list is skipped, an explicit
+   * ask included, and the ACP spawn boundary refuses one that still arrives
+   * without OWNER provenance (see {@link ownerOnlySpawnFallback}).
+   */
+  ownerOnly?: string[];
+  /** Backend chosen instead of `default` when the OWNER asked for the work. */
+  ownerDefault?: string;
 }
+
+/**
+ * Session metadata key holding the role of the user whose message started the
+ * work. Stamped by the TASKS spawn paths after any planner-supplied metadata,
+ * so it cannot be forged; successor spawns (verify retries, failover, reattach)
+ * inherit it with the rest of the session metadata.
+ */
+export const ORIGIN_SENDER_ROLE_METADATA_KEY = "originSenderRole";
 
 /** Where a resolved backend came from — surfaced in logs/trajectories. */
 export type CodingBackendSource =
   | "explicit"
   | "character:byTag"
+  | "character:ownerDefault"
   | "character:default"
   | "env:byTag"
+  | "env:ownerDefault"
   | "env:default"
   | "pin"
   | "planner";
@@ -67,6 +91,8 @@ export type CodingBackendSource =
 export interface CodingBackendResolution {
   agentType: string;
   source: CodingBackendSource;
+  /** An explicit ask skipped because the backend is owner-only. */
+  ownerOnlyDenied?: string;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -89,7 +115,21 @@ function parseAxis(value: unknown): BackendAxisRouting | undefined {
     const allow = value.allow.filter((v): v is string => typeof v === "string");
     axis.allow = allow;
   }
-  return axis.default || axis.byTag || axis.allow ? axis : undefined;
+  if (Array.isArray(value.ownerOnly)) {
+    axis.ownerOnly = value.ownerOnly.filter(
+      (v): v is string => typeof v === "string",
+    );
+  }
+  if (typeof value.ownerDefault === "string") {
+    axis.ownerDefault = value.ownerDefault;
+  }
+  return axis.default ||
+    axis.byTag ||
+    axis.allow ||
+    axis.ownerOnly ||
+    axis.ownerDefault
+    ? axis
+    : undefined;
 }
 
 /** Pull the `coding` axis out of a routing object (`{ coding: {...} }`). */
@@ -147,6 +187,61 @@ function asKnownAdapter(value: string | undefined): string | undefined {
     : undefined;
 }
 
+function knownAdapters(values: string[] | undefined): string[] {
+  return (values ?? [])
+    .map((v) => asKnownAdapter(v))
+    .filter((v): v is string => Boolean(v));
+}
+
+/** True when `agentType` is declared owner-only and the origin is not OWNER. */
+export function isOwnerOnlyBackendDenied(
+  runtime: IAgentRuntime | undefined,
+  agentType: string | undefined,
+  originRole: string | undefined,
+): boolean {
+  if (originRole === "OWNER") return false;
+  const backend = asKnownAdapter(agentType);
+  return Boolean(
+    backend &&
+      knownAdapters(readCodingRouting(runtime)?.ownerOnly).includes(backend),
+  );
+}
+
+/**
+ * Fail-closed check for the ACP spawn boundary, where the stamped
+ * {@link ORIGIN_SENDER_ROLE_METADATA_KEY} is the only origin evidence. Returns
+ * `undefined` when `agentType` may run; otherwise the backend to run instead
+ * (the declared `default`, when it is allowed and not owner-only itself), or
+ * `null` when no such backend is declared and the spawn must be refused.
+ */
+export function ownerOnlySpawnFallback(
+  runtime: IAgentRuntime | undefined,
+  agentType: string,
+  metadata: Record<string, unknown> | undefined,
+): string | null | undefined {
+  const originRole = metadata?.[ORIGIN_SENDER_ROLE_METADATA_KEY];
+  if (
+    !isOwnerOnlyBackendDenied(
+      runtime,
+      agentType,
+      typeof originRole === "string" ? originRole : undefined,
+    )
+  ) {
+    return undefined;
+  }
+  const coding = readCodingRouting(runtime);
+  const fallback = asKnownAdapter(coding?.default);
+  if (
+    !fallback ||
+    knownAdapters(coding?.ownerOnly).includes(fallback) ||
+    (Array.isArray(coding?.allow) &&
+      !knownAdapters(coding.allow).includes(fallback))
+  ) {
+    return null;
+  }
+  return fallback;
+}
+
 /**
  * Resolve the coding backend for a spawn. Returns `undefined` only when nothing
  * applies (no explicit ask, no declared policy, no pin, no usable planner
@@ -155,6 +250,8 @@ function asKnownAdapter(value: string | undefined): string | undefined {
  * When the operator declares an `allow` lock-list, every candidate (including an
  * explicit user ask) is constrained to it; a disallowed candidate is skipped so
  * resolution continues down the precedence chain instead of escaping the lock.
+ * `ownerOnly` constrains the same way for any origin but OWNER, and an OWNER
+ * origin takes `ownerDefault` ahead of `default`.
  */
 export function resolveCodingBackend(args: {
   runtime: IAgentRuntime | undefined;
@@ -164,49 +261,74 @@ export function resolveCodingBackend(args: {
   tag?: string;
   /** The planner's heuristic `agentType` guess (lowest precedence). */
   plannerGuess?: string;
+  /** Role of the user whose message started the work (core `RoleName`). */
+  originRole?: string;
 }): CodingBackendResolution | undefined {
   const codingEntry = readCodingRoutingEntry(args.runtime);
   const coding = codingEntry?.routing;
   const rawAllow = coding?.allow;
   const allowConfigured = Array.isArray(rawAllow);
-  const allow = allowConfigured
-    ? rawAllow
-        .map((v) => asKnownAdapter(v))
-        .filter((v): v is string => Boolean(v))
-    : undefined;
+  const allow = allowConfigured ? knownAdapters(rawAllow) : undefined;
+  const isOwner = args.originRole === "OWNER";
+  const ownerOnly = isOwner ? [] : knownAdapters(coding?.ownerOnly);
   const allowed = (backend: string | undefined): string | undefined =>
-    backend && (!allowConfigured || allow?.includes(backend))
+    backend &&
+    (!allowConfigured || allow?.includes(backend)) &&
+    !ownerOnly.includes(backend)
       ? backend
       : undefined;
+  const requested = asKnownAdapter(args.explicit);
+  const ownerOnlyDenied =
+    requested &&
+    ownerOnly.includes(requested) &&
+    (!allowConfigured || allow?.includes(requested))
+      ? requested
+      : undefined;
+  const resolved = (
+    agentType: string,
+    source: CodingBackendSource,
+  ): CodingBackendResolution =>
+    ownerOnlyDenied
+      ? { agentType, source, ownerOnlyDenied }
+      : { agentType, source };
 
-  const explicit = allowed(asKnownAdapter(args.explicit));
-  if (explicit) return { agentType: explicit, source: "explicit" };
+  const explicit = allowed(requested);
+  if (explicit) return resolved(explicit, "explicit");
 
   if (coding) {
     const tag = args.tag?.trim().toLowerCase();
     if (tag && coding.byTag) {
       const byTag = allowed(asKnownAdapter(coding.byTag[tag]));
       if (byTag) {
-        return {
-          agentType: byTag,
-          source: `${codingEntry.source}:byTag` as CodingBackendSource,
-        };
+        return resolved(
+          byTag,
+          `${codingEntry.source}:byTag` as CodingBackendSource,
+        );
       }
+    }
+    const ownerDefault = isOwner
+      ? allowed(asKnownAdapter(coding.ownerDefault))
+      : undefined;
+    if (ownerDefault) {
+      return resolved(
+        ownerDefault,
+        `${codingEntry.source}:ownerDefault` as CodingBackendSource,
+      );
     }
     const fallback = allowed(asKnownAdapter(coding.default));
     if (fallback) {
-      return {
-        agentType: fallback,
-        source: `${codingEntry.source}:default` as CodingBackendSource,
-      };
+      return resolved(
+        fallback,
+        `${codingEntry.source}:default` as CodingBackendSource,
+      );
     }
   }
 
   const pin = allowed(resolvePinnedAdapter(args.runtime));
-  if (pin) return { agentType: pin, source: "pin" };
+  if (pin) return resolved(pin, "pin");
 
   const guess = allowed(asKnownAdapter(args.plannerGuess));
-  if (guess) return { agentType: guess, source: "planner" };
+  if (guess) return resolved(guess, "planner");
 
   return undefined;
 }
@@ -217,6 +339,7 @@ export function resolveCodingBackendLogged(args: {
   explicit?: string;
   tag?: string;
   plannerGuess?: string;
+  originRole?: string;
 }): CodingBackendResolution | undefined {
   const resolved = resolveCodingBackend(args);
   if (resolved) {
@@ -227,8 +350,12 @@ export function resolveCodingBackendLogged(args: {
       resolved.source === "character:byTag" && args.tag
         ? `, tag=${args.tag}`
         : "";
+    const originSuffix = args.originRole ? `, origin=${args.originRole}` : "";
+    const deniedSuffix = resolved.ownerOnlyDenied
+      ? `, ${resolved.ownerOnlyDenied} is owner-only`
+      : "";
     logger.info(
-      `[backend-routing] coding → ${resolved.agentType} (${resolved.source}${tagSuffix})`,
+      `[backend-routing] coding → ${resolved.agentType} (${resolved.source}${tagSuffix}${originSuffix}${deniedSuffix})`,
     );
   }
   return resolved;

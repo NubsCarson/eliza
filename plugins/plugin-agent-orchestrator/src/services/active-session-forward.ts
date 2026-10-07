@@ -9,12 +9,14 @@
  * `active-session-forward.test.ts`).
  */
 import {
+  hasOwnerAccess,
   type IAgentRuntime,
   MESSAGE_SOURCE_SUB_AGENT,
   type Memory,
 } from "@elizaos/core";
 import { AcpService } from "./acp-service.js";
 import { markSessionAdministrativelyStopped } from "./admin-stop-marker.js";
+import { isOwnerOnlyBackendDenied } from "./coding-backend-routing.js";
 import { decideInterruptionWithModel } from "./interruption-decider.js";
 import { sessionBoundRoomIds } from "./session-room-binding.js";
 import type { SubAgentInbox } from "./sub-agent-inbox.js";
@@ -113,13 +115,22 @@ export function createActiveSessionForwardHandler(
       // access could inject prompts into another user's sub-agent.
       const access = await requireTaskAgentAccess(runtime, message, "interact");
       if (!access.allowed) return;
+      // Owner-only sessions (routing.coding.ownerOnly) take input only from
+      // the owner, the same rule their spawn followed.
+      const ownerOnly = bound.filter((s) =>
+        isOwnerOnlyBackendDenied(runtime, s.agentType, undefined),
+      );
+      const reachable =
+        ownerOnly.length > 0 && !(await hasOwnerAccess(runtime, message))
+          ? bound.filter((s) => !ownerOnly.includes(s))
+          : bound;
 
       // "Crowded room": more than one live sub-agent bound to this room.
       const multiParty = bound.length > 1;
       // Every bound live session gets its own interruption decision and its
       // own delivery/queue — a room with several live sub-agents must not
       // quietly forward the user's text to only the first in list order.
-      for (const active of bound) {
+      for (const active of reachable) {
         const label =
           typeof active.metadata?.label === "string"
             ? active.metadata.label

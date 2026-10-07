@@ -884,6 +884,74 @@ describe("claude model env (ELIZA_CLAUDE_MODEL_POWERFUL → ANTHROPIC_MODEL)", (
   });
 });
 
+// The ACP spawn boundary is the one place every spawn path (TASKS, router
+// verify-retries and failover, task-service respawns, the HTTP API) passes.
+// Owner-only backends (the owner's own subscription logins) must not run there
+// without the OWNER origin the TASKS paths stamp on the session metadata.
+describe("owner-only backends at the spawn boundary", () => {
+  function routedRuntime(coding: Record<string, unknown>) {
+    return {
+      ...(runtime() as Record<string, unknown>),
+      character: { settings: { routing: { coding } } },
+    } as never;
+  }
+  const coding = {
+    default: "elizaos",
+    allow: ["elizaos", "claude", "codex"],
+    ownerOnly: ["claude", "codex"],
+  };
+
+  it("runs claude for a spawn carrying OWNER provenance (e.g. a verify-retry successor)", async () => {
+    const service = new AcpService(routedRuntime(coding));
+    await service.start();
+    const result = await service.spawnSession({
+      agentType: "claude",
+      workdir: "/tmp/acp-test",
+      model: "claude-fable-5-1",
+      metadata: { originSenderRole: "OWNER", retryOfSessionId: "s-prev" },
+    });
+    expect(result.agentType).toBe("claude");
+    expect(firstNativeClient().opts.env?.ANTHROPIC_MODEL).toBe(
+      "claude-fable-5-1",
+    );
+    await service.stop();
+  });
+
+  it.each([
+    ["no provenance", {}],
+    ["a GUEST origin", { originSenderRole: "GUEST" }],
+    ["an ADMIN origin", { originSenderRole: "ADMIN" }],
+  ])(
+    "runs the routing default instead of claude for %s, without the claude model",
+    async (_label, metadata) => {
+      const service = new AcpService(routedRuntime(coding));
+      await service.start();
+      const result = await service.spawnSession({
+        agentType: "claude",
+        workdir: "/tmp/acp-test",
+        model: "claude-fable-5-1",
+        metadata,
+      });
+      expect(result.agentType).toBe("elizaos");
+      expect(firstNativeClient().opts.command).toBe("test-eliza-code-acp");
+      expect(firstNativeClient().opts.env?.OPENAI_MODEL).toBeUndefined();
+      await service.stop();
+    },
+  );
+
+  it("refuses when no non-owner-only default is declared", async () => {
+    const service = new AcpService(
+      routedRuntime({ default: "codex", ownerOnly: ["claude", "codex"] }),
+    );
+    await service.start();
+    await expect(
+      service.spawnSession({ agentType: "claude", workdir: "/tmp/acp-test" }),
+    ).rejects.toMatchObject({ code: "OWNER_ONLY_CODING_BACKEND" });
+    expect(nativeClientMock.instances).toHaveLength(0);
+    await service.stop();
+  });
+});
+
 // The bot's own credentials stay out of children that have no use for them.
 describe("sub-agent env: the parent's own secrets", () => {
   const KEYS = [

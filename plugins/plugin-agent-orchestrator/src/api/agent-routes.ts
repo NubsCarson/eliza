@@ -17,6 +17,7 @@ import * as path from "node:path";
 import { promisify } from "node:util";
 import { logger } from "@elizaos/core";
 import { assignAgentName } from "../services/agent-name-assignment.js";
+import { ORIGIN_SENDER_ROLE_METADATA_KEY } from "../services/coding-backend-routing.js";
 import { buildGoalFollowUp, buildGoalPrompt } from "../services/goal-prompt.js";
 import { isParentAgentBrokerWired } from "../services/parent-agent-broker.js";
 import { getTaskAgentFrameworkState } from "../services/task-agent-frameworks.js";
@@ -631,6 +632,7 @@ export async function handleAgentRoutes(
       const {
         [SUBSCRIPTION_EXECUTION_AUTHORIZATION_METADATA_KEY]:
           _ignoredAuthorization,
+        [ORIGIN_SENDER_ROLE_METADATA_KEY]: _ignoredOriginRole,
         ...callerMetadata
       } = untrustedCallerMetadata;
       const taskRoomId =

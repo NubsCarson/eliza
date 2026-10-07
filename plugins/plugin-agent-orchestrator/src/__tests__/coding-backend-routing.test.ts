@@ -1,10 +1,12 @@
 /**
- * Verifies readCodingRouting.
+ * Verifies readCodingRouting, resolveCodingBackend and the owner-only spawn gate.
  * Deterministic unit test of pure helpers; no runtime, no live model.
  */
 import type { IAgentRuntime } from "@elizaos/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  ORIGIN_SENDER_ROLE_METADATA_KEY,
+  ownerOnlySpawnFallback,
   readCodingRouting,
   resolveCodingBackend,
 } from "../services/coding-backend-routing.js";
@@ -287,6 +289,158 @@ describe("resolveCodingBackend operator allow lock-list", () => {
         explicit: "codex",
         plannerGuess: "claude",
       }),
+    ).toBeUndefined();
+  });
+});
+
+describe("resolveCodingBackend owner-only backends", () => {
+  // The live shape: Cerebras-backed elizaos for everyone, the owner's own
+  // subscription logins (claude/codex) only for work the owner asked for.
+  const ownerOnlyRouting = {
+    coding: {
+      default: "elizaos",
+      ownerDefault: "claude",
+      allow: ["elizaos", "claude", "codex"],
+      ownerOnly: ["claude", "codex"],
+      byTag: { hard: "codex" },
+    },
+  };
+
+  it("parses ownerOnly and ownerDefault", () => {
+    const axis = readCodingRouting(fakeRuntime({ routing: ownerOnlyRouting }));
+    expect(axis?.ownerOnly).toEqual(["claude", "codex"]);
+    expect(axis?.ownerDefault).toBe("claude");
+  });
+
+  it("routes the owner to ownerDefault and honours the owner's explicit ask", () => {
+    const runtime = fakeRuntime({ routing: ownerOnlyRouting });
+    expect(resolveCodingBackend({ runtime, originRole: "OWNER" })).toEqual({
+      agentType: "claude",
+      source: "character:ownerDefault",
+    });
+    expect(
+      resolveCodingBackend({ runtime, explicit: "codex", originRole: "OWNER" }),
+    ).toEqual({ agentType: "codex", source: "explicit" });
+    expect(
+      resolveCodingBackend({ runtime, tag: "hard", originRole: "OWNER" }),
+    ).toEqual({ agentType: "codex", source: "character:byTag" });
+  });
+
+  it.each(["ADMIN", "USER", "GUEST", undefined])(
+    "keeps a %s origin off owner-only backends, explicit ask included",
+    (originRole) => {
+      const runtime = fakeRuntime({
+        routing: ownerOnlyRouting,
+        settings: { ELIZA_ACP_DEFAULT_AGENT: "claude" },
+      });
+      expect(
+        resolveCodingBackend({ runtime, explicit: "claude", originRole }),
+      ).toEqual({
+        agentType: "elizaos",
+        source: "character:default",
+        ownerOnlyDenied: "claude",
+      });
+      // No ask: ownerDefault and an owner-only byTag are skipped silently.
+      expect(
+        resolveCodingBackend({
+          runtime,
+          tag: "hard",
+          plannerGuess: "codex",
+          originRole,
+        }),
+      ).toEqual({ agentType: "elizaos", source: "character:default" });
+    },
+  );
+
+  it("never falls through to an owner-only pin or planner guess", () => {
+    const runtime = fakeRuntime({
+      routing: { coding: { ownerOnly: ["claude", "codex"] } },
+      settings: { ELIZA_ACP_DEFAULT_AGENT: "claude" },
+    });
+    expect(
+      resolveCodingBackend({
+        runtime,
+        plannerGuess: "codex",
+        originRole: "GUEST",
+      }),
+    ).toBeUndefined();
+    expect(resolveCodingBackend({ runtime, originRole: "OWNER" })).toEqual({
+      agentType: "claude",
+      source: "pin",
+    });
+  });
+
+  it("does not report an ask the allow-list rejects for everyone as owner-only", () => {
+    const runtime = fakeRuntime({
+      routing: {
+        coding: {
+          default: "elizaos",
+          allow: ["elizaos"],
+          ownerOnly: ["claude"],
+        },
+      },
+    });
+    expect(
+      resolveCodingBackend({
+        runtime,
+        explicit: "claude",
+        originRole: "GUEST",
+      }),
+    ).toEqual({ agentType: "elizaos", source: "character:default" });
+  });
+
+  it("leaves routing unchanged when no ownerOnly list is declared", () => {
+    const runtime = fakeRuntime({
+      routing: { coding: { default: "elizaos" } },
+    });
+    expect(
+      resolveCodingBackend({
+        runtime,
+        explicit: "claude",
+        originRole: "GUEST",
+      }),
+    ).toEqual({ agentType: "claude", source: "explicit" });
+  });
+});
+
+describe("ownerOnlySpawnFallback (ACP spawn boundary)", () => {
+  const routing = {
+    coding: {
+      default: "elizaos",
+      allow: ["elizaos", "claude", "codex"],
+      ownerOnly: ["claude", "codex"],
+    },
+  };
+
+  it("lets an owner-only backend run only with OWNER provenance", () => {
+    const runtime = fakeRuntime({ routing });
+    expect(
+      ownerOnlySpawnFallback(runtime, "claude", {
+        [ORIGIN_SENDER_ROLE_METADATA_KEY]: "OWNER",
+        retryOfSessionId: "s-1",
+      }),
+    ).toBeUndefined();
+    expect(ownerOnlySpawnFallback(runtime, "claude", undefined)).toBe(
+      "elizaos",
+    );
+    expect(
+      ownerOnlySpawnFallback(runtime, "codex", {
+        [ORIGIN_SENDER_ROLE_METADATA_KEY]: "ADMIN",
+      }),
+    ).toBe("elizaos");
+    expect(ownerOnlySpawnFallback(runtime, "elizaos", {})).toBeUndefined();
+  });
+
+  it("refuses (null) when the declared default is itself owner-only", () => {
+    const runtime = fakeRuntime({
+      routing: { coding: { default: "claude", ownerOnly: ["claude"] } },
+    });
+    expect(ownerOnlySpawnFallback(runtime, "claude", {})).toBeNull();
+  });
+
+  it("is inert without an ownerOnly declaration", () => {
+    expect(
+      ownerOnlySpawnFallback(fakeRuntime({}), "claude", {}),
     ).toBeUndefined();
   });
 });
