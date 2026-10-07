@@ -606,3 +606,13 @@ describe("orchestrator DTO ↔ client contract", () => {
     expect(mixed.state).toBe("estimated");
   });
 });
+
+describe("task list room scope", () => {
+  it("carries the task's origin and swarm task room on the list DTO", () => {
+    // ACTIVE_SUB_AGENTS lists a room's own in-flight tasks from these.
+    expect(toTaskThread(fixtureDocument())).toMatchObject({
+      roomId: "room-1",
+      taskRoomId: "task-room-1",
+    });
+  });
+});

@@ -145,9 +145,12 @@ export const activeSubAgentsProvider: Provider = {
   // narrow pin excluded this state from exactly the turns that ask about it.
   contexts: ["general", "tasks", "code", "automation"],
   position: 0,
-  get: async (runtime: IAgentRuntime, _message: Memory, _state: State) => {
+  get: async (runtime: IAgentRuntime, message: Memory, _state: State) => {
     const waves = readWaveStatuses(runtime);
-    const inFlightTaskLines = await readInFlightTaskLines(runtime);
+    const inFlightTaskLines = await readInFlightTaskLines(
+      runtime,
+      message?.roomId,
+    );
     const service = getAcpService(runtime);
     if (!service || typeof service.listSessions !== "function") {
       return emptyResult(null, null, waves, inFlightTaskLines);
@@ -305,6 +308,9 @@ interface InFlightTaskService {
       title: string;
       status: string;
       activeSessionCount: number;
+      latestActivityAt?: number | null;
+      roomId?: string | null;
+      taskRoomId?: string | null;
     }>
   >;
 }
@@ -323,21 +329,55 @@ const IN_FLIGHT_TASK_STATUSES: ReadonlySet<string> = new Set([
   "blocked",
 ]);
 
-/** Non-terminal tasks as compact structural lines (title — status — id).
- * No timestamps, so the provider segment stays cache-stable turn over turn. */
+/** Statuses parked on a person rather than on running work. */
+const PARKED_TASK_STATUSES: ReadonlySet<string> = new Set([
+  "waiting_on_user",
+  "blocked",
+]);
+
+/** A task parked longer than this is history, not in-flight context; live
+ * 2026-10-07 a 13-hour-old waiting_on_user task rode every planner prompt.
+ * TASKS_HISTORY still reports it. */
+const PARKED_TASK_MAX_AGE_MS = 2 * 60 * 60 * 1000;
+
+/** Non-terminal tasks of this room as compact structural lines (title —
+ * status — id). A task belongs to the room it was requested in (or its swarm
+ * task room); other rooms, group rooms included, never see it. Each status is
+ * listed through the store's status filter: the unfiltered list parsed every
+ * non-archived task document on each planner turn (live 2026-10-07: 199
+ * tasks, 32 MB, with the provider at 3.5 s). No timestamps in the text, so
+ * the provider segment stays cache-stable turn over turn. */
 async function readInFlightTaskLines(
   runtime: IAgentRuntime,
+  roomId: string | undefined,
 ): Promise<string[]> {
   const orchestrator = runtime.getService<Service & InFlightTaskService>(
     ORCHESTRATOR_TASK_SERVICE_TYPE,
   );
-  if (!orchestrator || typeof orchestrator.listTasks !== "function") {
+  if (
+    !roomId ||
+    !orchestrator ||
+    typeof orchestrator.listTasks !== "function"
+  ) {
     return [];
   }
+  const listTasks = orchestrator.listTasks.bind(orchestrator);
   try {
-    const tasks = await orchestrator.listTasks({});
+    const now = Date.now();
+    const tasks = (
+      await Promise.all(
+        [...IN_FLIGHT_TASK_STATUSES].map((status) => listTasks({ status })),
+      )
+    ).flat();
     const inFlight = tasks
       .filter((task) => IN_FLIGHT_TASK_STATUSES.has(task.status))
+      .filter((task) => task.roomId === roomId || task.taskRoomId === roomId)
+      .filter(
+        (task) =>
+          !PARKED_TASK_STATUSES.has(task.status) ||
+          typeof task.latestActivityAt !== "number" ||
+          now - task.latestActivityAt < PARKED_TASK_MAX_AGE_MS,
+      )
       .sort((a, b) => a.id.localeCompare(b.id));
     if (inFlight.length === 0) return [];
     return [

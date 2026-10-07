@@ -289,3 +289,57 @@ describe("activeSubAgentsProvider", () => {
     expect(quietRow?.approachingCap).toBeNull();
   });
 });
+
+describe("activeSubAgentsProvider in-flight tasks (live 2026-10-07)", () => {
+  const HOUR = 60 * 60 * 1000;
+  function task(
+    id: string,
+    status: string,
+    roomId: string,
+    ageMs: number,
+  ): Record<string, unknown> {
+    return {
+      id,
+      title: `task ${id}`,
+      status,
+      activeSessionCount: 0,
+      latestActivityAt: Date.now() - ageMs,
+      roomId,
+    };
+  }
+
+  function providerRuntime(tasks: Record<string, unknown>[]) {
+    const listTasks = vi.fn(async (filter: { status?: string }) =>
+      tasks.filter((entry) => entry.status === filter.status),
+    );
+    const service = serviceMock({ listSessions: () => [], listTasks });
+    return { runtime: runtimeWith(service), listTasks };
+  }
+
+  it("lists only this room's tasks and drops a long-parked one", async () => {
+    // memory() is in room1. c95e3aff-style: a 13-hour-old waiting_on_user
+    // task rode every planner prompt in every room, group rooms included.
+    const { runtime } = providerRuntime([
+      task("t-here", "validating", "room1", 60_000),
+      task("t-parked-old", "waiting_on_user", "room1", 13 * HOUR),
+      task("t-parked-new", "waiting_on_user", "room1", 10 * 60_000),
+      task("t-other-room", "active", "room-group", 60_000),
+    ]);
+    const result = await activeSubAgentsProvider.get(runtime, memory(), state);
+    expect(result.text).toContain("taskId=t-here");
+    expect(result.text).toContain("taskId=t-parked-new");
+    expect(result.text).not.toContain("t-parked-old");
+    expect(result.text).not.toContain("t-other-room");
+  });
+
+  it("reads in-flight tasks through status filters, never the whole store", async () => {
+    const { runtime, listTasks } = providerRuntime([
+      task("t-here", "active", "room1", 60_000),
+    ]);
+    await activeSubAgentsProvider.get(runtime, memory(), state);
+    expect(listTasks).toHaveBeenCalled();
+    for (const [filter] of listTasks.mock.calls) {
+      expect(typeof filter.status).toBe("string");
+    }
+  });
+});
