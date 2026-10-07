@@ -3263,8 +3263,11 @@ async function findNearDuplicateInFlightWork(args: {
   if (!candidateText.trim()) return undefined;
   if (DUPLICATE_SPAWN_FORCE_RE.test(userText)) return undefined;
   try {
-    if (taskService && typeof taskService.listTasks === "function") {
-      const tasks = await taskService.listTasks({});
+    if (taskService && typeof taskService.listTaskHeaders === "function") {
+      // Headers of in-flight tasks only, not every unarchived document.
+      const tasks = await taskService.listTaskHeaders({
+        statuses: [...IN_FLIGHT_TASK_STATUSES],
+      });
       for (const task of tasks) {
         if (!IN_FLIGHT_TASK_STATUSES.has(task.status)) continue;
         const existingText = `${task.title} ${task.originalRequest ?? ""}`;

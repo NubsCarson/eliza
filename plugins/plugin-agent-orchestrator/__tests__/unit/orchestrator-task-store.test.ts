@@ -231,6 +231,13 @@ class FakeSqlAdapter {
       const status = params[paramIndex++];
       rows = rows.filter((row) => row.status === status);
     }
+    const statusList = sql.match(/status IN \(([?, ]+)\)/);
+    if (statusList) {
+      const count = statusList[1].split("?").length - 1;
+      const statuses = params.slice(paramIndex, paramIndex + count);
+      paramIndex += count;
+      rows = rows.filter((row) => statuses.includes(row.status));
+    }
     if (sql.includes("project_id = ?")) {
       const projectId = params[paramIndex++];
       rows = rows.filter((row) => row.project_id === projectId);
@@ -244,6 +251,9 @@ class FakeSqlAdapter {
     );
     const limit = sql.match(/LIMIT (\d+)/);
     if (limit) rows = rows.slice(0, Number(limit[1]));
+    if (sql.startsWith("SELECT id, updated_at")) {
+      return rows.map((row) => ({ id: row.id, updated_at: row.updated_at }));
+    }
     return rows.map((row) => ({ document: row.document }));
   }
 }
@@ -360,6 +370,43 @@ describe("InMemoryTaskStore", () => {
     ).toEqual([alpha.task.id]);
     expect(await store.listTasks()).toHaveLength(1); // beta archived, hidden
     expect(await store.listTasks({ includeArchived: true })).toHaveLength(2);
+  });
+
+  it("lists headers for any of several statuses without the timeline", async () => {
+    const store = new InMemoryTaskStore();
+    const open = await store.createTask(createInput({ title: "open task" }));
+    const blocked = await store.createTask(
+      createInput({ title: "blocked", roomId: "room-1" }),
+    );
+    const done = await store.createTask(createInput({ title: "done task" }));
+    await store.updateTask(blocked.task.id, { status: "blocked" });
+    await store.updateTask(done.task.id, { status: "done" });
+    await store.addSession(sessionFor(blocked.task.id));
+    await store.addSession(
+      sessionFor(blocked.task.id, {
+        id: "row-2",
+        sessionId: "session-2",
+        status: "stopped",
+      }),
+    );
+
+    const headers = await store.listTaskHeaders({
+      statuses: ["open", "blocked"],
+    });
+    expect(headers.map((header) => header.id).sort()).toEqual(
+      [open.task.id, blocked.task.id].sort(),
+    );
+    expect(
+      headers.find((header) => header.id === blocked.task.id),
+    ).toMatchObject({
+      title: "blocked",
+      status: "blocked",
+      originalRequest: "Implement and verify",
+      roomId: "room-1",
+      activeSessionCount: 1,
+    });
+    expect(Object.keys(headers[0] ?? {})).not.toContain("events");
+    expect(await store.listTaskHeaders({ statuses: [] })).toEqual([]);
   });
 
   it("preserves id and createdAt across updates and returns null for misses", async () => {
@@ -1060,6 +1107,49 @@ describe("RuntimeDbTaskStore", () => {
     const onlyDone = await store.listTasks({ status: "done" });
     expect(onlyDone.map((t) => t.id)).toEqual([done.task.id]);
     expect((await store.listTasks()).map((t) => t.id)).toContain(open.task.id);
+  });
+
+  it("lists in-flight headers from the indexed columns, re-reading a document only after another writer changed it", async () => {
+    const adapter = new FakeSqlAdapter();
+    const documentReads: string[] = [];
+    const capturing = {
+      execute: (sql: string, params?: unknown[]) =>
+        adapter.execute(sql, params),
+      all: (sql: string, params?: unknown[]) => {
+        if (sql.includes("SELECT document")) documentReads.push(sql);
+        return adapter.all(sql, params);
+      },
+    };
+    const store = new RuntimeDbTaskStore(capturing);
+    const active = await store.createTask(createInput({ title: "building" }));
+    const done = await store.createTask(createInput({ title: "shipped" }));
+    await store.updateTask(active.task.id, { status: "active" });
+    await store.updateTask(done.task.id, { status: "done" });
+    await store.addSession(sessionFor(active.task.id));
+
+    documentReads.length = 0;
+    const headers = await store.listTaskHeaders({
+      statuses: ["open", "active", "validating"],
+    });
+    expect(headers).toEqual([
+      expect.objectContaining({
+        id: active.task.id,
+        title: "building",
+        status: "active",
+        activeSessionCount: 1,
+      }),
+    ]);
+    // Every header was remembered by this store's own writes.
+    expect(documentReads).toEqual([]);
+
+    // Another process changes the row: its header is re-read once.
+    const otherWriter = new RuntimeDbTaskStore(adapter);
+    await otherWriter.updateTask(active.task.id, { title: "building v2" });
+    const changed = await store.listTaskHeaders({ statuses: ["active"] });
+    expect(changed[0]?.title).toBe("building v2");
+    expect(documentReads).toHaveLength(1);
+    await store.listTaskHeaders({ statuses: ["active"] });
+    expect(documentReads).toHaveLength(1);
   });
 
   it("works against an adapter that only exposes query()", async () => {

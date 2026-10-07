@@ -303,17 +303,25 @@ describe("activeSubAgentsProvider in-flight tasks (live 2026-10-07)", () => {
       title: `task ${id}`,
       status,
       activeSessionCount: 0,
-      latestActivityAt: Date.now() - ageMs,
+      lastActivityAt: Date.now() - ageMs,
       roomId,
     };
   }
 
   function providerRuntime(tasks: Record<string, unknown>[]) {
-    const listTasks = vi.fn(async (filter: { status?: string }) =>
-      tasks.filter((entry) => entry.status === filter.status),
+    const listTaskHeaders = vi.fn(
+      async (filter: { statuses: readonly string[] }) =>
+        tasks.filter((entry) => filter.statuses.includes(String(entry.status))),
     );
-    const service = serviceMock({ listSessions: () => [], listTasks });
-    return { runtime: runtimeWith(service), listTasks };
+    const listTasks = vi.fn(async () => {
+      throw new Error("the provider must not read whole task documents");
+    });
+    const service = serviceMock({
+      listSessions: () => [],
+      listTaskHeaders,
+      listTasks,
+    });
+    return { runtime: runtimeWith(service), listTaskHeaders, listTasks };
   }
 
   it("lists only this room's tasks and drops a long-parked one", async () => {
@@ -332,14 +340,20 @@ describe("activeSubAgentsProvider in-flight tasks (live 2026-10-07)", () => {
     expect(result.text).not.toContain("t-other-room");
   });
 
-  it("reads in-flight tasks through status filters, never the whole store", async () => {
-    const { runtime, listTasks } = providerRuntime([
-      task("t-here", "active", "room1", 60_000),
+  it("reads in-flight task headers in one status-filtered call, never task documents", async () => {
+    // Per-status document lists still parsed an active build's whole
+    // document (16.7 MB on bubble-pop) on every planner turn.
+    const { runtime, listTaskHeaders, listTasks } = providerRuntime([
+      { ...task("t-here", "active", "room1", 60_000), activeSessionCount: 1 },
     ]);
-    await activeSubAgentsProvider.get(runtime, memory(), state);
-    expect(listTasks).toHaveBeenCalled();
-    for (const [filter] of listTasks.mock.calls) {
-      expect(typeof filter.status).toBe("string");
-    }
+    const result = await activeSubAgentsProvider.get(runtime, memory(), state);
+    expect(listTaskHeaders).toHaveBeenCalledTimes(1);
+    expect(listTaskHeaders).toHaveBeenCalledWith({
+      statuses: ["open", "active", "validating", "waiting_on_user", "blocked"],
+    });
+    expect(listTasks).not.toHaveBeenCalled();
+    expect(result.text).toContain(
+      '- "task t-here" — status=active taskId=t-here (sessions running: 1)',
+    );
   });
 });

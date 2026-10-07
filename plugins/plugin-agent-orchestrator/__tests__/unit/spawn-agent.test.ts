@@ -714,3 +714,53 @@ describe("TASKS:spawn_agent durable restart owner", () => {
     });
   });
 });
+
+describe("TASKS:spawn_agent near-duplicate guard", () => {
+  it("screens a re-described spawn against in-flight task headers, not every task document", async () => {
+    const svc = serviceMock();
+    const listTaskHeaders = vi.fn(async () => [
+      {
+        id: "task-keyboard-site",
+        title: "Nubs mechanical keyboard site",
+        status: "validating",
+        originalRequest:
+          "Build a single-page personal website for nubs — a guy who collects mechanical keyboards. dark theme, clean, a lil personality",
+        archived: false,
+        updatedAt: "2026-10-07T10:00:00.000Z",
+        lastActivityAt: 1,
+        activeSessionCount: 0,
+      },
+    ]);
+    const tasks = {
+      listTaskHeaders,
+      listTasks: vi.fn(async () => {
+        throw new Error("the guard must not read whole task documents");
+      }),
+      createTask: vi.fn(async () => ({ id: "durable-task-2" })),
+      attachSession: vi.fn(async () => true),
+    };
+    const runtime = runtimeWith(svc);
+    (runtime.getService as ReturnType<typeof vi.fn>).mockImplementation(
+      (type: string) => (type === "ORCHESTRATOR_TASK_SERVICE" ? tasks : svc),
+    );
+
+    const result = await spawnAgentAction.handler(
+      runtime,
+      memory({
+        task: "Build a single-page personal website for nubs who collects mechanical keyboards",
+        agentType: "codex",
+        workdir: process.cwd(),
+      }),
+      state,
+      spawnOptions,
+      callback(),
+    );
+
+    expect(result?.data).toMatchObject({ duplicateSpawnGuard: true });
+    expect(listTaskHeaders).toHaveBeenCalledWith({
+      statuses: ["open", "active", "validating", "waiting_on_user", "blocked"],
+    });
+    expect(tasks.listTasks).not.toHaveBeenCalled();
+    expect(svc.spawnSession).not.toHaveBeenCalled();
+  });
+});

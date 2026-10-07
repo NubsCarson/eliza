@@ -302,13 +302,13 @@ interface AdmissionSnapshot {
 /** Structural task rows the provider needs from the orchestrator task service
  * for the in-flight section. Read by serviceType like the admission snapshot. */
 interface InFlightTaskService {
-  listTasks?(filter: Record<string, unknown>): Promise<
+  listTaskHeaders?(filter: { statuses: readonly string[] }): Promise<
     Array<{
       id: string;
       title: string;
       status: string;
       activeSessionCount: number;
-      latestActivityAt?: number | null;
+      lastActivityAt?: number | null;
       roomId?: string | null;
       taskRoomId?: string | null;
     }>
@@ -342,11 +342,12 @@ const PARKED_TASK_MAX_AGE_MS = 2 * 60 * 60 * 1000;
 
 /** Non-terminal tasks of this room as compact structural lines (title —
  * status — id). A task belongs to the room it was requested in (or its swarm
- * task room); other rooms, group rooms included, never see it. Each status is
- * listed through the store's status filter: the unfiltered list parsed every
- * non-archived task document on each planner turn (live 2026-10-07: 199
- * tasks, 32 MB, with the provider at 3.5 s). No timestamps in the text, so
- * the provider segment stays cache-stable turn over turn. */
+ * task room); other rooms, group rooms included, never see it. The rows are
+ * in-flight task headers in one indexed query: the unfiltered list parsed
+ * every non-archived task document on each planner turn (live 2026-10-07:
+ * 199 tasks, 32 MB, with the provider at 3.5 s), and per-status document
+ * lists still parsed an active build's whole document. No timestamps in the
+ * text, so the provider segment stays cache-stable turn over turn. */
 async function readInFlightTaskLines(
   runtime: IAgentRuntime,
   roomId: string | undefined,
@@ -357,26 +358,23 @@ async function readInFlightTaskLines(
   if (
     !roomId ||
     !orchestrator ||
-    typeof orchestrator.listTasks !== "function"
+    typeof orchestrator.listTaskHeaders !== "function"
   ) {
     return [];
   }
-  const listTasks = orchestrator.listTasks.bind(orchestrator);
   try {
     const now = Date.now();
-    const tasks = (
-      await Promise.all(
-        [...IN_FLIGHT_TASK_STATUSES].map((status) => listTasks({ status })),
-      )
-    ).flat();
+    const tasks = await orchestrator.listTaskHeaders({
+      statuses: [...IN_FLIGHT_TASK_STATUSES],
+    });
     const inFlight = tasks
       .filter((task) => IN_FLIGHT_TASK_STATUSES.has(task.status))
       .filter((task) => task.roomId === roomId || task.taskRoomId === roomId)
       .filter(
         (task) =>
           !PARKED_TASK_STATUSES.has(task.status) ||
-          typeof task.latestActivityAt !== "number" ||
-          now - task.latestActivityAt < PARKED_TASK_MAX_AGE_MS,
+          typeof task.lastActivityAt !== "number" ||
+          now - task.lastActivityAt < PARKED_TASK_MAX_AGE_MS,
       )
       .sort((a, b) => a.id.localeCompare(b.id));
     if (inFlight.length === 0) return [];

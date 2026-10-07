@@ -504,12 +504,29 @@ export interface OrchestratorTaskDocument {
 
 export interface TaskListFilter {
   status?: string;
+  /** Restrict to any of these statuses (indexed column on the SQL backend). */
+  statuses?: readonly string[];
   search?: string;
   includeArchived?: boolean;
   limit?: number;
   /** Restrict to tasks bound to this project (indexed column on the SQL
    * backend; structural filter elsewhere). */
   projectId?: string;
+}
+
+/** A task's list fields and live-session count, read without its timeline:
+ * what a status line or a duplicate-spawn check needs. */
+export interface OrchestratorTaskHeader {
+  id: string;
+  title: string;
+  status: OrchestratorTaskStatus;
+  originalRequest: string;
+  archived: boolean;
+  roomId?: string;
+  taskRoomId?: string;
+  updatedAt: string;
+  lastActivityAt: number;
+  activeSessionCount: number;
 }
 
 export interface CreateTaskInput {
