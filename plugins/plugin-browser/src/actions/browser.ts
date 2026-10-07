@@ -1051,6 +1051,19 @@ export const browserAction: Action = {
       return {
         text: `Browser action failed: ${errorText}`,
         success: false,
+        // A pre-dispatch decline means no browser can run this operation now
+        // and nothing ran. Typed as a missing capability it returns a nested
+        // BROWSER planner to its parent, whose other tools can still answer.
+        ...(dispatchFailure?.fallbackSafe
+          ? {
+              failureProvenance: {
+                kind: "missing_capability" as const,
+                boundary: "capability" as const,
+                code: `BROWSER_${dispatchFailure.kind}`,
+                retryable: false as const,
+              },
+            }
+          : {}),
         values: {
           success: false,
           error: dispatchFailure?.kind ?? "BROWSER_FAILED",

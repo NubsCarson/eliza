@@ -2685,6 +2685,22 @@ async function runPlannerLoopIterations(
       };
     }
     if (
+      typeof plannerContext.metadata?.subPlannerParentAction === "string" &&
+      plannerContext.metadata.subPlannerParentAction.length > 0 &&
+      latestResult?.success === false &&
+      latestResult.failureProvenance?.kind === "missing_capability" &&
+      !hasAwaitingUserInputMarker(latestResult) &&
+      !hasRequiresConfirmationMarker(latestResult)
+    ) {
+      // A nested planner sees only one umbrella's children. A missing
+      // capability means none of them can do this now and nothing ran, yet
+      // the narrowed surface left the model only those children (live
+      // 2026-10-07: BROWSER with no browser target retried BROWSER and asked
+      // RESTORE_CONTEXT for the absent WEB_FETCH). Return the failure
+      // unevaluated; the parent judges it with its full tool surface.
+      return { status: "finished", trajectory };
+    }
+    if (
       isDiscoveryActionName(toolCall.name) &&
       !discoveryWasRequested &&
       latestResult?.success === false &&
