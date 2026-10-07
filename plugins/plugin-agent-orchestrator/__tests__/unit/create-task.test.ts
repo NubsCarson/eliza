@@ -52,6 +52,19 @@ describe("TASKS:create", () => {
     );
   });
 
+  it("routes hosted web app builds to TASKS create, not the removed APP action", () => {
+    for (const text of [
+      createTaskAction.description,
+      createTaskAction.routingHint,
+    ]) {
+      expect(text).not.toMatch(/\bAPP\b/);
+      expect(text).toContain("live URL");
+    }
+    expect(createTaskAction.routingHint).toContain(
+      '"host it and give me the link") -> TASKS action=create',
+    );
+  });
+
   it("keeps the coding TASKS parent out of generic owner task context", () => {
     expect(createTaskAction.contexts).toContain("code");
     expect(createTaskAction.contexts).toContain("automation");
