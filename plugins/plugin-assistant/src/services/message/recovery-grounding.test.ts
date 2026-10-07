@@ -259,6 +259,52 @@ describe("semantic recovery grounding", () => {
         });
     },
   );
+  it("binds a receipt cited by the citation ID rendered for a credential-shaped receipt ID", async () => {
+    const receiptId =
+      "OWNER_LIFE:lifeops.owner.update:a5dc7142-f79c-426d-8c3c-412195019691:be8f8ff5-16e0-449c-807f-81892d629e05";
+    const response = "cancelled the fern one.";
+    const useModel = vi
+      .fn()
+      .mockImplementationOnce(async (_type, input: { prompt: string }) => {
+        expect(input.prompt).not.toContain("412195…9e05");
+        const [cited] = input.prompt.match(/receipt:[0-9a-f]{16}/) ?? [];
+        return JSON.stringify({ response, effectReceiptIds: [cited] });
+      })
+      .mockResolvedValueOnce(
+        JSON.stringify({ ...approved, completedChangeClaim: true }),
+      );
+    const runtime = createMockRuntime({ useModel });
+    const results: ActionResult[] = [
+      {
+        success: true,
+        data: { actionName: "OWNER_REMINDERS_CANCEL" },
+        effectReceipts: [
+          {
+            receiptId,
+            operation: "lifeops.definition.update",
+            outcome: "applied",
+            resource: { kind: "lifeops.definition", id: "fern" },
+            artifacts: [],
+            idempotency: { key: null, replayed: false },
+            observedAt: "2026-10-07T12:07:18.477Z",
+            commit: {
+              kind: "durable",
+              id: "cancel-1",
+              committedAt: "2026-10-07T12:07:18.477Z",
+            },
+          },
+        ],
+      },
+    ];
+    await expect(
+      resolvePlannedReplyEgress({
+        runtime,
+        message,
+        reply: "",
+        actionResults: results,
+      }),
+    ).resolves.toEqual({ text: response, effectReceiptIds: [receiptId] });
+  });
   it.each([
     "not JSON",
     JSON.stringify({ grounded: true }),

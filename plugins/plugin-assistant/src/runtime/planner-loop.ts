@@ -146,6 +146,10 @@ import {
   compactCanonicalToolMessagesForModel,
   trajectoryStepsToMessages,
 } from "./planner-rendering.ts";
+import {
+  receiptCitationId,
+  resolveReceiptCitations,
+} from "./receipt-citations.ts";
 
 export {
   looksLikeActionEnvelopeJson,
@@ -1525,7 +1529,13 @@ async function runPlannerLoopIterations(
         )
           ? {
               text: suppliedReplyText,
-              effectReceiptIds: [...suppliedReceiptIds],
+              effectReceiptIds: resolveReceiptCitations(
+                suppliedReceiptIds,
+                allTrajectorySteps(trajectory).flatMap(
+                  (step) => step.result?.effectReceipts ?? [],
+                ),
+                redactDiagnosticText,
+              ),
             }
           : undefined;
       const releasedMissingReply =
@@ -5235,9 +5245,11 @@ function evaluationContextEvent(args: {
   redactDiagnosticText?: ToolDiagnosticTextRedactor;
 }): ContextEvent {
   const createdAt = Date.now();
+  const redactText =
+    args.redactDiagnosticText ?? composeToolDiagnosticRedactor();
   const evaluator = projectToolDiagnosticValue(
     args.evaluator,
-    args.redactDiagnosticText ?? composeToolDiagnosticRedactor(),
+    redactText,
   ) as EvaluatorOutput;
   return {
     id: `evaluation:${args.iteration}:${createdAt}`,
@@ -5250,9 +5262,10 @@ function evaluationContextEvent(args: {
       decision: evaluator.decision,
       thought: evaluator.thought,
       messageToUser: evaluator.messageToUser,
-      effectReceiptIds: evaluator.effectReceiptIds
-        ? [...evaluator.effectReceiptIds]
-        : undefined,
+      // The planner may cite these back; show them as rendered in results.
+      effectReceiptIds: args.evaluator.effectReceiptIds?.map((id) =>
+        receiptCitationId(id, redactText),
+      ),
       recommendedToolCallId: evaluator.recommendedToolCallId,
       protocolFailure: evaluator.protocolFailure,
       parseError: evaluator.parseError,

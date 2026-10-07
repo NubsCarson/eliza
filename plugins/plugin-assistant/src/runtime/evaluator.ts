@@ -83,6 +83,10 @@ import {
   compactCanonicalToolMessagesForModel,
   trajectoryStepsToMessages,
 } from "./planner-rendering.ts";
+import {
+  receiptCitationId,
+  resolveReceiptCitations,
+} from "./receipt-citations.ts";
 
 export type {
   EvaluatorEffects,
@@ -299,7 +303,7 @@ function finalizeEvaluatorOutput(
   trajectory: PlannerTrajectory,
   redactDiagnosticText: ToolDiagnosticTextRedactor,
 ): EvaluatorOutput {
-  const output = canonicalOutcomeCoverageIntentIds(
+  const normalized = canonicalOutcomeCoverageIntentIds(
     sanitizeOutputMessage(
       repairFinishWithUnservedDeclaredIntents(
         repairFinishWithProgressPromise(
@@ -330,15 +334,27 @@ function finalizeEvaluatorOutput(
     trajectory,
     redactDiagnosticText,
   );
+  const receipts = [
+    ...(trajectory.archivedSteps ?? []),
+    ...trajectory.steps,
+  ].flatMap((step) => step.result?.effectReceipts ?? []);
+  // The model cites receipts as rendered; every check below and downstream
+  // proof binding uses the exact receipt ID.
+  const output = normalized.effectReceiptIds
+    ? {
+        ...normalized,
+        effectReceiptIds: resolveReceiptCitations(
+          normalized.effectReceiptIds,
+          receipts,
+          redactDiagnosticText,
+        ),
+      }
+    : normalized;
   // Calendar read coverage is judged by the evaluator run after this, so an
   // unverified claim goes back to the model as facts instead of fixed copy.
   if (output.replyEffectStatus !== "applied") return output;
   const available = new Set(
-    activeCommittedEffectReceipts(
-      [...(trajectory.archivedSteps ?? []), ...trajectory.steps].flatMap(
-        (step) => step.result?.effectReceipts ?? [],
-      ),
-    ).map((receipt) => receipt.receiptId),
+    activeCommittedEffectReceipts(receipts).map((receipt) => receipt.receiptId),
   );
   const selected =
     output.effectReceiptIds ??
@@ -363,7 +379,10 @@ function finalizeEvaluatorOutput(
 type EvaluatorDecisionState = {
   restorable: EvaluatorRestorableContext;
   queuedCallIds: string[];
+  /** Exact active committed receipt IDs that a resolved citation must match. */
   availableReceiptIds: string[];
+  /** The same receipts as rendered for citation (never a masked ID). */
+  receiptCitationIds: string[];
   clipboardAvailable: boolean;
   requiresReplyField: boolean;
   hasUnresolvedToolFailure: boolean;
@@ -378,11 +397,9 @@ function renderEvaluatorDecisionState(state: EvaluatorDecisionState): string {
     "# Current decision state",
     `Available restoration routes: ${evaluatorContextRouteNames(state.restorable).join(", ") || "none"}`,
     evaluatorRestorationRule(state.restorable).trim(),
-    ...(state.availableReceiptIds.length
-      ? [evaluatorReceiptSelectionRule]
-      : []),
+    ...(state.receiptCitationIds.length ? [evaluatorReceiptSelectionRule] : []),
     `Queued call IDs: ${JSON.stringify(state.queuedCallIds)}`,
-    `Committed effect receipt IDs: ${JSON.stringify(state.availableReceiptIds)}`,
+    `Committed effect receipt IDs: ${JSON.stringify(state.receiptCitationIds)}`,
     `clipboardAvailable: ${state.clipboardAvailable}`,
     `requiresReplyField: ${state.requiresReplyField}`,
     `hasUnresolvedToolFailure: ${state.hasUnresolvedToolFailure}`,
@@ -513,9 +530,7 @@ async function runEvaluatorWithSelectedModel(
       ...(params.trajectory.archivedSteps ?? []),
       ...params.trajectory.steps,
     ].flatMap((step) => step.result?.effectReceipts ?? []),
-  )
-    .map((receipt) => receipt.receiptId)
-    .filter((id) => redactDiagnosticText(id) === id);
+  ).map((receipt) => receipt.receiptId);
   const queuedCallIds = evaluatorQueuedCallIds(
     params.trajectory,
     redactDiagnosticText,
@@ -538,6 +553,9 @@ async function runEvaluatorWithSelectedModel(
     ),
     queuedCallIds,
     availableReceiptIds,
+    receiptCitationIds: availableReceiptIds.map((id) =>
+      receiptCitationId(id, redactDiagnosticText),
+    ),
     clipboardAvailable,
     requiresReplyField,
     hasUnresolvedToolFailure: params.hasUnresolvedToolFailure === true,

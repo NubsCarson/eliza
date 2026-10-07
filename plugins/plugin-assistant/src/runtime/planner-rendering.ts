@@ -28,6 +28,7 @@ import {
   type ProviderCachePlan,
   type ProviderCachePlanArgs,
 } from "./provider-cache-plan.ts";
+import { withReceiptCitationIds } from "./receipt-citations.ts";
 
 /**
  * Options for {@link trajectoryStepsToMessages}.
@@ -82,7 +83,7 @@ export function renderActionResultsForModel(
   const redactText = options.redactText ?? composeToolDiagnosticRedactor();
   const rendered = results.map((result, index) => {
     const safeResult = projectCompleteToolValueForModel(
-      result,
+      withReceiptCitationIds(result, redactText),
       redactText,
     ) as PlannerToolResult;
     if (
@@ -162,8 +163,9 @@ export function trajectoryStepsToMessages(
       content: assistantContent,
     });
 
+    // Receipt IDs are cited back byte-exact; never render one masked.
     const safeResult = projectCompleteToolValueForModel(
-      step.result,
+      withReceiptCitationIds(step.result, redactText),
       redactText,
     ) as PlannerToolResult;
     if (
