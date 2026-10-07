@@ -1381,16 +1381,20 @@ function normalizeTaskCompletion(
   };
 }
 
+/** The stored row keeps the verdict and its sources, not the model's reason
+ * prose: that prose restates what the user said, and MEMORY_DELETE removes
+ * only the fact itself (live: a recall turn's reason kept the tea the owner
+ * then asked to forget, citing no source of the deleted fact). The reason
+ * remains in this message's completion cache and the evaluator trajectory. */
 async function storeTaskCompletionReflection(
   runtime: IAgentRuntime,
   message: Memory,
-  task: SuccessOutput,
   taskCompletion: TaskCompletionAssessment,
   extraction: EvaluatorRunOptions["extraction"],
 ): Promise<void> {
   const summaryText = `Task completion reflection: ${
     taskCompletion.completed ? "completed" : "incomplete"
-  }. ${taskCompletion.reason}`;
+  }.`;
 
   const reflection: Memory = {
     id: extraction
@@ -1411,8 +1415,6 @@ async function storeTaskCompletionReflection(
       messageId: message.id,
       taskCompleted: taskCompletion.completed,
       taskAssessed: taskCompletion.assessed,
-      taskCompletionReason: taskCompletion.reason,
-      reflectionThought: task.thought ?? "",
       tags: ["reflection", "task_completion"],
       evaluatedAt: taskCompletion.evaluatedAt,
       ...extractionEvidenceMetadata(undefined, extraction),
@@ -1901,7 +1903,6 @@ export const successEvaluator: Evaluator<SuccessOutput, SuccessPrepared> = {
         await storeTaskCompletionReflection(
           runtime,
           message,
-          output,
           taskCompletion,
           options.extraction,
         );
