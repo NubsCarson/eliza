@@ -3519,3 +3519,97 @@ describe("durable background memory", () => {
     expect(process).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("source mutations past the evidence frontier", () => {
+  async function capturedRoom(options: { before?: Memory[] } = {}) {
+    const { runtime, service, message } = await setup();
+    runtime.services.set("evaluator", [service]);
+    runtime.registerEvaluator(evaluator());
+    for (const row of options.before ?? [])
+      await runtime.upsertMemory(row, "messages");
+    runtime.useModel = vi.fn(
+      async () => '{"memory":{"ok":true}}',
+    ) as AgentRuntime["useModel"];
+    await service.enqueue(message, state, { phase: "post_turn" });
+    await drain(runtime);
+    const roomScans = vi.spyOn(runtime, "getMemories");
+    const scanned = () =>
+      roomScans.mock.calls.some(([params]) => params.roomId === turn.roomId);
+    return { runtime, message, scanned };
+  }
+  const later = (name: string, createdAt: number, agentId: Memory["agentId"]) =>
+    ({
+      ...turn,
+      agentId,
+      id: stringToUuid(`frontier-${name}`),
+      createdAt,
+      content: { text: `A ${name} message.` },
+    }) as Memory;
+
+  // Live: every Discord ingress rewrite of the just-stored message loaded the
+  // whole room and every speaker's journals (hooks->compose p50 180-290 ms).
+  it("rewrites a source no background capture has seen without scanning the room", async () => {
+    const { runtime, scanned } = await capturedRoom();
+    const fresh = later("fresh", 20, runtime.agentId);
+    await runtime.upsertMemory(fresh, "messages");
+    await runtime.updateMemory({
+      id: fresh.id as NonNullable<Memory["id"]>,
+      content: { text: "<envelope>A fresh message.</envelope>" },
+    });
+    expect(scanned()).toBe(false);
+    expect(await runtime.getTasksByName("POST_TURN_MEMORY")).toHaveLength(0);
+    expect(
+      (await runtime.getMemoryById(fresh.id as NonNullable<Memory["id"]>))
+        ?.content.text,
+    ).toBe("<envelope>A fresh message.</envelope>");
+  });
+
+  it("still wakes the journal owner when a captured source changes", async () => {
+    const { runtime, message, scanned } = await capturedRoom();
+    await runtime.updateMemory({
+      id: message.id as NonNullable<Memory["id"]>,
+      content: { text: "I live in Hamburg." },
+    });
+    expect(scanned()).toBe(true);
+    expect(
+      (await runtime.getTasksByName("POST_TURN_MEMORY")).map(
+        (task) => task.entityId,
+      ),
+    ).toEqual([message.entityId]);
+  });
+
+  it("wakes the owner of a newer source a capture already took into its journal", async () => {
+    const early = later("captured", 20, undefined);
+    const { runtime, message } = await capturedRoom({ before: [early] });
+    await runtime.updateMemory({
+      id: early.id as NonNullable<Memory["id"]>,
+      content: { text: "A rewritten captured message." },
+    });
+    expect(
+      (await runtime.getTasksByName("POST_TURN_MEMORY")).map(
+        (task) => task.entityId,
+      ),
+    ).toEqual([message.entityId]);
+  });
+
+  it("scans an edit that moves a source's createdAt and a room never captured", async () => {
+    const { runtime, scanned } = await capturedRoom();
+    const fresh = later("moved", 20, runtime.agentId);
+    await runtime.upsertMemory(fresh, "messages");
+    await runtime.updateMemory({
+      id: fresh.id as NonNullable<Memory["id"]>,
+      createdAt: 30,
+    });
+    expect(scanned()).toBe(true);
+
+    const other = await setup();
+    other.runtime.services.set("evaluator", [other.service]);
+    other.runtime.registerEvaluator(evaluator());
+    const roomScans = vi.spyOn(other.runtime, "getMemories");
+    await other.runtime.updateMemory({
+      id: other.message.id as NonNullable<Memory["id"]>,
+      content: { text: "Edited before any capture." },
+    });
+    expect(roomScans).toHaveBeenCalled();
+  });
+});

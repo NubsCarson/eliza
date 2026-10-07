@@ -123,6 +123,11 @@ export const CONTEXT_INDEX_CONTINUATION_INTERVAL_MS = 30_000;
  * finds it caught up. Past this, later turns advance the index as before. */
 export const CONTEXT_INDEX_CONTINUATION_LIMIT = 16;
 const CONTEXT_INDEX_CONTINUATION_KEYS = 1024;
+/** Newest source createdAt any background capture of a room has observed.
+ * Journals stage only captured sources, so a later source is in none of them. */
+function evidenceFrontierKey(agentId: UUID, roomId: UUID): string {
+  return `evaluator-evidence-frontier:${agentId}:${roomId}`;
+}
 /** Service-internal run facts that drive bounded context-index continuation. */
 type ServiceRunResult = EvaluatorRunResult & {
   /** Context-index lanes offered evidence or a continuation round. */
@@ -958,6 +963,24 @@ export class EvaluatorService extends BaseService {
         if (!changed.length) return write();
         const intents: Task[] = [];
         for (const roomId of new Set(changed.map((row) => row.roomId))) {
+          const roomChanged = changed.filter((row) => row.roomId === roomId);
+          // A source created after the room's newest background capture is in
+          // no journal, so no owner has derived effects to reconcile. Skips the
+          // whole-room scan for ingress rewrites (live Discord hooks->compose
+          // p50 180-290 ms). An edit that moves createdAt is always scanned.
+          const frontier = await this.runtime.getCache<unknown>(
+            evidenceFrontierKey(this.runtime.agentId, roomId),
+          );
+          if (
+            typeof frontier === "number" &&
+            roomChanged.every(
+              (row) =>
+                typeof row.createdAt === "number" &&
+                row.createdAt > frontier &&
+                !Object.hasOwn(patches.get(row.id as UUID) ?? {}, "createdAt"),
+            )
+          )
+            continue;
           const transcript = await this.runtime.getMemories({
             tableName: "messages",
             roomId,
@@ -989,9 +1012,7 @@ export class EvaluatorService extends BaseService {
                       !isRoomEvidenceLane(entry.name),
                   )
                   .map((entry) => entry.name),
-                changed
-                  .filter((row) => row.roomId === roomId)
-                  .map((row) => row.id as UUID),
+                roomChanged.map((row) => row.id as UUID),
               ))
             )
               continue;
@@ -1345,6 +1366,27 @@ export class EvaluatorService extends BaseService {
         return true;
       },
     );
+  }
+  /** Monotonic: compare-and-set keeps an unleased capture from lowering it. */
+  private async raiseEvidenceFrontier(
+    roomId: UUID,
+    transcript: readonly Memory[],
+  ): Promise<void> {
+    let newest = Number.NEGATIVE_INFINITY;
+    for (const row of transcript)
+      if (typeof row.createdAt === "number" && row.createdAt > newest)
+        newest = row.createdAt;
+    if (!Number.isFinite(newest)) return;
+    const key = evidenceFrontierKey(this.runtime.agentId, roomId);
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const current = await this.runtime.getCache<unknown>(key);
+      if (typeof current === "number" && current >= newest) return;
+      if (await this.runtime.compareAndSetCache(key, current, newest)) return;
+    }
+    throw new ElizaError("Evidence frontier could not be recorded", {
+      code: "EVALUATOR_PROGRESS_WRITE_FAILED",
+      severity: "ephemeral",
+    });
   }
   private evidenceBatchBytes(): number {
     const configured = this.runtime.getSetting("MEMORY_EVIDENCE_BATCH_BYTES");
@@ -1962,6 +2004,10 @@ export class EvaluatorService extends BaseService {
             (left.createdAt ?? 0) - (right.createdAt ?? 0) ||
             String(left.id).localeCompare(String(right.id)),
         );
+        // Publish what this capture observed before any of it can be staged;
+        // source mutations skip their room scan only past this frontier.
+        if (incremental.some((entry) => this.isBackground(entry)))
+          await this.raiseEvidenceFrontier(message.roomId, transcript);
         const preparedSources = Promise.resolve().then(() =>
           prepareEvaluatorProgressForTranscript(
             this.runtime,
