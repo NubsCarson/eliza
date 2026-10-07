@@ -736,6 +736,107 @@ describe("emitProgress routing ladder + cadence", () => {
     await rt.dispose();
   });
 
+  // ── heartbeat model spend: a tick whose line would be discarded, or whose
+  //    activity is unchanged, must not call the model ──
+
+  it("silent mode spends no heartbeat model calls", async () => {
+    // Live config is silent; each 10 s tick still ran TEXT_SMALL and threw
+    // the line away.
+    process.env.ACPX_PROGRESS_MODE = "silent";
+    const rt = await buildHookedRuntime(
+      [{ source: SOURCE, capabilities: ["edit_message"] }],
+      { sessionOutput: "Now let me build the page and deploy it." },
+    );
+    seedSession(rt, "s-silent-hb", "quiet-task");
+
+    await fire(rt, "s-silent-hb", "ready");
+    await fire(rt, "s-silent-hb", "tool_running", {
+      toolCall: { id: "t1", kind: "edit", rawInput: { file_path: "/a/b.ts" } },
+    });
+    await advanceTimersByTime(60_000);
+
+    expect(rt.useModel).not.toHaveBeenCalled();
+    await rt.dispose();
+  });
+
+  it("ack mode spends no heartbeat model calls once the ack is posted", async () => {
+    process.env.ACPX_PROGRESS_MODE = "ack";
+    const rt = await buildHookedRuntime(
+      [{ source: SOURCE, capabilities: [] }],
+      {
+        sessionOutput: "Building the parser.",
+      },
+    );
+    seedSession(rt, "s-ack-hb", "ack-task");
+
+    await fire(rt, "s-ack-hb", "ready");
+    await advanceTimersByTime(1_000);
+    expect(rt.sendMessageToTarget).toHaveBeenCalledTimes(1);
+    const ackCalls = rt.useModel.mock.calls.length;
+
+    await fire(rt, "s-ack-hb", "tool_running", {
+      toolCall: { id: "t1", kind: "edit", rawInput: { file_path: "/a/b.ts" } },
+    });
+    await advanceTimersByTime(65_000);
+
+    expect(rt.useModel.mock.calls.length).toBe(ackCalls);
+    expect(rt.sendMessageToTarget).toHaveBeenCalledTimes(1);
+    await rt.dispose();
+  });
+
+  it("a surface without threads or edits spends no heartbeat model calls after its first post", async () => {
+    process.env.ACPX_PROGRESS_MODE = "compact";
+    process.env.ACPX_PROGRESS_DELAY_MS = "0";
+    const rt = await buildHookedRuntime([{ source: SOURCE, capabilities: [] }]);
+    seedSession(rt, "s-poor", "poor-task");
+    rt.sessionOutput.set("s-poor", "Now let me build the page.");
+
+    await fire(rt, "s-poor", "ready");
+    // First slow (30 s) tick: summarized and posted as the session's message.
+    await advanceTimersByTime(30_500);
+    expect(rt.sendMessageToTarget).toHaveBeenCalledTimes(1);
+    const calls = rt.useModel.mock.calls.length;
+
+    // New activity, but emitProgress drops every later line on this surface.
+    rt.sessionOutput.set("s-poor", "Now let me build the page. Deploying.");
+    await advanceTimersByTime(60_000);
+
+    expect(rt.useModel.mock.calls.length).toBe(calls);
+    expect(rt.sendMessageToTarget).toHaveBeenCalledTimes(1);
+    await rt.dispose();
+  });
+
+  it("heartbeat summarizes unchanged activity once, then again when it changes", async () => {
+    process.env.ACPX_PROGRESS_MODE = "compact";
+    process.env.ACPX_PROGRESS_DELAY_MS = "0";
+    const rt = await buildHookedRuntime([
+      { source: SOURCE, capabilities: ["edit_message"] },
+    ]);
+    seedSession(rt, "s-quiet", "think-task");
+    rt.sessionOutput.set("s-quiet", "Let me think about the layout.");
+    let n = 0;
+    rt.useModel.mockImplementation(
+      async () => `Thinking about the layout (${++n}).`,
+    );
+
+    await fire(rt, "s-quiet", "ready");
+    await advanceTimersByTime(10_500);
+    expect(rt.useModel).toHaveBeenCalledTimes(1);
+
+    // Three more fast ticks over the same captured activity: no model call.
+    await advanceTimersByTime(30_000);
+    expect(rt.useModel).toHaveBeenCalledTimes(1);
+
+    rt.sessionOutput.set(
+      "s-quiet",
+      "Let me think about the layout. Writing index.html now.",
+    );
+    await advanceTimersByTime(10_000);
+    expect(rt.useModel).toHaveBeenCalledTimes(2);
+    expect(rt.editMessageOnTarget).toHaveBeenCalled();
+    await rt.dispose();
+  });
+
   // ── emitProgress room→channel resolution (issue: verify-retry successor
   //    sessions inherit a roomId whose Discord channel no longer resolves) ──
 

@@ -994,6 +994,8 @@ function registerProgressHook(runtime: IAgentRuntime): () => void {
   const heartbeatTimers = new Map<string, NodeJS.Timeout>();
   const lastHeartbeatPostAt = new Map<string, number>();
   const lastHeartbeatSummary = new Map<string, string>();
+  // The activity each session's last heartbeat summary was written from.
+  const lastHeartbeatPrompt = new Map<string, string>();
   // Track tool invocation history per session. claude-agent-sdk fires
   // `tool_running` events with a title (Bash/Read/Edit/...) but the
   // session output buffer stays empty until each tool reaches a terminal
@@ -1233,12 +1235,26 @@ function registerProgressHook(runtime: IAgentRuntime): () => void {
   // fires a few hundred ms early (timer drift) still considers the
   // window elapsed.
   const HEARTBEAT_DEBOUNCE_MS = 500;
+  // Mirrors emitProgress's early returns for an existing session: when the
+  // heartbeat line would be discarded, the tick must not pay for a model call
+  // (live: ACPX_PROGRESS_MODE=silent ran a TEXT_SMALL call every 10 s per
+  // running sub-agent and threw each answer away; two of the day's seven 429s
+  // came at that cadence).
+  const heartbeatLineWouldPost = (sessionId: string): boolean => {
+    if (progressPolicy.mode === "silent") return false;
+    if (progressPolicy.mode === "ack" && ackedSessions.has(sessionId)) {
+      return false;
+    }
+    const state = progressBySession.get(sessionId);
+    return !(state && !state.thread && !state.canEdit);
+  };
   const startHeartbeat = (
     sessionId: string,
     label: string,
     source: string,
     roomId: `${string}-${string}-${string}-${string}-${string}`,
   ): void => {
+    if (progressPolicy.mode === "silent") return;
     if (heartbeatTimers.has(sessionId)) return;
     const intervalMs = resolveCanEdit(source)
       ? HEARTBEAT_INTERVAL_FAST_MS
@@ -1261,6 +1277,7 @@ function registerProgressHook(runtime: IAgentRuntime): () => void {
         const now = Date.now();
         if (lastPost && now - lastPost < intervalMs - HEARTBEAT_DEBOUNCE_MS)
           return;
+        if (!heartbeatLineWouldPost(sessionId)) return;
         // LLM-summarized heartbeat. Read the session output, bound it to
         // its newest activity (see heartbeatActivityExcerpt), and ask the
         // small text model for one short progress sentence.
@@ -1297,6 +1314,10 @@ function registerProgressHook(runtime: IAgentRuntime): () => void {
           () =>
             `${cleaned}${toolsLine}`.trim() || "(no narration captured yet)",
         );
+        // No new output or tool call since the last summary: the model could
+        // only restate it, and an identical line is dropped below anyway.
+        // Quiet stretches (a long think) cost one call, not one per tick.
+        if (lastHeartbeatPrompt.get(sessionId) === filledPrompt) return;
         const summary = await runtime
           .useModel(ModelType.TEXT_SMALL, {
             prompt: filledPrompt,
@@ -1306,6 +1327,7 @@ function registerProgressHook(runtime: IAgentRuntime): () => void {
           .catch(() => "");
         const trimmedSummary = summary.trim().replace(/\s+/g, " ");
         if (trimmedSummary.length === 0) return;
+        lastHeartbeatPrompt.set(sessionId, filledPrompt);
         // Dedupe: if the LLM produced the same line as last tick (modulo
         // case/punctuation), skip the post — silence beats a stream of
         // identical lines.
@@ -1336,6 +1358,7 @@ function registerProgressHook(runtime: IAgentRuntime): () => void {
     }
     lastHeartbeatPostAt.delete(sessionId);
     lastHeartbeatSummary.delete(sessionId);
+    lastHeartbeatPrompt.delete(sessionId);
   };
   // Generate the one-line "ack"-mode spawn acknowledgement via the small text
   // model — in the character's own voice and the user's language (see
@@ -2318,6 +2341,7 @@ function registerProgressHook(runtime: IAgentRuntime): () => void {
     delayedProgressFirstSeenAt.clear();
     lastHeartbeatPostAt.clear();
     lastHeartbeatSummary.clear();
+    lastHeartbeatPrompt.clear();
     toolHistory.clear();
     progressBySession.clear();
     threadCacheByKey.clear();
