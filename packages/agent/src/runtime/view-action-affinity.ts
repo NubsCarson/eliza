@@ -311,9 +311,15 @@ export function renderActiveViewContextBlock(
   runtime: IAgentRuntime,
   view: ActiveViewContext,
 ): string {
+  // relatedActions are platform-neutral declarations; the host decides which
+  // actions register (OWNER_SCREENTIME is Darwin-only). Never ask the planner
+  // to prefer an action this runtime cannot run.
+  const registered = new Set(
+    (runtime.actions ?? []).map((action) => action.name.toUpperCase()),
+  );
   const scoped = [
     ...viewScopedActionNames(runtime, view.viewId, view.viewType),
-  ];
+  ].filter((name) => registered.has(name.toUpperCase()));
   const lines = [
     "# Active View",
     `The user is looking at the "${view.viewLabel}" view (id: ${view.viewId}, ${view.viewType}${view.viewPath ? `, path ${view.viewPath}` : ""}).`,
