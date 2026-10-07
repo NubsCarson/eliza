@@ -157,17 +157,17 @@ describe("planner-owned LifeOps replies", () => {
     expect(result.modelReplyFallback).toBeUndefined();
     expect(result.data?.replyGrounding).toBe(h.grounding());
     expect(result.promptData?.replyGrounding).toBe(h.grounding());
-    const grounding = JSON.parse(String(h.grounding()));
-    expect(grounding.instructions).not.toContain("Return only the reply text.");
-    expect(grounding.context).toEqual(h.context);
-    expect(grounding.currentUserMessage).toBe(message.content.text);
-    expect(grounding.instructions).toContain(
-      "Keep both occurrences and the exact quoted title.",
-    );
-    expect(JSON.parse(grounding.characterVoice)).toEqual(h.runtime.character);
-    expect(grounding.canonicalFallback).toBe(
-      "Action facts, never a delivered fallback.",
-    );
+    // Live 2026-10-07 (step-1791376837199-k9fl3s): each OWNER_REMINDERS_*
+    // grounding carried a second persona copy (characterVoice, 5.5K chars)
+    // and the standalone renderer's generic rules, replayed to the evaluator,
+    // planner and post-turn review although the planner prefix holds both.
+    expect(JSON.parse(String(h.grounding()))).toEqual({
+      scenario: "created",
+      intent: "save corrected reminder",
+      instructions: ["Keep both occurrences and the exact quoted title."],
+      context: h.context,
+      canonicalFallback: "Action facts, never a delivered fallback.",
+    });
     const roundTrip = JSON.parse(
       JSON.stringify(actionResultToPlannerToolResult(result)),
     );
@@ -218,7 +218,8 @@ describe("planner-owned LifeOps replies", () => {
       ).effectReceipts,
     );
     expect(wire).toContain("save-2");
-    expect(wire).toContain("characterVoice");
+    expect(wire).toContain("Keep both occurrences and the exact quoted title.");
+    expect(wire).not.toContain("characterVoice");
     expect(wire).toContain("calendar");
     expect(result).toEqual(original);
   });
