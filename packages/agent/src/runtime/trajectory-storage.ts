@@ -807,7 +807,7 @@ type TrajectoryCapture = {
   stepId: string;
   timestamp: number;
   apply: (trajectory: PersistedTrajectory) => readonly string[];
-  afterSave?: () => void;
+  afterSave?: (trajectory: PersistedTrajectory) => void;
 };
 
 const pendingCaptureBatches = new WeakMap<
@@ -945,7 +945,7 @@ async function persistTrajectoryCaptures(
         }
         throw error;
       }
-      for (const capture of applied) capture.afterSave?.();
+      for (const capture of applied) capture.afterSave?.(trajectory);
     }
     throwRejected(rejected);
     return;
@@ -1069,13 +1069,6 @@ function startChildTrajectoryStep(
 
   const stepId = randomUUID();
   rememberTrajectoryStep(runtime, normalizedTrajectoryId, stepId);
-  const child: BridgeStepState & { stepId: string; timestamp: number } = {
-    stepId,
-    timestamp,
-    kind,
-    parentStepId: normalizedParentStepId,
-    evaluatorName: normalizedEvaluatorName,
-  };
   enqueueTrajectoryCapture(
     runtime,
     owner,
@@ -1085,34 +1078,33 @@ function startChildTrajectoryStep(
       stepId,
       timestamp,
       apply: (trajectory) => {
-        const changed = [child.stepId];
+        const changed: string[] = [stepId];
         const parentExists =
-          child.parentStepId === undefined ||
-          trajectory.steps.some((step) => step.stepId === child.parentStepId);
-        const step = ensureStep(trajectory, child.stepId, child.timestamp);
-        if (child.kind !== undefined) step.kind = child.kind;
-        if (child.evaluatorName !== undefined) {
-          step.evaluatorName = child.evaluatorName;
+          normalizedParentStepId === undefined ||
+          trajectory.steps.some(
+            (step) => step.stepId === normalizedParentStepId,
+          );
+        const step = ensureStep(trajectory, stepId, timestamp);
+        if (kind !== undefined) step.kind = kind;
+        if (normalizedEvaluatorName !== undefined) {
+          step.evaluatorName = normalizedEvaluatorName;
         }
-        if (child.parentStepId !== undefined) {
-          step.parentStepId = child.parentStepId;
+        if (normalizedParentStepId !== undefined) {
+          step.parentStepId = normalizedParentStepId;
           const parentStep = ensureStep(
             trajectory,
-            child.parentStepId,
-            child.timestamp,
+            normalizedParentStepId,
+            timestamp,
           );
           // The child row's parent_step_id is the durable link and loads derive
           // childSteps from it, so an existing (often large) parent is not
           // rewritten per child; terminalization stores the derived list.
-          if (!parentExists) changed.push(child.parentStepId);
-          if (!parentStep.childSteps?.includes(child.stepId)) {
-            parentStep.childSteps = [
-              ...(parentStep.childSteps ?? []),
-              child.stepId,
-            ];
+          if (!parentExists) changed.push(normalizedParentStepId);
+          if (!parentStep.childSteps?.includes(stepId)) {
+            parentStep.childSteps = [...(parentStep.childSteps ?? []), stepId];
           }
         }
-        trajectory.startTime = Math.min(trajectory.startTime, child.timestamp);
+        trajectory.startTime = Math.min(trajectory.startTime, timestamp);
         return changed;
       },
     },
@@ -1357,7 +1349,13 @@ function enqueueLlmCapture(
     typeof rawParams.callId === "string" ? rawParams.callId : randomUUID();
   const orchestratorCtx = readOrchestratorTrajectoryContext(runtime);
   let projected: Record<string, unknown> | undefined;
-  let saved: { trajectoryId: string; source: string } | undefined;
+  const project = (): Record<string, unknown> => {
+    projected ??= projectLlmCallDiagnostics(runtime, rawParams);
+    return projected;
+  };
+  // A later record in the same batch can retag the trajectory, so the chat
+  // check below reads the source this call was applied under.
+  let appliedSource: string | undefined;
   const capture: TrajectoryCapture = {
     kind: "llm",
     stepId,
@@ -1374,8 +1372,7 @@ function enqueueLlmCapture(
       ) {
         return [];
       }
-      projected ??= projectLlmCallDiagnostics(runtime, rawParams);
-      const params = projected;
+      const params = project();
       const fullResponse = params.response as string;
       const purpose =
         orchestratorCtx?.decisionType ?? (params.purpose as string);
@@ -1560,21 +1557,20 @@ function enqueueLlmCapture(
           }),
         };
       }
-      trajectory.metadata = meta;
-      saved = { trajectoryId: trajectory.id, source: trajectory.source };
+      appliedSource = trajectory.source;
       return [stepId];
     },
-    afterSave: () => {
+    afterSave: (trajectory) => {
       if (
         !orchestratorCtx &&
-        saved?.source === "chat" &&
+        appliedSource === "chat" &&
         shouldRunObservationExtraction(runtime)
       ) {
-        const params = projected ?? rawParams;
+        const params = project();
         pushChatExchange(runtime, {
           userPrompt: toText(params.userPrompt ?? params.input, ""),
           response: params.response as string,
-          trajectoryId: saved.trajectoryId,
+          trajectoryId: trajectory.id,
           timestamp: now,
         });
       }
