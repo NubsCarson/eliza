@@ -30,6 +30,7 @@ const acceptedReceipt = {
 
 const spawnResult = {
   success: true,
+  asyncHandoff: true,
   text: 'Spawned coding sub-agent "bubble pop toy web app" (claude). It is working asynchronously — its result is not available yet and will arrive as a follow-up message.',
   effectReceipts: [acceptedReceipt],
   data: { actionName: "TASKS_SPAWN_AGENT" },
@@ -37,7 +38,6 @@ const spawnResult = {
 };
 
 async function runSpawnTurn(options: {
-  asyncHandoff?: boolean;
   replyEffectStatus?: string;
   draft?: string;
   result?: object;
@@ -72,20 +72,8 @@ async function runSpawnTurn(options: {
     },
     context: {
       id: "bubble-pop",
+      // No tool event: a tool that discovery loads mid-turn never gets one.
       events: [
-        {
-          id: "tool:TASKS_SPAWN_AGENT",
-          type: "tool",
-          source: "message-service",
-          tool: {
-            name: "TASKS_SPAWN_AGENT",
-            action: {
-              name: "TASKS_SPAWN_AGENT",
-              description: "Spawn a coding sub-agent.",
-              asyncHandoff: options.asyncHandoff ?? true,
-            },
-          },
-        },
         {
           id: "message-handler:1",
           type: "message_handler",
@@ -139,7 +127,10 @@ describe("held async handoff acknowledgement", () => {
   });
 
   it.each([
-    ["the tool is not an async handoff", { asyncHandoff: false }],
+    [
+      "the tool is not an async handoff",
+      { result: { ...spawnResult, asyncHandoff: undefined } },
+    ],
     ["the draft was for applied work", { replyEffectStatus: "applied" }],
     [
       "the draft is not a progress acknowledgement",

@@ -245,6 +245,8 @@ export interface PlannerToolResult {
 	verifiedUserFacing?: boolean;
 	/** Canonical mutation outcomes propagated from the action result. */
 	effectReceipts?: readonly EffectReceipt[];
+	/** Set by the executor when the action it ran is an `asyncHandoff`. */
+	asyncHandoff?: true;
 	/** Receipt IDs described by the exact canonical user-facing text. */
 	userFacingEffectReceiptIds?: readonly string[];
 	/**

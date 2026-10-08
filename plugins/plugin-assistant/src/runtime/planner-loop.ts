@@ -8494,13 +8494,6 @@ function heldAsyncHandoffAck(
   trajectory: PlannerTrajectory,
 ): string | undefined {
   const events = trajectory.context.events ?? [];
-  const handoffTools = new Set<string>();
-  for (const event of events) {
-    if (event.type !== "tool" || !("tool" in event)) continue;
-    const tool = event.tool as ContextObjectTool;
-    if (tool.action?.asyncHandoff === true)
-      handoffTools.add(normalizePlannerToolName(tool.name));
-  }
   const work = [...trajectory.archivedSteps, ...trajectory.steps].filter(
     (step) =>
       step.toolCall !== undefined &&
@@ -8508,9 +8501,8 @@ function heldAsyncHandoffAck(
       !isTerminalToolCall(step.toolCall),
   );
   const accepted = (step: PlannerStep) =>
-    step.toolCall !== undefined &&
-    handoffTools.has(normalizePlannerToolName(step.toolCall.name)) &&
     step.result?.success === true &&
+    step.result.asyncHandoff === true &&
     (step.result.effectReceipts?.length ?? 0) > 0 &&
     step.result.effectReceipts?.every(
       (receipt) =>
