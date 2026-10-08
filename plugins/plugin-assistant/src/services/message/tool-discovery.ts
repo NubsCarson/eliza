@@ -25,6 +25,7 @@ import {
   normalizeContextId,
 } from "@elizaos/core";
 import { buildActionCatalog } from "../../runtime/action-catalog";
+import { isPlannerProtocolToolName } from "../../runtime/planner-loop";
 import {
   actionDiscoveryContexts,
   DEFAULT_PLANNER_QUERY_TOOL_LIMIT,
@@ -575,25 +576,71 @@ export function createPlannerToolDiscoveryAction(
           : authorizedActions
         ).map((action) => [action.name, action]),
       );
-      if (!names.every((name) => admitted.has(name))) {
+      // Load the names that pass admission and report the rest. Refusing the
+      // whole call for one unknown name kept valid tools from loading: the
+      // planner asked for TASKS_CREATE and TASKS_SPAWN_AGENT together with
+      // invented names (WEBSITE_PUBLISH, STATIC_DEPLOY) and protocol names
+      // (REPLY, STOP, RESTORE_CONTEXT), was told five times that the "family
+      // was not admitted by the current capability and permission checks",
+      // and never built the page (live 2026-10-08,
+      // step-1791429033817-826yz3). Everything loaded still comes from the
+      // fresh admission above, and a refused name reads the same whether it
+      // is unknown or unavailable to this caller.
+      const requested = [...new Set(names)];
+      const loadable = requested.filter((name) => admitted.has(name));
+      const unadmitted = requested.filter((name) => !admitted.has(name));
+      // The loop offers its own protocol tools; they are not catalog entries.
+      const protocolTools = unadmitted.filter(isPlannerProtocolToolName);
+      const notAdmitted = unadmitted.filter(
+        (name) => !isPlannerProtocolToolName(name),
+      );
+      const refusal =
+        notAdmitted.length > 0
+          ? `Names not admitted: ${notAdmitted.join(", ")} (not in this request's authorized catalog; a wrong name and an unavailable tool read the same)`
+          : "";
+      const protocolNote =
+        protocolTools.length > 0
+          ? ` ${protocolTools.join(", ")} ${protocolTools.length === 1 ? "is a planner protocol tool" : "are planner protocol tools"}, offered directly whenever applicable and never loaded here.`
+          : "";
+      const reported = {
+        ...(notAdmitted.length > 0 ? { notAdmitted } : {}),
+        ...(protocolTools.length > 0 ? { protocolTools } : {}),
+      };
+      if (loadable.length === 0) {
+        if (notAdmitted.length === 0)
+          return {
+            success: true,
+            transcriptVisibility: "internal",
+            modelReplyRequired: true,
+            text: `Nothing to load.${protocolNote} No tools changed and no domain work ran.`,
+            data: {
+              readOnlyOperation: true,
+              ...reported,
+              loadedOperationCount: 0,
+              loadedTools: [],
+            },
+          };
         return {
           success: false,
-          error:
-            "Requested tool family was not admitted by the current capability and permission checks. No tools were loaded. Search by query/context, or use mode=describe,names=[] for the complete catalog. Do not substitute an unrelated family for the requested operation.",
+          error: `${refusal}. No tools were loaded.${protocolNote} Search by query/context, or use mode=describe,names=[] for the complete catalog. Do not substitute an unrelated family for the requested operation.`,
           data: {
             readOnlyOperation: true,
             coachingFailure: true,
+            ...reported,
           },
         };
       }
+      const refusalNote = refusal
+        ? ` ${refusal}; the loaded tools are unaffected. Do not substitute an unrelated family for an operation that did not load.`
+        : "";
       const selected = collectBudgetedStageOneCandidateActions({
         actions: [...admitted.values()],
-        candidateActions: names,
+        candidateActions: loadable,
         contexts: [],
         deferUnselectedContexts: true,
       });
       const exposedBefore = options?.exposedToolNames?.();
-      onDiscover(selected, names);
+      onDiscover(selected, loadable);
       const exposedAfter = options?.exposedToolNames?.();
       // Loading tools the planner already holds leaves its surface unchanged,
       // yet the result read "Named tools enabled" as if something new had
@@ -604,18 +651,18 @@ export function createPlannerToolDiscoveryAction(
       if (
         exposedBefore !== undefined &&
         exposedAfter !== undefined &&
-        names.every((name) => exposedBefore.includes(name)) &&
+        loadable.every((name) => exposedBefore.includes(name)) &&
         sameToolSurface(exposedBefore, exposedAfter)
       ) {
-        const alreadyLoadedTools = [...new Set(names)];
         return {
           success: true,
           transcriptVisibility: "internal",
           modelReplyRequired: true,
-          text: `Already loaded: ${alreadyLoadedTools.join(", ")} ${alreadyLoadedTools.length === 1 ? "is" : "are"} in this request's tool list with complete schemas. Call ${alreadyLoadedTools.length === 1 ? "it" : "them"} directly; loading again changes nothing. No tools changed and no domain work ran.`,
+          text: `Already loaded: ${loadable.join(", ")} ${loadable.length === 1 ? "is" : "are"} in this request's tool list with complete schemas. Call ${loadable.length === 1 ? "it" : "them"} directly; loading again changes nothing.${refusalNote}${protocolNote} No tools changed and no domain work ran.`,
           data: {
             readOnlyOperation: true,
-            alreadyLoadedTools,
+            alreadyLoadedTools: loadable,
+            ...reported,
             loadedOperationCount: 0,
             loadedTools: [],
           },
@@ -625,9 +672,13 @@ export function createPlannerToolDiscoveryAction(
         success: true,
         transcriptVisibility: "internal",
         modelReplyRequired: true,
-        text: "Named tools enabled for execution with complete schemas in the current tool surface. No domain work or data mutation ran. Use those tools to continue the requested work.",
+        text:
+          refusalNote || protocolNote
+            ? `Loaded with complete schemas and ready to call: ${loadable.join(", ")}.${refusalNote}${protocolNote} No domain work or data mutation ran. Use the loaded tools to continue the requested work.`
+            : "Named tools enabled for execution with complete schemas in the current tool surface. No domain work or data mutation ran. Use those tools to continue the requested work.",
         data: {
           readOnlyOperation: true,
+          ...reported,
           // Operations may share a canonical parent on the native tool wire.
           loadedOperationCount: selected.length,
           loadedTools: selected.map((action) => action.name),
