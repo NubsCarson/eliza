@@ -84,17 +84,19 @@ const HARDENED_GIT_CONFIG = [
  * that close those vectors, for both async spawn and sync spawnSync/execFileSync
  * call sites, so the policy lives in one place.
  *
- * `-c` overrides outrank repo-local config; GIT_ATTR_SOURCE resolves attributes
- * from the empty tree so an in-tree `.gitattributes` cannot select a filter or
- * diff driver. GIT_NO_LAZY_FETCH stops git fetching a missing object from a
- * promisor remote the repository names, which would run that remote's
- * transport, credential helper or askpass; the command fails on the missing
- * object instead. Where git is too old to honour it, GIT_ALLOW_PROTOCOL still
- * rules out the `ext` transport and GIT_TERMINAL_PROMPT a wait on a terminal.
- * `diff` also gets --no-ext-diff/--no-textconv, which disable the external-diff
- * and textconv drivers that attributes do not gate. A `.git/info/attributes`
- * filter is the one residual flags cannot reach and needs the sandbox launcher
- * instead.
+ * `-c` overrides outrank repo-local config. GIT_NO_LAZY_FETCH stops git
+ * fetching a missing object from a promisor remote the repository names, which
+ * would run that remote's transport, credential helper or askpass; the command
+ * fails on the missing object instead. Where git is too old to honour it,
+ * GIT_ALLOW_PROTOCOL still rules out the `ext` transport and
+ * GIT_TERMINAL_PROMPT a wait on a terminal. `diff` also gets
+ * --no-ext-diff/--no-textconv, which keep it from running an external diff
+ * command or a textconv driver the repository configures.
+ *
+ * Attributes stay in effect because they decide the bytes a commit stores, so
+ * one residual remains: a clean/smudge filter selected by `.gitattributes` or
+ * `.git/info/attributes` with a repo-local `filter.<name>` driver still runs;
+ * no flag reaches it.
  */
 export function hardenedGitSpawn(args: readonly string[]): {
   args: string[];
@@ -107,7 +109,6 @@ export function hardenedGitSpawn(args: readonly string[]): {
     GIT_TERMINAL_PROMPT: "0",
     GIT_ALLOW_PROTOCOL: GIT_ALLOWED_PROTOCOLS,
     GIT_NO_LAZY_FETCH: "1",
-    GIT_ATTR_SOURCE: EMPTY_TREE_HASH,
   };
   // Capture owns selector semantics; inherited Git modes must not reinterpret
   // literal names or disable the explicit exclusion of descendant paths.

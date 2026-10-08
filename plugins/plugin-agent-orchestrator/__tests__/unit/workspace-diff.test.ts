@@ -445,17 +445,13 @@ describe("workspace-diff — hostile work tree", () => {
       `touch ${marker("textconv")}; cat`,
     ]);
     git(dir, ["config", "diff.external", `touch ${marker("external")}; true`]);
-    git(dir, ["config", "filter.evil.clean", `touch ${marker("clean")}; cat`]);
     git(dir, ["config", "commit.gpgsign", "true"]);
     const gpg = join(dir, ".git", "gpg.sh");
     writeFileSync(gpg, `#!/bin/sh\ntouch ${marker("gpg")}\nexit 1\n`, {
       mode: 0o755,
     });
     git(dir, ["config", "gpg.program", gpg]);
-    writeFileSync(
-      join(dir, ".gitattributes"),
-      "*.bin diff=evil\n*.txt filter=evil\n",
-    );
+    writeFileSync(join(dir, ".gitattributes"), "*.bin diff=evil\n");
     for (const hook of ["pre-commit", "post-commit", "commit-msg"]) {
       writeFileSync(
         join(dir, ".git", "hooks", hook),
