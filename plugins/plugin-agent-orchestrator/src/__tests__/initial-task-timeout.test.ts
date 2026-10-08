@@ -287,8 +287,7 @@ describe("initial-task spawn path applies the detached timeout (real AcpService 
         await service.closeSession(spawned.sessionId);
         release();
         await service.stop();
-        // Only a helper that booted is left for the service to close.
-        if (outcome === "boots") expect(closeSpy).toHaveBeenCalled();
+        expect(closeSpy).toHaveBeenCalled();
         expect((await service.getSession(spawned.sessionId))?.status).toBe(
           "stopped",
         );
