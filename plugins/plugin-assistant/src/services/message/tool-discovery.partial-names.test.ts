@@ -20,22 +20,20 @@ import {
   promoteSubactionsToActions,
   type RoleGateRole,
 } from "@elizaos/core";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { collectFreshDiscoveryActions } from "./action-surface";
 import {
   collectDiscoveryCatalogActions,
   createPlannerToolDiscoveryAction,
 } from "./tool-discovery.ts";
 
-const previousPolicy = process.env.ACTION_ROLE_POLICY;
 beforeEach(() => {
   // The live bot's operator policy: only the owner may delegate.
-  process.env.ACTION_ROLE_POLICY = JSON.stringify({ TASKS: "OWNER" });
+  vi.stubEnv("ACTION_ROLE_POLICY", JSON.stringify({ TASKS: "OWNER" }));
   _resetActionRolePolicyCacheForTests();
 });
 afterEach(() => {
-  if (previousPolicy === undefined) delete process.env.ACTION_ROLE_POLICY;
-  else process.env.ACTION_ROLE_POLICY = previousPolicy;
+  vi.unstubAllEnvs();
   _resetActionRolePolicyCacheForTests();
 });
 
