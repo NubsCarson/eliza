@@ -1393,10 +1393,15 @@ export class SubAgentRouter extends Service {
     // One relay per user input; orchestrator-started turns answer the
     // orchestrator. The stamps live in session metadata, so this holds across
     // a runtime restart; a user's follow-up re-arms it.
-    const relayMeta = (await acp.getSession(sessionId))?.metadata;
+    // Read fresh for the stamps (`session` may be a turn-start snapshot), and
+    // only for the terminal events whose relay rules consult them.
+    const isTerminal =
+      event === "task_complete" || event === "error" || event === "stopped";
+    const relayMeta = isTerminal
+      ? (await acp.getSession(sessionId))?.metadata
+      : undefined;
     const isStatusRelay =
-      (event === "task_complete" || event === "error" || event === "stopped") &&
-      routingKindForEvent(event, data, false) === "TASK_STATUS";
+      isTerminal && routingKindForEvent(event, data, false) === "TASK_STATUS";
     if (isStatusRelay && relayedSinceUserInput(relayMeta)) {
       this.log(
         "info",
