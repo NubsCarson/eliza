@@ -398,9 +398,12 @@ export function verifiedUrlsExcludingDead(
   return verified.filter((url) => !dead.has(normalizedUrlKey(url)));
 }
 
+// The router flags a completion whose text body is the deliverable, so the
+// output is carried once and read back from the text here.
 function deliverableFromMetadata(message: Memory): string | undefined {
-  const value = textOf(metadataRecord(message)?.subAgentDeliverable);
-  return value.length > 0 ? value : undefined;
+  return metadataRecord(message)?.subAgentDeliverable === true
+    ? stripRouterAnnotations(textOf(contentRecord(message)?.text))
+    : undefined;
 }
 
 // A DEGENERATE completion is one the sub-agent's model could not finish cleanly:

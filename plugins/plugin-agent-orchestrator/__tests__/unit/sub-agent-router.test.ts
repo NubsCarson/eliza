@@ -319,6 +319,8 @@ describe("SubAgentRouter", () => {
     expect(metadata?.originUserId).toBe(USER);
     expect(typeof posted.content?.text).toBe("string");
     expect(posted.content?.text).toContain("PR opened");
+    // The text is the deliverable; metadata only marks it, never repeats it.
+    expect(metadata?.subAgentDeliverable).toBe(true);
 
     await router.stop();
   });
@@ -359,7 +361,8 @@ describe("SubAgentRouter", () => {
     const posted = handleMessage.mock.calls[0]?.[1];
     const metadata = posted?.content?.metadata as Record<string, unknown>;
     expect(metadata?.workdirRouteId).toBe("static-apps");
-    expect(metadata?.initialTask).toBe("Build the routed static app.");
+    // The brief stays on the session; a relay does not repeat it.
+    expect(metadata?.initialTask).toBeUndefined();
     expect(metadata?.workdirRoute).toMatchObject({
       id: "static-apps",
       workdir: "/tmp/wf",

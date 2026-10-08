@@ -15,19 +15,19 @@ import type { OrchestratorTaskStatus } from "../services/orchestrator-task-types
 
 const UUID_A = "00000000-0000-0000-0000-000000000001" as UUID;
 
-function makeCompletion(text: string, sessionId?: string): Memory {
+function makeCompletion(sessionId?: string): Memory {
   return {
     id: UUID_A,
     entityId: UUID_A,
     agentId: UUID_A,
     roomId: UUID_A,
     content: {
-      text,
+      text: "[sub-agent: Ada (opencode) — task_complete]\nThe answer is 42.",
       source: "sub_agent",
       metadata: {
         subAgent: true,
         subAgentEvent: "task_complete",
-        subAgentDeliverable: "The answer is 42.",
+        subAgentDeliverable: true,
         ...(sessionId ? { subAgentSessionId: sessionId } : {}),
       },
     },
@@ -118,7 +118,7 @@ async function relayFor(world: {
 }): Promise<string> {
   const result = await subAgentCompletionResponseEvaluator.evaluate({
     runtime: world.runtime,
-    message: makeCompletion("done.", world.sessionId),
+    message: makeCompletion(world.sessionId),
     messageHandler: makeHandler(),
   } as unknown as Parameters<
     typeof subAgentCompletionResponseEvaluator.evaluate
@@ -143,7 +143,7 @@ describe("sub-agent completion: verification-aware framing", () => {
       });
       const result = await subAgentCompletionResponseEvaluator.evaluate({
         runtime: world.runtime,
-        message: makeCompletion("done.", world.sessionId),
+        message: makeCompletion(world.sessionId),
         messageHandler: makeHandler(),
       } as unknown as Parameters<
         typeof subAgentCompletionResponseEvaluator.evaluate
@@ -215,7 +215,7 @@ describe("sub-agent completion: verification-aware framing", () => {
     const result = await subAgentCompletionResponseEvaluator.evaluate({
       runtime: world.runtime,
       // No subAgentSessionId → no task lookup possible.
-      message: makeCompletion("done."),
+      message: makeCompletion(),
       messageHandler: makeHandler(),
     } as unknown as Parameters<
       typeof subAgentCompletionResponseEvaluator.evaluate
@@ -228,7 +228,7 @@ describe("sub-agent completion: verification-aware framing", () => {
       runtime: {
         getService: () => undefined,
       },
-      message: makeCompletion("done.", "some-session"),
+      message: makeCompletion("some-session"),
       messageHandler: makeHandler(),
     } as unknown as Parameters<
       typeof subAgentCompletionResponseEvaluator.evaluate

@@ -1860,7 +1860,6 @@ export class SubAgentRouter extends Service {
           ? (sessionMeta.workdirRoute as Record<string, unknown>)
           : undefined;
       const sessionRouteId = pickPlainString(sessionMeta?.workdirRouteId);
-      const sessionInitialTask = pickPlainString(sessionMeta?.initialTask);
       const memory: Memory = {
         id: randomUUID() as UUID,
         entityId: subAgentEntityId,
@@ -1923,7 +1922,8 @@ export class SubAgentRouter extends Service {
             ...(verifiedUrls.length > 0
               ? { subAgentVerifiedUrls: verifiedUrls }
               : {}),
-            ...(deliverable ? { subAgentDeliverable: deliverable } : {}),
+            // A flag, not a copy: the deliverable is this message's own text.
+            ...(deliverable ? { subAgentDeliverable: true } : {}),
             ...(finishReason ? { subAgentFinishReason: finishReason } : {}),
             ...(origin.userId ? { originUserId: origin.userId } : {}),
             ...(origin.parentMessageId
@@ -1941,7 +1941,6 @@ export class SubAgentRouter extends Service {
             ...(origin.source ? { originSource: origin.source } : {}),
             ...(sessionRouteId ? { workdirRouteId: sessionRouteId } : {}),
             ...(sessionRoute ? { workdirRoute: sessionRoute } : {}),
-            ...(sessionInitialTask ? { initialTask: sessionInitialTask } : {}),
           } as Content["metadata"],
         },
         createdAt: Date.now(),
