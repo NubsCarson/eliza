@@ -12,6 +12,7 @@ import {
   getStreamingContext,
   type IAgentRuntime,
   isObjectRecord,
+  logger,
   type Memory,
   type MessageHandlerResult,
   MODEL_CANONICAL_CONTEXT,
@@ -67,6 +68,7 @@ import { installPromptOptimizations } from "../src/runtime/prompt-optimization.t
 import {
   activeViewSourceEvaluator,
   capturedActiveViewSource,
+  renderActiveViewContextBlock,
 } from "../src/runtime/view-action-affinity.ts";
 import { runWithViewClient } from "../src/runtime/view-client-context.ts";
 import {
@@ -626,6 +628,46 @@ describe("host view navigation", () => {
       ),
     ).toMatchObject({ success: false });
     expect(f.requests()).toBe(0);
+  });
+  it("registers a plugin without views without resolving its package directory", async () => {
+    const f = await fixture();
+    const warn = vi.spyOn(logger, "warn");
+    await registerPluginViews(f.runtime, {
+      name: "view-less-plugin",
+      description: "Declares no views",
+    });
+    expect(warn).not.toHaveBeenCalledWith(
+      expect.objectContaining({ src: "ViewRegistry" }),
+      expect.anything(),
+    );
+  });
+  it("recommends only the active view's related actions that the runtime registers", async () => {
+    const f = await fixture();
+    await registerPluginViews(
+      f.runtime,
+      {
+        name: "related-actions-view-owner",
+        description: "Declares a registered and an unregistered action",
+        views: [
+          {
+            id: "related-actions",
+            label: "Related actions",
+            path: "/related-actions",
+            bundleUrl: "/related-actions.js",
+            relatedActions: [viewsAction.name, "UNREGISTERED_ACTION"],
+          },
+        ],
+      },
+      { pluginDir: process.cwd(), indexEmbeddings: false },
+    );
+    const block = renderActiveViewContextBlock(f.runtime, {
+      viewId: "related-actions",
+      viewLabel: "Related actions",
+      viewType: "gui",
+      viewPath: "/related-actions",
+    });
+    expect(block).toContain(viewsAction.name);
+    expect(block).not.toContain("UNREGISTERED_ACTION");
   });
 });
 
