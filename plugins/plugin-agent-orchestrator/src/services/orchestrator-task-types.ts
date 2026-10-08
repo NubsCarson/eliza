@@ -544,15 +544,15 @@ export interface OrchestratorTaskHeader {
  * task document instead of one read-and-rewrite per piece. */
 export interface TaskEventWrite {
   taskId: string;
-  events?: readonly OrchestratorTaskEvent[];
+  events: readonly OrchestratorTaskEvent[];
   messages?: readonly OrchestratorTaskMessage[];
   /** Skipped when the task has no such session. */
   session?: {
     sessionId: string;
     patch: Partial<OrchestratorTaskSession>;
   };
-  /** The weak liveness trigger: promotes an `open` task, never a paused one. */
-  statusTrigger?: "session_active";
+  /** Applied through {@link sessionEventTaskStatus}. */
+  statusTrigger?: TaskLifecycleTrigger;
 }
 
 export interface CreateTaskInput {
@@ -806,4 +806,16 @@ export function resolveTaskTransition(
   trigger: TaskLifecycleTrigger,
 ): OrchestratorTaskStatus | null {
   return TASK_STATUS_TRANSITIONS[from][trigger] ?? null;
+}
+
+/**
+ * The status a session event's trigger moves a task to, or `null` when it
+ * does not apply: a paused task never advances from a session event, and an
+ * illegal transition is dropped as in {@link resolveTaskTransition}.
+ */
+export function sessionEventTaskStatus(
+  task: Pick<OrchestratorTaskRecord, "status" | "paused">,
+  trigger: TaskLifecycleTrigger,
+): OrchestratorTaskStatus | null {
+  return task.paused ? null : resolveTaskTransition(task.status, trigger);
 }

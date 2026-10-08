@@ -183,6 +183,7 @@ import {
   readRetryBudgetFirstSessionId,
   resolveStateLostRespawnCap,
   resolveTaskTransition,
+  sessionEventTaskStatus,
   stateLostRespawnUnderCap,
   type TaskCompletionRole,
   type TaskEventWrite,
@@ -3559,9 +3560,10 @@ export class OrchestratorTaskService extends Service {
   }
 
   /**
-   * The single durable task-status write. Every status change on the event
-   * bridge, the verifier, and the crash producer routes a named
-   * {@link TaskLifecycleTrigger} through {@link resolveTaskTransition}, so the
+   * The durable task-status write for a named {@link TaskLifecycleTrigger}.
+   * Every status change on the event bridge, the verifier, and the crash
+   * producer routes its trigger through {@link sessionEventTaskStatus}, as the
+   * store's session-event write does for the liveness promotion, so the
    * legal-transition table — not scattered inline guards — decides the target.
    * An illegal `(from, trigger)` (a stale/out-of-order session event that no
    * longer applies, e.g. a late `session_active` after `validating`) is dropped
@@ -3577,8 +3579,7 @@ export class OrchestratorTaskService extends Service {
   ): Promise<void> {
     const doc = await this.store.getTask(taskId);
     if (!doc) return;
-    if (doc.task.paused) return;
-    const next = resolveTaskTransition(doc.task.status, trigger);
+    const next = sessionEventTaskStatus(doc.task, trigger);
     if (next === null || next === doc.task.status) return;
     await this.store.updateTask(taskId, {
       status: next,

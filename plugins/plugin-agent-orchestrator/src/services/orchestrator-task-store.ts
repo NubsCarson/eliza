@@ -35,7 +35,7 @@ import {
   type OrchestratorTaskRecord,
   type OrchestratorTaskSession,
   type OrchestratorTaskUsage,
-  resolveTaskTransition,
+  sessionEventTaskStatus,
   type TaskEventWrite,
   type TaskListFilter,
   TERMINAL_TASK_SESSION_STATUSES,
@@ -301,6 +301,18 @@ function normalizeRowset(result: unknown): unknown[] {
 
 function nowIso(): string {
   return new Date().toISOString();
+}
+
+/** Patch a stored session in place; its identity fields are not patchable. */
+function applySessionPatch(
+  session: OrchestratorTaskSession,
+  patch: Partial<OrchestratorTaskSession>,
+): void {
+  Object.assign(session, patch, {
+    sessionId: session.sessionId,
+    taskId: session.taskId,
+    updatedAt: nowIso(),
+  });
 }
 
 function buildSearchText(doc: OrchestratorTaskDocument): string {
@@ -621,11 +633,7 @@ export class InMemoryTaskStore {
       for (const doc of documents) {
         const session = doc.sessions.find((s) => s.sessionId === sessionId);
         if (!session) continue;
-        Object.assign(session, patch, {
-          sessionId: session.sessionId,
-          taskId: session.taskId,
-          updatedAt: nowIso(),
-        });
+        applySessionPatch(session, patch);
         doc.task.lastActivityAt = Date.now();
         doc.task.updatedAt = nowIso();
         this.noteMutated(doc.task.id);
@@ -723,24 +731,15 @@ export class InMemoryTaskStore {
 
   async recordSessionEvent(write: TaskEventWrite): Promise<void> {
     await this.appendChild(write.taskId, (doc) => {
-      doc.events.push(...(write.events ?? []));
+      doc.events.push(...write.events);
       doc.messages.push(...(write.messages ?? []));
       const target = write.session;
       const session = target
         ? doc.sessions.find((s) => s.sessionId === target.sessionId)
         : undefined;
-      if (target && session) {
-        Object.assign(session, target.patch, {
-          sessionId: session.sessionId,
-          taskId: session.taskId,
-          updatedAt: nowIso(),
-        });
-      }
-      if (write.statusTrigger && !doc.task.paused) {
-        const next = resolveTaskTransition(
-          doc.task.status,
-          write.statusTrigger,
-        );
+      if (target && session) applySessionPatch(session, target.patch);
+      if (write.statusTrigger) {
+        const next = sessionEventTaskStatus(doc.task, write.statusTrigger);
         if (next !== null) doc.task.status = next;
       }
     });
