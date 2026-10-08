@@ -680,7 +680,7 @@ export class SubAgentRouter extends Service {
   // `relayEvent` drives `routerLoopTransition` once per decision point and
   // executes the returned decision. See router-loop-guard.ts and the fuzz test
   // (router-loop-guard.test.ts) for the invariants — no double-post, no early
-  // force-stop, no leaked session (#9960, #7967).
+  // force-stop, no leaked session.
   private loopState: RouterLoopState = createRouterLoopState();
 
   // Per-root-origin spawn cap. The completion-dedupe slot above only

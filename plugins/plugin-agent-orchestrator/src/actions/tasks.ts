@@ -3265,11 +3265,9 @@ export function hasDistinctSlugIdentity(a: string, b: string): boolean {
  * only anchors ONE user request; a status-shaped follow-up ("so is my site
  * done?? where can i see it") arrives as a NEW message, the planner re-composes
  * a near-identical goal, and a duplicate agent spawns against work that is
- * already in flight or parked validating (observed live: a site build
- * re-spawned while the original build task sat `validating`, then zombied).
- * When a non-terminal task or session with a near-identical goal exists,
- * report it instead of spawning; explicit "again/fresh/retry" phrasing
- * bypasses the guard.
+ * already in flight or parked validating. When a non-terminal task or session
+ * with a near-identical goal exists, report it instead of spawning; explicit
+ * "again/fresh/retry" phrasing bypasses the guard.
  */
 async function findNearDuplicateInFlightWork(args: {
   runtime: IAgentRuntime;
