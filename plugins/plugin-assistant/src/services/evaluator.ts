@@ -374,8 +374,8 @@ function buildPrompt(params: {
                   providers: undefined,
                   responseId: undefined,
                   responseMessageId: undefined,
-                  // The connector's raw payload and its retained stamp repeat
-                  // the user's words in text.
+                  // Prompts read text. The connector's raw payload and its
+                  // retained stamp are the copies that resolvers read.
                   currentMessageText: undefined,
                   metadata: isRecord(record.content.metadata)
                     ? { ...record.content.metadata, userPayloadText: undefined }
