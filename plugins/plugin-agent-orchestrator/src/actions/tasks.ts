@@ -240,8 +240,8 @@ function readOp(params: Record<string, unknown>): TaskOp | null {
  * The user's actual words for every fallback that reads the inbound message as
  * request/task text. `hardenIncomingUserMessage` wraps external messages'
  * content.text IN PLACE in the security envelope, so a raw read stores and
- * echoes the armor instead of the request (live leak tj-2dc95f75456876,
- * task e7312d73's originalRequest persisted the whole envelope).
+ * echoes the armor instead of the request: a task's originalRequest then
+ * persists the whole envelope.
  */
 function requestText(message: Memory): string {
   if (typeof message.content === "string") return message.content;
@@ -253,13 +253,12 @@ function requestText(message: Memory): string {
  * reads it from the tool turn) while `text`/`userFacingText` carry ONLY a
  * short human line that is safe to reach chat verbatim — a redirect
  * instruction in the diagnostic text gets promoted to canonical user-facing
- * copy by the settle wrapper and shipped word-for-word (live leak
- * tj-f1e0716132eb14: the whole "Refused to spawn…" envelope replaced the
- * evaluator's human reply). `awaitingUserInput` marks the refusal as a
- * deliberate pause for direction, not an unresolved failure, so when the
- * planner follows `plannerGuidance` (e.g. WEB_FETCH on a bare link) the
- * successful read owns the turn's reply instead of being overridden by the
- * failure authority.
+ * copy by the settle wrapper and shipped word-for-word (the whole "Refused
+ * to spawn…" envelope then replaces the evaluator's human reply).
+ * `awaitingUserInput` marks the refusal as a deliberate pause for direction,
+ * not an unresolved failure, so when the planner follows `plannerGuidance`
+ * (e.g. WEB_FETCH on a bare link) the successful read owns the turn's reply
+ * instead of being overridden by the failure authority.
  */
 function spawnRefusalResult(
   code: "EMPTY_TASK_PROMPT" | "LINK_SHARE_NOT_A_TASK",
@@ -5272,9 +5271,9 @@ async function settleTasksOperation(args: {
   // never the `verifiedUserFacing` do-not-paraphrase license: that license
   // outranks the evaluator's own reply at the terminal boundary, and granting
   // it to an undelivered failure shipped the LINK_SHARE_NOT_A_TASK redirect
-  // envelope to chat word-for-word OVER the evaluator's correct human line
-  // (live tj-f1e0716132eb14). Receipt binding follows the license: a failed
-  // receipt proves nothing the exact text is entitled to claim.
+  // envelope to chat word-for-word OVER the evaluator's correct human line.
+  // Receipt binding follows the license: a failed receipt proves nothing the
+  // exact text is entitled to claim.
   const effectResult: ActionResult = {
     ...result,
     effectReceipts: [receipt],
