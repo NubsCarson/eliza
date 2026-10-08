@@ -445,6 +445,73 @@ describe("DiscordTriageAdapter", () => {
 		]);
 	});
 
+	// A limited read pages in full history pages and an unlimited one stops at
+	// the snowflake boundary. With both a limit and sinceMs the read must page
+	// with its own cursor alone and still end at the period start.
+	it("pages a limited sinceMs read with its before cursor only and stops at the period start", async () => {
+		// Newest first: ids 250..1. The period starts at id 130; inside it the
+		// user wrote ids 135..140 and the agent wrote the rest.
+		const history = Array.from({ length: 250 }, (_, index) => {
+			const id = 250 - index;
+			return discordMemory({
+				messageId: String(id),
+				channelId: "555",
+				serverId: "777",
+				entityId: id > 120 && (id < 135 || id > 140) ? AGENT_ID : USER_ID,
+				createdAt: 1_000 + id,
+			});
+		});
+		const fetches: Array<{ limit?: number; before?: string; after?: string }> =
+			[];
+		const service = {
+			...createFakeDiscordService({
+				channels: [{ channelId: "555", serverId: "777" }],
+			}),
+			async fetchConnectorMessages(
+				_context: MessageConnectorQueryContext,
+				params: {
+					channelId?: string;
+					limit?: number;
+					before?: string;
+					after?: string;
+				},
+			): Promise<Memory[]> {
+				fetches.push({
+					limit: params.limit,
+					before: params.before,
+					after: params.after,
+				});
+				const older = params.before
+					? history.filter(
+							(memory) =>
+								BigInt(String(memory.metadata?.discordMessageId)) <
+								BigInt(params.before as string),
+						)
+					: history;
+				return older.slice(0, params.limit);
+			},
+		};
+
+		const refs = await new DiscordTriageAdapter().listMessages(
+			createRuntime(service),
+			{ channelIds: ["555"], limit: 10, sinceMs: 1_130 },
+		);
+
+		expect(refs.map((ref) => ref.externalId)).toEqual([
+			"140",
+			"139",
+			"138",
+			"137",
+			"136",
+			"135",
+		]);
+		// The second page reaches the period start, so ids 50..1 are never read.
+		expect(fetches).toEqual([
+			{ limit: 100, before: undefined, after: undefined },
+			{ limit: 100, before: "151", after: undefined },
+		]);
+	});
+
 	it("continues the sweep when one channel fetch fails", async () => {
 		const service = createFakeDiscordService({
 			channels: [{ channelId: "locked" }, { channelId: "open" }],
