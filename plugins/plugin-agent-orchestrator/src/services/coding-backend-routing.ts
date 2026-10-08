@@ -32,7 +32,7 @@
  * @module services/coding-backend-routing
  */
 
-import type { IAgentRuntime } from "@elizaos/core";
+import type { IAgentRuntime, RoleName } from "@elizaos/core";
 import { logger } from "@elizaos/core";
 import { readConfigEnvKey } from "./config-env.js";
 import {
@@ -193,13 +193,11 @@ function knownAdapters(values: string[] | undefined): string[] {
     .filter((v): v is string => Boolean(v));
 }
 
-/** True when `agentType` is declared owner-only and the origin is not OWNER. */
-export function isOwnerOnlyBackendDenied(
+/** True when `agentType` is declared owner-only. */
+export function isOwnerOnlyBackend(
   runtime: IAgentRuntime | undefined,
   agentType: string | undefined,
-  originRole: string | undefined,
 ): boolean {
-  if (originRole === "OWNER") return false;
   const backend = asKnownAdapter(agentType);
   return Boolean(
     backend &&
@@ -219,13 +217,9 @@ export function ownerOnlySpawnFallback(
   agentType: string,
   metadata: Record<string, unknown> | undefined,
 ): string | null | undefined {
-  const originRole = metadata?.[ORIGIN_SENDER_ROLE_METADATA_KEY];
   if (
-    !isOwnerOnlyBackendDenied(
-      runtime,
-      agentType,
-      typeof originRole === "string" ? originRole : undefined,
-    )
+    metadata?.[ORIGIN_SENDER_ROLE_METADATA_KEY] === "OWNER" ||
+    !isOwnerOnlyBackend(runtime, agentType)
   ) {
     return undefined;
   }
@@ -261,8 +255,8 @@ export function resolveCodingBackend(args: {
   tag?: string;
   /** The planner's heuristic `agentType` guess (lowest precedence). */
   plannerGuess?: string;
-  /** Role of the user whose message started the work (core `RoleName`). */
-  originRole?: string;
+  /** Role of the user whose message started the work. */
+  originRole?: RoleName;
 }): CodingBackendResolution | undefined {
   const codingEntry = readCodingRoutingEntry(args.runtime);
   const coding = codingEntry?.routing;
@@ -339,7 +333,7 @@ export function resolveCodingBackendLogged(args: {
   explicit?: string;
   tag?: string;
   plannerGuess?: string;
-  originRole?: string;
+  originRole?: RoleName;
 }): CodingBackendResolution | undefined {
   const resolved = resolveCodingBackend(args);
   if (resolved) {

@@ -44,7 +44,7 @@ import {
 } from "../services/acceptance-criteria.js";
 import { augmentTaskWithDeployGuidance } from "../services/app-deploy-guidance.js";
 import {
-  isOwnerOnlyBackendDenied,
+  isOwnerOnlyBackend,
   ORIGIN_SENDER_ROLE_METADATA_KEY,
   resolveCodingBackendLogged,
 } from "../services/coding-backend-routing.js";
@@ -1007,7 +1007,8 @@ async function runCreateLegacy(
     part: string,
   ): { task: string; agentType: string; ownerOnlyDenied?: string } => {
     const parsed = parseAgentPrefix(part, baseAgentType);
-    return isOwnerOnlyBackendDenied(runtime, parsed.agentType, originRole)
+    return originRole !== "OWNER" &&
+      isOwnerOnlyBackend(runtime, parsed.agentType)
       ? {
           ...parsed,
           agentType: baseAgentType,
@@ -2531,7 +2532,7 @@ async function runSend(
     // Input to an owner-only session is work on that backend, so it needs an
     // OWNER origin just like a spawn does.
     if (
-      isOwnerOnlyBackendDenied(runtime, target.session.agentType, undefined) &&
+      isOwnerOnlyBackend(runtime, target.session.agentType) &&
       (await resolveOriginSenderRole(runtime, message, content)) !== "OWNER"
     ) {
       return errorResult(

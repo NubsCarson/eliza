@@ -326,7 +326,7 @@ describe("resolveCodingBackend owner-only backends", () => {
     ).toEqual({ agentType: "codex", source: "character:byTag" });
   });
 
-  it.each(["ADMIN", "USER", "GUEST", undefined])(
+  it.each(["ADMIN", "USER", "GUEST", undefined] as const)(
     "keeps a %s origin off owner-only backends, explicit ask included",
     (originRole) => {
       const runtime = fakeRuntime({

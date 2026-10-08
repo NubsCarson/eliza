@@ -16,7 +16,7 @@ import {
 } from "@elizaos/core";
 import { AcpService } from "./acp-service.js";
 import { markSessionAdministrativelyStopped } from "./admin-stop-marker.js";
-import { isOwnerOnlyBackendDenied } from "./coding-backend-routing.js";
+import { isOwnerOnlyBackend } from "./coding-backend-routing.js";
 import { decideInterruptionWithModel } from "./interruption-decider.js";
 import { sessionBoundRoomIds } from "./session-room-binding.js";
 import type { SubAgentInbox } from "./sub-agent-inbox.js";
@@ -118,7 +118,7 @@ export function createActiveSessionForwardHandler(
       // Owner-only sessions (routing.coding.ownerOnly) take input only from
       // the owner, the same rule their spawn followed.
       const ownerOnly = bound.filter((s) =>
-        isOwnerOnlyBackendDenied(runtime, s.agentType, undefined),
+        isOwnerOnlyBackend(runtime, s.agentType),
       );
       const reachable =
         ownerOnly.length > 0 && !(await hasOwnerAccess(runtime, message))
