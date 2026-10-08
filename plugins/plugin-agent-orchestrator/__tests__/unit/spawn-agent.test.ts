@@ -122,8 +122,7 @@ describe("TASKS:spawn_agent", () => {
     expect(result?.text).toContain("result is not available yet");
     expect(cb).not.toHaveBeenCalled();
     // The spawn status is planner-facing, like create's: no verified
-    // user-facing copy, so the model voices the ack (live 2026-10-07: the
-    // canned "Spawned coding sub-agent ..." line was posted to Discord).
+    // user-facing copy, so the model voices the ack.
     expect(result?.userFacingText).toBeUndefined();
     expect(result?.verifiedUserFacing).toBeUndefined();
     expect(result?.effectReceipts).toEqual([
@@ -588,24 +587,24 @@ describe("TASKS:spawn_agent", () => {
   });
 });
 
+const durableRuntime = (
+  svc: unknown,
+  taskService: unknown,
+): ReturnType<typeof runtimeWith> => {
+  const runtime = runtimeWith(svc);
+  (runtime.getService as ReturnType<typeof vi.fn>).mockImplementation(
+    (type: string) =>
+      type === "ORCHESTRATOR_TASK_SERVICE" ? taskService : svc,
+  );
+  return runtime;
+};
+
+const taskServiceMock = () => ({
+  createTask: vi.fn(async () => ({ id: "durable-task-1" })),
+  attachSession: vi.fn(async () => true),
+});
+
 describe("TASKS:spawn_agent durable restart owner", () => {
-  const durableRuntime = (
-    svc: unknown,
-    taskService: unknown,
-  ): ReturnType<typeof runtimeWith> => {
-    const runtime = runtimeWith(svc);
-    (runtime.getService as ReturnType<typeof vi.fn>).mockImplementation(
-      (type: string) =>
-        type === "ORCHESTRATOR_TASK_SERVICE" ? taskService : svc,
-    );
-    return runtime;
-  };
-
-  const taskServiceMock = () => ({
-    createTask: vi.fn(async () => ({ id: "durable-task-1" })),
-    attachSession: vi.fn(async () => true),
-  });
-
   it("persists a durable task and attaches the session for a user-originated spawn", async () => {
     const svc = serviceMock();
     const tasks = taskServiceMock();
@@ -628,16 +627,16 @@ describe("TASKS:spawn_agent durable restart owner", () => {
   });
 
   it("records a served-app route's spawn as an app build, not coding", async () => {
-    // Live 2026-10-07: every agent-home app task was kind "coding", so its
-    // criteria demanded typecheck/lint/PR proof no static page can give.
+    // A coding task's criteria demand typecheck, lint and PR proof that a
+    // static page cannot give.
     const oldRoutes = process.env.TASK_AGENT_WORKDIR_ROUTES;
     process.env.TASK_AGENT_WORKDIR_ROUTES = JSON.stringify([
       {
         id: "local-apps",
         workdir: process.cwd(),
-        matchAny: ["nubilio.org/apps"],
+        matchAny: ["example.com/apps"],
         urlMappings: [
-          { urlPrefix: "https://nubilio.org/apps/", localPath: "data/apps/" },
+          { urlPrefix: "https://example.com/apps/", localPath: "data/apps/" },
         ],
       },
     ]);
@@ -647,7 +646,7 @@ describe("TASKS:spawn_agent durable restart owner", () => {
       const result = await spawnAgentAction.handler(
         durableRuntime(svc, tasks),
         memory({
-          task: "make a tip calculator at nubilio.org/apps/tip-calculator",
+          task: "make a tip calculator at example.com/apps/tip-calculator",
           agentType: "codex",
         }),
         state,
@@ -720,34 +719,23 @@ describe("TASKS:spawn_agent near-duplicate guard", () => {
     const svc = serviceMock();
     const listTaskHeaders = vi.fn(async () => [
       {
-        id: "task-keyboard-site",
-        title: "Nubs mechanical keyboard site",
+        id: "task-recipe-site",
+        title: "Recipe collection site",
         status: "validating",
         originalRequest:
-          "Build a single-page personal website for nubs — a guy who collects mechanical keyboards. dark theme, clean, a lil personality",
+          "Build a single-page website for a recipe collection, with a dark theme and a search box",
         archived: false,
-        updatedAt: "2026-10-07T10:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
         lastActivityAt: 1,
         activeSessionCount: 0,
       },
     ]);
-    const tasks = {
-      listTaskHeaders,
-      listTasks: vi.fn(async () => {
-        throw new Error("the guard must not read whole task documents");
-      }),
-      createTask: vi.fn(async () => ({ id: "durable-task-2" })),
-      attachSession: vi.fn(async () => true),
-    };
-    const runtime = runtimeWith(svc);
-    (runtime.getService as ReturnType<typeof vi.fn>).mockImplementation(
-      (type: string) => (type === "ORCHESTRATOR_TASK_SERVICE" ? tasks : svc),
-    );
+    const tasks = { ...taskServiceMock(), listTaskHeaders, listTasks: vi.fn() };
 
     const result = await spawnAgentAction.handler(
-      runtime,
+      durableRuntime(svc, tasks),
       memory({
-        task: "Build a single-page personal website for nubs who collects mechanical keyboards",
+        task: "Build a single-page website for a recipe collection with a dark theme",
         agentType: "codex",
         workdir: process.cwd(),
       }),
