@@ -6,8 +6,10 @@
  */
 
 import { type IAgentRuntime, ModelType } from "@elizaos/core";
+import { escapeRegExp } from "./interruption-decider.js";
 import { parseJsonObjectResponse } from "./json-model-output.js";
 import { stripInventedArtifactCriteria } from "./producible-evidence.js";
+import type { WorkdirRouteUrlMapping } from "./task-agent-routing.js";
 
 /** Coarse task classification driving which template set is applied. */
 export type OrchestratorTaskType =
@@ -111,31 +113,18 @@ export function detectTaskType(goal: string): OrchestratorTaskType {
   return "coding";
 }
 
-/** The URL facts of the workdir route a task runs in: files under each
- *  `localPath` are served at its `urlPrefix` (TASK_AGENT_WORKDIR_ROUTES). */
-export interface AcceptanceRouteFacts {
-  urlMappings: ReadonlyArray<{ urlPrefix: string; localPath: string }>;
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 /**
- * Rewrite every page URL under a served route prefix to its canonical
- * trailing-slash form. A route serves an app directory at `<prefix><slug>/`
- * and redirects the slash-less form there by design, so a criterion naming
- * the slash-less URL ("served at …/apps/bubble-pop without redirect") can only
- * be met by changing the server (live 2026-10-07: a worker added Traefik
- * objects through sudo kubectl to satisfy it). A path whose last segment has
- * a file extension is a file URL and stays as written.
+ * Rewrite every page URL under a served route prefix to its trailing-slash
+ * form. A route serves an app directory at its trailing-slash URL; a criterion
+ * naming the slash-less form cannot be met inside the workdir. A path whose
+ * last segment has a file extension is a file URL and stays as written.
  */
 export function canonicalizeServedUrls(
   criterion: string,
-  route: AcceptanceRouteFacts,
+  urlMappings: readonly WorkdirRouteUrlMapping[],
 ): string {
   let out = criterion;
-  for (const { urlPrefix } of route.urlMappings) {
+  for (const { urlPrefix } of urlMappings) {
     const prefix = urlPrefix.endsWith("/") ? urlPrefix : `${urlPrefix}/`;
     const hostAndPath = prefix.replace(/^https?:\/\//i, "");
     const pattern = new RegExp(
@@ -206,9 +195,9 @@ function buildRefinePrompt(
   goal: string,
   type: OrchestratorTaskType,
   template: readonly string[],
-  route?: AcceptanceRouteFacts,
+  urlMappings?: readonly WorkdirRouteUrlMapping[],
 ): string {
-  const servedAt = (route?.urlMappings ?? []).map(
+  const servedAt = (urlMappings ?? []).map(
     (mapping) =>
       `- files under ${mapping.localPath} in the workdir are served at ${mapping.urlPrefix}; a directory is served at its URL WITH a trailing slash (e.g. ${mapping.urlPrefix}<name>/), and the slash-less form redirects there by design`,
   );
@@ -265,16 +254,16 @@ function extractCriteriaArray(parsed: Record<string, unknown>): string[] {
  *
  * Always returns ≥{@link MIN_CRITERIA} criteria for a non-trivial goal.
  *
- * `route` carries the URL facts of the workdir route the task runs in: the
- * refinement is told how the workdir is served, and every served page URL in
- * a refined criterion is rewritten to its canonical form
+ * `urlMappings` are the URL mappings of the workdir route the task runs in:
+ * the refinement is told how the workdir is served, and every served page URL
+ * in a refined criterion is rewritten to its canonical form
  * ({@link canonicalizeServedUrls}).
  */
 export async function generateDefaultAcceptanceCriteria(
   goal: string,
   taskTypeHint?: OrchestratorTaskType,
   runtime?: IAgentRuntime,
-  route?: AcceptanceRouteFacts,
+  urlMappings?: readonly WorkdirRouteUrlMapping[],
 ): Promise<string[]> {
   const type = taskTypeHint ?? detectTaskType(goal);
   const fallback = [...DEFAULT_CRITERIA_TEMPLATES[type]];
@@ -282,7 +271,7 @@ export async function generateDefaultAcceptanceCriteria(
   if (!runtime || typeof runtime.useModel !== "function") return fallback;
 
   try {
-    const prompt = buildRefinePrompt(goal, type, fallback, route);
+    const prompt = buildRefinePrompt(goal, type, fallback, urlMappings);
     const result = await runtime.useModel(ModelType.TEXT_SMALL, {
       prompt,
       stopSequences: [],
@@ -296,8 +285,10 @@ export async function generateDefaultAcceptanceCriteria(
     // a criterion pinning a path the goal never named is unsatisfiable by
     // design (#20794), so it is dropped and the template tops the set back up.
     const producible = stripInventedArtifactCriteria(candidates, goal).kept;
-    const canonical = route
-      ? producible.map((criterion) => canonicalizeServedUrls(criterion, route))
+    const canonical = urlMappings
+      ? producible.map((criterion) =>
+          canonicalizeServedUrls(criterion, urlMappings),
+        )
       : producible;
     const refined = normalizeCriteria(canonical, fallback);
     return refined.length >= MIN_CRITERIA ? refined : fallback;

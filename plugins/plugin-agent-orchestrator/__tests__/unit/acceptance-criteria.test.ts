@@ -237,13 +237,11 @@ describe("generateDefaultAcceptanceCriteria", () => {
   });
 });
 
-describe("served-route criteria (live 2026-10-07 bubble-pop / tip-calc)", () => {
-  const route = {
-    urlMappings: [
-      { urlPrefix: "http://127.0.0.1:6900/apps/", localPath: "data/apps/" },
-      { urlPrefix: "https://nubilio.org/apps/", localPath: "data/apps/" },
-    ],
-  };
+describe("served-route criteria", () => {
+  const urlMappings = [
+    { urlPrefix: "http://127.0.0.1:6900/apps/", localPath: "data/apps/" },
+    { urlPrefix: "https://example.com/apps/", localPath: "data/apps/" },
+  ];
 
   it("classifies 'build a web app … and deploy it' as an app build", () => {
     expect(
@@ -255,33 +253,33 @@ describe("served-route criteria (live 2026-10-07 bubble-pop / tip-calc)", () => 
     const runtime = runtimeWithModel(
       JSON.stringify({
         criteria: [
-          "the page is served at https://nubilio.org/apps/bubble-pop without redirect or error",
-          "nubilio.org/apps/bubble-pop/ shows the bubbles",
-          "a click on a bubble at https://nubilio.org/apps/bubble-pop pops it.",
+          "the page is served at https://example.com/apps/demo-app without redirect or error",
+          "example.com/apps/demo-app/ shows the board",
+          "a click on a tile at https://example.com/apps/demo-app flips it.",
         ],
       }),
     );
     const criteria = await generateDefaultAcceptanceCriteria(
-      "build a tiny bubble pop page at nubilio.org/apps/bubble-pop",
+      "build a tiny demo page at example.com/apps/demo-app",
       "app-build",
       runtime,
-      route,
+      urlMappings,
     );
     expect(criteria).toEqual([
-      "the page is served at https://nubilio.org/apps/bubble-pop/ without redirect or error",
-      "nubilio.org/apps/bubble-pop/ shows the bubbles",
-      "a click on a bubble at https://nubilio.org/apps/bubble-pop/ pops it.",
+      "the page is served at https://example.com/apps/demo-app/ without redirect or error",
+      "example.com/apps/demo-app/ shows the board",
+      "a click on a tile at https://example.com/apps/demo-app/ flips it.",
     ]);
   });
 
   it("canonicalizes every served prefix and leaves file URLs as written", () => {
     expect(
       canonicalizeServedUrls(
-        "curl http://127.0.0.1:6900/apps/bubble-pop returns 200 and https://nubilio.org/apps/bubble-pop/style.css loads",
-        route,
+        "curl http://127.0.0.1:6900/apps/demo-app returns 200 and https://example.com/apps/demo-app/style.css loads",
+        urlMappings,
       ),
     ).toBe(
-      "curl http://127.0.0.1:6900/apps/bubble-pop/ returns 200 and https://nubilio.org/apps/bubble-pop/style.css loads",
+      "curl http://127.0.0.1:6900/apps/demo-app/ returns 200 and https://example.com/apps/demo-app/style.css loads",
     );
   });
 
@@ -291,13 +289,13 @@ describe("served-route criteria (live 2026-10-07 bubble-pop / tip-calc)", () => 
       "build a tiny tip calculator page",
       "app-build",
       runtime,
-      route,
+      urlMappings,
     );
     const prompt = (
       runtime.useModel as unknown as { mock: { calls: unknown[][] } }
     ).mock.calls[0]?.[1] as { prompt: string };
     expect(prompt.prompt).toContain(
-      "files under data/apps/ in the workdir are served at https://nubilio.org/apps/",
+      "files under data/apps/ in the workdir are served at https://example.com/apps/",
     );
     expect(prompt.prompt).toContain("WITH a trailing slash");
     expect(prompt.prompt).toContain("no redirect bans");

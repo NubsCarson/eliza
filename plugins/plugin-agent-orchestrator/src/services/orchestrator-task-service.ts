@@ -45,7 +45,6 @@ import {
   type UUID,
 } from "@elizaos/core";
 import {
-  type AcceptanceRouteFacts,
   detectTaskType,
   generateDefaultAcceptanceCriteria,
   isNonTrivialGoal,
@@ -232,6 +231,7 @@ import {
 import {
   normalizeTaskAgentAdapter,
   resolveRouteForWorkdir,
+  type WorkdirRouteUrlMapping,
 } from "./task-agent-routing.js";
 import {
   TASK_SUPERVISOR_SERVICE_TYPE,
@@ -3961,12 +3961,7 @@ export class OrchestratorTaskService extends Service {
       : undefined;
     const bound = this.bindProject(input);
     const doc = await this.store.createTask(
-      await this.withDefaultAcceptanceCriteria(
-        bound,
-        route?.urlMappings?.length
-          ? { urlMappings: route.urlMappings }
-          : undefined,
-      ),
+      await this.withDefaultAcceptanceCriteria(bound, route?.urlMappings),
     );
     if (input.originalRequest) {
       await this.recordMessage(doc.task.id, {
@@ -4020,7 +4015,7 @@ export class OrchestratorTaskService extends Service {
    */
   private async withDefaultAcceptanceCriteria(
     input: CreateTaskInput,
-    route?: AcceptanceRouteFacts,
+    urlMappings?: readonly WorkdirRouteUrlMapping[],
   ): Promise<CreateTaskInput> {
     const supplied = input.acceptanceCriteria;
     // Caller-supplied criteria are authoritative — never overwrite them.
@@ -4041,7 +4036,7 @@ export class OrchestratorTaskService extends Service {
       input.goal,
       hint,
       this.runtime,
-      route,
+      urlMappings,
     );
     if (generated.length === 0) return input;
     this.log(
