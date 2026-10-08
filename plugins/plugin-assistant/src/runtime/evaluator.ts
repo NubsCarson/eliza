@@ -990,8 +990,15 @@ async function runEvaluatorWithSelectedModel(
     }
     // The model repeated the unproven claim with the facts in hand, whether
     // as success=true or as success=false with the read not marked blocked.
-    // Deliver only producer-supplied user-facing facts; an empty reply falls
-    // through to the planner's grounded synthesis rather than to fixed copy.
+    // Deliver only producer-supplied user-facing facts. With none, a turn that
+    // committed a change keeps the empty reply, so the loop reports that
+    // change from its own result text; a fixed sentence there contradicted an
+    // applied delete (live 2026-10-07).
+    // With no fact and no committed change nothing confirmed can be reported,
+    // and the loop would fill an empty reply with the latest tool's text: a
+    // composite brief saying "your calendar is clear" then answered for an
+    // explicit Calendar read that never ran. Say that the read was not
+    // confirmed instead.
     const facts = calendarCoverageSourceFacts(
       output,
       params.context,
@@ -1001,7 +1008,9 @@ async function runEvaluatorWithSelectedModel(
       ...withheld,
       messageToUser: facts.length
         ? redactDiagnosticText(facts.join(" "))
-        : undefined,
+        : turnCommittedAppliedChange(params.trajectory)
+          ? undefined
+          : UNCONFIRMED_CALENDAR_READ_REPLY,
     };
   }
   await timeInferenceSpan("evaluator:stream-hook", () =>
@@ -2323,6 +2332,33 @@ function appliedCalendarEventChanges(
       receipt.outcome === "applied" &&
       receipt.resource.kind === "calendar.event" &&
       active.has(receipt.receiptId),
+  );
+}
+
+/**
+ * Last-resort reply when a bound Calendar read stays unproven after its one
+ * review and this turn confirmed nothing that could be reported instead.
+ */
+const UNCONFIRMED_CALENDAR_READ_REPLY =
+  "I couldn't confirm that Calendar request.";
+
+/** True when a successful step of this turn holds an active applied receipt. */
+function turnCommittedAppliedChange(trajectory: PlannerTrajectory): boolean {
+  const steps = evaluatorEvidenceSteps(trajectory);
+  const active = new Set(
+    activeCommittedEffectReceipts(
+      steps.flatMap(({ step }) => step.result?.effectReceipts ?? []),
+    ).map((receipt) => receipt.receiptId),
+  );
+  return steps.some(
+    ({ step }) =>
+      step.toolCall &&
+      !step.terminalOnly &&
+      step.result?.success === true &&
+      (step.result.effectReceipts ?? []).some(
+        (receipt) =>
+          receipt.outcome === "applied" && active.has(receipt.receiptId),
+      ),
   );
 }
 

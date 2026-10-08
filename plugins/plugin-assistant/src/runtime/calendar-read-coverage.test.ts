@@ -470,9 +470,14 @@ describe("request-bound Calendar read coverage", () => {
     expect(result.messageToUser ?? "").not.toContain(
       "No upcoming events on any calendar.",
     );
-    // One tool-free review call with the facts; no loop, no fixed copy.
+    // One tool-free review call with the facts; no loop. The model repeated
+    // the claim, and this turn has no producer fact and no committed change
+    // to report, so the reply says the read was not confirmed: an empty one
+    // would be filled with the agenda text that was just withheld.
     expect(calls).toBe(2);
-    expect(result.messageToUser ?? "").not.toContain("couldn't confirm");
+    expect(result.messageToUser).toBe(
+      "I couldn't confirm that Calendar request.",
+    );
   });
   it("resolves an intent cited by its rendered text to that intent's ID", async () => {
     const f = fixture();
@@ -1150,6 +1155,9 @@ describe("Calendar read coverage around applied Calendar changes", () => {
     expect(result.requestFullyCovered).toBe(false);
     expect(result.decision).toBe("FINISH");
     expect(result.messageToUser ?? "").not.toContain("dentist");
+    // The applied delete is reported from its own result text; no fixed
+    // sentence may contradict it.
+    expect(result.messageToUser).toBeUndefined();
     expect(result.outcomeCoverage?.[0]?.status).toBe("blocked");
   });
 
