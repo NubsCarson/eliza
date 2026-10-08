@@ -402,62 +402,51 @@ export const CALENDAR_SEARCH_DETAILS_PARAMETER_SCHEMA: ActionParameterSchema = {
   additionalProperties: false,
 };
 
-// A promoted update or delete names its event with targetKind/target, so its
-// details carry only the target's current day, the connector scope its lookup
-// reads and the reach of the change. Lookups always include hidden calendars,
-// so that switch is not offered.
-const CALENDAR_TARGET_DETAIL_PROPERTIES = {
-  date: {
-    type: "string",
-    description:
-      "Local YYYY-MM-DD day the target event is on now, only when the user named it; never a move's destination day. A bare weekday means its next occurrence.",
-  },
-  ...Object.fromEntries(
-    Object.entries(CALENDAR_DETAILS_PARAMETER_SCHEMA.properties ?? {}).filter(
-      ([key]) => ["timeZone", "mode", "side"].includes(key),
-    ),
-  ),
-  recurrenceScope: {
-    type: "string",
-    description:
-      "Recurring target only: instance, this_and_following or series, as the user asked.",
-  },
-  notifyAttendees: {
-    type: "boolean",
-    description: "Set true only when the user asks to notify the guests.",
-  },
-  calendarId: {
-    type: "string",
-    description:
-      "Exact calendarId from the Calendar result that returned the target; otherwise omit.",
-  },
-  grantId: {
-    type: "string",
-    description:
-      "Exact grantId from the Calendar result that returned the target; otherwise omit.",
-  },
-};
-
-/** A delete adds the window and refresh switch that bound its query lookup. */
+/** A promoted delete names its event with targetKind/target, so its details
+ * carry only the target's current day, the connector scope its lookup reads
+ * and the reach of the change. That lookup always refreshes every calendar,
+ * hidden ones included, so no window, refresh or visibility switch is offered. */
 export const CALENDAR_DELETE_DETAILS_PARAMETER_SCHEMA: ActionParameterSchema = {
   type: "object",
   properties: {
-    ...CALENDAR_TARGET_DETAIL_PROPERTIES,
+    date: {
+      type: "string",
+      description:
+        "Local YYYY-MM-DD day the target event is on now, only when the user named it; never a move's destination day. A bare weekday means its next occurrence.",
+    },
     ...Object.fromEntries(
       Object.entries(CALENDAR_DETAILS_PARAMETER_SCHEMA.properties ?? {}).filter(
-        ([key]) => ["timeMin", "timeMax", "forceSync"].includes(key),
+        ([key]) => ["timeZone", "mode", "side"].includes(key),
       ),
     ),
+    recurrenceScope: {
+      type: "string",
+      description:
+        "Recurring target only: instance, this_and_following or series, as the user asked.",
+    },
+    notifyAttendees: {
+      type: "boolean",
+      description: "Set true only when the user asks to notify the guests.",
+    },
+    calendarId: {
+      type: "string",
+      description:
+        "Exact calendarId from the Calendar result that returned the target; otherwise omit.",
+    },
+    grantId: {
+      type: "string",
+      description:
+        "Exact grantId from the Calendar result that returned the target; otherwise omit.",
+    },
   },
   additionalProperties: false,
 };
 
-/** An update adds its requested replacements. Its typed target is never
- * bounded by a lookup window, so it carries none. */
+/** An update adds its requested replacements to the delete locator fields. */
 export const CALENDAR_UPDATE_DETAILS_PARAMETER_SCHEMA: ActionParameterSchema = {
   type: "object",
   properties: {
-    ...CALENDAR_TARGET_DETAIL_PROPERTIES,
+    ...CALENDAR_DELETE_DETAILS_PARAMETER_SCHEMA.properties,
     ...Object.fromEntries(
       Object.entries(CALENDAR_DETAILS_PARAMETER_SCHEMA.properties ?? {}).filter(
         ([key]) =>

@@ -146,7 +146,7 @@ describe("calendar argument compatibility", () => {
     const size = (schema: ActionParameterSchema) =>
       JSON.stringify(schema).length;
     expect(size(CALENDAR_DETAILS_PARAMETER_SCHEMA)).toBeGreaterThan(8_000);
-    expect(size(CALENDAR_DELETE_DETAILS_PARAMETER_SCHEMA)).toBeLessThan(1_700);
+    expect(size(CALENDAR_DELETE_DETAILS_PARAMETER_SCHEMA)).toBeLessThan(1_500);
     expect(size(CALENDAR_UPDATE_DETAILS_PARAMETER_SCHEMA)).toBeLessThan(2_500);
     const child = (name: string, details: ActionParameterSchema) =>
       ({
@@ -174,11 +174,6 @@ describe("calendar argument compatibility", () => {
         side: "owner",
       },
     };
-    const window = {
-      timeMin: "2026-09-18T00:00:00",
-      timeMax: "2026-09-19T00:00:00",
-      forceSync: true,
-    };
     const update = {
       ...target,
       details: {
@@ -198,7 +193,7 @@ describe("calendar argument compatibility", () => {
           "CALENDAR_DELETE_EVENT",
           CALENDAR_DELETE_DETAILS_PARAMETER_SCHEMA,
         ),
-        { ...remove, details: { ...remove.details, ...window } },
+        remove,
       ],
       [
         child(
