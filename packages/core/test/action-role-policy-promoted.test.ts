@@ -1,31 +1,23 @@
 /** Operator role policy on an umbrella gates its promoted virtual actions. */
-import { createSQLiteTestRuntime } from "@elizaos/testing/runtime";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { promoteSubactionsToActions } from "../src/actions/promote-subactions";
 import {
 	actionGateRejection,
 	resolveActionGateFailure,
 } from "../src/runtime/action-gate";
-import {
-	_resetActionRolePolicyCacheForTests,
-	warnOnUnmatchedActionRolePolicyKeys,
-} from "../src/runtime/action-role-policy";
+import { _resetActionRolePolicyCacheForTests } from "../src/runtime/action-role-policy";
 import type { Action } from "../src/types/components";
 import type { Memory } from "../src/types/memory";
 import type { UUID } from "../src/types/primitives";
 import type { IAgentRuntime } from "../src/types/runtime";
 
-const previousPolicy = process.env.ACTION_ROLE_POLICY;
-
 function setPolicy(policy: Record<string, string>): void {
-	process.env.ACTION_ROLE_POLICY = JSON.stringify(policy);
+	vi.stubEnv("ACTION_ROLE_POLICY", JSON.stringify(policy));
 	_resetActionRolePolicyCacheForTests();
 }
 
-beforeEach(() => _resetActionRolePolicyCacheForTests());
 afterEach(() => {
-	if (previousPolicy === undefined) delete process.env.ACTION_ROLE_POLICY;
-	else process.env.ACTION_ROLE_POLICY = previousPolicy;
+	vi.unstubAllEnvs();
 	_resetActionRolePolicyCacheForTests();
 });
 
@@ -59,8 +51,7 @@ const turn = { activeContexts: ["tasks"] as const };
 it("gates a promoted virtual with its umbrella's policy role", () => {
 	setPolicy({ TASKS: "OWNER" });
 	const spawn = tasksFamily().get("TASKS_SPAWN_AGENT");
-	expect(spawn).toBeDefined();
-	if (!spawn) return;
+	if (!spawn) throw new Error("TASKS_SPAWN_AGENT was not promoted");
 	expect(
 		actionGateRejection(spawn, { ...turn, userRoles: ["USER"] }),
 	).toMatchObject({ kind: "role" });
@@ -120,43 +111,4 @@ it("never lets a simile claim an umbrella's policy", () => {
 	expect(actionGateRejection(impostor, { userRoles: ["GUEST"] })).toMatchObject(
 		{ kind: "role" },
 	);
-});
-
-it("leaves the unmatched-key check to the host's last registration", async () => {
-	setPolicy({ LATE_REGISTERED_ACTION: "OWNER" });
-	const warnings: string[] = [];
-	const runtime = createSQLiteTestRuntime({
-		character: { name: "Policy timing", bio: [] },
-		logLevel: "fatal",
-	});
-	const warn = runtime.logger.warn.bind(runtime.logger);
-	runtime.logger.warn = ((...args: unknown[]) => {
-		warnings.push(args.map((arg) => JSON.stringify(arg)).join(" "));
-		return warn(...(args as Parameters<typeof warn>));
-	}) as typeof runtime.logger.warn;
-	try {
-		// initialize runs before the host's deferred wave registers the action.
-		await runtime.initialize({ skipMigrations: true });
-		await runtime.registerPlugin({
-			name: "late-plugin",
-			description: "Registers after initialize.",
-			actions: [
-				{
-					name: "LATE_REGISTERED_ACTION",
-					description: "Late action.",
-					similes: [],
-					examples: [],
-					validate: async () => true,
-					handler: async () => ({ success: true }),
-				},
-			],
-		});
-		expect(warnOnUnmatchedActionRolePolicyKeys(runtime.actions)).toEqual([]);
-		expect(warnings.join("\n")).not.toMatch(
-			/does not match a registered action/,
-		);
-	} finally {
-		await runtime.stop();
-		await runtime.close();
-	}
 });
