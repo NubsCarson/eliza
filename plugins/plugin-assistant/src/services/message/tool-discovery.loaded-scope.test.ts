@@ -314,14 +314,69 @@ describe("current-task search for a web page build", () => {
     expect(result?.data).not.toHaveProperty("alreadyLoadedTools");
   });
 
-  it("keeps an explicit planner query scoped to the domain it names", async () => {
-    const result = await liveDiscovery([...livePlannerTools])({
-      query: "fetch a web page",
-    });
+  // Live 2026-10-08 (step-1791429033817-826yz3): the planner's own first
+  // query for the same build. "web" in it scoped the search to the web
+  // domain, the load returned the three web reads the planner already held
+  // (matchCount 3), and eleven planner calls later nothing had been built.
+  const liveQuery =
+    "build deploy publish static web app page to nubilio.org apps path";
+
+  it("adds a named domain's members when the planner query requests none of its operations", async () => {
+    const exposed = [...livePlannerTools];
+    const result = await liveDiscovery(exposed)({ query: liveQuery });
     expect(result?.text).toContain("Selected matching tools enabled");
     expect(result?.data?.inferredContexts).toEqual(["web"]);
-    expect(result?.data?.loadedTools).not.toContain("TASKS");
-    expect(result?.data).not.toHaveProperty("alreadyLoadedTools");
+    expect(result?.data?.loadedTools).toEqual(
+      expect.arrayContaining(["TASKS", "SHELL", "WEB_FETCH"]),
+    );
+    expect(exposed).toContain("TASKS");
+  });
+
+  it("narrows a planner query to the domain operation it requests", async () => {
+    const result = await liveDiscovery([...livePlannerTools])({
+      query: "search the web for the homonym plugin",
+    });
+    expect(result?.data?.inferredContexts).toEqual(["web"]);
+    expect(result?.data?.loadedTools).toEqual(["WEB_SEARCH"]);
+  });
+
+  it("keeps an explicit contexts argument as a hard scope", async () => {
+    const result = await liveDiscovery([...livePlannerTools])({
+      query: liveQuery,
+      contexts: ["web"],
+    });
+    const loaded = result?.data?.loadedTools as string[];
+    expect(loaded.length).toBeGreaterThan(0);
+    expect(result?.data).not.toHaveProperty("inferredContexts");
+    for (const name of loaded)
+      expect(
+        liveCatalog.find((action) => action.name === name)?.contexts,
+      ).toContain("web");
+  });
+
+  it("adds a query-named domain's members beside the ranked operation in retrieval", () => {
+    const pageCreate: Action = {
+      name: "PAGE_CREATE",
+      description: "Create a document page",
+      contexts: ["documents"],
+    };
+    const names = (query: string, queryContexts?: string[]) =>
+      retrieveContextualPlannerActions({
+        actions: [...liveCatalog, pageCreate],
+        query,
+        queryContexts,
+        explicitDiscovery: true,
+      }).actions.map((action) => action.name);
+    // No web operation is requested: the domain adds its members, it does
+    // not replace the operation the query ranks.
+    expect(names("create a web page listing")).toEqual(["PAGE_CREATE"]);
+    expect(names("create a web page listing", ["web"])).toEqual(
+      expect.arrayContaining(["PAGE_CREATE", "WEB_FETCH", "WEB_SEARCH"]),
+    );
+    // A requested web operation narrows to it.
+    expect(names("search the web for the homonym plugin", ["web"])).toEqual([
+      "WEB_SEARCH",
+    ]);
   });
 
   it("leaves the initial routing bootstrap narrowed to the inferred domain", () => {

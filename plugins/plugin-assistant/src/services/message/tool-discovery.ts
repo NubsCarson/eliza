@@ -189,7 +189,7 @@ export function createPlannerToolDiscoveryAction(
       },
       {
         name: "query",
-        description: `Find operations by intent without knowing names. Registered domain names in the query scope the search when contexts is omitted. Cannot combine with names. Selects up to ${DEFAULT_PLANNER_QUERY_TOOL_LIMIT} ranked complete operations; remaining matches stay available through exact names or a narrower search.`,
+        description: `Find operations by intent without knowing names. Cannot combine with names. Selects up to ${DEFAULT_PLANNER_QUERY_TOOL_LIMIT} ranked complete operations; remaining matches stay available through exact names or a narrower search.`,
         required: false,
         schema: { type: "string", minLength: 1 },
       },
@@ -366,15 +366,20 @@ export function createPlannerToolDiscoveryAction(
                 (context) => runtime.contexts?.get(context)?.aliases,
               )
             : [];
-        const searchContexts =
-          scopedContexts ??
-          (inferredContexts.length > 0 ? inferredContexts : undefined);
+        // Only an explicit `contexts` argument restricts the catalog. A domain
+        // the query names narrows the search when the query requests one of
+        // that domain's operations ("search the web for X"); otherwise its
+        // members join the global ranking. Hard-scoping on the word alone
+        // loaded ATTACHMENT, WEB_FETCH and WEB_SEARCH for "build deploy
+        // publish static web app page to nubilio.org apps path" while TASKS
+        // was authorized, and the page was never built (live 2026-10-08,
+        // step-1791429033817-826yz3).
         const scopedActions =
-          searchContexts === undefined
+          scopedContexts === undefined
             ? freshActions
             : freshActions.filter((action) =>
                 actionDiscoveryContexts(action).some((context) =>
-                  searchContexts
+                  scopedContexts
                     .map(normalizeContextId)
                     .includes(normalizeContextId(context)),
                 ),
@@ -386,7 +391,8 @@ export function createPlannerToolDiscoveryAction(
             (query === undefined || emptyLoad) && mode !== "describe"
               ? options?.taskIntents
               : undefined,
-          contexts: searchContexts,
+          contexts: scopedContexts,
+          queryContexts: inferredContexts,
           explicitDiscovery: true,
         });
         const selected = selection.actions;
