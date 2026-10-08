@@ -580,7 +580,7 @@ export function createPlannerToolDiscoveryAction(
       // whole call for one unknown name kept valid tools from loading: the
       // planner asked for TASKS_CREATE and TASKS_SPAWN_AGENT together with
       // invented names (WEBSITE_PUBLISH, STATIC_DEPLOY) and protocol names
-      // (REPLY, STOP, RESTORE_CONTEXT), was told five times that the "family
+      // (REPLY, STOP, RESTORE_CONTEXT), was told six times that the "family
       // was not admitted by the current capability and permission checks",
       // and never built the page (live 2026-10-08,
       // step-1791429033817-826yz3). Everything loaded still comes from the

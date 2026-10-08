@@ -1,7 +1,7 @@
 /**
  * An exact-name load admits the names that pass admission and reports the
  * rest. Live 2026-10-08 (step-1791429033817-826yz3): with TASKS_SPAWN_AGENT
- * loaded, the planner asked five times for TASKS_CREATE and its siblings
+ * loaded, the planner asked six times for TASKS_CREATE and its siblings
  * together with invented names (WEBSITE_PUBLISH, STATIC_DEPLOY) and protocol
  * names (REPLY, STOP, RESTORE_CONTEXT, DISCOVER_ACTIONS). Each call was refused
  * whole with "Requested tool family was not admitted by the current capability
