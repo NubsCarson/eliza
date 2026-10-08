@@ -2152,8 +2152,8 @@ export const calendarAction: Action & {
 };
 
 /** Updates and deletions share one explicit event selector; legacy umbrella
- * parameters remain available for compatible domain callers. The selector
- * replaces the lookup fields their umbrella text names, so it is restated. */
+ * parameters remain available for compatible domain callers. Their umbrella
+ * text names lookup fields the selector replaces, so it is restated here. */
 const calendarMutationTargetParameters = (
   detailsSchema: ActionParameterSchema,
 ): NonNullable<Action["parameters"]> => [
