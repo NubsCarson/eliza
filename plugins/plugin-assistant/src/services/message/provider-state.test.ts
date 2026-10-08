@@ -1,14 +1,13 @@
 /** Stage-1 state composition reuses the sender role the turn resolved at ingress. */
 
 import type { IAgentRuntime, Memory, UUID } from "@elizaos/core";
-import { runWithTrajectoryContext } from "@elizaos/core";
+import { checkSenderRole, runWithTrajectoryContext } from "@elizaos/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { resolveStage1SenderRole } from "./addressing.js";
 import { composeResponseState } from "./provider-state.ts";
 
-vi.mock("./addressing.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./addressing.js")>()),
-  resolveStage1SenderRole: vi.fn(async () => "USER"),
+vi.mock("@elizaos/core", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@elizaos/core")>()),
+  checkSenderRole: vi.fn(async () => ({ role: "USER" })),
 }));
 
 const message = {
@@ -29,13 +28,14 @@ function runtimeWithGatedProvider() {
       { name: "ENTITIES", roleGate: { minRole: "OWNER" }, get: vi.fn() },
     ],
     composeState,
+    logger: { debug: vi.fn() },
   } as unknown as IAgentRuntime;
   return { runtime, composeState };
 }
 
 describe("composeResponseState sender role", () => {
   beforeEach(() => {
-    vi.mocked(resolveStage1SenderRole).mockClear();
+    vi.mocked(checkSenderRole).mockClear();
   });
 
   it("gates providers on the role the turn already resolved for this message", async () => {
@@ -44,7 +44,7 @@ describe("composeResponseState sender role", () => {
       { messageId: message.id, userRole: "OWNER" },
       () => composeResponseState(runtime, message),
     );
-    expect(resolveStage1SenderRole).not.toHaveBeenCalled();
+    expect(checkSenderRole).not.toHaveBeenCalled();
     expect(state.text.split(",")).toContain("ENTITIES");
   });
 
@@ -61,7 +61,7 @@ describe("composeResponseState sender role", () => {
       },
       () => composeResponseState(runtime, message),
     );
-    expect(resolveStage1SenderRole).toHaveBeenCalledTimes(2);
+    expect(checkSenderRole).toHaveBeenCalledTimes(2);
     expect(fresh.text.split(",")).not.toContain("ENTITIES");
     expect(other.text.split(",")).not.toContain("ENTITIES");
   });

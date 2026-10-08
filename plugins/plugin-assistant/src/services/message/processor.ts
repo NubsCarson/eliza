@@ -26,7 +26,6 @@ import {
   ElizaError,
   EventType,
   getStreamingContext,
-  getTrajectoryContext,
   getUserMessageText,
   INFERENCE_MARKS,
   incomingMessagePersistenceSnapshot,
@@ -63,7 +62,7 @@ import { runPostTurnEvaluators } from "../evaluator";
 import { resolveSupersededResponseKeepReason } from "./action-ownership.js";
 import {
   messageExplicitlyAddressesAgent,
-  resolveStage1SenderRole,
+  resolveTurnSenderRole,
 } from "./addressing.js";
 import { sanitizeAttachmentsForStorage } from "./attachment-input.js";
 import type { MessageAttachments } from "./attachments.js";
@@ -613,9 +612,7 @@ export class MessageProcessor {
         runtime,
       ),
     );
-    const responseRole =
-      getTrajectoryContext()?.userRole ??
-      (await resolveStage1SenderRole(runtime, message));
+    const responseRole = await resolveTurnSenderRole(runtime, message);
     // Only a delivery regrounded before Stage 1 publishes its own capture
     // reads this pre-Stage-1 view. Redacting and rendering the whole room
     // transcript on every turn cost more than composing state on long rooms,
@@ -1127,11 +1124,7 @@ export class MessageProcessor {
           runShouldRespondInjectionGate({
             runtime,
             message,
-            // Per-turn role already resolved in handleMessage; fall back to a
-            // fresh lookup only outside a trajectory scope.
-            resolveSenderRole: () =>
-              getTrajectoryContext()?.userRole ??
-              resolveStage1SenderRole(runtime, message),
+            resolveSenderRole: () => resolveTurnSenderRole(runtime, message),
           }),
       );
       if (injectionGate.blocked) {
