@@ -1,6 +1,11 @@
 /** One DISCOVER_ACTIONS action over a catalog, recording what each call loads. */
 
-import type { Action, IAgentRuntime, Memory } from "@elizaos/core";
+import type {
+  Action,
+  ActionParameters,
+  IAgentRuntime,
+  Memory,
+} from "@elizaos/core";
 import { createPlannerToolDiscoveryAction } from "../message/tool-discovery.ts";
 
 export function discoveryHarness(
@@ -34,7 +39,7 @@ export function discoveryHarness(
   return {
     discovery,
     loads,
-    call: (parameters: Record<string, unknown>) =>
+    call: (parameters: ActionParameters) =>
       discovery.handler?.({} as IAgentRuntime, turn, undefined, { parameters }),
   };
 }

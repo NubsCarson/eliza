@@ -1,5 +1,10 @@
 /** Empty selector arrays count as omitted; a malformed selector is refused once and not retried. */
-import type { Action, Memory, PlannerTrajectory } from "@elizaos/core";
+import type {
+  Action,
+  ActionParameters,
+  Memory,
+  PlannerTrajectory,
+} from "@elizaos/core";
 import { describe, expect, it } from "vitest";
 import { partitionRedundantSucceededCalls } from "../../runtime/planner-loop.ts";
 import { discoveryHarness } from "../__tests__/discovery-harness.ts";
@@ -89,10 +94,7 @@ describe("empty selector arrays count as omitted", () => {
 });
 
 describe("malformed selectors", () => {
-  async function expectRefusedOnce(
-    turn: Memory,
-    params: Record<string, unknown>,
-  ) {
+  async function expectRefusedOnce(turn: Memory, params: ActionParameters) {
     const { call, loads } = discoveryHarness(catalog, turn);
     const result = await call(params);
     expect(result?.success).toBe(false);
