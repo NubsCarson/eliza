@@ -353,12 +353,7 @@ it.each(["feed", "search_events"])(
       (parameter) => parameter.name === "details",
     )?.schema;
     for (const action of family.filter((action) =>
-      [
-        "CALENDAR",
-        "CALENDAR_UPDATE_EVENT",
-        "CALENDAR_DELETE_EVENT",
-        "CALENDAR_TRIP_WINDOW",
-      ].includes(action.name),
+      ["CALENDAR", "CALENDAR_TRIP_WINDOW"].includes(action.name),
     )) {
       expect(
         action.parameters?.find((parameter) => parameter.name === "details")
@@ -510,6 +505,16 @@ describe.each(["CALENDAR_UPDATE_EVENT", "CALENDAR_DELETE_EVENT"])(
         for (const args of [
           { targetKind: "query", target: "QA routing check" },
           { targetKind: "eventId", target: "event-123" },
+          {
+            targetKind: "query",
+            target: "QA routing check",
+            details: {
+              date: "2026-09-18",
+              timeZone: "UTC",
+              side: "owner",
+              grantId: "eliza-calendar",
+            },
+          },
         ]) {
           const errors: string[] = [];
           validateSchema(tool.inputSchema.jsonSchema, args, "", errors);
@@ -523,6 +528,11 @@ describe.each(["CALENDAR_UPDATE_EVENT", "CALENDAR_DELETE_EVENT"])(
           { targetKind: "query", target: "" },
           { targetKind: "unknown", target: "title" },
           { targetKind: "query", target: { query: "title" } },
+          {
+            targetKind: "query",
+            target: "title",
+            details: { attendees: ["guest@example.com"] },
+          },
         ])
           expect(validateToolArgs(update, args).valid).toBe(false);
       },
