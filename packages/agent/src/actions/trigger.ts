@@ -563,6 +563,11 @@ async function resolveTriggerRef(
       readOnlyOperation: true,
       ...(ownerItems.length > 0 ? { ownerItems } : {}),
     },
+    separateOwnerItems
+      ? undefined
+      : all.length
+        ? `I couldn't find a reminder matching that — it may have already gone off. The ones still set are: ${names}.`
+        : "You don't have any reminders set right now.",
   );
 }
 
