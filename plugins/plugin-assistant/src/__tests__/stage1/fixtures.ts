@@ -61,6 +61,10 @@ export const SCHEDULING_BACKSTOP_RULE: CandidateActionBackstopRule = {
     ),
 };
 
+/** A simple answer that stops on a clause-continuing word with no closing punctuation. */
+export const CUT_OFF_REPLY =
+  "The release pipeline builds each package, runs the checks, and then copies the finished artifacts into ";
+
 export function useModelCalls(runtime: IAgentRuntime): unknown[][] {
   return (runtime.useModel as { mock: { calls: unknown[][] } }).mock.calls;
 }
