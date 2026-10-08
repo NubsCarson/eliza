@@ -1023,6 +1023,9 @@ function parseUsage(data: unknown): ParsedUsage | null {
   };
 }
 
+const STOPPED_EVENT_HEAD_CHARS = 4_000;
+const STOPPED_EVENT_TAIL_CHARS = 16_000;
+
 /**
  * The event data the task timeline stores. A stopped/cancelled event carries
  * the session's whole accumulated output; the timeline keeps a bounded excerpt
@@ -1038,8 +1041,8 @@ function storedEventData(
     const value = stored[key];
     if (typeof value !== "string") continue;
     stored[key] = boundedExcerpt(value, {
-      headChars: 4_000,
-      tailChars: 16_000,
+      headChars: STOPPED_EVENT_HEAD_CHARS,
+      tailChars: STOPPED_EVENT_TAIL_CHARS,
       reference: "this session's task_complete events",
     });
   }
