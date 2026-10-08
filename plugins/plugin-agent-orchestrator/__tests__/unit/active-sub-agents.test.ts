@@ -324,19 +324,16 @@ describe("activeSubAgentsProvider in-flight tasks (live 2026-10-07)", () => {
     return { runtime: runtimeWith(service), listTaskHeaders, listTasks };
   }
 
-  it("lists only this room's tasks and drops a long-parked one", async () => {
-    // memory() is in room1. c95e3aff-style: a 13-hour-old waiting_on_user
-    // task rode every planner prompt in every room, group rooms included.
+  it("lists only this room's tasks, however long one has been parked", async () => {
+    // memory() is in room1.
     const { runtime } = providerRuntime([
       task("t-here", "validating", "room1", 60_000),
       task("t-parked-old", "waiting_on_user", "room1", 13 * HOUR),
-      task("t-parked-new", "waiting_on_user", "room1", 10 * 60_000),
       task("t-other-room", "active", "room-group", 60_000),
     ]);
     const result = await activeSubAgentsProvider.get(runtime, memory(), state);
     expect(result.text).toContain("taskId=t-here");
-    expect(result.text).toContain("taskId=t-parked-new");
-    expect(result.text).not.toContain("t-parked-old");
+    expect(result.text).toContain("taskId=t-parked-old");
     expect(result.text).not.toContain("t-other-room");
   });
 

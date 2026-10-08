@@ -346,16 +346,6 @@ interface AdmissionSnapshot {
   queuedTaskIds: string[];
 }
 
-/** Statuses parked on a person rather than on running work. */
-const PARKED_TASK_STATUSES: ReadonlySet<string> = new Set([
-  "waiting_on_user",
-  "blocked",
-]);
-
-/** A task parked longer than this is history, not in-flight context.
- * TASKS_HISTORY still reports it. */
-const PARKED_TASK_MAX_AGE_MS = 2 * 60 * 60 * 1000;
-
 /** Non-terminal tasks of this room as compact structural lines (title —
  * status — id): the store's ground truth for a task-status question, current
  * even with no live session attached. A task belongs to the room it was
@@ -383,17 +373,11 @@ async function readInFlightTaskLines(
     return [];
   }
   try {
-    const now = Date.now();
     const tasks = await orchestrator.listTaskHeaders({
       statuses: IN_FLIGHT_TASK_STATUSES,
     });
     const inFlight = tasks
       .filter((task) => task.roomId === roomId || task.taskRoomId === roomId)
-      .filter(
-        (task) =>
-          !PARKED_TASK_STATUSES.has(task.status) ||
-          now - task.lastActivityAt < PARKED_TASK_MAX_AGE_MS,
-      )
       .sort((a, b) => a.id.localeCompare(b.id));
     if (inFlight.length === 0) return [];
     return [
