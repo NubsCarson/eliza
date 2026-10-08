@@ -507,9 +507,7 @@ function cutBody(
 }
 
 /** Characters of extracted body one WEB_FETCH result carries into the model. */
-export const DEFAULT_WEB_FETCH_PAGE_CHARS = 16_000;
-const MIN_WEB_FETCH_PAGE_CHARS = 1_000;
-const MAX_WEB_FETCH_PAGE_CHARS = 1_000_000;
+const WEB_FETCH_PAGE_CHARS = 16_000;
 const CONTINUATION_TTL_MS = 15 * 60_000;
 const CONTINUATION_MAX_ENTRIES = 8;
 /**
@@ -520,30 +518,6 @@ const CONTINUATION_MAX_CHARS = 2 * WEB_FETCH_MAX_JSON_BYTES;
 const JSON_OUTLINE_MAX_PATHS = 48;
 const JSON_OUTLINE_MAX_DEPTH = 3;
 const REVISION_PATTERN = /^[0-9a-f]{64}$/;
-
-/**
- * Page size for the model-facing body. `ELIZA_WEB_FETCH_PAGE_CHARS` lets an
- * operator match a provider's tokens-per-minute budget; an invalid value is
- * reported and the default stays in force.
- */
-function resolveWebFetchPageChars(
-  env: Readonly<Record<string, string | undefined>> = process.env,
-): number {
-  const raw = env.ELIZA_WEB_FETCH_PAGE_CHARS?.trim();
-  if (!raw) return DEFAULT_WEB_FETCH_PAGE_CHARS;
-  const value = /^[1-9]\d*$/.test(raw) ? Number(raw) : Number.NaN;
-  if (
-    !Number.isSafeInteger(value) ||
-    value < MIN_WEB_FETCH_PAGE_CHARS ||
-    value > MAX_WEB_FETCH_PAGE_CHARS
-  ) {
-    logger.warn(
-      `[WEB_FETCH] ELIZA_WEB_FETCH_PAGE_CHARS must be an integer between ${MIN_WEB_FETCH_PAGE_CHARS} and ${MAX_WEB_FETCH_PAGE_CHARS}; using ${DEFAULT_WEB_FETCH_PAGE_CHARS}`,
-    );
-    return DEFAULT_WEB_FETCH_PAGE_CHARS;
-  }
-  return value;
-}
 
 interface FetchedBody {
   /** The URL and extract the model asked for; continuations must repeat them. */
@@ -659,12 +633,13 @@ function isLowSurrogate(code: number): boolean {
 
 /** End of the page starting at `start`: a line boundary in its final quarter
  * when one exists, never between the halves of a surrogate pair. */
-function pageEnd(text: string, start: number, pageChars: number): number {
-  const limit = start + pageChars;
+function pageEnd(text: string, start: number): number {
+  const limit = start + WEB_FETCH_PAGE_CHARS;
   if (limit >= text.length) return text.length;
   let end = limit;
   const newline = text.lastIndexOf("\n", end - 1);
-  if (newline >= start + Math.floor(pageChars * 0.75)) end = newline + 1;
+  if (newline >= start + Math.floor(WEB_FETCH_PAGE_CHARS * 0.75))
+    end = newline + 1;
   if (
     end > start + 1 &&
     isHighSurrogate(text.charCodeAt(end - 1)) &&
@@ -795,7 +770,6 @@ function bodyResultData(
 function pagedBodyResult(
   body: FetchedBody,
   offset: number,
-  pageChars: number,
   supersededRevision?: string,
 ): ActionResult {
   const total = body.text.length;
@@ -814,7 +788,7 @@ function pagedBodyResult(
     isHighSurrogate(body.text.charCodeAt(offset - 1))
       ? offset - 1
       : offset;
-  const end = pageEnd(body.text, start, pageChars);
+  const end = pageEnd(body.text, start);
   const hasMore = end < total;
   const page = body.text.slice(start, end);
   const shown = `characters ${start}-${end} of ${total} (${body.kind})`;
@@ -992,11 +966,10 @@ export const webFetchAction: Action = {
           "expectedRevision must be the 64-character revision named by a previous WEB_FETCH page",
       });
     }
-    const pageChars = resolveWebFetchPageChars();
     const scope = continuationScope(runtime, message);
     if (expectedRevision) {
       const retained = recallBody(scope, expectedRevision, url, extract);
-      if (retained) return pagedBodyResult(retained, offset, pageChars);
+      if (retained) return pagedBodyResult(retained, offset);
     }
 
     try {
@@ -1083,14 +1056,18 @@ export const webFetchAction: Action = {
         );
       }
       // A cut body always pages: its header carries the cut facts.
-      if (offset === 0 && !body.cut && wellFormed.length <= pageChars) {
+      if (
+        offset === 0 &&
+        !body.cut &&
+        wellFormed.length <= WEB_FETCH_PAGE_CHARS
+      ) {
         return successActionResult(
           wellFormed,
           bodyResultData(body, false, supersededRevision),
         );
       }
       rememberBody(scope, body);
-      return pagedBodyResult(body, offset, pageChars, supersededRevision);
+      return pagedBodyResult(body, offset, supersededRevision);
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       const result = failureToActionResult(

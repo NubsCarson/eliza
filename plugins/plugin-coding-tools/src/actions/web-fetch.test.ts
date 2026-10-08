@@ -25,7 +25,6 @@ import {
 } from "../lib/web-http.js";
 import {
   __resetWebFetchContinuationsForTests,
-  DEFAULT_WEB_FETCH_PAGE_CHARS,
   htmlToReadableText,
   webFetchAction,
 } from "./web-fetch.js";
@@ -75,7 +74,6 @@ function usePinnedRoutes(routes: Record<string, Response>): void {
 
 beforeEach(() => {
   vi.stubEnv("ELIZA_WEB_FETCH", undefined);
-  vi.stubEnv("ELIZA_WEB_FETCH_PAGE_CHARS", undefined);
 });
 afterEach(() => {
   __resetWebHttpTestOverrides();
@@ -572,7 +570,7 @@ describe("coding-tools WEB_FETCH extract bounds", () => {
 });
 
 describe("coding-tools WEB_FETCH progressive pages", () => {
-  const PAGE = DEFAULT_WEB_FETCH_PAGE_CHARS;
+  const PAGE = 16_000;
   const sha256 = (text: string) =>
     createHash("sha256").update(text).digest("hex");
 
@@ -821,29 +819,6 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
     }
     expect(pages[0]).toBe("a".repeat(PAGE - 1));
     expect(pages.join("")).toBe(surrogate);
-  });
-
-  it("honors a valid ELIZA_WEB_FETCH_PAGE_CHARS and ignores an invalid one", async () => {
-    const text = "y".repeat(5_000);
-    serveBodies({
-      "https://public.example.test/small-page": () =>
-        new Response(text, { headers: { "content-type": "text/plain" } }),
-    });
-    vi.stubEnv("ELIZA_WEB_FETCH_PAGE_CHARS", "2000");
-    const paged = await runFetch({
-      url: "https://public.example.test/small-page",
-    });
-    expect(readViewOf(paged).slice.range).toMatchObject({
-      start: 0,
-      end: 2_000,
-      total: 5_000,
-    });
-
-    vi.stubEnv("ELIZA_WEB_FETCH_PAGE_CHARS", "12abc");
-    const fallback = await runFetch({
-      url: "https://public.example.test/small-page",
-    });
-    expect(fallback.text).toBe(text);
   });
 
   /** The `path: type` lines of a first page's JSON outline, root excluded. */
