@@ -5,23 +5,8 @@
  * delete of its stored data.
  */
 
-import fs from "node:fs";
 import http from "node:http";
-import os from "node:os";
-import path from "node:path";
-import {
-  AgentRuntime,
-  createCharacter,
-  stringToUuid,
-  type UUID,
-} from "@elizaos/core";
-import {
-  DatabaseMigrationService,
-  type DrizzleDatabase,
-  PGliteClientManager,
-  PgliteDatabaseAdapter,
-  plugin as sqlPlugin,
-} from "@elizaos/plugin-sql";
+import { stringToUuid, type UUID } from "@elizaos/core";
 import { expect, it } from "vitest";
 import {
   restoreConversationFromDb,
@@ -29,6 +14,10 @@ import {
 } from "../src/api/conversation-restore.ts";
 import type { ConversationRouteState } from "../src/api/conversation-routes.ts";
 import { handleConversationRoutes } from "../src/api/conversation-routes.ts";
+import {
+  createWebChatFixture,
+  WEB_CHAT_ADMIN_ID,
+} from "./support/web-chat-runtime.ts";
 
 async function call(
   state: ConversationRouteState,
@@ -95,62 +84,15 @@ async function call(
 }
 
 async function createFixture() {
-  const agentId = "00000000-0000-0000-0000-0000000a0d18" as UUID;
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "evict-"));
-  const cm = new PGliteClientManager({ dataDir });
-  await cm.initialize();
-  const adapter = new PgliteDatabaseAdapter(agentId, cm);
-  await adapter.init();
-  const character = createCharacter({ name: "Evict Agent", bio: [] });
-  const runtime = new AgentRuntime({
-    character: { ...character, id: undefined },
-    agentId,
-    plugins: [sqlPlugin],
-  });
-  runtime.registerDatabaseAdapter(adapter);
-  const migrations = new DatabaseMigrationService();
-  await migrations.initializeWithDatabase(
-    adapter.getDatabase() as DrizzleDatabase,
+  const { runtime, createState, cleanup } = await createWebChatFixture(
+    "Evict Agent",
+    ["Agent"],
   );
-  migrations.discoverAndRegisterPluginSchemas([sqlPlugin]);
-  await migrations.runAllPluginMigrations();
-  await adapter.createAgent({
-    ...character,
-    id: agentId,
-    createdAt: Date.now(),
-    updatedAt: Date.now(),
-  });
-  const adminId = stringToUuid("evict-admin");
-  await runtime.createEntity({
-    id: agentId,
-    agentId,
-    names: ["Agent"],
-  } as never);
-  await runtime.createEntity({
-    id: adminId,
-    agentId,
-    names: ["User"],
-  } as never);
-  const state = {
-    runtime,
-    config: { user: { name: "User" } },
-    agentName: "Evict Agent",
-    adminEntityId: adminId,
-    chatUserId: adminId,
-    logBuffer: [],
-    conversations: new Map(),
-    activeChatTurnCount: 0,
-    conversationRestorePromise: null,
-    deletedConversationIds: new Set(),
-    broadcastWs: null,
-    tradePermissionMode: "connectors-only",
-  } as unknown as ConversationRouteState;
-  return { agentId, adapter, adminId, dataDir, runtime, state };
+  return { runtime, state: createState(), cleanup };
 }
 
 it("restores an evicted conversation so it stays readable and deletable", async () => {
-  const { agentId, adapter, adminId, dataDir, runtime, state } =
-    await createFixture();
+  const { runtime, state, cleanup } = await createFixture();
   try {
     const created = await call(state, "POST", "/api/conversations", {
       title: "first chat",
@@ -160,8 +102,8 @@ it("restores an evicted conversation so it stays readable and deletable", async 
     ).conversation;
     await runtime.createMemory(
       {
-        entityId: adminId,
-        agentId,
+        entityId: WEB_CHAT_ADMIN_ID,
+        agentId: runtime.agentId,
         roomId: first.roomId,
         content: { text: "remember my first chat" },
       } as never,
@@ -208,13 +150,12 @@ it("restores an evicted conversation so it stays readable and deletable", async 
     ).toEqual([]);
     expect(await runtime.getRoom(first.roomId)).toBeNull();
   } finally {
-    await adapter.close();
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    await cleanup();
   }
 }, 120_000);
 
 it("does not restore a conversation from a room outside the web-chat world", async () => {
-  const { adapter, dataDir, runtime, state } = await createFixture();
+  const { runtime, state, cleanup } = await createFixture();
   try {
     const convId = "not-a-web-chat";
     await runtime.createRooms([
@@ -238,15 +179,14 @@ it("does not restore a conversation from a room outside the web-chat world", asy
     expect(messages.status).toBe(404);
     expect(state.conversations.size).toBe(0);
   } finally {
-    await adapter.close();
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    await cleanup();
   }
 }, 120_000);
 
 it.each(["lookup", "boot", "concurrent"] as const)(
   "preserves conversation identity across a delayed database restore (%s)",
   async (mode) => {
-    const { adapter, dataDir, runtime, state } = await createFixture();
+    const { runtime, state, cleanup } = await createFixture();
     const original = runtime.getMemories;
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
@@ -329,8 +269,7 @@ it.each(["lookup", "boot", "concurrent"] as const)(
       release();
       await restoring;
       runtime.getMemories = original;
-      await adapter.close();
-      fs.rmSync(dataDir, { recursive: true, force: true });
+      await cleanup();
     }
   },
   120_000,
