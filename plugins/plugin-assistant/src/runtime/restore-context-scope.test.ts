@@ -1,14 +1,12 @@
 /**
  * RESTORE_CONTEXT offers only scopes that can still be read. Restoration is
  * one-shot per scope, and a request for an already-restored scope is rejected
- * as repeated restoration, which ends the turn (live 2026-10-07: FACTS was
- * restored, background history stayed deferred, the tool kept offering
- * scope=providers, and the second providers read threw out of the nested
- * BROWSER planner).
+ * as repeated restoration, which ends the turn.
  */
 
 import type { ContextObject, PlannerRuntime } from "@elizaos/core";
 import { describe, expect, it } from "vitest";
+import { stageOneEvent } from "./__tests__/planner-fixtures.ts";
 import { runPlannerLoop } from "./planner-loop.ts";
 
 function restoreScopes(params: unknown): unknown {
@@ -37,19 +35,14 @@ const context = {
       text: `FACTS\n${"remembered fact about the owner. ".repeat(40)}`,
       discoveryText: "FACTS: 40 remembered facts; restore to read them.",
     },
-    {
-      id: "message-handler",
-      type: "message_handler",
-      source: "message-service",
-      metadata: {
-        plan: {
-          actionSurface: {
-            mode: "tiered",
-            queryTokens: Array.from({ length: 40 }, (_, i) => `token${i}`),
-          },
+    stageOneEvent({
+      plan: {
+        actionSurface: {
+          mode: "tiered",
+          queryTokens: Array.from({ length: 40 }, (_, i) => `token${i}`),
         },
       },
-    },
+    }),
   ],
 } as unknown as ContextObject;
 
