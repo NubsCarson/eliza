@@ -21,6 +21,7 @@ import {
   asUUID,
   attachAvailableContexts,
   type ContextRoutingDecision,
+  classifyStructuredFailureCause,
   createUniqueUuid,
   ElizaError,
   EventType,
@@ -83,10 +84,7 @@ import {
   enforceTrustedDeliveryAudienceOnResult,
   evaluatePlannedReplyEgress,
 } from "./egress-policy.js";
-import {
-  classifyMessageFailureCause,
-  type MessageFailures,
-} from "./failures.js";
+import type { MessageFailures } from "./failures.js";
 import { resolveEffectiveMuteState } from "./mute-state";
 import { runV5MessageRuntimeStage1 } from "./pipeline.js";
 import {
@@ -1031,7 +1029,7 @@ export class MessageProcessor {
           // Distinguish WHY the runtime died so the failure reply names
           // the real condition: a capability that was never invocable is
           // not a transient blip and must not read like one (#17027 AC6).
-          const failureCause = classifyMessageFailureCause(error);
+          const failureCause = classifyStructuredFailureCause(error);
           runtime.logger.info(
             {
               src: "service:message",

@@ -19,6 +19,7 @@ import {
   CONTEXT_ROUTING_STATE_KEY,
   canActionRun,
   captureToolStageIO,
+  classifyStructuredFailureCause,
   createUnavailableGroundedActionReply,
   DISCOVER_ACTIONS_NAME,
   ElizaError,
@@ -121,10 +122,7 @@ import {
   evaluatePlannedReplyEgress,
   resolvePlannedReplyEgress,
 } from "./egress-policy.js";
-import {
-  characterFailureTemplate,
-  classifyMessageFailureCause,
-} from "./failures.ts";
+import { characterFailureTemplate } from "./failures.ts";
 import {
   withBackgroundHistory,
   withHistoryReadEvidence,
@@ -2545,7 +2543,7 @@ export async function runV5MessageRuntimeStage1(
               : undefined;
           // The character voices the stop; the neutral notice remains only
           // for characters that define no line for this cause.
-          const failureCause = classifyMessageFailureCause(error);
+          const failureCause = classifyStructuredFailureCause(error);
           const notice =
             characterFailureTemplate(
               args.runtime,

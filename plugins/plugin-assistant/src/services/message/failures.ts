@@ -11,7 +11,6 @@ import {
   addHeader,
   buildCharacterStyleDirections,
   buildFailureReplyPrompt,
-  classifyStructuredFailureCause,
   conversationMessagesHeader,
   getRecentMessagesData,
   INSUFFICIENT_CREDITS_REPLY,
@@ -25,20 +24,10 @@ import {
   sanitizeUserVisibleModelOutput,
   stripReasoningBlocks,
 } from "@elizaos/core";
-import { isModelOutputLimitError } from "../../runtime/planner-loop.ts";
 import type { FailureReplyAttempt, StrategyResult } from "./contracts.js";
 import { labelHistorySources } from "./history-wire.ts";
 import { reportRejectedUserVisibleModelOutput } from "./stage1-output.ts";
 import { hasTextGenerationHandler } from "./trajectory-stages.ts";
-
-/** A response stopped at its output ceiling exhausted budget; it is not a transient outage. */
-export function classifyMessageFailureCause(
-  error: unknown,
-): StructuredFailureCause {
-  return isModelOutputLimitError(error)
-    ? "planner_exhaustion"
-    : classifyStructuredFailureCause(error);
-}
 
 // Permanent causes never fall back to the retry-inviting transient line.
 const CHARACTER_FAILURE_TEMPLATES: Record<

@@ -70,7 +70,7 @@ import {
   hasReasoningResidue,
   inflectionTermKeys,
   isDiscoveryActionName,
-  isModelOutputLimitFinishReason,
+  isModelOutputLimitError,
   isModelProviderError,
   isObjectRecord,
   isPlainObject,
@@ -264,19 +264,6 @@ function resolvePlannerMaxTokens(codingMode: boolean): number | undefined {
   const rawValue = process.env[envVarName];
   if (rawValue === undefined || rawValue === "") return undefined;
   return resolvePositivePlannerInt(envVarName, rawValue, 1);
-}
-
-/**
- * The provider stopped a response at its output-token ceiling (for example
- * `ELIZA_PLANNER_MAX_TOKENS`). The partial response carried no executable
- * call, so this is exhausted output budget rather than a failed action.
- */
-export function isModelOutputLimitError(error: unknown): boolean {
-  return (
-    error instanceof ElizaError &&
-    error.code === "MODEL_OUTPUT_INCOMPLETE" &&
-    isModelOutputLimitFinishReason(error.context?.finishReason)
-  );
 }
 
 /**

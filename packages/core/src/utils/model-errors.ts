@@ -84,6 +84,19 @@ export function isModelOutputLimitFinishReason(reason: unknown): boolean {
 	return OUTPUT_LIMIT_FINISH_REASONS.has(normalized);
 }
 
+/**
+ * The provider stopped a response at its output-token ceiling. The partial
+ * response carried no executable call, so this is exhausted output budget
+ * rather than a failed action.
+ */
+export function isModelOutputLimitError(error: unknown): boolean {
+	return (
+		error instanceof ElizaError &&
+		error.code === "MODEL_OUTPUT_INCOMPLETE" &&
+		isModelOutputLimitFinishReason(error.context?.finishReason)
+	);
+}
+
 /** Reject partial model output instead of returning it as successful context. */
 export function assertModelOutputComplete(options: {
 	finishReason: unknown;
