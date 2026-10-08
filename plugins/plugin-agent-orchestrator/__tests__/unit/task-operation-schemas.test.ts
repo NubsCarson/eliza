@@ -57,8 +57,6 @@ describe("TASKS operation contracts", () => {
         "validator",
         "maxRetries",
         "onVerificationFail",
-        "taskRoomId",
-        "worktreeRoomId",
       ]),
     );
     for (const sibling of [
@@ -80,6 +78,11 @@ describe("TASKS operation contracts", () => {
     ).toBe(true);
     expect(fields(spawn.name)).toContain("deferUserReply");
     expect(fields(spawn.name)).not.toContain("dependencies");
+    // Swarm rooms are routed from message metadata; the planner never names one.
+    for (const name of ["TASKS", "TASKS_CREATE", spawn.name]) {
+      expect(fields(name)).not.toContain("taskRoomId");
+      expect(fields(name)).not.toContain("worktreeRoomId");
+    }
   });
 
   it("keeps ownership and compatibility checks on every promoted action", async () => {

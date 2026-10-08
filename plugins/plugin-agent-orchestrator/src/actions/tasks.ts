@@ -5954,20 +5954,6 @@ export const tasksAction: Action & {
       required: false,
       schema: { type: "object" as const },
     },
-    {
-      name: "taskRoomId",
-      description:
-        "Optional task-owner swarm room id for action=create / action=spawn_agent.",
-      required: false,
-      schema: { type: "string" as const },
-    },
-    {
-      name: "worktreeRoomId",
-      description:
-        "Optional worktree coordination swarm room id for action=create / action=spawn_agent.",
-      required: false,
-      schema: { type: "string" as const },
-    },
   ],
   validate: async (runtime, message) => {
     const content = contentRecord(message);
