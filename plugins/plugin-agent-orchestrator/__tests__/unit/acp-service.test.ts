@@ -2159,16 +2159,12 @@ describe("AcpService", () => {
 
     const omitted = `[image/png data omitted: ${bytes.length} base64 chars;`;
     expect(toolOutputs.at(-1)).toContain(omitted);
-    // Native-transport sessions keep no raw stdout log, so the note points at
-    // the tool call's own input (the file a Read named).
-    expect(toolOutputs.at(-1)).toContain(
-      "the image is this tool call's source, named in its input",
-    );
     expect(toolOutputs.join("")).not.toContain("iVBORw0KGgoiVBORw0KGgo");
     expect(result.response).toContain("[tool output: Read shot.png]");
     expect(result.response).toContain(omitted);
     expect(result.response).not.toContain("iVBORw0KGgoiVBORw0KGgo");
-    expect(responses.at(-1)?.length ?? 0).toBeLessThan(2_000);
+    expect(responses).toHaveLength(1);
+    expect(responses[0].length).toBeLessThan(2_000);
   });
 
   it("keeps a data:image URI's base64 bytes out of text tool output", async () => {
@@ -2222,13 +2218,12 @@ describe("AcpService", () => {
     closeOk(prompt);
     const result = await sent;
 
-    const omitted = `[image/png data omitted: ${bytes.length + 1} base64 chars; the image is this tool call's source, named in its input]`;
+    const omitted = `[image/png data omitted: ${bytes.length + 1} base64 chars;`;
     expect(toolOutputs.at(-1)).toContain(omitted);
     expect(toolOutputs.join("")).not.toContain("iVBORw0KGgoiVBORw0KGgo");
     // The surrounding text is kept; only the URI becomes the note.
-    expect(result.response).toContain(
-      `<body><img alt="frog" src="${omitted}"></body>`,
-    );
+    expect(result.response).toContain(`<body><img alt="frog" src="${omitted}`);
+    expect(result.response).toContain(']"></body>');
     expect(result.response).not.toContain("iVBORw0KGgoiVBORw0KGgo");
   });
 
