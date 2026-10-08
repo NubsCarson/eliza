@@ -100,27 +100,9 @@ const ENGAGEMENT_RECENCY_DAYS = 30;
 
 /**
  * Longest one briefing source may hold the brief before it is composed from
- * the others. Calendar and reminder tool calls on a live deployment take
- * 0.4-1.5 s, while one slow source held a turn for 283 s (Discord inbox
- * sweep, 2026-10-08). Ten seconds clears a healthy read several times over
- * and still leaves the narrative pass most of a 30 s interactive turn.
+ * the others.
  */
-export const BRIEF_SOURCE_TIMEOUT_MS_DEFAULT = 10_000;
-/** Runtime setting that overrides {@link BRIEF_SOURCE_TIMEOUT_MS_DEFAULT}. */
-export const BRIEF_SOURCE_TIMEOUT_MS_SETTING = "BRIEF_SOURCE_TIMEOUT_MS";
-
-function resolveBriefSourceTimeoutMs(runtime: IAgentRuntime): number {
-  const raw = runtime.getSetting?.(BRIEF_SOURCE_TIMEOUT_MS_SETTING);
-  const value =
-    typeof raw === "number"
-      ? raw
-      : typeof raw === "string" && /^[1-9]\d*$/u.test(raw.trim())
-        ? Number(raw.trim())
-        : Number.NaN;
-  return Number.isSafeInteger(value) && value > 0
-    ? value
-    : BRIEF_SOURCE_TIMEOUT_MS_DEFAULT;
-}
+const BRIEF_SOURCE_TIMEOUT_MS = 10_000;
 
 /**
  * Settle with `work`, or reject with the signal's reason as soon as it aborts.
@@ -164,7 +146,6 @@ type BoundedSourceOutcome<T> =
  */
 async function runBoundedSource<T>(args: {
   source: string;
-  timeoutMs: number;
   collect: (signal: AbortSignal) => Promise<T>;
 }): Promise<BoundedSourceOutcome<T>> {
   const startedAt = Date.now();
@@ -173,22 +154,19 @@ async function runBoundedSource<T>(args: {
   const expired = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => {
       const error = new ElizaError(
-        `The briefing ${args.source} source did not answer within ${args.timeoutMs}ms.`,
+        `The briefing ${args.source} source did not answer within ${BRIEF_SOURCE_TIMEOUT_MS}ms.`,
         {
           code: "BRIEF_SOURCE_TIMED_OUT",
-          context: { source: args.source, timeoutMs: args.timeoutMs },
+          context: { source: args.source, timeoutMs: BRIEF_SOURCE_TIMEOUT_MS },
         },
       );
       controller.abort(error);
       // A loader that honours the signal settles in the microtasks the abort
       // queued; one macrotask later only a loader still running is left.
       timer = setTimeout(() => reject(error), 0);
-    }, args.timeoutMs);
+    }, BRIEF_SOURCE_TIMEOUT_MS);
   });
   const pending = (async () => args.collect(controller.signal))();
-  // error-policy:J4 the race below reports the first outcome; a rejection
-  // that lands after the bound belongs to abandoned work.
-  pending.catch(() => undefined);
   let outcome: BoundedSourceOutcome<T>;
   let label: string;
   try {
@@ -201,7 +179,14 @@ async function runBoundedSource<T>(args: {
     clearTimeout(timer);
   }
   logger.debug(
-    `[BRIEF] source=${args.source} outcome=${label} durationMs=${Date.now() - startedAt} boundMs=${args.timeoutMs}`,
+    {
+      src: "action:brief",
+      source: args.source,
+      outcome: label,
+      durationMs: Date.now() - startedAt,
+      boundMs: BRIEF_SOURCE_TIMEOUT_MS,
+    },
+    "[BRIEF] source finished",
   );
   return outcome;
 }
@@ -506,24 +491,33 @@ async function loadInboxFromTriage(args: {
     reads.map(async (read) => {
       const startedAt = Date.now();
       const messageSource = read.sources?.[0] ?? "inbox";
-      const describe = (outcome: string) =>
-        `[BRIEF] inbox source=${messageSource}${read.worldIds?.[0] ? ` account=${read.worldIds[0]}` : ""} outcome=${outcome} durationMs=${Date.now() - startedAt}`;
+      const accountId = read.worldIds?.[0];
+      const logRead = (outcome: string, items?: number) =>
+        logger.debug(
+          {
+            src: "action:brief",
+            messageSource,
+            accountId,
+            outcome,
+            durationMs: Date.now() - startedAt,
+            items,
+          },
+          "[BRIEF] inbox read finished",
+        );
       try {
         const batch = await settleUnlessAborted(
           triage.triage(args.runtime, { ...read, sinceMs: start.getTime() }),
           args.signal,
         );
-        logger.debug(`${describe("ok")} items=${batch.length}`);
+        logRead("ok", batch.length);
         return batch;
       } catch (error) {
-        logger.debug(
-          describe(
-            args.signal?.aborted && error === args.signal.reason
-              ? "timed_out"
-              : "failed",
-          ),
+        logRead(
+          args.signal?.aborted && error === args.signal.reason
+            ? "timed_out"
+            : "failed",
         );
-        reportFailure(error, messageSource, read.worldIds?.[0]);
+        reportFailure(error, messageSource, accountId);
         return undefined;
       }
     }),
@@ -669,28 +663,15 @@ async function loadCommitmentsFromLedger(args: {
 async function loadEngagementSummariesFromLifeOps(args: {
   runtime: IAgentRuntime;
 }): Promise<readonly LifeOpsBriefItemEngagementSummary[]> {
-  try {
-    const repository = new LifeOpsRepository(args.runtime);
-    await repository.finalizeExpiredBriefItemEngagements(args.runtime.agentId);
-    await retryBriefEngagementRewards({
-      runtime: args.runtime,
-      repository,
-    });
-    return await repository.summarizeBriefItemEngagements(
-      args.runtime.agentId,
-      {
-        sinceIso: engagementSinceIso(),
-      },
-    );
-  } catch (error) {
-    // error-policy:J4 engagement history improves editorial ranking but is not
-    // required to render a brief. Keep the degradation observable instead of
-    // presenting the missing history as a successful database read.
-    args.runtime.reportError("Brief.loadEngagementSummaries", error, {
-      surface: "brief-editorial-engagement",
-    });
-    return [];
-  }
+  const repository = new LifeOpsRepository(args.runtime);
+  await repository.finalizeExpiredBriefItemEngagements(args.runtime.agentId);
+  await retryBriefEngagementRewards({
+    runtime: args.runtime,
+    repository,
+  });
+  return repository.summarizeBriefItemEngagements(args.runtime.agentId, {
+    sinceIso: engagementSinceIso(),
+  });
 }
 
 /**
@@ -1241,17 +1222,12 @@ async function assembleBriefing(args: {
         (records) =>
           new Map(records.map((definition) => [definition.id, definition])),
       ));
-  const sourceTimeoutMs = resolveBriefSourceTimeoutMs(args.runtime);
   const sourceErrors: NonNullable<LifeOpsBriefing["sourceErrors"]> = {};
   const collectSource = async <T>(
     source: keyof LifeOpsBriefingSections,
     collect: (signal: AbortSignal) => Promise<T>,
   ): Promise<T | readonly never[]> => {
-    const outcome = await runBoundedSource({
-      source,
-      timeoutMs: sourceTimeoutMs,
-      collect,
-    });
+    const outcome = await runBoundedSource({ source, collect });
     if (outcome.ok) return outcome.value;
     // error-policy:J4 compose the remaining requested sources, while retaining
     // an explicit unavailable marker and the diagnostic cause. A source that
@@ -1318,7 +1294,6 @@ async function assembleBriefing(args: {
       : Promise.resolve([] as readonly LifeOpsBriefingLifeItem[]),
     runBoundedSource({
       source: "engagement",
-      timeoutMs: sourceTimeoutMs,
       collect: () =>
         composers.loadEngagementSummaries({ runtime: args.runtime }),
     }).then((outcome) => {

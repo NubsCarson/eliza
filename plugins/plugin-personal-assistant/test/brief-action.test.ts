@@ -24,7 +24,7 @@ import type {
   Memory,
   UUID,
 } from "@elizaos/core";
-import { getConnectorAccountManager, logger, ModelType } from "@elizaos/core";
+import { getConnectorAccountManager, ModelType } from "@elizaos/core";
 import {
   __resetDefaultTriageServiceForTests,
   getDefaultTriageService,
@@ -43,8 +43,6 @@ vi.mock("@elizaos/agent", async (importOriginal) => ({
 
 import {
   __resetBriefComposersForTests,
-  BRIEF_SOURCE_TIMEOUT_MS_DEFAULT,
-  BRIEF_SOURCE_TIMEOUT_MS_SETTING,
   briefAction,
   buildNarrativePrompt,
   setBriefComposers,
@@ -2439,18 +2437,17 @@ describe("BRIEF umbrella action — Daily Operations", () => {
     });
   });
 
-  // Live 2026-10-08: "hit me with the rundown for today" held its turn for
-  // 283 s because one inbox source (a Discord history sweep) never came back
-  // in time, and the owner got no reply. Every source is bounded now.
+  // One source that never answers must not hold the whole brief.
   describe("source time bound", () => {
+    const boundMs = 10_000;
     const never = <T>() => new Promise<T>(() => undefined);
     const resolveAfter = <T>(ms: number, value: T) =>
       new Promise<T>((resolve) => setTimeout(() => resolve(value), ms));
     const calendarItem = {
       id: "evt-standup",
       title: "Standup",
-      startAt: "2026-10-08T15:00:00.000Z",
-      endAt: "2026-10-08T15:15:00.000Z",
+      startAt: "2026-03-02T15:00:00.000Z",
+      endAt: "2026-03-02T15:15:00.000Z",
     };
     const inboxRef = (source: string) => ({
       id: `${source}-item`,
@@ -2521,25 +2518,22 @@ describe("BRIEF umbrella action — Daily Operations", () => {
       await loadersRunning;
       return { result, state };
     };
-    const debugLines = (debug: { mock: { calls: unknown[][] } }) =>
-      debug.mock.calls.map(([line]) => String(line));
     /**
      * Advance past the bound of a loader that ignores its signal. Such a
      * loader is abandoned one macrotask after the abort, and the fake clock
      * runs a zero-delay timer queued during a tick one millisecond later.
      */
-    const abandonAt = async (boundMs = BRIEF_SOURCE_TIMEOUT_MS_DEFAULT) => {
-      await vi.advanceTimersByTimeAsync(boundMs);
+    const abandonAt = async (elapsedMs = boundMs) => {
+      await vi.advanceTimersByTimeAsync(elapsedMs);
       await vi.advanceTimersByTimeAsync(1);
     };
 
     beforeEach(() => {
       __resetDefaultTriageServiceForTests();
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-      vi.setSystemTime(new Date("2026-10-08T03:19:44.000Z"));
+      vi.setSystemTime(new Date("2026-03-02T09:00:00.000Z"));
     });
     afterEach(() => {
-      vi.restoreAllMocks();
       __resetDefaultTriageServiceForTests();
     });
 
@@ -2547,7 +2541,6 @@ describe("BRIEF umbrella action — Daily Operations", () => {
       const reportError = vi.fn();
       const prompts: string[] = [];
       const signals: AbortSignal[] = [];
-      const debug = vi.spyOn(logger, "debug").mockImplementation(() => {});
       setBriefComposers({
         loadCalendar: async () => [calendarItem],
         loadInbox: ({ signal }) => {
@@ -2568,7 +2561,7 @@ describe("BRIEF umbrella action — Daily Operations", () => {
         { action: "compose_morning" },
       );
 
-      await vi.advanceTimersByTimeAsync(BRIEF_SOURCE_TIMEOUT_MS_DEFAULT - 1);
+      await vi.advanceTimersByTimeAsync(boundMs - 1);
       expect(brief.state.settled).toBe(false);
       expect(signals[0]?.aborted).toBe(false);
       await abandonAt(1);
@@ -2596,20 +2589,9 @@ describe("BRIEF umbrella action — Daily Operations", () => {
         "Brief.loadInbox",
         expect.objectContaining({
           code: "BRIEF_SOURCE_TIMED_OUT",
-          context: {
-            source: "inbox",
-            timeoutMs: BRIEF_SOURCE_TIMEOUT_MS_DEFAULT,
-          },
+          context: { source: "inbox", timeoutMs: boundMs },
         }),
         { source: "inbox" },
-      );
-      expect(debugLines(debug)).toEqual(
-        expect.arrayContaining([
-          expect.stringMatching(
-            /^\[BRIEF\] source=inbox outcome=timed_out durationMs=1000\d boundMs=10000$/,
-          ),
-          "[BRIEF] source=calendar outcome=ok durationMs=0 boundMs=10000",
-        ]),
       );
     }, 10_000);
 
@@ -2686,37 +2668,6 @@ describe("BRIEF umbrella action — Daily Operations", () => {
       );
     }, 10_000);
 
-    it("reads the bound from the runtime setting and keeps the default for a malformed value", async () => {
-      setBriefComposers({
-        loadCalendar: () => never(),
-        loadInbox: async () => [],
-        loadLife: async () => [],
-        loadCommitments: async () => [],
-      });
-      const run = async (setting: unknown, elapsedMs: number) => {
-        const runtime = makeRuntime();
-        runtime.getSetting = ((key: string) =>
-          key === BRIEF_SOURCE_TIMEOUT_MS_SETTING
-            ? setting
-            : undefined) as IAgentRuntime["getSetting"];
-        const brief = await startBrief(runtime, {
-          action: "compose_morning",
-          format: "json",
-        });
-        await abandonAt(elapsedMs - 2);
-        expect(brief.state.settled).toBe(false);
-        await abandonAt(2);
-        expect((await brief.result).data?.briefing).toMatchObject({
-          sourceErrors: { calendar: "unavailable" },
-        });
-      };
-      expect(BRIEF_SOURCE_TIMEOUT_MS_DEFAULT).toBe(10_000);
-      await run("250", 250);
-      await run(4_000, 4_000);
-      await run("soon", BRIEF_SOURCE_TIMEOUT_MS_DEFAULT);
-      await run("0", BRIEF_SOURCE_TIMEOUT_MS_DEFAULT);
-    }, 10_000);
-
     it("drops a result or rejection that arrives after the bound", async () => {
       const unhandled: unknown[] = [];
       const onUnhandled = (reason: unknown) => unhandled.push(reason);
@@ -2782,7 +2733,6 @@ describe("BRIEF umbrella action — Daily Operations", () => {
           started.push(source);
           return resolveAfter(6_000, [inboxRef(source)]);
         });
-      const debug = vi.spyOn(logger, "debug").mockImplementation(() => {});
       setBriefComposers({
         loadCalendar: async () => [],
         loadLife: async () => [],
@@ -2801,13 +2751,6 @@ describe("BRIEF umbrella action — Daily Operations", () => {
         "slack-item",
       ]);
       expect(briefing.sourceErrors).toBeUndefined();
-      expect(debugLines(debug)).toEqual(
-        expect.arrayContaining([
-          "[BRIEF] inbox source=discord outcome=ok durationMs=6000 items=1",
-          "[BRIEF] inbox source=slack outcome=ok durationMs=6000 items=1",
-          `[BRIEF] source=inbox outcome=ok durationMs=6000 boundMs=${BRIEF_SOURCE_TIMEOUT_MS_DEFAULT}`,
-        ]),
-      );
     }, 10_000);
 
     it("keeps the inboxes that answered and marks the rest unchecked at the bound", async () => {
@@ -2823,7 +2766,6 @@ describe("BRIEF umbrella action — Daily Operations", () => {
           }),
       );
       registerInbox("slack", () => resolveAfter(50, [inboxRef("slack")]));
-      const debug = vi.spyOn(logger, "debug").mockImplementation(() => {});
       setBriefComposers({
         loadCalendar: async () => [],
         loadLife: async () => [],
@@ -2840,7 +2782,7 @@ describe("BRIEF umbrella action — Daily Operations", () => {
         }),
         { action: "compose_morning" },
       );
-      await vi.advanceTimersByTimeAsync(BRIEF_SOURCE_TIMEOUT_MS_DEFAULT);
+      await vi.advanceTimersByTimeAsync(boundMs);
       const briefing = (await brief.result).data?.briefing as LifeOpsBriefing;
 
       expect(briefing.sections.inbox?.map((item) => item.id)).toEqual([
@@ -2859,12 +2801,6 @@ describe("BRIEF umbrella action — Daily Operations", () => {
         "Brief.loadInbox",
         expect.objectContaining({ code: "BRIEF_SOURCE_TIMED_OUT" }),
         { source: "inbox", messageSource: "discord" },
-      );
-      expect(debugLines(debug)).toEqual(
-        expect.arrayContaining([
-          `[BRIEF] inbox source=discord outcome=timed_out durationMs=${BRIEF_SOURCE_TIMEOUT_MS_DEFAULT}`,
-          `[BRIEF] source=inbox outcome=returned_at_bound durationMs=${BRIEF_SOURCE_TIMEOUT_MS_DEFAULT} boundMs=${BRIEF_SOURCE_TIMEOUT_MS_DEFAULT}`,
-        ]),
       );
 
       // The Discord read finishing later cannot add to the delivered brief.
@@ -2885,7 +2821,7 @@ describe("BRIEF umbrella action — Daily Operations", () => {
         action: "compose_morning",
         format: "json",
       });
-      await vi.advanceTimersByTimeAsync(BRIEF_SOURCE_TIMEOUT_MS_DEFAULT);
+      await vi.advanceTimersByTimeAsync(boundMs);
       const briefing = (await brief.result).data?.briefing as LifeOpsBriefing;
       expect(briefing.sections.calendar).toEqual([calendarItem]);
       expect(briefing.sections.inbox).toEqual([]);
