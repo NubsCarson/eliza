@@ -67,7 +67,7 @@ describe("resolveCalendarMutationCandidates with a planner-authored date", () =>
         undefined,
         "2026-09-04",
       ],
-      explicitDate: "2026-09-04",
+      plannerAuthoredDate: true,
       nonPlannerDateTexts: ["move my dentist appointment to friday at 4pm"],
       timeZone: TZ,
       now: new Date("2026-09-06T21:15:00.000Z"),
@@ -81,7 +81,7 @@ describe("resolveCalendarMutationCandidates with a planner-authored date", () =>
         events: [dentistFriday, gym],
         titleHint: "dentist appointment",
         texts: ["move my dentist appointment to 4pm", undefined, "2026-09-04"],
-        explicitDate: "2026-09-04",
+        plannerAuthoredDate: true,
         nonPlannerDateTexts: ["move my dentist appointment to 4pm"],
         timeZone: TZ,
         now: new Date("2026-09-12T00:00:00.000Z"),
@@ -98,7 +98,7 @@ describe("resolveCalendarMutationCandidates with a planner-authored date", () =>
         undefined,
         "2026-09-04",
       ],
-      explicitDate: "2026-09-04",
+      plannerAuthoredDate: true,
       timeZone: TZ,
     });
     expect(candidates).toEqual([]);
@@ -110,7 +110,7 @@ describe("resolveCalendarMutationCandidates with a planner-authored date", () =>
         events: [gym],
         titleHint: undefined,
         texts: ["delete the event", "2026-09-04"],
-        explicitDate: "2026-09-04",
+        plannerAuthoredDate: true,
         nonPlannerDateTexts: ["delete the event"],
         timeZone: TZ,
       }),
@@ -123,7 +123,7 @@ describe("resolveCalendarMutationCandidates with a planner-authored date", () =>
         events: [dentistFriday],
         titleHint: "dentist appointment",
         texts: ["2026-09-04", "2026-09-04"],
-        explicitDate: "2026-09-04",
+        plannerAuthoredDate: true,
         nonPlannerDateTexts: ["2026-09-04"],
         timeZone: TZ,
       }),
@@ -135,7 +135,7 @@ describe("resolveCalendarMutationCandidates with a planner-authored date", () =>
       events: [dentistFriday, dentistSaturday],
       titleHint: "dentist appointment",
       texts: ["move my dentist appointment to 4pm", undefined, "2026-09-04"],
-      explicitDate: "2026-09-04",
+      plannerAuthoredDate: true,
       timeZone: TZ,
     });
     expect(candidates).toEqual([]);
@@ -146,7 +146,7 @@ describe("resolveCalendarMutationCandidates with a planner-authored date", () =>
       events: [dentistFriday, dentistSaturday],
       titleHint: "dentist appointment",
       texts: ["move my dentist appointment to 4pm", undefined, "2026-09-12"],
-      explicitDate: "2026-09-12",
+      plannerAuthoredDate: true,
       timeZone: TZ,
     });
     expect(candidates.map((c) => c.id)).toEqual(["e2"]);
@@ -169,7 +169,7 @@ describe("resolveCalendarMutationCandidates with a typed query target", () => {
       events,
       titleHint: "chimney sweep Oct 7",
       texts: action === "update" ? ["chimney sweep Oct 7"] : [userText],
-      plannerTarget: true,
+      plannerAuthoredDate: true,
       nonPlannerDateTexts: [userText],
       timeZone: TZ,
       now,

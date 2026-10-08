@@ -2076,10 +2076,8 @@ export function resolveCalendarMutationCandidates(args: {
   titleHint: string | undefined;
   texts: (string | undefined)[];
   timeZone: string;
-  /** Model-authored `details.date`, so a contradiction only it causes can be told apart from one the user stated. */
-  explicitDate?: string;
-  /** `titleHint` is a typed `targetKind: "query"` target; a date in it is model-authored too. */
-  plannerTarget?: boolean;
+  /** The planner supplied a date, as `details.date` or inside a typed `targetKind: "query"` target, so a contradiction only it causes can be told apart from one the user stated. */
+  plannerAuthoredDate?: boolean;
   /** Target text with the planner's date field excluded by provenance. */
   nonPlannerDateTexts?: (string | undefined)[];
   now?: Date;
@@ -2143,7 +2141,7 @@ export function resolveCalendarMutationCandidates(args: {
       args.now ?? new Date(),
     ) &&
     titleHint?.trim() &&
-    (args.explicitDate || args.plannerTarget) &&
+    args.plannerAuthoredDate &&
     args.nonPlannerDateTexts
   ) {
     // The only date came from the planner — its `details.date`, or a day it
@@ -6173,10 +6171,9 @@ const calendarAction: CalendarHandlerAction = {
                   intent,
                   timeZone: planningTimeZone,
                 }),
-            explicitDate: explicitSourceQuery
-              ? undefined
-              : detailString(details, "date"),
-            plannerTarget: explicitSourceQuery !== undefined,
+            plannerAuthoredDate:
+              explicitSourceQuery !== undefined ||
+              detailString(details, "date") !== undefined,
             nonPlannerDateTexts: mutationTargetTexts({
               details,
               currentMessage: messageText(message),
@@ -6692,10 +6689,10 @@ const calendarAction: CalendarHandlerAction = {
               intent,
               timeZone: planningTimeZone,
             }),
-            explicitDate: detailString(details, "date"),
-            plannerTarget:
-              suppliedParams.targetKind === "query" &&
-              typeof suppliedParams.target === "string",
+            plannerAuthoredDate:
+              (suppliedParams.targetKind === "query" &&
+                typeof suppliedParams.target === "string") ||
+              detailString(details, "date") !== undefined,
             nonPlannerDateTexts: mutationTargetTexts({
               details,
               currentMessage: messageText(message),
