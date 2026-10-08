@@ -13,14 +13,7 @@
  */
 
 import type { ConversationMetadata, ConversationScope, WorkbenchTask } from '@elizaos/contracts';
-import {
-  type AgentRuntime,
-  ElizaError,
-  type Room,
-  stringToUuid,
-  type Task,
-  type UUID,
-} from '@elizaos/core';
+import { type AgentRuntime, ElizaError, type Room, stringToUuid, type Task } from '@elizaos/core';
 
 import { toWorkbenchTask } from '@elizaos/host/protocol';
 import { getRouteOwnerEntityId } from '../routes/_helpers';
@@ -266,12 +259,13 @@ async function listAutomationRooms(
   // The agent's web-chat world is keyed by its id (see @elizaos/agent
   // conversation-restore.ts); a room created before that stays in the
   // name-keyed world until its conversation is next connected.
-  const worldIds = new Set([
-    stringToUuid(`${agentName}-web-chat-world`) as UUID,
-    stringToUuid(`${runtime.agentId}-web-chat-world`) as UUID,
-  ]);
   const rooms = (
-    await Promise.all([...worldIds].map((worldId) => runtime.getRooms(worldId)))
+    await Promise.all(
+      [
+        stringToUuid(`${agentName}-web-chat-world`),
+        stringToUuid(`${runtime.agentId}-web-chat-world`),
+      ].map((worldId) => runtime.getRooms(worldId))
+    )
   ).flat();
   return rooms
     .map((room) => readAutomationRoomRecord(room))
