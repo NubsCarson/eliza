@@ -1,3 +1,4 @@
+import { calendarReadBindingsRequireExecution } from "@elizaos/contracts";
 import type {
   Action,
   ActionResult,
@@ -2591,11 +2592,9 @@ export async function runV5MessageRuntimeStage1(
         const stageOneDraftDescribesDeclaredWork =
           messageHandler.plan.intents?.some((intent) => intent.trim()) ===
             true ||
-          (Array.isArray(messageHandler.plan.calendarReadBindings) &&
-            messageHandler.plan.calendarReadBindings.some(
-              (binding) =>
-                isRecord(binding) && binding.execution === "required",
-            ));
+          calendarReadBindingsRequireExecution(
+            messageHandler.plan.calendarReadBindings,
+          );
         const preservedAnswer =
           prePatchStageOneReplyIsUngroundedAppliedClaim ||
           stageOneDraftDescribesDeclaredWork
