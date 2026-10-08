@@ -24,6 +24,8 @@ import {
   evaluatorTemplateForQueue,
 } from "../../prompts/evaluator";
 import { runEvaluator } from "../evaluator";
+import { runPlannerLoop } from "../planner-loop";
+import { stageOneEvent } from "./planner-fixtures";
 
 const receipt: EffectReceipt = {
   receiptId: "note-proof",
@@ -814,6 +816,103 @@ describe("applicable evaluator guidance with a stable protocol", () => {
       "For every completed change claimed",
     );
     expect(result.schema).toEqual(evaluatorSchema);
+  });
+
+  it.each([false, true])(
+    "limits a miss to its own store only after a failed step: success=%s",
+    async (success) => {
+      const result = await captureSchema([], {
+        trajectory: {
+          steps: [
+            {
+              iteration: 1,
+              toolCall: { id: "delete", name: "TRIGGER_DELETE", params: {} },
+              result: success
+                ? { success: true, text: "Deleted the trigger." }
+                : {
+                    success: false,
+                    error: "TRIGGER_NOT_FOUND",
+                    text: "No triggers exist.",
+                  },
+            },
+          ],
+        },
+      });
+      const tail = String(result.messages.at(-1)?.content);
+      expect(tail).toContain(`step:1: TRIGGER_DELETE; success=${success}`);
+      expect(
+        tail.includes("proves absence only in that tool's own store"),
+      ).toBe(!success);
+    },
+  );
+
+  it("lists the planner's non-terminal tools for a turn the planner loop evaluates", async () => {
+    const evaluatorRequests: ChatMessage[][] = [];
+    let plannerCalls = 0;
+    const result = await runPlannerLoop({
+      runtime: {
+        useModel: async (_type, request) => {
+          if (request.responseSchema && !request.tools) {
+            evaluatorRequests.push(request.messages as ChatMessage[]);
+            return JSON.stringify({
+              success: true,
+              decision: "FINISH",
+              thought: "Read the page.",
+              messageToUser: "Read it. Building next.",
+            });
+          }
+          plannerCalls++;
+          return {
+            text: "",
+            toolCalls: [
+              {
+                id: "fetch",
+                name: "WEB_FETCH",
+                arguments: {
+                  url: "https://example.test/repo",
+                  eliza_turn_scope: "final",
+                },
+              },
+            ],
+          };
+        },
+      },
+      context: {
+        id: "planner-tools",
+        events: [
+          stageOneEvent({
+            plan: {
+              contexts: ["general"],
+              intents: ["build and deploy an explainer page"],
+              candidateActions: ["TERMINAL_SHELL"],
+            },
+          }),
+        ],
+      },
+      tools: ["WEB_FETCH", "TERMINAL_SHELL", "DISCOVER_ACTIONS", "REPLY"].map(
+        (name) => ({
+          name,
+          description: `${name} tool.`,
+          parameters: { type: "object", properties: {} },
+        }),
+      ),
+      executeToolCall: async () => ({
+        success: true,
+        text: "Example repo README",
+      }),
+    });
+    expect(plannerCalls).toBe(1);
+    expect(evaluatorRequests).toHaveLength(1);
+    const label = "Planner tools this turn: ";
+    const line = String(evaluatorRequests[0]?.at(-1)?.content)
+      .split("\n")
+      .find((entry) => entry.startsWith(label));
+    expect(JSON.parse(line?.slice(label.length) ?? "null")).toEqual([
+      "WEB_FETCH",
+      "TERMINAL_SHELL",
+      "DISCOVER_ACTIONS",
+    ]);
+    expect(result.status).toBe("finished");
   });
 });
 
