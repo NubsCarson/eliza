@@ -3,7 +3,10 @@
  * Deterministic unit test with a stubbed runtime; no live model.
  */
 import * as os from "node:os";
-import { promoteSubactionsToActions } from "@elizaos/core";
+import {
+  buildPlannerToolsFromActions,
+  promoteSubactionsToActions,
+} from "@elizaos/core";
 import { describe, expect, it, vi } from "vitest";
 import { taskOperationSchemaOverrides } from "../../src/actions/task-operation-schemas.js";
 // CREATE_AGENT_TASK is `TASKS { action: "create" }` (the default action).
@@ -52,7 +55,7 @@ describe("TASKS:create", () => {
     );
   });
 
-  it("routes hosted web app builds to TASKS create, not the removed APP action", () => {
+  it("routes hosted web app builds to TASKS create or spawn_agent, not the removed APP action", () => {
     for (const text of [
       createTaskAction.description,
       createTaskAction.routingHint,
@@ -61,7 +64,32 @@ describe("TASKS:create", () => {
       expect(text).toContain("live URL");
     }
     expect(createTaskAction.routingHint).toContain(
-      '"host it and give me the link") -> TASKS action=create',
+      '"host it and give me the link") -> TASKS action=create or spawn_agent (either one)',
+    );
+  });
+
+  // Live 2026-10-08 (step-1791429033817-826yz3): the planner held
+  // TASKS_SPAWN_AGENT for a page build. Its description ended with the family
+  // text "... hosted with a live link: use create — the spawn contract
+  // publishes it ...", so it spent six discovery calls looking for
+  // TASKS_CREATE and never spawned. create and spawn_agent both attach the
+  // same deploy contract, so the hint must hold on whichever one is loaded.
+  it("keeps the hosted-build hint true on every TASKS tool the planner can hold", () => {
+    const family = promoteSubactionsToActions(createTaskAction, {
+      overrides: taskOperationSchemaOverrides(createTaskAction),
+    });
+    for (const name of ["TASKS", "TASKS_SPAWN_AGENT", "TASKS_CREATE"]) {
+      const [tool] = buildPlannerToolsFromActions(
+        family.filter((action) => action.name === name),
+      );
+      expect(tool.name).toBe(name);
+      expect(tool.description).toContain(
+        "hosted with a live link: use either create or spawn_agent — the same spawn contract publishes it to the configured host and reports the live URL.",
+      );
+      expect(tool.description).not.toContain("live link: use create");
+    }
+    expect(createTaskAction.routingHint).not.toContain(
+      "-> TASKS action=create,",
     );
   });
 

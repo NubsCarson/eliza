@@ -173,9 +173,9 @@ describe("current-task search for a web page build", () => {
     {
       name: "TASKS",
       description:
-        "Delegate coding work to coding sub-agents. Also the path for a web app/page/site/interactive HTML the user wants built and hosted with a live link: use create — the spawn contract publishes it to the configured host and reports the live URL.",
+        "Delegate coding work to coding sub-agents. Also the path for a web app/page/site/interactive HTML the user wants built and hosted with a live link: use either create or spawn_agent — the same spawn contract publishes it to the configured host and reports the live URL.",
       routingHint:
-        'building a web app/page/site/interactive HTML the user wants hosted at a live link ("make me a website", "host it and give me the link") -> TASKS action=create',
+        'building a web app/page/site/interactive HTML the user wants hosted at a live link ("make me a website", "host it and give me the link") -> TASKS action=create or spawn_agent (either one)',
       contexts: ["code", "automation", "agent_internal", "connectors"],
       tags: ["domain:coding", "resource:coding-task", "capability:delegate"],
     },
