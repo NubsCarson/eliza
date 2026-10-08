@@ -24,6 +24,7 @@ const actions = [
   action("OWNER_REMINDERS_CREATE", ["domain:reminders", "capability:write"]),
   action("TRIGGER_DELETE", []),
   action("CALENDAR_SEARCH_EVENTS", ["domain:calendar", "capability:read"]),
+  action("CALENDAR_CREATE_EVENT", ["domain:calendar", "capability:write"]),
   action("TODO", ["domain:todos", "capability:read"]),
 ];
 const receipt = (operation: string) => ({
@@ -57,6 +58,19 @@ const todoMiss: ActionResult = {
   success: false,
   text: '[Todos] not_found: no todo matching "call the bank" found',
   data: { actionName: "TODO" },
+};
+const calendarCreateFailure: ActionResult = {
+  success: false,
+  text: "Calendar rejected the event: invalid attendee email.",
+  data: { actionName: "CALENDAR_CREATE_EVENT", error: "CALENDAR_WRITE_FAILED" },
+};
+const reminderMiss: ActionResult = {
+  success: false,
+  text: "I could not find that item to update.",
+  data: {
+    actionName: "OWNER_REMINDERS_CANCEL",
+    error: "LIFEOPS_TARGET_NOT_FOUND",
+  },
 };
 const reminderCancel: ActionResult = {
   success: true,
@@ -151,6 +165,31 @@ describe("tracked-item state claims at egress", () => {
         reminderCreate,
       ]),
     ).toEqual({ verdict: "reject", kind: "tracked_item_state" });
+  });
+
+  it("lets a failed call of the claimed family ground only an absence claim", () => {
+    // Live reply (memories, 2026-09): an honest report of a failed create.
+    expect(
+      verdict("The calendar hit a snag and didn't save the gym session yet.", [
+        calendarCreateFailure,
+      ]),
+    ).toEqual({ verdict: "allow" });
+    const nothingToCancel =
+      "couldn't find a stretch reminder, so there's nothing to cancel.";
+    expect(verdict(nothingToCancel, [reminderMiss])).toEqual({
+      verdict: "allow",
+    });
+    // A miss does not show that an item will stay quiet.
+    expect(
+      verdict("couldn't find that reminder, so it won't go off at 6:02.", [
+        reminderMiss,
+      ]),
+    ).toEqual({ verdict: "reject", kind: "tracked_item_state" });
+    // An untagged tool's miss still says nothing about the reminder.
+    expect(verdict(nothingToCancel, [triggerMiss])).toEqual({
+      verdict: "reject",
+      kind: "tracked_item_state",
+    });
   });
 
   it("allows the claim once the claimed family was read or cancelled", () => {

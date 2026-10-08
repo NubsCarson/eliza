@@ -59,7 +59,9 @@ import {
   replyClaimsCompletedSideEffect,
   replyClaimsEmptyTrackedWorkState,
   type TrackedItemFamily,
+  type TrackedItemStateClaim,
   trackedItemStateClaimFamilies,
+  trackedItemStateClaims,
 } from "./side-effect-claims.ts";
 import {
   getSourceReplyBinding,
@@ -283,8 +285,8 @@ export function appliedEffectReceiptIdsForReply(
 /**
  * An action result grounds only the capability it actually proves.
  * Empty tracked-work claims require a `resource:tracked-work` read action.
- * Tracked-item state claims require a successful read or cancel of every
- * claimed family in this turn.
+ * Tracked-item state claims require a read or cancel of every claimed family
+ * in this turn; a failed one grounds only an absence claim.
  * Completion claims require exact action-owned or evaluator-authored text bound to an active
  * committed receipt from this turn — applied, or a replayed no-op proving the
  * desired state was already committed; bare success, previews, non-replayed
@@ -310,12 +312,12 @@ export function plannedReplyHasClaimGroundingReceipt(args: {
     ]),
   );
   if (args.kind === "tracked_item_state") {
-    const families = trackedItemStateClaimFamilies(args.reply);
+    const claims = trackedItemStateClaims(args.reply);
     return (
-      families.length > 0 &&
-      families.every((family) =>
+      claims.length > 0 &&
+      claims.every((claim) =>
         args.results.some((result) =>
-          resultReadsOrCancelsFamily(result, family, actionsByName),
+          resultGroundsTrackedItemClaim(result, claim, actionsByName),
         ),
       )
     );
@@ -408,21 +410,23 @@ const TRACKED_ITEM_FAMILY_TAGS: Record<TrackedItemFamily, readonly string[]> = {
 };
 
 /**
- * A successful call of a tool in `family` that read its store or changed an
+ * A call of a tool in the claim's family that read its store or changed an
  * existing item there (a cancel archives through an update). A create proves
- * only the item it made; a failure or not-found proves nothing.
+ * only the item it made. A failed or not-found call is evidence only that an
+ * item is absent or did not save ("the calendar hit a snag and didn't save
+ * the gym session yet"); it never shows one will not fire or is still live.
  */
-function resultReadsOrCancelsFamily(
+function resultGroundsTrackedItemClaim(
   result: ActionResult,
-  family: TrackedItemFamily,
+  claim: TrackedItemStateClaim,
   actionsByName: ReadonlyMap<string, Action>,
 ): boolean {
-  if (result.success !== true) return false;
   const name =
     typeof result.data?.actionName === "string" ? result.data.actionName : "";
   const tags = actionsByName.get(normalizeActionIdentifier(name))?.tags ?? [];
-  if (!TRACKED_ITEM_FAMILY_TAGS[family].some((tag) => tags.includes(tag)))
+  if (!TRACKED_ITEM_FAMILY_TAGS[claim.family].some((tag) => tags.includes(tag)))
     return false;
+  if (result.success !== true) return claim.absence;
   const applied = (result.effectReceipts ?? []).filter(
     (receipt) => receipt.outcome === "applied",
   );
