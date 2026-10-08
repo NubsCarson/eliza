@@ -12,6 +12,7 @@ import type {
   WorkspaceFinalization,
   WorkspaceService,
 } from "git-workspace-service";
+import { hardenedGitSpawn } from "./workspace-diff.js";
 import type {
   CommitOptions,
   PROptions,
@@ -28,13 +29,17 @@ export async function getStatus(
 ): Promise<WorkspaceStatusResult> {
   const { execFileSync } = await import("node:child_process");
 
-  const statusOutput = execFileSync("git", ["status", "--porcelain"], {
-    cwd: workspacePath,
+  const status = hardenedGitSpawn(workspacePath, ["status", "--porcelain"]);
+  const statusOutput = execFileSync("git", status.args, {
+    cwd: status.cwd,
+    env: status.env,
     encoding: "utf-8",
   });
 
-  const branchOutput = execFileSync("git", ["branch", "--show-current"], {
-    cwd: workspacePath,
+  const branch = hardenedGitSpawn(workspacePath, ["branch", "--show-current"]);
+  const branchOutput = execFileSync("git", branch.args, {
+    cwd: branch.cwd,
+    env: branch.env,
     encoding: "utf-8",
   }).trim();
 
@@ -78,15 +83,27 @@ export async function commit(
   const { execFileSync } = await import("node:child_process");
 
   if (options.all) {
-    execFileSync("git", ["add", "-A"], { cwd: workspacePath });
+    const add = hardenedGitSpawn(workspacePath, ["add", "-A"]);
+    execFileSync("git", add.args, { cwd: add.cwd, env: add.env });
   }
 
-  execFileSync("git", ["commit", "-m", options.message], {
-    cwd: workspacePath,
+  // --no-verify is the belt beside core.hooksPath=/dev/null: a helper-written
+  // pre-commit/commit-msg hook never runs when the runtime makes this commit.
+  const commitSpawn = hardenedGitSpawn(workspacePath, [
+    "commit",
+    "--no-verify",
+    "-m",
+    options.message,
+  ]);
+  execFileSync("git", commitSpawn.args, {
+    cwd: commitSpawn.cwd,
+    env: commitSpawn.env,
   });
 
-  const hash = execFileSync("git", ["rev-parse", "HEAD"], {
-    cwd: workspacePath,
+  const revParse = hardenedGitSpawn(workspacePath, ["rev-parse", "HEAD"]);
+  const hash = execFileSync("git", revParse.args, {
+    cwd: revParse.cwd,
+    env: revParse.env,
     encoding: "utf-8",
   }).trim();
 

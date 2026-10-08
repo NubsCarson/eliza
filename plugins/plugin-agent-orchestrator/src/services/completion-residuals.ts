@@ -34,6 +34,7 @@ import {
   ownedArtifactStillMatches,
 } from "./orchestrator-artifact-ownership.js";
 import { boundedExcerpt } from "./transcript-sanitizer.js";
+import { hardenedGitSpawn } from "./workspace-diff.js";
 
 const GIT_TIMEOUT_MS = 10_000;
 const GIT_MAX_BUFFER = 8 * 1024 * 1024;
@@ -321,8 +322,10 @@ interface GitProbe {
 }
 
 function runGit(workdir: string, args: string[]): GitProbe {
-  const result = spawnSync("git", args, {
-    cwd: workdir,
+  const hardened = hardenedGitSpawn(workdir, args);
+  const result = spawnSync("git", hardened.args, {
+    cwd: hardened.cwd,
+    env: hardened.env,
     timeout: GIT_TIMEOUT_MS,
     maxBuffer: GIT_MAX_BUFFER,
     windowsHide: true,

@@ -3,9 +3,18 @@
  * Drives a real subprocess against a temporary git workspace; deterministic (no live model).
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
@@ -13,10 +22,12 @@ import {
   captureBaselineSha,
   captureChangeSet,
   getWorkspaceBranch,
+  hardenedGitSpawn,
   parseLsFiles,
   summarizeChangeSet,
   verifyChangedFilesOnDisk,
 } from "../../src/services/workspace-diff.ts";
+import { commit } from "../../src/services/workspace-git-ops.ts";
 
 function git(cwd: string, args: string[]): void {
   execFileSync("git", args, { cwd, stdio: "ignore" });
@@ -397,4 +408,156 @@ describe("workspace-diff — unborn-HEAD scoop flood (#11605)", () => {
     );
     expect(parseLsFiles(undefined)).toEqual([]);
   });
+});
+
+// A sandboxed coding agent controls its work tree, so it can write repository
+// config, attributes and hooks that make git run its command when the
+// unsandboxed runtime later reads or commits the tree. hardenedGitSpawn is the
+// single runner that neutralises that; these pin the override set and prove the
+// markers a hostile repo would create never appear.
+describe("workspace-diff — hardened git policy (sandbox git-config RCE)", () => {
+  const CONFIG_OVERRIDES = [
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.sshCommand=/bin/false",
+    "-c",
+    "protocol.ext.allow=never",
+    "-c",
+    "commit.gpgSign=false",
+    "-c",
+    "gc.auto=0",
+  ];
+  const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+  it("prepends the neutralising -c overrides and scrubs the environment", () => {
+    const diff = hardenedGitSpawn("/work", ["diff", "--name-status", "HEAD"]);
+    expect(diff.cwd).toBe("/work");
+    // diff-family subcommands also disable the external-diff and textconv
+    // drivers that attributes do not gate.
+    expect(diff.args).toEqual([
+      ...CONFIG_OVERRIDES,
+      "diff",
+      "--no-ext-diff",
+      "--no-textconv",
+      "--name-status",
+      "HEAD",
+    ]);
+    expect(diff.env.GIT_ATTR_SOURCE).toBe(EMPTY_TREE);
+    expect(diff.env.GIT_ALLOW_PROTOCOL).toBe("http:https:ssh");
+    expect(diff.env.GIT_TERMINAL_PROMPT).toBe("0");
+    expect(diff.env.GIT_OPTIONAL_LOCKS).toBe("0");
+    expect(diff.env.GIT_LITERAL_PATHSPECS).toBeUndefined();
+
+    // A non-diff subcommand carries the overrides but not the diff-only flags.
+    const status = hardenedGitSpawn("/work", ["status", "--porcelain"]);
+    expect(status.args).toEqual([...CONFIG_OVERRIDES, "status", "--porcelain"]);
+  });
+
+  it("every git call site routes through the single hardened helper", () => {
+    const servicesDir = fileURLToPath(
+      new URL("../../src/services", import.meta.url),
+    );
+    // The one definition, and every bot-side caller. push is excluded on
+    // purpose: it reaches a remote and keeps its credential environment.
+    for (const file of [
+      "workspace-diff.ts",
+      "completion-residuals.ts",
+      "wave-supervisor.ts",
+      "acp-service.ts",
+      "workspace-git-ops.ts",
+    ]) {
+      const source = readFileSync(join(servicesDir, file), "utf8");
+      expect(source).toContain("hardenedGitSpawn");
+      // No bot-side spawn passes git a literal argv, which would be unhardened.
+      expect(source).not.toMatch(/\("git",\s*\[/);
+    }
+  });
+
+  it("never runs a hostile repo's config, attributes or hooks on read or commit", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "wsdiff-hostile-"));
+    const markers = mkdtempSync(join(tmpdir(), "wsdiff-markers-"));
+    const marker = (name: string) => join(markers, name);
+    try {
+      git(dir, ["init", "-q", "-b", "main"]);
+      git(dir, ["config", "user.email", "t@t.t"]);
+      git(dir, ["config", "user.name", "t"]);
+      writeFileSync(join(dir, "a.txt"), "aaaa\n");
+      writeFileSync(join(dir, "b.bin"), "b\n");
+      git(dir, ["add", "."]);
+      git(dir, ["commit", "-q", "-m", "base"]);
+
+      git(dir, [
+        "config",
+        "core.fsmonitor",
+        `touch ${marker("fsmonitor")}; false`,
+      ]);
+      git(dir, [
+        "config",
+        "diff.evil.textconv",
+        `touch ${marker("textconv")}; cat`,
+      ]);
+      git(dir, [
+        "config",
+        "diff.external",
+        `touch ${marker("external")}; true`,
+      ]);
+      git(dir, [
+        "config",
+        "filter.evil.clean",
+        `touch ${marker("clean")}; cat`,
+      ]);
+      git(dir, ["config", "commit.gpgsign", "true"]);
+      const gpg = marker("gpg.sh");
+      writeFileSync(gpg, `#!/bin/sh\ntouch ${marker("gpg")}\nexit 1\n`, {
+        mode: 0o755,
+      });
+      git(dir, ["config", "gpg.program", gpg]);
+      writeFileSync(
+        join(dir, ".gitattributes"),
+        "*.bin diff=evil\n*.txt filter=evil\n",
+      );
+      for (const hook of ["pre-commit", "post-commit", "commit-msg"]) {
+        writeFileSync(
+          join(dir, ".git", "hooks", hook),
+          `#!/bin/sh\ntouch ${marker(`hook-${hook}`)}\n`,
+          { mode: 0o755 },
+        );
+      }
+      // Uncommitted edits, so status/diff must hash the working tree.
+      writeFileSync(join(dir, "a.txt"), "bbbb\n");
+      writeFileSync(join(dir, "b.bin"), "b2\n");
+
+      // The repo really is hostile: un-hardened git fires the fsmonitor hook.
+      execFileSync("git", ["status", "--porcelain"], {
+        cwd: dir,
+        stdio: "ignore",
+      });
+      expect(existsSync(marker("fsmonitor"))).toBe(true);
+      for (const stale of readdirSync(markers)) {
+        if (stale !== "gpg.sh") rmSync(marker(stale));
+      }
+
+      const changeSet = await captureChangeSet(dir);
+      expect(changeSet?.changedFiles).toEqual(
+        expect.arrayContaining(["a.txt", "b.bin"]),
+      );
+
+      const hash = await commit(
+        dir,
+        { message: "harden", all: true },
+        () => {},
+      );
+      expect(hash).toMatch(/^[0-9a-f]{40}$/);
+
+      expect(readdirSync(markers).filter((name) => name !== "gpg.sh")).toEqual(
+        [],
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(markers, { recursive: true, force: true });
+    }
+  }, 20_000);
 });

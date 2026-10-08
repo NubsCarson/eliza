@@ -110,7 +110,10 @@ import {
   assertSafeGitRemote,
   normalizeRepositoryInput,
 } from "./repo-input.js";
-import { capturePrGateChangeSet } from "./workspace-diff.js";
+import {
+  capturePrGateChangeSet,
+  GIT_ALLOWED_PROTOCOLS,
+} from "./workspace-diff.js";
 import {
   commit as gitCommit,
   createPR as gitCreatePR,
@@ -361,13 +364,10 @@ export function createGitHubPatProvider(
   };
 }
 
-// Restrict which transports git may use for these spawns. Blocks `ext`
-// (arbitrary command execution), `file` (local repo disclosure), and the git://
-// daemon (unauthenticated / MITM-able), while keeping the transports real
-// remotes use. Defense-in-depth alongside assertSafeGitRemote — this also
-// covers transports reached indirectly (HTTP redirects, submodules).
-const GIT_ALLOWED_PROTOCOLS = "http:https:ssh";
-
+// Restrict which transports the clone/ls-remote spawns may use.
+// Defense-in-depth alongside assertSafeGitRemote — this also covers transports
+// reached indirectly (HTTP redirects, submodules). Shares the allowlist with
+// the hardened read/commit runner (GIT_ALLOWED_PROTOCOLS in workspace-diff).
 function gitHubTokenEnv(repo: string, token?: string): NodeJS.ProcessEnv {
   if (!token || !isGitHubRepository(repo)) {
     return { ...process.env, GIT_ALLOW_PROTOCOL: GIT_ALLOWED_PROTOCOLS };

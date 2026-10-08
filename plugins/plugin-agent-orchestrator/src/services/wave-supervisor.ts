@@ -24,6 +24,7 @@ import {
 } from "@elizaos/core";
 import type { TaskThreadDetailDto } from "./orchestrator-task-mapper.js";
 import type { CreateTaskInput } from "./orchestrator-task-types.js";
+import { hardenedGitSpawn } from "./workspace-diff.js";
 import { parseOwnerRepo } from "./workspace-github.js";
 import { preserveRegisteredWorkspace } from "./workspace-lifecycle.js";
 import type { WorkspaceRegistry } from "./workspace-registry.js";
@@ -513,8 +514,10 @@ function readWaveBudget(metadata: Record<string, unknown> | undefined): {
 
 function captureUncommittedFiles(workdir: string | null): string[] {
   if (!workdir) return [];
-  const result = spawnSync("git", ["status", "--porcelain=v1"], {
-    cwd: workdir,
+  const hardened = hardenedGitSpawn(workdir, ["status", "--porcelain=v1"]);
+  const result = spawnSync("git", hardened.args, {
+    cwd: hardened.cwd,
+    env: hardened.env,
     encoding: "utf8",
     timeout: 5_000,
     maxBuffer: 2 * 1024 * 1024,

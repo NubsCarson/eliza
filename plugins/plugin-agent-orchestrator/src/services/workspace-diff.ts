@@ -59,20 +59,78 @@ interface GitResult {
   status: number;
 }
 
-async function gitResult(workdir: string, args: string[]): Promise<GitResult> {
-  const env: NodeJS.ProcessEnv = { ...process.env, LC_ALL: "C" };
+// Transports git may use for any spawn here. Blocks `ext` (arbitrary command
+// execution), `file` (local repo disclosure) and the `git://` daemon
+// (unauthenticated / MITM-able) while keeping the transports real remotes use.
+export const GIT_ALLOWED_PROTOCOLS = "http:https:ssh";
+
+// Highest-precedence config that a helper-writable repository cannot override.
+// Only `-c` outranks repo-local config, so these neutralise a hostile
+// core.fsmonitor (status/diff), core.hooksPath (commit), core.sshCommand and an
+// ext/ssh lazy-fetch promisor (any read), commit signing, and the auto-gc hook.
+const HARDENED_GIT_CONFIG = [
+  "core.fsmonitor=false",
+  "core.hooksPath=/dev/null",
+  "core.sshCommand=/bin/false",
+  "protocol.ext.allow=never",
+  "commit.gpgSign=false",
+  "gc.auto=0",
+].flatMap((override) => ["-c", override]);
+
+const DIFF_SUBCOMMANDS = new Set(["diff", "log", "show", "whatchanged"]);
+
+/**
+ * The single hardened way to run git in a helper-writable work tree: the
+ * unsandboxed runtime inspects and commits trees a sandboxed coding agent
+ * controls, and git runs attacker-chosen commands from repository-local
+ * config, attributes and hooks there. This returns the argv and environment
+ * that close those vectors, for both async spawn and sync spawnSync/execFileSync
+ * call sites, so the policy lives in one place.
+ *
+ * `-c` overrides outrank repo-local config; GIT_ATTR_SOURCE resolves attributes
+ * from the empty tree so an in-tree `.gitattributes` cannot select a filter or
+ * diff driver; GIT_ALLOW_PROTOCOL and GIT_TERMINAL_PROMPT close the lazy-fetch
+ * and credential-prompt surfaces. diff-family subcommands also get
+ * --no-ext-diff/--no-textconv, which disable the external-diff and textconv
+ * drivers that attributes do not gate. A `.git/info/attributes` filter is the
+ * one residual flags cannot reach and needs the sandbox launcher instead.
+ */
+export function hardenedGitSpawn(
+  workdir: string,
+  args: readonly string[],
+): { cwd: string; args: string[]; env: NodeJS.ProcessEnv } {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    LC_ALL: "C",
+    GIT_OPTIONAL_LOCKS: "0",
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_ALLOW_PROTOCOL: GIT_ALLOWED_PROTOCOLS,
+    GIT_ATTR_SOURCE: EMPTY_TREE_HASH,
+  };
   // Capture owns selector semantics; inherited Git modes must not reinterpret
   // literal names or disable the explicit exclusion of descendant paths.
   delete env.GIT_LITERAL_PATHSPECS;
   delete env.GIT_GLOB_PATHSPECS;
   delete env.GIT_NOGLOB_PATHSPECS;
   delete env.GIT_ICASE_PATHSPECS;
+  const [subcommand, ...rest] = args;
+  const diffFlags =
+    subcommand !== undefined && DIFF_SUBCOMMANDS.has(subcommand)
+      ? ["--no-ext-diff", "--no-textconv"]
+      : [];
+  const subArgs =
+    subcommand === undefined ? [] : [subcommand, ...diffFlags, ...rest];
+  return { cwd: workdir, args: [...HARDENED_GIT_CONFIG, ...subArgs], env };
+}
+
+async function gitResult(workdir: string, args: string[]): Promise<GitResult> {
+  const hardened = hardenedGitSpawn(workdir, args);
   return new Promise((resolveResult, reject) => {
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
-    const child = spawn("git", args, {
-      cwd: workdir,
-      env,
+    const child = spawn("git", hardened.args, {
+      cwd: hardened.cwd,
+      env: hardened.env,
       timeout: GIT_TIMEOUT_MS,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
