@@ -35,6 +35,7 @@ import {
   ownedArtifactStillMatches,
 } from "./orchestrator-artifact-ownership.js";
 import { boundedExcerpt } from "./transcript-sanitizer.js";
+import { isPathInside } from "./workdir-validation.js";
 import { hardenedGitSpawn } from "./workspace-diff.js";
 
 const GIT_TIMEOUT_MS = 10_000;
@@ -241,9 +242,7 @@ export function outOfBoundsActions(
   for (const [root, group] of eventsByWorkdir) {
     const ledger = extractWriteLedger(group);
     for (const written of [...ledger.verified, ...ledger.indeterminate]) {
-      if (!path.isAbsolute(written)) continue;
-      const relative = path.relative(path.resolve(root), path.resolve(written));
-      if (relative.startsWith("..") || path.isAbsolute(relative)) {
+      if (path.isAbsolute(written) && !isPathInside(root, written)) {
         items.add(`wrote outside the workdir: ${written}`);
       }
     }
