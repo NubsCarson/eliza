@@ -808,8 +808,6 @@ type TrajectoryCapture = {
   timestamp: number;
   apply: (trajectory: PersistedTrajectory) => readonly string[];
   afterSave?: () => void;
-  /** An action settled after terminalization keeps its unconditional write. */
-  closed?: () => Promise<void>;
 };
 
 const pendingCaptureBatches = new WeakMap<
@@ -949,11 +947,15 @@ async function persistTrajectoryCaptures(
       }
       for (const capture of applied) capture.afterSave?.();
     }
-    if (rejected.length === 1) throw rejected[0];
-    if (rejected.length > 1) {
-      throw new AggregateError(rejected, "Trajectory captures were rejected");
-    }
+    throwRejected(rejected);
     return;
+  }
+}
+
+function throwRejected(errors: unknown[]): void {
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1) {
+    throw new AggregateError(errors, "Trajectory captures were rejected");
   }
 }
 
@@ -979,17 +981,29 @@ async function settleClosedTrajectoryCaptures(
       continue;
     }
     try {
-      await capture.closed?.();
+      // An action settled after terminalization keeps its unconditional write.
+      const trajectory = await loadTrajectoryById(runtime, trajectoryId);
+      if (!trajectory) {
+        throw new ElizaError(
+          "Parent trajectory is unavailable at action settlement",
+          {
+            code: "TRAJECTORY_PARENT_NOT_FOUND",
+            context: { trajectoryId, stepId: capture.stepId },
+          },
+        );
+      }
+      capture.apply(trajectory);
+      trajectory.updatedAt = new Date(capture.timestamp).toISOString();
+      await saveTrajectory(runtime, trajectory, {
+        changedStepIds: [capture.stepId],
+      });
     } catch (error) {
       // error-policy:J7 every terminal-owner record settles before the batch
       // reports its failures together.
       failures.push(error);
     }
   }
-  if (failures.length === 1) throw failures[0];
-  if (failures.length > 1) {
-    throw new AggregateError(failures, "Trajectory captures were rejected");
-  }
+  throwRejected(failures);
 }
 
 function startChildTrajectoryStep(
@@ -1237,21 +1251,6 @@ function completeTrajectoryAction(
     rewardComponentsValue === undefined
       ? undefined
       : normalizeJsonRecord(rewardComponentsValue, "rewardComponents");
-  const settle = (trajectory: PersistedTrajectory): string[] => {
-    const step = ensureStep(trajectory, normalizedStepId, action.timestamp);
-    step.kind = "action";
-    step.action = action;
-    if (action.immediateReward !== undefined) {
-      trajectory.totalReward += action.immediateReward;
-    }
-    if (rewardComponents !== undefined) {
-      trajectory.rewardComponents = {
-        ...trajectory.rewardComponents,
-        ...rewardComponents,
-      };
-    }
-    return [normalizedStepId];
-  };
   enqueueTrajectoryCapture(
     runtime,
     owner,
@@ -1260,30 +1259,20 @@ function completeTrajectoryAction(
       kind: "action",
       stepId: normalizedStepId,
       timestamp: action.timestamp,
-      apply: settle,
-      // A settlement after terminalization keeps its unconditional write.
-      closed: async () => {
-        const trajectory = await loadTrajectoryById(
-          runtime,
-          normalizedTrajectoryId,
-        );
-        if (!trajectory) {
-          throw new ElizaError(
-            "Parent trajectory is unavailable at action settlement",
-            {
-              code: "TRAJECTORY_PARENT_NOT_FOUND",
-              context: {
-                trajectoryId: normalizedTrajectoryId,
-                stepId: normalizedStepId,
-              },
-            },
-          );
+      apply: (trajectory) => {
+        const step = ensureStep(trajectory, normalizedStepId, action.timestamp);
+        step.kind = "action";
+        step.action = action;
+        if (action.immediateReward !== undefined) {
+          trajectory.totalReward += action.immediateReward;
         }
-        settle(trajectory);
-        trajectory.updatedAt = new Date(action.timestamp).toISOString();
-        await saveTrajectory(runtime, trajectory, {
-          changedStepIds: [normalizedStepId],
-        });
+        if (rewardComponents !== undefined) {
+          trajectory.rewardComponents = {
+            ...trajectory.rewardComponents,
+            ...rewardComponents,
+          };
+        }
+        return [normalizedStepId];
       },
     },
     shouldWrite,
