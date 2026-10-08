@@ -294,8 +294,8 @@ describe("resolveCodingBackend operator allow lock-list", () => {
 });
 
 describe("resolveCodingBackend owner-only backends", () => {
-  // The live shape: Cerebras-backed elizaos for everyone, the owner's own
-  // subscription logins (claude/codex) only for work the owner asked for.
+  // A shared default backend for everyone, the owner's own subscription
+  // logins (claude/codex) only for work the owner asked for.
   const ownerOnlyRouting = {
     coding: {
       default: "elizaos",

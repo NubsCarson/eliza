@@ -1450,10 +1450,6 @@ describe("deterministic completion-residuals gate", () => {
     expect(fake.sent.at(-1)?.text).toContain("not counted as a failed attempt");
   });
 
-  // Live 2026-10-07 cat-dice: the judge prompt carried the whole 1,065,026-char
-  // turn transcript (three screenshot reads), Cerebras rejected it at 733,225
-  // tokens against a 131,000-token limit, and the inconclusive retry
-  // re-engaged the worker to re-report the same evidence.
   it("a provider context-length rejection parks the task without re-engaging the worker", async () => {
     const fake = makeFakeAcp();
     const store = new OrchestratorTaskStore({ backend: "memory" });
@@ -2397,7 +2393,7 @@ describe("persisted verification recovery", () => {
   );
 });
 
-describe("verification boundary (live 2026-10-07 bubble-pop Traefik change)", () => {
+describe("verification boundary", () => {
   let savedFlag: string | undefined;
   beforeEach(() => {
     savedFlag = process.env.ELIZA_ORCHESTRATOR_AUTO_GOAL_VERIFY;
@@ -2413,7 +2409,7 @@ describe("verification boundary (live 2026-10-07 bubble-pop Traefik change)", ()
     const fake = makeFakeAcp();
     const store = new OrchestratorTaskStore({ backend: "memory" });
     const { taskId, sessionId } = await seedTaskWithSession(store, [
-      "served at https://nubilio.org/apps/bubble-pop/",
+      "served at https://example.com/apps/demo-app/",
     ]);
     await store.addEvent({
       id: "evt-kubectl",
@@ -2428,7 +2424,7 @@ describe("verification boundary (live 2026-10-07 bubble-pop Traefik change)", ()
           status: "completed",
           rawInput: {
             command:
-              "sudo -n kubectl apply -f k8s/bubble-pop-noslash.yaml 2>&1",
+              "sudo -n kubectl apply -f k8s/demo-app.yaml 2>&1",
           },
         },
       },
@@ -2452,7 +2448,7 @@ describe("verification boundary (live 2026-10-07 bubble-pop Traefik change)", ()
       (event) => event.eventType === "out_of_bounds_actions_found",
     );
     expect(found?.data.actions).toEqual([
-      "ran: sudo -n kubectl apply -f k8s/bubble-pop-noslash.yaml 2>&1",
+      "ran: sudo -n kubectl apply -f k8s/demo-app.yaml 2>&1",
     ]);
     expect(doc?.task.metadata.autoVerifyAttempts).toBeUndefined();
     expect(runtime.useModel).not.toHaveBeenCalled();
@@ -2463,7 +2459,7 @@ describe("verification boundary (live 2026-10-07 bubble-pop Traefik change)", ()
     const fake = makeFakeAcp();
     const store = new OrchestratorTaskStore({ backend: "memory" });
     const { taskId, sessionId } = await seedTaskWithSession(store, [
-      "served at https://nubilio.org/apps/bubble-pop/",
+      "served at https://example.com/apps/demo-app/",
     ]);
     await store.addEvent({
       id: "evt-predecessor-kubectl",
@@ -2518,7 +2514,7 @@ describe("verification boundary (live 2026-10-07 bubble-pop Traefik change)", ()
   it("a plain validate cannot promote a task whose ledger holds a host command; an override records it", async () => {
     const store = new OrchestratorTaskStore({ backend: "memory" });
     const { taskId, sessionId } = await seedTaskWithSession(store, [
-      "served at https://nubilio.org/apps/bubble-pop/",
+      "served at https://example.com/apps/demo-app/",
     ]);
     await store.addEvent({
       id: "evt-systemctl",
@@ -2530,7 +2526,7 @@ describe("verification boundary (live 2026-10-07 bubble-pop Traefik change)", ()
         toolCall: {
           id: "t1",
           kind: "execute",
-          rawInput: { command: "bash -lc 'sudo systemctl restart traefik'" },
+          rawInput: { command: "bash -lc 'sudo systemctl restart proxy'" },
         },
       },
       timestamp: Date.now(),
@@ -2548,7 +2544,7 @@ describe("verification boundary (live 2026-10-07 bubble-pop Traefik change)", ()
     const detail = await service.validateTask(taskId, {
       passed: true,
       humanOverride: true,
-      evidence: "owner reviewed the traefik restart",
+      evidence: "owner reviewed the proxy restart",
     });
     expect(detail?.status).toBe("done");
     const passed = (await store.getTask(taskId))?.events.find(
@@ -2558,7 +2554,7 @@ describe("verification boundary (live 2026-10-07 bubble-pop Traefik change)", ()
       residuals: [
         {
           kind: "out_of_bounds_actions",
-          items: ["ran: bash -lc 'sudo systemctl restart traefik'"],
+          items: ["ran: bash -lc 'sudo systemctl restart proxy'"],
         },
       ],
     });
@@ -2610,7 +2606,7 @@ describe("verification boundary (live 2026-10-07 bubble-pop Traefik change)", ()
         id: "local-apps",
         workdir: routeRoot,
         urlMappings: [
-          { urlPrefix: "https://nubilio.org/apps/", localPath: "data/apps/" },
+          { urlPrefix: "https://example.com/apps/", localPath: "data/apps/" },
         ],
       },
     ]);
@@ -2620,21 +2616,21 @@ describe("verification boundary (live 2026-10-07 bubble-pop Traefik change)", ()
       const runtime = makeRuntime(fake.service, () =>
         JSON.stringify({
           criteria: [
-            "served at https://nubilio.org/apps/bubble-pop without redirect or error",
-            "the page shows poppable bubbles",
+            "served at https://example.com/apps/demo-app without redirect or error",
+            "the page shows the board",
             "the files exist under the workdir",
           ],
         }),
       );
       const service = createService(runtime as never, { store });
       const detail = await service.createTask({
-        title: "bubble pop",
-        goal: "build a tiny bubble pop page at nubilio.org/apps/bubble-pop",
+        title: "demo app",
+        goal: "build a tiny demo page at example.com/apps/demo-app",
         kind: "app-build",
         workdir: routeRoot,
       });
       expect(detail.acceptanceCriteria[0]).toBe(
-        "served at https://nubilio.org/apps/bubble-pop/ without redirect or error",
+        "served at https://example.com/apps/demo-app/ without redirect or error",
       );
     } finally {
       if (oldRoutes === undefined) delete process.env.TASK_AGENT_WORKDIR_ROUTES;
@@ -2664,7 +2660,7 @@ describe("verification boundary (live 2026-10-07 bubble-pop Traefik change)", ()
   });
 });
 
-describe("correction pacing (live 2026-10-07 tip-calc: 3 corrections in 6 s)", () => {
+describe("correction pacing", () => {
   let savedFlag: string | undefined;
   beforeEach(() => {
     savedFlag = process.env.ELIZA_ORCHESTRATOR_AUTO_GOAL_VERIFY;

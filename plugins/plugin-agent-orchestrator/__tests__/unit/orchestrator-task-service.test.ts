@@ -1669,12 +1669,9 @@ describe("OrchestratorTaskService — event bridge session status", () => {
   });
 
   it("stores an excerpt of a close's accumulated output, not all of it", async () => {
-    // Live 2026-10-07 bubble-pop: each close's `stopped` stored the whole
-    // session output (1.8 MB) twice, and every streamed chunk then re-read and
-    // rewrote the 16.7 MB document; verifier verdicts waited 6-8 minutes.
     const { service, acp, taskId, sessionId } = await withSpawnedSession();
     await drive(acp, sessionId, "task_complete", { response: "shipped it" });
-    const output = `HEAD-OF-TURN-1\n${"x".repeat(1_800_000)}\nbubble pop is live`;
+    const output = `HEAD-OF-TURN-1\n${"x".repeat(1_800_000)}\nthe page is live`;
     await drive(acp, sessionId, "stopped", { sessionId, response: output });
 
     const stop = must(
@@ -1686,7 +1683,7 @@ describe("OrchestratorTaskService — event bridge session status", () => {
     const response = String(stop.data.response);
     expect(response.length).toBeLessThan(21_000);
     expect(response).toContain("HEAD-OF-TURN-1");
-    expect(response).toContain("bubble pop is live");
+    expect(response).toContain("the page is live");
     expect(response).toContain(
       "complete text: this session's task_complete events",
     );
@@ -1703,7 +1700,7 @@ describe("OrchestratorTaskService — event bridge session status", () => {
     const detail = must(await service.spawnAgentForTask(task.id), "spawn");
     const sessionId = must(detail.sessions[0], "session").sessionId;
     const getTask = vi.spyOn(store, "getTask");
-    await drive(acp, sessionId, "message", { text: "popping bubbles" });
+    await drive(acp, sessionId, "message", { text: "drawing the board" });
     expect(getTask).not.toHaveBeenCalled();
     getTask.mockRestore();
   });
@@ -1719,8 +1716,8 @@ describe("OrchestratorTaskService — event bridge session status", () => {
   }
 
   it("writes a burst of streamed chunks as one or two rows, in stream order around a tool event", async () => {
-    // Live: every few-token chunk was an event row plus a message row, each a
-    // full read and rewrite of the task document (16.7 MB on bubble-pop).
+    // Unbuffered, every few-token chunk is an event row plus a message row,
+    // each a full read and rewrite of the task document.
     const { acp, service, store, taskId, sessionId } = await spawnedWithStore();
     const chunks = Array.from({ length: 20 }, (_, i) => `part ${i}. `);
     for (const text of chunks) acp.emit(sessionId, "message", { text });

@@ -452,7 +452,7 @@ describe("verifyGoalCompletion (orchestration paths)", () => {
   });
 
   it("classifies a provider context-length rejection as a terminal overflow", async () => {
-    // The shape plugin-openai surfaces for Cerebras (live 2026-10-07).
+    // The shape an OpenAI-compatible provider surfaces.
     const rejection = Object.assign(
       new Error(
         "Bad Request: Please reduce the length of the messages or completion. Current length is 733225 while limit is 131000",
@@ -522,7 +522,7 @@ describe("verifyGoalCompletion (orchestration paths)", () => {
   });
 });
 
-describe("reported blocker (live 2026-10-07 bubble-pop)", () => {
+describe("reported blocker", () => {
   it("asks the judge for a blocker the worker reported for an unmet criterion", () => {
     const prompt = buildVerificationPrompt({
       goal: "X",
