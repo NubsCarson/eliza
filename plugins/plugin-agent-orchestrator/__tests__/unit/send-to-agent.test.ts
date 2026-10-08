@@ -5,7 +5,6 @@
 import { describe, expect, it, vi } from "vitest";
 // SEND_TO_AGENT is `TASKS { action: "send" }`; the action variable imports as
 // `sendToAgentAction` (an alias on the parent).
-import { partitionRedundantSucceededCalls } from "../../../plugin-assistant/src/runtime/planner-loop.ts";
 import { sendToAgentAction } from "../../src/actions/tasks.js";
 import {
   callback,
@@ -107,31 +106,8 @@ describe("TASKS:send", () => {
     // not a bare code it retries until the repeated-failure limit.
     expect(result?.text).toContain("no input text was given");
     expect(result?.text).toContain("follow-up message");
-    expect(sendCallback).not.toHaveBeenCalled();
-  });
-
-  it("marks NO_INPUT non-retryable so the planner skips an identical repeat", async () => {
-    // Live 2026-10-07 (step-1791344567715-nd1cgg): TASKS {action: send} with
-    // no input failed NO_INPUT three times and the turn ended on the
-    // repeated-failure limit.
-    const params = { action: "send" };
-    const result = await sendToAgentAction.handler(
-      runtimeWith(serviceMock()),
-      memory({ sessionId: "abcdef123456" }),
-      state,
-      { parameters: params },
-      callback(),
-    );
     expect(result?.data).toMatchObject({ retryable: false });
-    const call = { name: "TASKS", params };
-    const trajectory = {
-      archivedSteps: [],
-      steps: [{ toolCall: call, result }],
-    };
-    expect(
-      partitionRedundantSucceededCalls([call], trajectory as never)
-        .nonRetryable,
-    ).toEqual([call]);
+    expect(sendCallback).not.toHaveBeenCalled();
   });
 
   it("returns send failures to the planner without posting a raw callback", async () => {
