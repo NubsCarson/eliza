@@ -1042,10 +1042,11 @@ export const browserAction: Action = {
       return {
         text: `Browser action failed: ${errorText}`,
         success: false,
-        // A pre-dispatch decline means no browser can run this operation now
-        // and nothing ran. Typed as a missing capability it returns a nested
-        // BROWSER planner to its parent, whose other tools can still answer.
-        ...(dispatchFailure?.fallbackSafe
+        // UNAVAILABLE means no browser can act now and nothing ran. Typed as a
+        // missing capability it returns a nested BROWSER planner to its
+        // parent, whose other tools can still answer. UNSUPPORTED declines one
+        // operation only, so the planner may still pick another.
+        ...(dispatchFailure?.kind === "UNAVAILABLE"
           ? {
               failureProvenance: {
                 kind: "missing_capability" as const,

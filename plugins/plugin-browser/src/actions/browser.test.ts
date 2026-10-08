@@ -1324,39 +1324,37 @@ describe("BROWSER action propagates typed dispatch failures (#18258 review)", ()
     );
   });
 
-  it.each(["UNAVAILABLE", "UNSUPPORTED"] as const)(
-    "types a %s pre-dispatch decline as a missing capability",
-    async (kind) => {
-      const { BrowserDispatchFailure } = await import("../dispatch-types.js");
-      const service = {
-        execute: vi.fn(async () => {
-          throw new BrowserDispatchFailure(
-            kind,
-            'No browser target is available for subaction "navigate". Registered targets: workspace, chromium-device.',
-            { targetId: null },
-          );
-        }),
-      };
-      const { result } = await runBrowserAction({
-        service: service as never,
-        parameters: {
-          action: "navigate",
-          url: "https://github.com/elizaOS/eliza/releases",
-        },
-      });
-      expect(result).toMatchObject({
-        success: false,
-        failureProvenance: {
-          kind: "missing_capability",
-          boundary: "capability",
-          code: `BROWSER_${kind}`,
-          retryable: false,
-        },
-      });
-    },
-  );
+  it("types an UNAVAILABLE pre-dispatch decline as a missing capability", async () => {
+    const { BrowserDispatchFailure } = await import("../dispatch-types.js");
+    const service = {
+      execute: vi.fn(async () => {
+        throw new BrowserDispatchFailure(
+          "UNAVAILABLE",
+          'No browser target is available for subaction "navigate". Registered targets: workspace, chromium-device.',
+          { targetId: null },
+        );
+      }),
+    };
+    const { result } = await runBrowserAction({
+      service: service as never,
+      parameters: {
+        action: "navigate",
+        url: "https://github.com/elizaOS/eliza/releases",
+      },
+    });
+    expect(result).toMatchObject({
+      success: false,
+      failureProvenance: {
+        kind: "missing_capability",
+        boundary: "capability",
+        code: "BROWSER_UNAVAILABLE",
+        retryable: false,
+      },
+    });
+  });
 
   it.each([
+    ["UNSUPPORTED", "hover"],
     ["UNCERTAIN_OUTCOME", "click"],
     ["POLICY_BLOCKED", "navigate"],
   ] as const)(
