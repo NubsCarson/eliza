@@ -2604,11 +2604,13 @@ function fallbackTakesOver(route: ReturnType<typeof resolveModelRoute>): boolean
   );
 }
 
-/** HTTP status of a provider failure, read through an exhausted SDK retry envelope. */
+/** The provider's own failure, taken out of an exhausted SDK retry envelope. */
+function providerFailure(error: unknown): unknown {
+  return RetryError.isInstance(error) ? error.lastError : error;
+}
+
 function providerErrorStatus(error: unknown): number | undefined {
-  const failure = (RetryError.isInstance(error) ? error.lastError : error) as
-    | { statusCode?: number; status?: number }
-    | undefined;
+  const failure = providerFailure(error) as { statusCode?: number; status?: number } | undefined;
   return failure?.statusCode ?? failure?.status;
 }
 
@@ -3222,7 +3224,7 @@ async function generateTextByModelType(
     if (
       fallbackTakesOver(route) &&
       providerErrorStatus(error) === 429 &&
-      !isPermanentQuotaError(RetryError.isInstance(error) ? error.lastError : error) &&
+      !isPermanentQuotaError(providerFailure(error)) &&
       !delivered &&
       !params.signal?.aborted
     ) {
