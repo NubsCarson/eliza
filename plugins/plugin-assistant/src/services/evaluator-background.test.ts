@@ -65,7 +65,7 @@ const turn: Memory = {
   id: "00000000-0000-4000-8000-000000000001",
   roomId: "00000000-0000-4000-8000-000000000002",
   entityId: "00000000-0000-4000-8000-000000000003",
-  content: { text: "I live in Berlin." },
+  content: { text: "I live in Berlin.", channelType: ChannelType.DM },
   createdAt: 10,
 };
 function deferred<T>() {
@@ -890,7 +890,7 @@ describe("durable background memory", () => {
       ...message,
       id: stringToUuid("rename-next"),
       createdAt: 12,
-      content: { text: "capital of bhutan" },
+      content: { ...message.content, text: "capital of bhutan" },
     };
     await runtime.upsertMemory(next, "messages");
     const rows = await runtime.getMemories({
@@ -1253,7 +1253,7 @@ describe("durable background memory", () => {
       ...message,
       id: stringToUuid("cursor-trigger"),
       createdAt: 1_000,
-      content: { text: "capital of latvia" },
+      content: { ...message.content, text: "capital of latvia" },
     };
     await runtime.upsertMemory(trigger, "messages");
     const warn = vi.spyOn(runtime.logger, "warn");
@@ -1348,7 +1348,7 @@ describe("durable background memory", () => {
           // The last source, the job trigger, is the owner's.
           entityId: (pages - 1 - i) % 2 ? runtime.agentId : message.entityId,
           createdAt: 100 + i,
-          content: { text: `ride-along line ${i}.` },
+          content: { ...message.content, text: `ride-along line ${i}.` },
         },
         "messages",
       );
@@ -1445,6 +1445,8 @@ describe("durable background memory", () => {
     [ChannelType.GROUP, true],
     [ChannelType.VOICE_DM, true],
     [ChannelType.VOICE_GROUP, true],
+    // Stage 1 reads the checkpoint by the trigger's own channel, not its room's.
+    [undefined, false],
   ] as const)(
     "indexes supported progressive-context sources: %s",
     async (channelType, enabled) => {
@@ -1492,7 +1494,10 @@ describe("durable background memory", () => {
       ...message,
       id: stringToUuid("retention-assent"),
       createdAt: 12,
-      content: { text: "Yes. Keep that rule for this conversation." },
+      content: {
+        ...message.content,
+        text: "Yes. Keep that rule for this conversation.",
+      },
     };
     await runtime.upsertMemory(proposal, "messages");
     await runtime.upsertMemory(assent, "messages");
@@ -1518,7 +1523,7 @@ describe("durable background memory", () => {
       ...message,
       id: stringToUuid("retention-hi"),
       createdAt: 13,
-      content: { text: "hello from retention fixture" },
+      content: { ...message.content, text: "hello from retention fixture" },
     };
     const reply: Memory = {
       ...message,
@@ -1656,7 +1661,10 @@ describe("durable background memory", () => {
         ...message,
         id: stringToUuid(`cadence-${i}`),
         createdAt: 20 + i,
-        content: { text: `New original ${i}: keep its exact body.` },
+        content: {
+          ...message.content,
+          text: `New original ${i}: keep its exact body.`,
+        },
       };
       await runtime.upsertMemory(next, "messages");
       await service.enqueue(next, state, { phase: "post_turn" });
@@ -1711,7 +1719,7 @@ describe("durable background memory", () => {
       ...message,
       id: stringToUuid("linked-retention-next"),
       createdAt: 30,
-      content: { text: "hi" },
+      content: { ...message.content, text: "hi" },
     };
     await runtime.upsertMemory(reply, "messages");
     await runtime.upsertMemory(next, "messages");
@@ -1752,7 +1760,7 @@ describe("durable background memory", () => {
         ...message,
         id: stringToUuid(`retention-change-${change}`),
         createdAt: 20,
-        content: { text: "I prefer exact quotations." },
+        content: { ...message.content, text: "I prefer exact quotations." },
       };
       await runtime.upsertMemory(next, "messages");
       runtime.registerEvaluator(historyRetentionEvaluator);
@@ -1823,7 +1831,10 @@ describe("durable background memory", () => {
       ...message,
       id: stringToUuid("retention-reference"),
       createdAt: 20,
-      content: { text: "Keep following that earlier rule." },
+      content: {
+        ...message.content,
+        text: "Keep following that earlier rule.",
+      },
     };
     await runtime.upsertMemory(next, "messages");
     // Fill the existing continuity window so this exercises an actual review,
@@ -1834,7 +1845,7 @@ describe("durable background memory", () => {
         ...next,
         id: stringToUuid(`reference-batch-${i}`),
         createdAt: 20 + i,
-        content: { text: `Recent exchange ${i}` },
+        content: { ...next.content, text: `Recent exchange ${i}` },
       };
       await runtime.upsertMemory(latest, "messages");
     }

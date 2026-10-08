@@ -218,19 +218,15 @@ export const historyRetentionEvaluator: Evaluator<
     ],
   },
   async shouldRun({ runtime, message, options }) {
+    // Stage 1 reads this checkpoint only for a message whose own channel is
+    // progressive. A review for any other trigger has no reader.
     if (
       !options.extraction ||
       !message.id ||
-      message.entityId === runtime.agentId
+      message.entityId === runtime.agentId ||
+      !isProgressiveContextChannel(message.content.channelType)
     )
       return false;
-    // Reviewed-history projection applies to direct conversations and text groups.
-    // Older stored messages
-    // may omit channelType, so use their authoritative room in that case.
-    const channelType =
-      message.content.channelType ??
-      (await runtime.getRoom(message.roomId))?.type;
-    if (!isProgressiveContextChannel(channelType)) return false;
     const evidence = options.extraction;
     // Index continuation (no new sources): review acknowledged history through
     // the trigger turn while a window before it is unreviewed and the
