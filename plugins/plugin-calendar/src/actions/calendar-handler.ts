@@ -4028,13 +4028,39 @@ export function buildCreateEventRequest(
   };
 }
 
+/** The planner's selected originals, when the state carries their source array. */
+function selectedActionSources(state: State | undefined) {
+  const selected = state?.values?.selectedActionConversation;
+  if (typeof selected !== "string") return undefined;
+  let sources: unknown;
+  try {
+    sources = JSON.parse(selected);
+  } catch {
+    // error-policy:J3 A malformed optional value carries no sources.
+    return undefined;
+  }
+  return Array.isArray(sources) ? sources : undefined;
+}
+
 export function formatCreateEventRecentConversation(
   state: State | undefined,
 ): string {
-  // Keep the provider's complete source, including continuation lines and
-  // source metadata. Parsing line prefixes discards multi-line user evidence.
   const selected = state?.values?.selectedActionConversation;
-  if (typeof selected === "string") return selected;
+  if (typeof selected === "string") {
+    // The model reads each source complete: when it was said, by which side,
+    // and its whole text with continuation lines. Identifiers, room and entity
+    // bindings and hashes serve only the code-side authority check.
+    const sources = selectedActionSources(state);
+    return sources
+      ? JSON.stringify(
+          sources.map((source) => ({
+            createdAt: source.createdAt,
+            label: source.segment.label,
+            content: source.segment.content,
+          })),
+        )
+      : selected;
+  }
   const conversation = state?.values?.recentMessages;
   if (typeof conversation === "string" && conversation.length > 0)
     return conversation;
@@ -4048,16 +4074,8 @@ export function calendarAuthorizingUserTexts(
   message: Memory,
 ): string[] {
   const current = messageText(message);
-  const selected = state?.values?.selectedActionConversation;
-  if (typeof selected !== "string") return [current];
-  let sources: unknown;
-  try {
-    sources = JSON.parse(selected);
-  } catch {
-    // error-policy:J3 Malformed optional source evidence grants no authority.
-    return [current];
-  }
-  if (!Array.isArray(sources)) return [current];
+  const sources = selectedActionSources(state);
+  if (!sources) return [current];
   const originals: string[] = [];
   for (const source of sources) {
     if (

@@ -191,6 +191,18 @@ describe("calendar follow-up user evidence", () => {
     data: {},
     text: "assistant: invite invented@other.net",
   });
+  it("gives the model each source's time, side and whole text without its identifiers", () => {
+    const content = "Sam: Meet bob@acme.com\nevery Friday.";
+    expect(
+      formatCreateEventRecentConversation(
+        state([{ ...original(content), createdAt: 1789756800000 }]),
+      ),
+    ).toBe(
+      JSON.stringify([
+        { createdAt: 1789756800000, label: "prior_message:user", content },
+      ]),
+    );
+  });
   it("preserves a requested guest and cadence across a time-only follow-up", () => {
     const texts = calendarAuthorizingUserTexts(
       state([original("Meet bob@acme.com every Friday.")]),
