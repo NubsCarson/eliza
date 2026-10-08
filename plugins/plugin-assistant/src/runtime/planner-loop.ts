@@ -681,10 +681,7 @@ async function runPlannerLoopIterations(
   // falls through so the loop can still produce a real answer.
   //
   // Stage 1 marks a draft written for work it expects to run as pending.
-  // Before that work runs, the draft is a promise, never an answer: the opener
-  // gate admits a long acknowledgement ("on it. pulling your calendar for
-  // thursday and checking the theo call now, hang tight"), which would
-  // otherwise ship here or on required-tool exhaustion for work that never ran.
+  // Before that work runs, the draft is a promise, never an answer.
   const stageOneDraftPromisesWork =
     isPlainObject(stageOnePlan) && stageOnePlan.replyEffectStatus === "pending";
   if (
@@ -754,14 +751,9 @@ async function runPlannerLoopIterations(
   const canEvaluatePlannerTerminal =
     !codingMode && requiresIntentEvaluation && requireNonTerminalToolCall;
   // Judging the draft in place of the first planner call is a shortcut for
-  // previews and confirmation questions. A Calendar read Stage 1 bound as
-  // required is an operation the draft never ran: live 2026-10-07
-  // (step-1791366335180-fii8zp) a "nothing to cancel" draft was judged with no
-  // read of the event. So is a draft asserting a tracked item's state, which
-  // only a read or cancel of its family grounds at egress
-  // (step-1791366212767-kjm9fv, "it's not coming up at 6:02. nothing to
-  // cancel." with no lookup). Such a turn plans first; a planner REPLY
-  // proposal is still judged by the same evaluation.
+  // previews and confirmation questions. A draft written before a required
+  // read, or one asserting a tracked item's state, is judged only after the
+  // work ran; a planner REPLY proposal is still judged by the same evaluation.
   const calendarReadBindings = plannerContext.metadata?.calendarReadBindings;
   const stageOneDraftAwaitsExecution =
     (Array.isArray(calendarReadBindings) &&
@@ -2080,9 +2072,8 @@ async function runPlannerLoopIterations(
             getStreamingContext()?.abortSignal?.throwIfAborted();
             // error-policy:J4 judging the unexecuted Stage-1 draft replaced
             // only the first planner call. A judgment that failed before any
-            // output (live kjm9fv: STRUCTURED_OUTPUT_STALLED) approves nothing,
-            // so plan the request instead of handing the caller a draft whose
-            // operation never ran.
+            // output approves nothing, so plan the request instead of handing
+            // the caller a draft whose operation never ran.
             if (
               initialStageOneReply !== undefined &&
               (error instanceof ElizaError || isModelProviderError(error))
@@ -2830,10 +2821,8 @@ async function runPlannerLoopIterations(
     ) {
       // A nested planner sees only one umbrella's children. A missing
       // capability means none of them can do this now and nothing ran, yet
-      // the narrowed surface left the model only those children (live
-      // 2026-10-07: BROWSER with no browser target retried BROWSER and asked
-      // RESTORE_CONTEXT for the absent WEB_FETCH). Return the failure
-      // unevaluated; the parent judges it with its full tool surface.
+      // the narrowed surface left the model only those children. Return the
+      // failure unevaluated; the parent judges it with its full tool surface.
       return { status: "finished", trajectory };
     }
     if (
@@ -3286,9 +3275,7 @@ const RESTORE_CONTEXT_TOOL: ToolDefinition = {
  * Scopes that a restoration request can still read from this context. The
  * restoration check rejects any other scope as repeated restoration, and the
  * tool offers only these, so the model is never handed a scope whose call
- * ends the turn (live 2026-10-07: after FACTS was restored, the background
- * history deferral kept RESTORE_CONTEXT offered with scope=providers, and a
- * second providers read threw out of the nested BROWSER planner).
+ * ends the turn.
  *
  * The check additionally accepts scope=providers while an owned request
  * source is restorable (see callPlanner): that restoration is inserted by the
@@ -3434,9 +3421,6 @@ function renderPlannerModelInput(params: {
       id: "planner-provider-discovery",
       label: "planner_context",
       stable: false,
-      // Live 2026-10-07 (step-1791353579584-dfg5v0) "before using their
-      // syntax" sent the planner to restore FACTS twice for "the exact
-      // WEB_FETCH/WEB_SEARCH syntax"; the second read ended the turn.
       content: `Deferred provider references: ${JSON.stringify(deferred.available)}. Their notices describe stored context such as facts, records and standing instructions, not complete bodies. They never contain tool names, parameters or schemas: every offered tool's definition is already complete, and DISCOVER_ACTIONS, when offered, finds tools that are not listed. In this planner stage, call RESTORE_CONTEXT alone with scope=providers only when this request depends on a factual detail a notice withholds. Do not emit Stage-1 contextRequests here. No read is needed when supplied evidence and tools already cover this request.`,
     });
   if (diagnosticProjection.applied)
@@ -4663,11 +4647,10 @@ async function dispatchPlannerModelCall(params: {
     modelParams.providerOptions,
     modelInputBudget,
   );
-  // The chaining-loop window is a loop default (1,000,000), not the model's
-  // limit: live planner stages recorded it for a 131,072-token model and a
-  // 297K-token request reached the provider. A registration that declares its
-  // window owns the budget the provider guard enforces, as it does for the
-  // evaluator, and that dispatched budget is the one this stage records.
+  // The chaining-loop window is a loop default, not the model's limit. A
+  // registration that declares its window owns the budget the provider guard
+  // enforces, as it does for the evaluator, and that dispatched budget is the
+  // one this stage records.
   modelParams.prepareModelAttempt = (attempt, request) => {
     const window = attempt.metadata?.contextWindowTokens;
     if (typeof window !== "number" || !Number.isFinite(window) || window <= 0)
@@ -8832,8 +8815,7 @@ async function rescueReplyFromSuccessfulResults(
       messages,
     });
     const usage = extractUsage(raw);
-    // The rescue ran outside every recorded stage, so only [InferenceTiming]
-    // showed its call (live 2026-10-07, step-1791393701819-vx66yx).
+    // The rescue runs outside every other recorded stage.
     if (params.recorder && params.trajectoryId) {
       const endedAt = Date.now();
       await params.recorder
@@ -9738,7 +9720,7 @@ function shouldRecoverSilentFailedFinish(args: {
   if (args.trajectory.codingMode === true) return true;
   // Not silent in chat: the failed tool's own user-safe text, or a verified
   // action reply after it, already is the final message
-  // (terminalMessageWithFailureAuthority). The evaluator now sees
+  // (terminalMessageWithFailureAuthority). The evaluator sees
   // hasUnresolvedToolFailure, so approving that text with an empty
   // messageToUser ends success=false; it must not buy a retry round.
   return (
@@ -10828,9 +10810,7 @@ function userSafeCapturedAnswerCandidate(
 /**
  * The opener gate exists for an acknowledgement with nothing behind it ("On
  * it.", "Checking the price now."). A reply that continues past its opener is
- * an answer: live 2026-10-07 (step-1791372774381-joasgc) "on it. kicked off
- * the bubble pop build at <url> ... will ping you when it's live." was
- * discarded after a successful spawn, leaving the turn with zero deliveries.
+ * an answer.
  */
 function isBareProgressAcknowledgement(candidate: string): boolean {
   if (candidate.length <= 64) return true;
