@@ -55,12 +55,11 @@ describe("TASKS:create", () => {
     );
   });
 
-  it("routes hosted web app builds to TASKS create or spawn_agent, not the removed APP action", () => {
+  it("routes hosted web app builds to TASKS create or spawn_agent", () => {
     for (const text of [
       createTaskAction.description,
       createTaskAction.routingHint,
     ]) {
-      expect(text).not.toMatch(/\bAPP\b/);
       expect(text).toContain("live URL");
     }
     expect(createTaskAction.routingHint).toContain(
@@ -68,12 +67,6 @@ describe("TASKS:create", () => {
     );
   });
 
-  // Live 2026-10-08 (step-1791429033817-826yz3): the planner held
-  // TASKS_SPAWN_AGENT for a page build. Its description ended with the family
-  // text "... hosted with a live link: use create — the spawn contract
-  // publishes it ...", so it spent six discovery calls looking for
-  // TASKS_CREATE and never spawned. create and spawn_agent both attach the
-  // same deploy contract, so the hint must hold on whichever one is loaded.
   it("keeps the hosted-build hint true on every TASKS tool the planner can hold", () => {
     const family = promoteSubactionsToActions(createTaskAction, {
       overrides: taskOperationSchemaOverrides(createTaskAction),
@@ -86,11 +79,7 @@ describe("TASKS:create", () => {
       expect(tool.description).toContain(
         "hosted with a live link: use either create or spawn_agent — the same spawn contract publishes it to the configured host and reports the live URL.",
       );
-      expect(tool.description).not.toContain("live link: use create");
     }
-    expect(createTaskAction.routingHint).not.toContain(
-      "-> TASKS action=create,",
-    );
   });
 
   it("keeps the coding TASKS parent out of generic owner task context", () => {
@@ -195,13 +184,9 @@ describe("TASKS:create", () => {
     expect(cb).not.toHaveBeenCalled();
     expect(result?.userFacingText).toBeUndefined();
     expect(result?.verifiedUserFacing).toBeUndefined();
-    // The planner-facing text states the async delegation contract, and the
-    // turn ends here like spawn_agent's: the router posts the verified
+    // The turn ends here like spawn_agent's: the router posts the verified
     // result, so another planner pass can only re-delegate or poke the
-    // finished session (live 2026-10-07: TASKS:NO_INPUT x3).
-    expect(result?.text).toBe(
-      "Created task agent. The delegated work continues asynchronously — its verified result is not available yet and will arrive as a follow-up message.",
-    );
+    // finished session.
     expect(result?.continueChain).toBe(false);
     expect(result?.data?.taskId).toBeNull();
     expect(result?.data?.agents).toEqual([

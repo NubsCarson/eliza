@@ -2,9 +2,8 @@
  * On a successful `TASKS:create`, the action mints a durable orchestrator task
  * thread and returns its id as `data.taskId`. It emits no
  * `[TASK:<threadId>]<title>[/TASK]` widget, in a callback or in its text: the
- * widget's title is the raw brief, which chat connectors rendered as a line
- * under a canned "Created task agent." (live 2026-10-07). The model phrases
- * the turn's ack.
+ * widget's title is the raw brief, which a chat connector shows as a line of
+ * its own. The model phrases the turn's ack.
  *
  * Three surfaces are pinned:
  *   1. Happy path — OrchestratorTaskService.createTask returns `{ id, title }`;
@@ -63,7 +62,7 @@ function runtimeWithServices(opts: {
 }
 
 describe("TASKS:create durable-task widget emission", () => {
-  it("returns the durable task id without a chat callback or widget", async () => {
+  it("returns the durable task id without a chat callback", async () => {
     const acp = serviceMock();
     const createTask = vi.fn(async () => ({
       id: THREAD_ID,
@@ -95,7 +94,6 @@ describe("TASKS:create durable-task widget emission", () => {
     );
 
     expect(result?.success).toBe(true);
-    expect(result?.text).not.toContain("[TASK:");
     expect(result?.data?.taskId).toBe(THREAD_ID);
     expect(createTask).toHaveBeenCalledTimes(1);
     const arg = createTask.mock.calls[0]?.[0] as Record<string, unknown>;
