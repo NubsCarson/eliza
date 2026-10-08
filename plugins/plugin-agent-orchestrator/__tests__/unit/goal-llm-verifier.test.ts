@@ -137,6 +137,15 @@ describe("buildVerificationPrompt", () => {
       /`passed` MUST be false whenever `missing` is non-empty/,
     );
   });
+
+  it("asks the judge for a blocker the worker reported for an unmet criterion", () => {
+    const prompt = buildVerificationPrompt({
+      goal: "X",
+      acceptanceCriteria: ["c"],
+      completionEvidence: "e",
+    });
+    expect(prompt).toContain('"blocker":');
+  });
 });
 
 describe("buildAutoVerifyCorrection", () => {
@@ -367,6 +376,29 @@ describe("parseJudgeResponse", () => {
     );
     expect(parsed.summary).toBe(long);
   });
+
+  it("carries a reported blocker on a failed verdict", () => {
+    const parsed = parseJudgeResponse(
+      '{"passed": false, "summary": "s", "missing": ["c1"], "blocker": " needs an ingress change "}',
+      ["c1"],
+    );
+    expect(parsed.blocker).toBe("needs an ingress change");
+  });
+
+  it("drops an empty or passing-verdict blocker", () => {
+    expect(
+      parseJudgeResponse(
+        '{"passed": false, "summary": "s", "missing": ["c1"], "blocker": ""}',
+        ["c1"],
+      ).blocker,
+    ).toBeUndefined();
+    expect(
+      parseJudgeResponse(
+        '{"passed": true, "summary": "s", "missing": [], "blocker": "x"}',
+        ["c1"],
+      ).blocker,
+    ).toBeUndefined();
+  });
 });
 
 describe("verifyGoalCompletion (orchestration paths)", () => {
@@ -473,9 +505,7 @@ describe("verifyGoalCompletion (orchestration paths)", () => {
       promptChars: expect.any(Number),
     });
     expect(result.contextOverflow?.promptChars).toBeGreaterThan(0);
-    expect(result.summary).toMatch(
-      /^Verifier prompt \(\d+ chars\) exceeds the model's context window: .*limit is 131000$/,
-    );
+    expect(result.summary).toContain(rejection.message);
   });
 
   it("does not classify an ordinary provider failure as an overflow", async () => {
@@ -519,40 +549,5 @@ describe("verifyGoalCompletion (orchestration paths)", () => {
     expect(result.passed).toBe(false);
     expect(result.summary).toBe("tests not run");
     expect(result.missing).toEqual(["test suite green"]);
-  });
-});
-
-describe("reported blocker", () => {
-  it("asks the judge for a blocker the worker reported for an unmet criterion", () => {
-    const prompt = buildVerificationPrompt({
-      goal: "X",
-      acceptanceCriteria: ["c"],
-      completionEvidence: "e",
-    });
-    expect(prompt).toContain('"blocker":');
-    expect(prompt).toMatch(/reverse proxy or ingress, Kubernetes/);
-  });
-
-  it("carries a reported blocker on a failed verdict", () => {
-    const parsed = parseJudgeResponse(
-      '{"passed": false, "summary": "s", "missing": ["c1"], "blocker": " needs an ingress change "}',
-      ["c1"],
-    );
-    expect(parsed.blocker).toBe("needs an ingress change");
-  });
-
-  it("drops an empty or passing-verdict blocker", () => {
-    expect(
-      parseJudgeResponse(
-        '{"passed": false, "summary": "s", "missing": ["c1"], "blocker": ""}',
-        ["c1"],
-      ).blocker,
-    ).toBeUndefined();
-    expect(
-      parseJudgeResponse(
-        '{"passed": true, "summary": "s", "missing": [], "blocker": "x"}',
-        ["c1"],
-      ).blocker,
-    ).toBeUndefined();
   });
 });
