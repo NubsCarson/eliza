@@ -105,6 +105,7 @@ async function runAmbientTurn(replyText: string) {
     },
     createdAt: Date.now(),
   };
+  const onResponseDecision = vi.fn();
   await new DefaultMessageService().handleMessage(
     runtime,
     message,
@@ -112,10 +113,14 @@ async function runAmbientTurn(replyText: string) {
       deliveries.push(content);
       return [];
     },
+    { onResponseDecision },
   );
-  return deliveries
-    .map((content) => (typeof content.text === "string" ? content.text : ""))
-    .filter((text) => text.trim());
+  return {
+    delivered: deliveries
+      .map((content) => (typeof content.text === "string" ? content.text : ""))
+      .filter((text) => text.trim()),
+    onResponseDecision,
+  };
 }
 
 describe("unaddressed chime-in cut off mid-sentence", () => {
@@ -126,12 +131,16 @@ describe("unaddressed chime-in cut off mid-sentence", () => {
     vi.unstubAllEnvs();
   });
 
-  it("stays silent instead of shipping the fragment", async () => {
-    expect(await runAmbientTurn(CUT_OFF)).toEqual([]);
+  it("stays silent, without the respond signal, instead of shipping the fragment", async () => {
+    const turn = await runAmbientTurn(CUT_OFF);
+    expect(turn.delivered).toEqual([]);
+    expect(turn.onResponseDecision).not.toHaveBeenCalled();
   });
 
   it("still delivers a finished chime-in", async () => {
     const finished = `${CUT_OFF.trim()} the vault.`;
-    expect(await runAmbientTurn(finished)).toEqual([finished]);
+    const turn = await runAmbientTurn(finished);
+    expect(turn.delivered).toEqual([finished]);
+    expect(turn.onResponseDecision).toHaveBeenCalledTimes(1);
   });
 });

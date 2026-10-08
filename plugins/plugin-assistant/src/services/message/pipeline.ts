@@ -843,6 +843,28 @@ export async function runV5MessageRuntimeStage1(
       };
     }
 
+    // Nobody asked: a chime-in cut off mid-sentence is withheld, never
+    // shipped as a fragment or swapped for fixed copy. A silent turn must
+    // return before the commit signal below.
+    if (
+      route.type === "final_reply" &&
+      !resumedPlanner &&
+      ambientTurn &&
+      sourceReplyForRouting === undefined &&
+      replyEndsMidClause(route.reply)
+    ) {
+      args.runtime.logger?.warn?.(
+        { src: "service:message", roomId: args.message.roomId },
+        "[message] Unaddressed Stage-1 reply ends mid-sentence; staying silent",
+      );
+      return {
+        kind: "terminal",
+        action: "IGNORE",
+        messageHandler,
+        state: args.state,
+      };
+    }
+
     // Past this point the Stage-1 model has committed this turn to a
     // response (final reply or planning). Surface the per-message decision
     // so a later runtime failure can qualify for a visible failure reply
@@ -908,20 +930,6 @@ export async function runV5MessageRuntimeStage1(
         // the failure path (already logged above).
         reply = recovered !== null ? recovered : "";
         protectedReply = undefined;
-      }
-      // Nobody asked: a chime-in cut off mid-sentence is withheld, never
-      // shipped as a fragment or swapped for fixed copy (live zw1gd6).
-      if (ambientTurn && !protectedReply && replyEndsMidClause(reply)) {
-        args.runtime.logger?.warn?.(
-          { src: "service:message", roomId: args.message.roomId },
-          "[message] Unaddressed Stage-1 reply ends mid-sentence; staying silent",
-        );
-        return {
-          kind: "terminal",
-          action: "IGNORE",
-          messageHandler,
-          state: args.state,
-        };
       }
       if (
         !protectedReply &&
