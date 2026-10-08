@@ -5,15 +5,17 @@
  * records handed to `runtime.ensureConnections` — proving the canonical owner
  * entity is created bare (no wire identity) while a normal author's entity
  * carries full Discord identity. Deterministic: stubbed discord.js message
- * shapes and a capturing runtime; no gateway or DB.
+ * shapes and a capturing runtime; no gateway or DB. The reaction handler runs
+ * through the same wiring: a reactor is named only by its own account.
  */
 import { createUniqueUuid, type Entity } from "@elizaos/core";
-import type { Message } from "discord.js";
+import type { Message, MessageReaction, User } from "discord.js";
 import { describe, expect, it, vi } from "vitest";
 import {
 	ensureConnectionsForMessages,
 	type HistoryServiceInternals,
 } from "../discord-history";
+import { handleReaction } from "../discord-reactions";
 import {
 	isAliasedDiscordEntityId,
 	resolveDiscordRuntimeEntityId,
@@ -31,6 +33,8 @@ function makeRuntime() {
 		getSetting: (key: string) =>
 			key === "ELIZA_ADMIN_ENTITY_ID" ? CANONICAL_OWNER : undefined,
 		ensureConnections,
+		ensureConnection: vi.fn().mockResolvedValue(undefined),
+		emitEvent: vi.fn(),
 		logger: {
 			debug: vi.fn(),
 			info: vi.fn(),
@@ -161,5 +165,82 @@ describe("owner-aliased backfill entity writes", () => {
 		expect(entities[0]?.id).toBe(derived);
 		expect(entities[0]?.names).toContain("self-owner");
 		expect(entities[0]?.metadata?.discord).toMatchObject({ id: MEMBER_ID });
+	});
+});
+
+describe("reaction entity writes", () => {
+	// Another author's message: nothing of "bob" may reach the reactor.
+	const reaction = {
+		partial: false,
+		emoji: { name: "👍", id: null },
+		message: {
+			id: "890000000000000001",
+			content: "ship it",
+			author: { id: "990000000000000003", username: "bob", displayName: "bob" },
+			channel: { id: "880000000000000001" },
+			guild: {
+				id: "870000000000000001",
+				name: "Test Guild",
+				ownerId: "860000000000000001",
+			},
+		},
+	} as unknown as MessageReaction;
+
+	it("names a reactor without a global name by its own username", async () => {
+		const { runtime } = makeRuntime();
+
+		await handleReaction(
+			makeService(runtime, []),
+			reaction,
+			{
+				id: MEMBER_ID,
+				partial: false,
+				username: "alice",
+				globalName: null,
+				displayName: "alice",
+			} as unknown as User,
+			"add",
+		);
+
+		expect(runtime.ensureConnection.mock.calls[0][0]).toMatchObject({
+			userName: "alice",
+			name: "alice",
+			userId: MEMBER_ID,
+		});
+		expect(runtime.emitEvent.mock.calls[0][1].message.metadata).toMatchObject({
+			entityName: "alice",
+			entityUserName: "alice",
+		});
+	});
+
+	it.each([
+		[
+			"an owner-aliased reactor",
+			[MEMBER_ID],
+			{
+				id: MEMBER_ID,
+				partial: false,
+				username: "alice",
+				displayName: "alice",
+			},
+		],
+		["a partial reactor", [], { id: MEMBER_ID, partial: true, username: null }],
+	])("writes no identity for %s", async (_label, ownerIds, user) => {
+		const { runtime } = makeRuntime();
+
+		await handleReaction(
+			makeService(runtime, ownerIds),
+			reaction,
+			user as unknown as User,
+			"add",
+		);
+
+		const connection = runtime.ensureConnection.mock.calls[0][0];
+		expect(connection).not.toHaveProperty("userName");
+		expect(connection).not.toHaveProperty("name");
+		expect(connection).not.toHaveProperty("userId");
+		expect(
+			JSON.stringify([connection, runtime.emitEvent.mock.calls[0][1].message]),
+		).not.toContain("bob");
 	});
 });
