@@ -2,8 +2,7 @@
  * A nested planner sees only one umbrella's children. When a child reports a
  * missing capability (nothing ran and no sibling can run it now), the scope
  * returns to the parent planner, whose next round has its full tool surface
- * again (live 2026-10-07: BROWSER with no browser target kept the planner on
- * BROWSER/RESTORE_CONTEXT instead of offering WEB_FETCH).
+ * again.
  */
 
 import type {
@@ -32,7 +31,7 @@ import {
 } from "./planner-loop.ts";
 import { runSubPlanner } from "./sub-planner.ts";
 
-const URL = "https://github.com/elizaOS/eliza/releases";
+const RELEASES_URL = "https://example.test/releases";
 
 const MISSING_BROWSER = {
   kind: "missing_capability",
@@ -88,7 +87,7 @@ const message = {
   id: "message-id",
   entityId: "entity-id",
   roomId: "room-id",
-  content: { text: "check github for the newest stable elizaos release" },
+  content: { text: "Check the releases page for the newest stable release." },
 } as Memory;
 
 function toolNames(params: unknown): string[] {
@@ -101,7 +100,7 @@ function call(name: string, args: Record<string, unknown>, scope: string) {
     text: "",
     toolCalls: [
       {
-        id: `${name}-${Math.random().toString(36).slice(2)}`,
+        id: `${name}-call`,
         name,
         arguments: { ...args, eliza_turn_scope: scope },
       },
@@ -113,7 +112,7 @@ function call(name: string, args: Record<string, unknown>, scope: string) {
 function harness(
   childResult: ActionResult,
   subVerdict: EvaluatorOutput = {
-    // The live nested evaluator asked to keep planning after the failure.
+    // A nested evaluator that would keep planning after the failure.
     success: false,
     decision: "CONTINUE",
     thought: "The requested outcome has not been confirmed.",
@@ -140,13 +139,13 @@ function harness(
       if (!names.includes("WEB_FETCH")) {
         return call(
           "BROWSER",
-          { action: "navigate", url: URL },
+          { action: "navigate", url: RELEASES_URL },
           "more_work_pending",
         );
       }
       return surfaces.length === 1
-        ? call("BROWSER", { url: URL }, "final")
-        : call("WEB_FETCH", { url: URL }, "final");
+        ? call("BROWSER", { url: RELEASES_URL }, "final")
+        : call("WEB_FETCH", { url: RELEASES_URL }, "final");
     }),
   };
   const executorCtx = buildV5ExecutorContext({
