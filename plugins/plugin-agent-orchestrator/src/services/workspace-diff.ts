@@ -94,10 +94,14 @@ const HARDENED_GIT_CONFIG = [
  * --no-ext-diff/--no-textconv, which keep it from running an external diff
  * command or a textconv driver the repository configures.
  *
- * Attributes stay in effect because they decide the bytes a commit stores, so
- * one residual remains: a clean/smudge filter selected by `.gitattributes` or
- * `.git/info/attributes` with a repo-local `filter.<name>` driver still runs;
- * no flag reaches it.
+ * Two residuals remain. Attributes stay in effect because they decide the
+ * bytes a commit stores, so a clean/smudge filter the repository both selects
+ * (`.gitattributes` or `.git/info/attributes`) and defines (`filter.<name>`)
+ * still runs on status, diff and add; no flag reaches it. On push, a repo-local
+ * `credential.helper` or `core.askPass` runs whenever the remote asks for
+ * credentials, which holds until push takes its credentials from outside the
+ * repository, and `push.gpgSign` runs `gpg.program` when the remote accepts
+ * signed pushes.
  */
 export function hardenedGitSpawn(args: readonly string[]): {
   args: string[];
