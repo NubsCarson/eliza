@@ -853,9 +853,7 @@ Captured activity:
  * Heartbeat summarizer input bounds. The line says what the sub-agent is doing
  * now, so the prompt carries the newest activity: tool-output bodies as short
  * excerpts and the activity and tool list kept mostly from their ends, each cut
- * stating what it omitted. The live 2026-10-07 cat-dice session output was
- * 1,065,026 chars after three screenshot reads, and every 10 s tick sent all
- * of it to a 131,000-token model, which rejected each one with a 400.
+ * stating what it omitted.
  */
 const HEARTBEAT_TOOL_OUTPUT_CHARS = 400;
 const HEARTBEAT_ACTIVITY_HEAD_CHARS = 1_000;
@@ -863,14 +861,6 @@ const HEARTBEAT_ACTIVITY_TAIL_CHARS = 8_000;
 const HEARTBEAT_TOOLS_HEAD_CHARS = 500;
 const HEARTBEAT_TOOLS_TAIL_CHARS = 2_500;
 
-function heartbeatActivityExcerpt(output: string, sessionId: string): string {
-  return boundedTranscriptExcerpt(output, {
-    maxBodyChars: HEARTBEAT_TOOL_OUTPUT_CHARS,
-    headChars: HEARTBEAT_ACTIVITY_HEAD_CHARS,
-    tailChars: HEARTBEAT_ACTIVITY_TAIL_CHARS,
-    reference: `session ${sessionId} output`,
-  });
-}
 /**
  * Normalize a raw ACP `title` into either an informative noun or the empty
  * string. The upstream `stringifyMaybe` serializer turns a missing title
@@ -1066,7 +1056,7 @@ function registerProgressHook(runtime: IAgentRuntime): () => void {
   // Last "ack"-mode spawn ACK time per ROOM (`${source}::${roomId}`). One user
   // turn frequently fans out into several sub-agent sessions — a re-spawn, or a
   // multi-file build that spawns more than once — and ackedSessions is per
-  // SESSION, so each would post its own spawn ack (the duplicate-ack nubs saw).
+  // SESSION, so each would post its own spawn ack.
   // Suppressing a sibling session's ACK when the room already acked
   // within this window collapses one turn to a single ACK; a genuinely new
   // request after the window still gets its own.
@@ -1235,18 +1225,19 @@ function registerProgressHook(runtime: IAgentRuntime): () => void {
   // fires a few hundred ms early (timer drift) still considers the
   // window elapsed.
   const HEARTBEAT_DEBOUNCE_MS = 500;
-  // Mirrors emitProgress's early returns for an existing session: when the
-  // heartbeat line would be discarded, the tick must not pay for a model call
-  // (live: ACPX_PROGRESS_MODE=silent ran a TEXT_SMALL call every 10 s per
-  // running sub-agent and threw each answer away; two of the day's seven 429s
-  // came at that cadence).
-  const heartbeatLineWouldPost = (sessionId: string): boolean => {
-    if (progressPolicy.mode === "silent") return false;
+  // A progress line for an existing session is discarded in two cases, so a
+  // heartbeat tick checks this before it pays for a model call.
+  const progressLineWouldBeDiscarded = (sessionId: string): boolean => {
+    // "ack" mode: the spawn ACK posts once and is never edited afterward, so
+    // the completion-evaluator synthesis is the separate final message.
     if (progressPolicy.mode === "ack" && ackedSessions.has(sessionId)) {
-      return false;
+      return true;
     }
+    // A target with neither threads nor edits (SMS, plain stdio) would get a
+    // fresh message per line; after the spawn ack, narration stays
+    // off-channel until the final completion or failure message.
     const state = progressBySession.get(sessionId);
-    return !(state && !state.thread && !state.canEdit);
+    return state !== undefined && !state.thread && !state.canEdit;
   };
   const startHeartbeat = (
     sessionId: string,
@@ -1277,10 +1268,10 @@ function registerProgressHook(runtime: IAgentRuntime): () => void {
         const now = Date.now();
         if (lastPost && now - lastPost < intervalMs - HEARTBEAT_DEBOUNCE_MS)
           return;
-        if (!heartbeatLineWouldPost(sessionId)) return;
+        if (progressLineWouldBeDiscarded(sessionId)) return;
         // LLM-summarized heartbeat. Read the session output, bound it to
-        // its newest activity (see heartbeatActivityExcerpt), and ask the
-        // small text model for one short progress sentence.
+        // its newest activity, and ask the small text model for one short
+        // progress sentence.
         // CRITICAL: if there is no useful content to summarize, SKIP
         // the post entirely. A repeating "still working" line is more
         // annoying than silence — the user can always invoke
@@ -1291,7 +1282,12 @@ function registerProgressHook(runtime: IAgentRuntime): () => void {
               // to "" so the tick is skipped rather than posting a false status.
               await acp.getSessionOutput(sessionId).catch(() => "")
             : "";
-        const cleaned = heartbeatActivityExcerpt(raw, sessionId);
+        const cleaned = boundedTranscriptExcerpt(raw, {
+          maxBodyChars: HEARTBEAT_TOOL_OUTPUT_CHARS,
+          headChars: HEARTBEAT_ACTIVITY_HEAD_CHARS,
+          tailChars: HEARTBEAT_ACTIVITY_TAIL_CHARS,
+          reference: `session ${sessionId} output`,
+        });
         const tools = toolHistory.get(sessionId) ?? [];
         // Skip if we genuinely have nothing — neither narration nor any
         // recorded tool call. That happens in the very first seconds
@@ -1536,11 +1532,7 @@ function registerProgressHook(runtime: IAgentRuntime): () => void {
     if (progressPolicy.mode === "silent") return;
     const text = sanitizePlannerText(rawText);
     const state = progressBySession.get(sessionId);
-    // "ack" mode: the spawn ACK posts once (first emit); never edit it
-    // afterward. Once the main message exists, suppress every subsequent progress
-    // emit so the ACK stays untouched and the completion-evaluator synthesis is
-    // the separate final message — no in-place editing of the channel message.
-    if (progressPolicy.mode === "ack" && ackedSessions.has(sessionId)) {
+    if (progressLineWouldBeDiscarded(sessionId)) {
       if (state) state.lastText = text;
       return;
     }
@@ -1572,17 +1564,6 @@ function registerProgressHook(runtime: IAgentRuntime): () => void {
     }
     const displayText =
       progressPolicy.mode === "threaded" ? text : compactProgressText(text);
-    // Silent-narration mode for capability-poor surfaces. When the target
-    // supports neither threads nor edits (Twitter/X DM, SMS, plain stdio),
-    // every emitProgress would otherwise produce a fresh message. After
-    // the initial 🚀 spawn ack there is nothing useful to say mid-task
-    // without spamming the user — suppress the post and keep narration
-    // off-channel. The user still sees the spawn ack and the final ✅/❌
-    // message from markTaskComplete / markTaskFailed.
-    if (state && !state.thread && !state.canEdit) {
-      state.lastText = text;
-      return;
-    }
     try {
       // Resolve the outbound connector target (channelId/serverId) up front so
       // every send below routes the same way the swarm-synthesis completion
