@@ -1966,6 +1966,9 @@ export class OrchestratorTaskService extends Service {
         return;
       }
       await this.flushStreamChunks(sessionId);
+      // The write spacing is per turn; dropping it when the turn ends keeps
+      // the map from holding an entry for every session that ever streamed.
+      if (isChildTerminalEvent(event)) this.streamLastWriteAt.delete(sessionId);
       const rawData = storedEventData(
         event,
         isRecord(data) ? data : { value: data },
@@ -4287,6 +4290,7 @@ export class OrchestratorTaskService extends Service {
       this.sessionTaskIndex.delete(session.sessionId);
       this.recordFailureWarned.delete(session.sessionId);
       this.sessionAttachments.delete(`${taskId}\u0000${session.sessionId}`);
+      this.streamLastWriteAt.delete(session.sessionId);
     }
     return this.store.deleteTask(taskId);
   }
