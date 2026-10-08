@@ -193,6 +193,17 @@ function knownAdapters(values: string[] | undefined): string[] {
     .filter((v): v is string => Boolean(v));
 }
 
+/** True when `backend` passes the operator's `allow` lock-list (unset = all). */
+function passesAllowList(
+  coding: BackendAxisRouting | undefined,
+  backend: string,
+): boolean {
+  return (
+    !Array.isArray(coding?.allow) ||
+    knownAdapters(coding.allow).includes(backend)
+  );
+}
+
 /** True when `agentType` is declared owner-only. */
 export function isOwnerOnlyBackend(
   runtime: IAgentRuntime | undefined,
@@ -228,8 +239,7 @@ export function ownerOnlySpawnFallback(
   if (
     !fallback ||
     knownAdapters(coding?.ownerOnly).includes(fallback) ||
-    (Array.isArray(coding?.allow) &&
-      !knownAdapters(coding.allow).includes(fallback))
+    !passesAllowList(coding, fallback)
   ) {
     return null;
   }
@@ -260,22 +270,17 @@ export function resolveCodingBackend(args: {
 }): CodingBackendResolution | undefined {
   const codingEntry = readCodingRoutingEntry(args.runtime);
   const coding = codingEntry?.routing;
-  const rawAllow = coding?.allow;
-  const allowConfigured = Array.isArray(rawAllow);
-  const allow = allowConfigured ? knownAdapters(rawAllow) : undefined;
   const isOwner = args.originRole === "OWNER";
   const ownerOnly = isOwner ? [] : knownAdapters(coding?.ownerOnly);
   const allowed = (backend: string | undefined): string | undefined =>
-    backend &&
-    (!allowConfigured || allow?.includes(backend)) &&
-    !ownerOnly.includes(backend)
+    backend && passesAllowList(coding, backend) && !ownerOnly.includes(backend)
       ? backend
       : undefined;
   const requested = asKnownAdapter(args.explicit);
   const ownerOnlyDenied =
     requested &&
     ownerOnly.includes(requested) &&
-    (!allowConfigured || allow?.includes(requested))
+    passesAllowList(coding, requested)
       ? requested
       : undefined;
   const resolved = (
