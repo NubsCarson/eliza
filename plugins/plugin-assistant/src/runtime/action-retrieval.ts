@@ -709,9 +709,9 @@ export function retrieveActions(
           (messageEvidenceByParent.get(left.normalizedName) ?? 0)
         : 0) ||
       right.rrfScore - left.rrfScore ||
-      // Fusion ranks equal stage scores by name, so two results can fuse to
-      // the same value although one scored higher in a stage. Compare that
-      // evidence before the name.
+      // Stopgap for rankScores, which ranks equal stage scores by name: two
+      // results can fuse to the same value although one scored higher in a
+      // stage. Compare that evidence before the name.
       stageEvidence(right) - stageEvidence(left) ||
       left.normalizedName.localeCompare(right.normalizedName)
     );
