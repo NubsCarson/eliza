@@ -509,8 +509,7 @@ export async function safeFetch(
  * transport builds a bare `Response` whose `url` is empty. Stamp the hop the
  * body was served from so callers resolve the body's relative references
  * against it: `/apps/x` redirects to `/apps/x/`, and `script.js` on that page
- * is `/apps/x/script.js`, not `/apps/script.js` (live 2026-10-07: that
- * misresolution 404'd a healthy app and spawned six verify-retry sessions).
+ * is `/apps/x/script.js`, not `/apps/script.js`.
  */
 function withServedUrl(res: Response, servedUrl: string): Response {
   if (res.url) return res;

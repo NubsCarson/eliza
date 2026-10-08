@@ -1043,8 +1043,7 @@ export class SwarmCoordinatorService
       // reported a completion or failure (the close after a task's turn, e.g.
       // a verifier re-engage). That turn's own terminal is the outcome; this
       // close ended no work. Read from the event, so it holds however late the
-      // stop is handled (live 2026-10-07 bubble-pop: the turn-4 close was
-      // synthesized 12:02:32 as "stopped before completion").
+      // stop is handled.
       if (record[STOPPED_AFTER_REPORTED_TURN_KEY] === true) {
         return;
       }

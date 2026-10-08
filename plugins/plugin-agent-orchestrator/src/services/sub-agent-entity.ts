@@ -22,9 +22,9 @@ export function sharedSubAgentEntityId(agentId: string): UUID {
 }
 
 /**
- * Deterministic UUIDv5-like derivation from a string. Same input → same
- * UUID. Local replacement for `createUniqueUuid` from @elizaos/core so
- * this module stays type-only on core (no runtime dist dependency).
+ * Deterministic UUID from a string. Not core's `stringToUuid`: that hashes the
+ * URI-encoded input with different version bits, and existing entity rows
+ * carry ids from this derivation, so it must not change.
  */
 function deriveUuidFromString(input: string): UUID {
   const digest = createHash("sha1").update(input).digest("hex");

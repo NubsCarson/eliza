@@ -409,10 +409,10 @@ function matchesFilter(
     if (needle && !searchText.includes(needle)) {
       // Token-AND fallback, mirroring the action-layer taskMatchesSearch: a
       // planner-composed search is a noun phrase in the planner's word order
-      // ("nubs website") while the stored text carries the user's ("personal
-      // website for nubs"). A whole-phrase miss here silently pre-filters the
-      // task out before ANY downstream matcher runs, so history answers "no
-      // task exists" against a store that holds it (observed live).
+      // ("todo app") while the stored text carries the user's ("personal app
+      // for todos"). A whole-phrase miss here silently pre-filters the task
+      // out before ANY downstream matcher runs, so history answers "no task
+      // exists" against a store that holds it.
       const tokens = needle.split(/\s+/).filter((token) => token.length > 0);
       if (
         tokens.length < 2 ||
@@ -1162,9 +1162,9 @@ function listQuery(
   }
   if (filter.search?.trim()) {
     // Token-AND, matching the in-memory backend: a whole-phrase `%needle%`
-    // misses planner-composed word orders ("nubs website" vs "website for
-    // nubs") and silently answers "no task exists" against a store that
-    // holds it. Each whitespace token gets its own LIKE clause, ANDed.
+    // misses planner-composed word orders ("todo app" vs "app for todos")
+    // and silently answers "no task exists" against a store that holds it.
+    // Each whitespace token gets its own LIKE clause, ANDed.
     const tokens = filter.search
       .trim()
       .toLowerCase()
