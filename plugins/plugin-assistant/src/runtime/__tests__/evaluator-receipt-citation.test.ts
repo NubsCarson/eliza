@@ -1,11 +1,4 @@
-/**
- * Replays the live 2026-10-07 12:07Z "cancel the fern one" turn. The cancel
- * committed an applied receipt whose ID joins an all-digit UUID tail and a
- * UUID (`…412195019691:be8f8ff5-…`), the shape of a `<bot id>:<token>`
- * credential. The redactor masked it in the tool result and the decision state
- * dropped it, so every evaluator FINISH citing the visible ID was rejected
- * with "without committed receipt evidence" until planner exhaustion.
- */
+/** Receipt citations survive an ID the diagnostic redactor masks as credential-shaped. */
 import type {
   EffectReceipt,
   JsonValue,
@@ -35,16 +28,16 @@ function cancelReceipt(id: string, resourceId: string): EffectReceipt {
     resource: {
       kind: "lifeops.definition",
       id: resourceId,
-      version: "2026-10-07T12:07:18.450Z",
+      version: "2026-01-01T00:00:00.000Z",
     },
     artifacts: [],
     idempotency: { key: null, replayed: false },
-    observedAt: "2026-10-07T12:07:18.477Z",
+    observedAt: "2026-01-01T00:00:00.000Z",
     outcome: "applied",
     commit: {
       kind: "durable",
-      id: "ca6632de-c5cc-4b68-9d7d-83f456e61bee",
-      committedAt: "2026-10-07T12:07:18.477Z",
+      id: "commit-1",
+      committedAt: "2026-01-01T00:00:00.000Z",
     },
   };
 }
@@ -59,7 +52,7 @@ async function evaluateCancel(
     {
       iteration: 1,
       toolCall: {
-        id: "a56c7bb1c",
+        id: "cancel",
         name: "OWNER_REMINDERS_CANCEL",
         params: { target: "water the fern", details: {} },
       },
@@ -93,7 +86,7 @@ async function evaluateCancel(
         const shown = JSON.parse(
           state.match(/^Committed effect receipt IDs: (.*)$/m)?.[1] ?? "[]",
         ) as string[];
-        // The live evaluator's first-round verdict, citing what it was shown.
+        // A first-round verdict citing what the evaluator was shown.
         return JSON.stringify({
           thought: "step:1 cancelled the water the fern reminder.",
           success: true,
@@ -106,8 +99,7 @@ async function evaluateCancel(
               evidenceStepIds: ["step:1"],
             },
           ],
-          messageToUser:
-            "cancelled the water the fern reminder — no 8:52 ping coming.",
+          messageToUser: "Cancelled the water the fern reminder.",
           replyEffectStatus: "applied",
           effectReceiptIds: [cite(shown)],
         });
@@ -135,7 +127,7 @@ describe("receipt citations survive credential-shaped receipt IDs", () => {
     expect(wire).not.toContain(receiptId);
   });
 
-  it("resolves the masked display the live models copied from the result", async () => {
+  it("resolves the masked display copied from the result", async () => {
     const { output } = await evaluateCancel([fern], () => masked);
     expect(output).toMatchObject({
       decision: "FINISH",
@@ -196,7 +188,7 @@ describe("receipt citations survive credential-shaped receipt IDs", () => {
           plans++;
           const pending = { eliza_turn_scope: "more_work_pending" };
           if (plans === 1)
-            return call("a56c7bb1c", "OWNER_REMINDERS_CANCEL", {
+            return call("cancel", "OWNER_REMINDERS_CANCEL", {
               target: "water the fern",
               ...pending,
             });
@@ -207,8 +199,8 @@ describe("receipt citations survive credential-shaped receipt IDs", () => {
             });
           const input = JSON.stringify(params.messages);
           expect(input).not.toContain(masked);
-          return call("af7dbcad0", "REPLY", {
-            text: "cancelled the fern one. you're good.",
+          return call("reply", "REPLY", {
+            text: "Cancelled the fern reminder.",
             effectReceiptIds:
               input.match(/receipt:[0-9a-f]{16}/)?.slice(0, 1) ?? [],
             eliza_turn_scope: "final",
