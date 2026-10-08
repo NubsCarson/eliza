@@ -234,9 +234,8 @@ export function actionOwnsResponseHandlerEarlyReply(
 /**
  * The tool list after a mid-turn discovery: tools already offered keep their
  * positions (with their current definitions) and newly loaded tools are
- * appended. The provider caches the tool prefix, so re-sorting a discovered
- * name into the middle discarded the whole cache (live 2026-10-07: planner
- * calls after a discovery read 0 of 22,340 prompt tokens from cache).
+ * appended. Providers cache the tool list as a prefix, so a reordered list
+ * discards the cache.
  */
 export function appendDiscoveredPlannerTools<T extends { name: string }>(
   current: readonly T[],
@@ -1841,10 +1840,8 @@ export async function runV5MessageRuntimeStage1(
       ) === true;
     const requireNonTerminalToolCall =
       stageOneNamedAToolForThisTurn && plannerTools.length > 0;
-    // The planner spent a whole round loading Stage-1 operations it already
-    // held (live 2026-10-07: DISCOVER_ACTIONS names=[TASKS_SPAWN_AGENT] in
-    // joasgc and 2wysn3, NOTES_CREATE in 7m33fa and 2w1tly; ~1.3 s and 11K
-    // tokens each). Name them where the planner reads the Stage-1 hint.
+    // Name the Stage-1 operations the planner already holds where it reads
+    // the Stage-1 hint, so it does not spend a round loading them again.
     const stageOneCandidateKeys = (
       messageHandler.plan.candidateActions ?? []
     ).map((name) => normalizeActionIdentifier(String(name)));
@@ -1865,7 +1862,7 @@ export async function runV5MessageRuntimeStage1(
     );
     const callableStageOneToolsHint =
       callableStageOneTools.length > 0
-        ? ` Already in your tool list with complete schemas: ${callableStageOneTools.join(", ")}. Loading them through DISCOVER_ACTIONS changes nothing.`
+        ? ` Already in your tool list with complete schemas: ${callableStageOneTools.join(", ")}. Loading them through ${DISCOVER_ACTIONS_NAME} changes nothing.`
         : "";
     const effectivePlannerContext = requireNonTerminalToolCall
       ? appendContextEvent(budgetedPlannerContextWithDecision, {
@@ -2587,8 +2584,7 @@ export async function runV5MessageRuntimeStage1(
         }
         // A draft written beside declared work, or before a read Stage 1 bound
         // as required, describes an operation that never ran. It is not a
-        // completed answer to degrade to (live kjm9fv delivered "nothing to
-        // cancel" for an active reminder); the failure reply reports the stop.
+        // completed answer to degrade to; the failure reply reports the stop.
         const stageOneDraftDescribesDeclaredWork =
           messageHandler.plan.intents?.some((intent) => intent.trim()) ===
             true ||
