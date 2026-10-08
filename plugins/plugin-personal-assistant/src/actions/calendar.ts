@@ -2152,14 +2152,41 @@ export const calendarAction: Action & {
 };
 
 /** Updates and deletions share one explicit event selector; legacy umbrella
- * parameters remain available for compatible domain callers. */
-const calendarMutationTargetParameters: NonNullable<Action["parameters"]> = [
-  ...(calendarAction.parameters ?? []),
+ * parameters remain available for compatible domain callers. The selector
+ * replaces the lookup fields their umbrella text names, so it is restated. */
+const calendarMutationTargetParameters = (
+  detailsSchema: ActionParameterSchema,
+): NonNullable<Action["parameters"]> => [
+  ...(calendarAction.parameters ?? []).map((parameter) => {
+    if (parameter.name === "title")
+      return {
+        ...parameter,
+        description:
+          "Top-level, never inside details. A replacement name for a rename only; never selects the target.",
+        descriptionCompressed:
+          "title TOP-LEVEL; NOT details. Rename only: NEW name; never the target.",
+      };
+    if (parameter.name === "query")
+      return {
+        ...parameter,
+        description: "Superseded by targetKind/target; omit.",
+      };
+    return parameter.name === "details"
+      ? {
+          ...parameter,
+          schema: detailsSchema,
+          description:
+            "Optional target day, IANA timezone, exact connector/calendar scope copied from a Calendar result, recurrence scope and guest notification. Omit unknown values; the event itself goes in targetKind/target.",
+          descriptionCompressed:
+            "Target day, IANA timeZone, exact connector/calendar scope, recurrenceScope, notifyAttendees. Event itself in targetKind/target.",
+        }
+      : parameter;
+  }),
   {
     name: "targetKind",
     required: true,
     description:
-      "How target identifies the existing event: query for its current title/subject, eventId for an exact externalId copied from a Calendar result. Do not supply a separate details.eventId for a query target.",
+      "How target identifies the existing event: query for its current title/subject, eventId for an exact externalId copied from a Calendar result.",
     schema: { type: "string", enum: ["query", "eventId"] },
   },
   {
@@ -2204,19 +2231,15 @@ export const calendarActionPromotionOptions: PromoteSubactionsOptions = {
         "Read free/busy for one interval; never moves or creates events. Supply the required interval object with startAt plus either durationMinutes or endAt. When the user gives a duration, pass it directly in durationMinutes and omit endAt; code calculates the end. Use the requested local clock with its ISO offset, without also converting the clock to UTC. If inputs are rejected, correct the call from the original request; invalid arguments say nothing about calendar availability or working hours.",
     },
     update_event: {
-      parameters: calendarMutationTargetParameters.map((parameter) =>
-        parameter.name === "details"
-          ? { ...parameter, schema: CALENDAR_UPDATE_DETAILS_PARAMETER_SCHEMA }
-          : parameter,
+      parameters: calendarMutationTargetParameters(
+        CALENDAR_UPDATE_DETAILS_PARAMETER_SCHEMA,
       ),
       description:
         "Apply a specified edit to an existing event. For a morning/afternoon window without an accepted clock time, use CALENDAR_PROPOSE_TIMES first to read current openings; this write tool is for the accepted time or another specified field change. Supply targetKind and target in this call, including follow-ups accepting a suggested time. No separate search is needed when the event is uniquely identified by query. Time changes check the proposed slot for conflicts before writing, excluding the event itself; conflicts or unknown availability pause the move. Use this tool directly for an authorized move conditional on the slot being free. title/details.newTitle are replacement names, not the target.",
     },
     delete_event: {
-      parameters: calendarMutationTargetParameters.map((parameter) =>
-        parameter.name === "details"
-          ? { ...parameter, schema: CALENDAR_DELETE_DETAILS_PARAMETER_SCHEMA }
-          : parameter,
+      parameters: calendarMutationTargetParameters(
+        CALENDAR_DELETE_DETAILS_PARAMETER_SCHEMA,
       ),
       description:
         "Delete the authorized existing event identified by targetKind and target. A query target resolves the current event within this action; a separate search is unnecessary for a unique title. An eventId target must be copied from a Calendar result. Missing or ambiguous matches never delete another event. Preserve any user-specified source date and recurring-event scope.",
