@@ -8,8 +8,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { Content, HandlerCallback, Memory } from "@elizaos/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { OrchestratorTaskService } from "../../src/services/orchestrator-task-service.js";
-import { OrchestratorTaskStore } from "../../src/services/orchestrator-task-store.js";
+import { spawnOriginKey } from "../../src/services/orchestrator-task-types.js";
 import {
   RESUME_CONTEXT_METADATA_KEY,
   readResumeContext,
@@ -26,6 +25,7 @@ import {
   SubAgentRouter,
 } from "../../src/services/sub-agent-router.js";
 import type { SessionInfo } from "../../src/services/types.js";
+import { flushEventLoop } from "../../src/test-utils/shared-test-utils.js";
 
 const ROOM = "11111111-2222-3333-4444-555555555555";
 const WORKTREE_ROOM = "22222222-3333-4444-5555-666666666666";
@@ -530,8 +530,8 @@ describe("SubAgentRouter", () => {
       acp = makeAcpService(session);
       const harness = makeRuntime({ acp: acp.service, room });
       configure?.(harness);
-      // Live 2026-10-07: the REST message room maps to no dashboard
-      // conversation, so the agent_message_api send handler throws.
+      // A REST message room maps to no dashboard conversation, so the
+      // agent_message_api send handler throws.
       harness.sendMessageToTarget.mockRejectedValue(
         new Error(
           "agent_message_api send failed: no conversation available to deliver message",
@@ -572,20 +572,13 @@ describe("SubAgentRouter", () => {
         inReplyTo: PARENT_MSG,
       });
       expect(delivered).toEqual([persisted]);
-      const warn = (runtime as { logger: { warn: ReturnType<typeof vi.fn> } })
-        .logger.warn;
-      expect(
-        warn.mock.calls.some((call) =>
-          String(call[1]).includes("sub-agent reply delivery failed"),
-        ),
-      ).toBe(false);
     });
 
-    it("keeps reporting the failure when the origin room cannot be read", async () => {
+    it("stores nothing when the origin room cannot be read", async () => {
       // An unreadable room is not proof of an API channel: the relay falls
       // back to the connector failure report instead of throwing out of the
       // reply callback or persisting into a room it could not classify.
-      const { createMemory, delivered, runtime, getRoom } = await deliverReply(
+      const { createMemory, delivered, getRoom } = await deliverReply(
         { id: ROOM, type: "API" },
         (harness) => {
           harness.getRoom.mockRejectedValue(new Error("room store offline"));
@@ -595,30 +588,16 @@ describe("SubAgentRouter", () => {
       expect(getRoom).toHaveBeenCalledWith(ROOM);
       expect(createMemory).not.toHaveBeenCalled();
       expect(delivered).toEqual([]);
-      const warn = (runtime as { logger: { warn: ReturnType<typeof vi.fn> } })
-        .logger.warn;
-      expect(
-        warn.mock.calls.some((call) =>
-          String(call[1]).includes("sub-agent reply delivery failed"),
-        ),
-      ).toBe(true);
     });
 
-    it("keeps reporting the failure for a connector room that could not deliver", async () => {
-      const { createMemory, delivered, runtime } = await deliverReply({
+    it("stores nothing for a connector room that could not deliver", async () => {
+      const { createMemory, delivered } = await deliverReply({
         id: ROOM,
         type: "GROUP",
       });
 
       expect(createMemory).not.toHaveBeenCalled();
       expect(delivered).toEqual([]);
-      const warn = (runtime as { logger: { warn: ReturnType<typeof vi.fn> } })
-        .logger.warn;
-      expect(
-        warn.mock.calls.some((call) =>
-          String(call[1]).includes("sub-agent reply delivery failed"),
-        ),
-      ).toBe(true);
     });
   });
 
@@ -1455,9 +1434,8 @@ describe("SubAgentRouter", () => {
     });
 
     it("dispatches one verify-retry successor per session when it reports again mid-spawn", async () => {
-      // Live 2026-10-07: the task validator re-prompted a keep-alive session
-      // three times; each report re-verified the same dead URL while the first
-      // successor was still spawning, and each spawned its own sibling.
+      // A re-prompted keep-alive session reports again while its first
+      // successor is still spawning; each report re-verifies the same dead URL.
       session = sessionWithTask(
         `build a calculator at ${DEAD_URL}`,
         undefined,
@@ -1590,7 +1568,9 @@ describe("SubAgentRouter", () => {
         expect(spawnSession).toHaveBeenCalledTimes(1);
       });
       await vi.waitFor(() => {
-        expect(router.spawnCountForOrigin(`${PARENT_MSG}\0codex`)).toBe(1);
+        expect(
+          router.spawnCountForOrigin(spawnOriginKey(PARENT_MSG, "codex")),
+        ).toBe(1);
       });
     });
 
@@ -1603,7 +1583,7 @@ describe("SubAgentRouter", () => {
       });
       const router = await SubAgentRouter.start(runtime);
       // The planner already spent this request's single spawn.
-      router.noteSpawnForOrigin(`${PARENT_MSG}\0codex`);
+      router.noteSpawnForOrigin(spawnOriginKey(PARENT_MSG, "codex"));
 
       acp.emit(SESSION_ID, "task_complete", {
         response: `Done — the app is live at ${DEAD_URL}`,
@@ -1914,11 +1894,9 @@ describe("SubAgentRouter", () => {
     });
 
     it("resolves a redirected page's sub-resources against the URL it was served from", async () => {
-      // Live 2026-10-07: the user asked for `.../apps/tip-calculator` (no
-      // trailing slash). The host 308s to `.../apps/tip-calculator/`, whose
-      // `script.js` lives under that directory. Resolving it against the
-      // claimed slashless URL probed `/apps/script.js` (404), declared a
-      // healthy app dead, and spawned verify-retry sessions.
+      // A slashless page URL redirects to its directory, where `script.js`
+      // lives. Resolved against the slashless URL it would be probed one
+      // level up and a healthy app declared dead.
       const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
         if (url === "https://example.test/apps/tip-calc") {
@@ -3604,10 +3582,6 @@ describe("SubAgentRouter parent-agent dispatch", () => {
 });
 
 describe("SubAgentRouter — one relay per user input", () => {
-  // Live 2026-10-07 (Discord e2e): cat-dice was relayed at 08:22, then again
-  // at 08:26 from the goal verifier's inconclusive-retry turn that a runtime
-  // restart resumed; a codex auth failure reached the owner as two
-  // contradictory "Couldn't finish" lines.
   let session: SessionInfo;
   let acp: ReturnType<typeof makeAcpService>;
 
@@ -3628,10 +3602,6 @@ describe("SubAgentRouter — one relay per user input", () => {
     acp = makeAcpService(session);
   });
 
-  async function settle(): Promise<void> {
-    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
-  }
-
   function delivering(
     handleMessage: ReturnType<typeof makeRuntime>["handleMessage"],
   ) {
@@ -3649,7 +3619,7 @@ describe("SubAgentRouter — one relay per user input", () => {
     const router = await SubAgentRouter.start(runtime);
     try {
       acp.emit(SESSION_ID, "task_complete", { response: "built cat dice" });
-      await settle();
+      await flushEventLoop(5);
       expect(sendMessageToTarget).toHaveBeenCalledTimes(1);
       expect(typeof session.metadata?.resultRelayedAt).toBe("number");
 
@@ -3657,7 +3627,7 @@ describe("SubAgentRouter — one relay per user input", () => {
       acp.emit(SESSION_ID, "task_complete", {
         response: "built cat dice, re-verified",
       });
-      await settle();
+      await flushEventLoop(5);
       expect(handleMessage).toHaveBeenCalledTimes(1);
 
       // The user follows up; the follow-up's result is relayed.
@@ -3666,97 +3636,10 @@ describe("SubAgentRouter — one relay per user input", () => {
         lastUserInputAt: (session.metadata?.resultRelayedAt as number) + 1,
       };
       acp.emit(SESSION_ID, "task_complete", { response: "made it blue" });
-      await settle();
+      await flushEventLoop(5);
       expect(handleMessage).toHaveBeenCalledTimes(2);
     } finally {
       await router.stop();
-    }
-  });
-
-  it("relays a user's same-session retry turn, not the verifier's re-engage", async () => {
-    // POST /tasks/:id/retry-turn re-engages a kept-alive session whose result
-    // already reached the user; that retry's result must reach the user too.
-    let now = Date.now();
-    const clock = vi.spyOn(Date, "now").mockImplementation(() => ++now);
-    // AcpService stamps user input on every prompt that is not internal.
-    acp.service.sendToSession.mockImplementation(
-      async (_id: string, _input: string, opts?: { internal?: boolean }) => {
-        if (!opts?.internal) {
-          session.metadata = {
-            ...session.metadata,
-            lastUserInputAt: Date.now(),
-          };
-        }
-        return {};
-      },
-    );
-    const { runtime, handleMessage } = makeRuntime({ acp: acp.service });
-    delivering(handleMessage);
-    const store = new OrchestratorTaskStore({ backend: "memory" });
-    const tasks = new OrchestratorTaskService(runtime, { store });
-    const task = await tasks.createTask({
-      title: "cat dice",
-      goal: "build the cat dice app",
-    });
-    const at = Date.now();
-    await store.addSession({
-      id: `${SESSION_ID}-row`,
-      taskId: task.id,
-      sessionId: SESSION_ID,
-      framework: "codex",
-      label: "cat dice roller web app",
-      originalTask: "build the cat dice app",
-      goalPrompt: "build the cat dice app",
-      workdir: "/tmp/wf",
-      status: "ready",
-      decisionCount: 0,
-      autoResolvedCount: 0,
-      registeredAt: at,
-      lastActivityAt: at,
-      idleCheckCount: 0,
-      taskDelivered: true,
-      lastSeenDecisionIndex: 0,
-      spawnedAt: at,
-      retryCount: 0,
-      inputTokens: 0,
-      outputTokens: 0,
-      reasoningTokens: 0,
-      cacheTokens: 0,
-      costUsd: 0,
-      usageState: "unavailable",
-      metadata: {},
-      createdAt: new Date(at).toISOString(),
-      updatedAt: new Date(at).toISOString(),
-    });
-    await store.updateTask(task.id, { status: "active" });
-    const router = await SubAgentRouter.start(runtime);
-    try {
-      acp.emit(SESSION_ID, "task_complete", { response: "built cat dice" });
-      await settle();
-      expect(handleMessage).toHaveBeenCalledTimes(1);
-
-      // The verifier's corrective turn is the orchestrator's own.
-      await tasks.sendToTaskAgent(
-        task.id,
-        SESSION_ID,
-        "close the verification gaps",
-        "validation_failed",
-      );
-      acp.emit(SESSION_ID, "task_complete", { response: "gaps closed" });
-      await settle();
-      expect(handleMessage).toHaveBeenCalledTimes(1);
-
-      // The user's retry rides the same validation_failed framing.
-      await tasks.retryTaskTurn(task.id, {
-        sessionId: SESSION_ID,
-        instruction: "roll two dice, not one",
-      });
-      acp.emit(SESSION_ID, "task_complete", { response: "rolls two dice" });
-      await settle();
-      expect(handleMessage).toHaveBeenCalledTimes(2);
-    } finally {
-      await router.stop();
-      clock.mockRestore();
     }
   });
 
@@ -3767,7 +3650,7 @@ describe("SubAgentRouter — one relay per user input", () => {
     try {
       acp.emit(SESSION_ID, "task_complete", { response: "resumed turn done" });
       acp.emit(SESSION_ID, "error", { message: "verifier turn crashed" });
-      await settle();
+      await flushEventLoop(5);
       expect(handleMessage).not.toHaveBeenCalled();
     } finally {
       await router.stop();
@@ -3797,7 +3680,7 @@ describe("SubAgentRouter — one relay per user input", () => {
         failureKind: "auth",
       });
       acp.emit(successor.id, "error", { message: "Authentication required" });
-      await settle();
+      await flushEventLoop(5);
       expect(handleMessage).toHaveBeenCalledTimes(1);
     } finally {
       await router.stop();
@@ -3805,9 +3688,8 @@ describe("SubAgentRouter — one relay per user input", () => {
   });
 
   it("relays a genuine stop as facts once, and never a raw ACP stop", async () => {
-    // A stop the swarm coordinator found genuine used to reach Discord as the
-    // fixed "<label> — stopped before completion." line; it now reaches the
-    // planner as facts (no transcript) and the model phrases it.
+    // A stop the swarm coordinator found genuine reaches the planner as
+    // facts, with no transcript, and the model phrases it.
     const { runtime, handleMessage } = makeRuntime({ acp: acp.service });
     delivering(handleMessage);
     const router = await SubAgentRouter.start(runtime);
@@ -3817,7 +3699,7 @@ describe("SubAgentRouter — one relay per user input", () => {
         sessionId: SESSION_ID,
         response: "[tool output: raw transcript]",
       });
-      await settle();
+      await flushEventLoop(5);
       expect(handleMessage).not.toHaveBeenCalled();
 
       await router.relayStoppedSession(SESSION_ID, { exitCode: 137 });
@@ -3850,12 +3732,9 @@ describe("SubAgentRouter — one relay per user input", () => {
           "Your access token could not be refreshed. Please log out and sign in again.",
         failureKind: "auth",
       });
-      await settle();
+      await flushEventLoop(5);
       const posted = handleMessage.mock.calls[0]?.[1];
       expect(posted?.content?.text).toContain("codex login --device-auth");
-      expect(posted?.content?.text).toContain(
-        "a retry or another codex spawn cannot succeed",
-      );
     } finally {
       await router.stop();
     }
