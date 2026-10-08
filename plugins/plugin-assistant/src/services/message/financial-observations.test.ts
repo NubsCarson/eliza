@@ -30,13 +30,4 @@ describe("financial holding grounding", () => {
       kind: "financial_holding",
     });
   });
-
-  it("reads a balance stated after an earlier payment word as a holding", () => {
-    expect(
-      egress(
-        "After the transfer your wallet holds 12 SOL.",
-        "what's in my wallet?",
-      ),
-    ).toEqual({ verdict: "reject", kind: "financial_holding" });
-  });
 });

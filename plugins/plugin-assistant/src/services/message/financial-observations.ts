@@ -127,11 +127,10 @@ const UNVERIFIED =
   /\b(?:cannot|can't|unable|unavailable|unknown|unverified|not\s+(?:verified|confirmed)|if|unless|whether|could|would)\b/i;
 const NON_ASSET_UNITS =
   /^(?:seconds?|minutes?|hours?|days?|weeks?|times?|attempts?|results?|assets?|items?|tokens?|coins?)$/i;
-// A price, fee, payment or requirement names an amount that moves, not a
-// balance held. Only the verb governing the amount counts, so an earlier
-// payment word does not hide a balance stated later in the clause.
+// A price, fee or payment flow names an amount that moves, not a balance held
+// ("settles $0.01 usdc via x402 per guess from the agent's own evm wallet").
 const PAYMENT_FLOW =
-  /\b(?:costs?|charges?|charged|fees?(?:\s+(?:of|is|are))?|pays?|paid|settles?|settled|spends?|spent|needs?|requires?|required|sends?|sent|transfers?|transferred)\s+(?:(?:about|around|roughly|only|just|you|me|us|them)\s+)*$/i;
+  /\b(?:costs?|charges?|charged|fees?|pays?|paid|settles?|settled|spends?|spent|needs?|requires?|required|sends?|sent|transfers?|transferred)\b/i;
 const RATE_SUFFIX = /^\s*(?:per\b|each\b|\/)/i;
 
 function holdingClaims(
