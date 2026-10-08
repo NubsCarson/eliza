@@ -7,8 +7,10 @@
 
 import type {
   Action,
+  ActionResult,
   AgentContext,
   ContextObject,
+  IAgentRuntime,
   Memory,
   RoleGateRole,
   ToolDefinition,
@@ -121,6 +123,37 @@ function sameToolSurface(
   );
 }
 
+/** The call's selectors: exact names win over query/contexts, and empty arrays count as omitted. */
+function normalizeDiscoverySelectors(parameters: unknown): {
+  mode: unknown;
+  names: unknown;
+  query: unknown;
+  contexts: unknown;
+} {
+  const selectors: Record<string, unknown> = isObjectRecord(parameters)
+    ? parameters
+    : {};
+  const { mode } = selectors;
+  let { names, query, contexts } = selectors;
+  if (Array.isArray(contexts) && contexts.length === 0) contexts = undefined;
+  if (
+    Array.isArray(names) &&
+    names.length === 0 &&
+    (query !== undefined || contexts !== undefined)
+  )
+    names = undefined;
+  if (
+    Array.isArray(names) &&
+    names.length > 0 &&
+    names.every((name) => typeof name === "string" && name.trim().length > 0) &&
+    (query !== undefined || contexts !== undefined)
+  ) {
+    query = undefined;
+    contexts = undefined;
+  }
+  return { mode, names, query, contexts };
+}
+
 export function createPlannerToolDiscoveryAction(
   authorizedActions: readonly Action[],
   onDiscover: (actions: Action[], requestedNames: readonly string[]) => void,
@@ -169,6 +202,398 @@ export function createPlannerToolDiscoveryAction(
     "Discovery refreshes permissions and never executes domain work. A search miss does not prove a capability is unavailable.";
   const inlineDescription = `${discoveryDescription}\n${renderDiscoveryNameIndex(catalog.parents)}`;
   const referenceDescription = `${discoveryDescription} No name index is preloaded here.`;
+
+  /** Rank the authorized operations for a query and/or contexts, then load or describe the selection. */
+  const searchAndLoad = async (
+    runtime: IAgentRuntime,
+    message: Memory,
+    selectors: ReturnType<typeof normalizeDiscoverySelectors> & {
+      emptyLoad: boolean;
+      searchesCurrentTask: boolean;
+    },
+  ): Promise<ActionResult> => {
+    const { mode, names, query, contexts, emptyLoad, searchesCurrentTask } =
+      selectors;
+    if (
+      names !== undefined ||
+      (mode !== undefined && mode !== "load" && mode !== "describe") ||
+      (query !== undefined && (typeof query !== "string" || !query.trim())) ||
+      (contexts !== undefined &&
+        (!Array.isArray(contexts) ||
+          !contexts.every(
+            (context): context is string =>
+              typeof context === "string" && context.trim().length > 0,
+          )))
+    ) {
+      // Reached only by malformed selectors: valid names beside a query
+      // load the names, and empty arrays count as omitted.
+      return {
+        success: false,
+        error:
+          "Malformed selectors. Retry with either query (a non-empty string, optionally with contexts as an array of domain IDs) or names (an array of exact tool names), and mode load or describe. No tools were loaded.",
+        data: {
+          readOnlyOperation: true,
+          coachingFailure: true,
+          retryable: false,
+        },
+      };
+    }
+    const freshActions = resolveAdditionalActions
+      ? await resolveAdditionalActions([])
+      : [...authorizedActions];
+    const availableContexts = [
+      ...new Set(
+        freshActions
+          .flatMap((action) => actionDiscoveryContexts(action))
+          .map(normalizeContextId),
+      ),
+    ].sort();
+    // Resolve only declared aliases of freshly authorized domains. An
+    // unknown explicit context stays restrictive rather than widening to a
+    // global search; canonical domain names take precedence over aliases.
+    const explicitContexts = contexts?.flatMap((context) => {
+      const normalized = normalizeContextId(context);
+      if (availableContexts.includes(normalized)) return [normalized];
+      const matching = availableContexts.filter((candidate) =>
+        runtime.contexts
+          ?.get(candidate)
+          ?.aliases?.some((alias) => normalizeContextId(alias) === normalized),
+      );
+      return matching.length > 0 ? matching : [normalized];
+    });
+    // Context-only loading serves this turn's work. Explicit describe/catalog
+    // reads retain membership semantics; an explicit query remains authoritative.
+    const taskQuery =
+      query === undefined && mode !== "describe"
+        ? getUserMessageText(message) || options?.taskIntents?.join("\n") || ""
+        : "";
+    // Routing tiers are not domains: as an explicit scope they hide every
+    // domain-owned operation. A ranked search drops them; with no domain
+    // left it searches as if contexts were omitted. A query-less describe
+    // still lists the members of the contexts it names.
+    const domainContexts =
+      mode === "describe" && query === undefined
+        ? explicitContexts
+        : explicitContexts?.filter((context) => !isRoutingTierContext(context));
+    const scopedContexts =
+      domainContexts && domainContexts.length > 0 ? domainContexts : undefined;
+    // A discovery query can name its domain without repeating `contexts`.
+    // Match whole registered domain phrases, not arbitrary description words;
+    // unknown domains keep global search and exact catalog loads stay available.
+    // The planner did not author a current-task search's text: a domain
+    // word in the request must not scope out the owner of the requested
+    // outcome; intent domains only add members.
+    const inferredContexts =
+      scopedContexts === undefined && !searchesCurrentTask
+        ? inferActionSearchContexts(
+            freshActions,
+            query ?? "",
+            (context) => runtime.contexts?.get(context)?.aliases,
+          )
+        : [];
+    const searchContexts =
+      scopedContexts ??
+      (inferredContexts.length > 0 ? inferredContexts : undefined);
+    const scopedActions =
+      searchContexts === undefined
+        ? freshActions
+        : freshActions.filter((action) =>
+            actionDiscoveryContexts(action).some((context) =>
+              searchContexts
+                .map(normalizeContextId)
+                .includes(normalizeContextId(context)),
+            ),
+          );
+    const search = {
+      query: query ?? taskQuery,
+      intents:
+        (query === undefined || emptyLoad) && mode !== "describe"
+          ? options?.taskIntents
+          : undefined,
+      explicitDiscovery: true,
+    };
+    let selection = retrieveContextualPlannerActions({
+      ...search,
+      actions: scopedActions,
+      contexts: searchContexts,
+    });
+    // A domain the query names scopes the search, as an explicit `contexts`
+    // argument does. The planner searches for tools it lacks, so when that
+    // inferred scope yields only tools it already holds, search the whole
+    // catalog with the domain's members added to the ranking. An explicit
+    // `contexts` argument is never widened.
+    const exposedBefore = options?.exposedToolNames?.();
+    if (
+      scopedContexts === undefined &&
+      inferredContexts.length > 0 &&
+      exposedBefore !== undefined &&
+      selection.actions.every((action) => exposedBefore.includes(action.name))
+    )
+      selection = retrieveContextualPlannerActions({
+        ...search,
+        actions: freshActions,
+        queryContexts: inferredContexts,
+      });
+    const selected = selection.actions;
+    if (mode !== "describe" && selected.length > 0)
+      onDiscover(
+        selected,
+        selected.map((action) => action.name),
+      );
+    const exposedAfter = options?.exposedToolNames?.();
+    // The planner runs a task search for tools it lacks. When every match
+    // is already exposed the call adds nothing, and a plain success would
+    // read as "nothing else exists". Report that nothing was added and
+    // return the authorized index to pick a family by name.
+    if (
+      searchesCurrentTask &&
+      selected.length > 0 &&
+      exposedBefore !== undefined &&
+      exposedAfter !== undefined &&
+      sameToolSurface(exposedBefore, exposedAfter)
+    ) {
+      const alreadyLoadedTools = selected.map((action) => action.name);
+      return {
+        success: true,
+        transcriptVisibility: "internal",
+        modelReplyRequired: true,
+        text: `Nothing new loaded: the current-task search matched only ${alreadyLoadedTools.join(", ")}, already in this request's tool list. This does not prove another capability is unavailable. ${catalogIndex ? "Choose the family for the requested outcome from the authorized index below" : "Read mode=describe,names=[] and choose the family for the requested outcome"}, then load it with exact names. No domain work ran.`,
+        data: {
+          readOnlyOperation: true,
+          alreadyLoadedTools,
+          loadedOperationCount: 0,
+          loadedTools: [],
+          ...(catalogIndex
+            ? { catalog: routingIndex(catalogFor(freshActions)) }
+            : {}),
+        },
+      };
+    }
+    return {
+      success: true,
+      transcriptVisibility: "internal",
+      modelReplyRequired: true,
+      text:
+        selected.length === 0
+          ? "No matching operations. Rephrase the query or select from availableContexts to retry a scoped search. Explicit mode=describe,names=[] remains available for a complete catalog read. No tools were loaded or executed."
+          : mode === "describe"
+            ? "Complete descriptions and schemas for the selected matching operations. Deferred matches remain discoverable. No tools were enabled or executed."
+            : "Selected matching tools enabled. Deferred matches remain available through exact names, a narrower search or mode=describe,names=[] for the complete catalog; no domain work was executed.",
+      data: {
+        readOnlyOperation: true,
+        ...(inferredContexts.length > 0 ? { inferredContexts } : {}),
+        ...(selected.length === 0 ? { availableContexts } : {}),
+        matchCount: selection.matchCount,
+        selectedCount: selection.selectedCount,
+        deferredCount: selection.deferredCount,
+        completeMatches: selection.deferredCount === 0,
+        ...(mode === "describe"
+          ? {
+              catalog: selected.map((action) => ({
+                name: action.name,
+                description: action.description,
+                parameters: normalizeActionJsonSchema(action),
+              })),
+            }
+          : {
+              loadedOperationCount: selected.length,
+              loadedTools: selected.map((action) => action.name),
+            }),
+      },
+    };
+  };
+
+  /** Read the complete descriptions of the named tools, or of the whole catalog for []. */
+  const describeNames = async (
+    names: string[],
+    mode: unknown,
+  ): Promise<ActionResult> => {
+    // A mistaken Stage-1 domain must not make another authorized
+    // domain undiscoverable. This explicit read refreshes admission;
+    // it neither loads schemas nor changes execution permission.
+    const freshActions = resolveAdditionalActions
+      ? await resolveAdditionalActions(names)
+      : [...authorizedActions];
+    const admittedNames = new Set(freshActions.map((action) => action.name));
+    if (!names.every((name) => admittedNames.has(name))) {
+      return {
+        success: false,
+        error:
+          "Requested descriptions were not admitted by current capability and permission checks. No tools were loaded. Use mode=describe,names=[] to inspect the current authorized catalog.",
+        data: { readOnlyOperation: true, coachingFailure: true },
+      };
+    }
+    const describedActions =
+      names.length === 0
+        ? freshActions
+        : collectBudgetedStageOneCandidateActions({
+            actions: freshActions,
+            candidateActions: names,
+            contexts: [],
+            deferUnselectedContexts: true,
+          });
+    const completeCatalog = catalogFor(describedActions);
+    const parameterSchemas = new Map(
+      names.length === 0
+        ? []
+        : describedActions.map((action) => [
+            action.name,
+            normalizeActionJsonSchema(action),
+          ]),
+    );
+    if (catalogIndex && names.length === 0 && mode !== "describe") {
+      return {
+        success: true,
+        transcriptVisibility: "internal",
+        modelReplyRequired: true,
+        text: "Complete authorized name index. Summaries are for routing; use mode=describe with exact names for full descriptions, or mode=describe,names=[] for all descriptions. No tools were loaded or executed.",
+        data: {
+          readOnlyOperation: true,
+          catalog: routingIndex(completeCatalog),
+        },
+      };
+    }
+    return {
+      success: true,
+      transcriptVisibility: "internal",
+      modelReplyRequired: true,
+      text:
+        names.length === 0
+          ? "Complete authorized catalog descriptions. Select exact names to load schemas; no domain work was performed."
+          : "Complete descriptions and parameter schemas for the requested authorized tools. Other families remain discoverable with mode=describe,names=[]. No tools were enabled or domain work performed.",
+      data: {
+        readOnlyOperation: true,
+        catalog: completeCatalog.parents.map((parent) => ({
+          name: parent.name,
+          description: parent.source.description,
+          ...(names.length > 0
+            ? { parameters: parameterSchemas.get(parent.name) }
+            : {}),
+          children: parent.childNames,
+          childDefinitions: parent.children.map((child) => ({
+            name: child.name,
+            description: child.source.description,
+            ...(names.length > 0
+              ? { parameters: parameterSchemas.get(child.name) }
+              : {}),
+          })),
+        })),
+      },
+    };
+  };
+
+  /** Load the named tools that pass a fresh admission and report the rest. */
+  const loadNames = async (names: string[]): Promise<ActionResult> => {
+    // Stage 1 can omit a domain even when the planner explicitly requests
+    // its family. Reuse canonical candidate admission with that exact name;
+    // never turn routing context into a permanent capability denial.
+    const admitted = new Map(
+      (resolveAdditionalActions
+        ? await resolveAdditionalActions(names)
+        : authorizedActions
+      ).map((action) => [action.name, action]),
+    );
+    // Load the names that pass admission and report the rest, so one unknown
+    // name does not keep valid tools from loading. Everything loaded still
+    // comes from the fresh admission above, and a refused name reads the
+    // same whether it is unknown or unavailable to this caller.
+    const requested = [...new Set(names)];
+    const loadable = requested.filter((name) => admitted.has(name));
+    const unadmitted = requested.filter((name) => !admitted.has(name));
+    // The loop offers its own protocol tools; they are not catalog entries.
+    const protocolTools = unadmitted.filter(isPlannerProtocolToolName);
+    const notAdmitted = unadmitted.filter(
+      (name) => !isPlannerProtocolToolName(name),
+    );
+    const refusal =
+      notAdmitted.length > 0
+        ? `Names not admitted: ${notAdmitted.join(", ")} (not in this request's authorized catalog; a wrong name and an unavailable tool read the same)`
+        : "";
+    const protocolNote =
+      protocolTools.length > 0
+        ? ` ${protocolTools.join(", ")} ${protocolTools.length === 1 ? "is a planner protocol tool" : "are planner protocol tools"}, offered directly whenever applicable and never loaded here.`
+        : "";
+    const reported = {
+      ...(notAdmitted.length > 0 ? { notAdmitted } : {}),
+      ...(protocolTools.length > 0 ? { protocolTools } : {}),
+    };
+    if (loadable.length === 0) {
+      if (notAdmitted.length === 0)
+        return {
+          success: true,
+          transcriptVisibility: "internal",
+          modelReplyRequired: true,
+          text: `Nothing to load.${protocolNote} No tools changed and no domain work ran.`,
+          data: {
+            readOnlyOperation: true,
+            ...reported,
+            loadedOperationCount: 0,
+            loadedTools: [],
+          },
+        };
+      return {
+        success: false,
+        error: `${refusal}. No tools were loaded.${protocolNote} Search by query/context, or use mode=describe,names=[] for the complete catalog. Do not substitute an unrelated family for the requested operation.`,
+        data: {
+          readOnlyOperation: true,
+          coachingFailure: true,
+          ...reported,
+        },
+      };
+    }
+    const refusalNote = refusal
+      ? ` ${refusal}; the loaded tools are unaffected. Do not substitute an unrelated family for an operation that did not load.`
+      : "";
+    const selected = collectBudgetedStageOneCandidateActions({
+      actions: [...admitted.values()],
+      candidateActions: loadable,
+      contexts: [],
+      deferUnselectedContexts: true,
+    });
+    const exposedBefore = options?.exposedToolNames?.();
+    onDiscover(selected, loadable);
+    const exposedAfter = options?.exposedToolNames?.();
+    // Loading tools the planner already holds leaves its surface unchanged.
+    // Admission still ran above; say plainly that the requested tools were
+    // already callable.
+    if (
+      exposedBefore !== undefined &&
+      exposedAfter !== undefined &&
+      loadable.every((name) => exposedBefore.includes(name)) &&
+      sameToolSurface(exposedBefore, exposedAfter)
+    ) {
+      return {
+        success: true,
+        transcriptVisibility: "internal",
+        modelReplyRequired: true,
+        text: `Already loaded: ${loadable.join(", ")} ${loadable.length === 1 ? "is" : "are"} in this request's tool list with complete schemas. Call ${loadable.length === 1 ? "it" : "them"} directly; loading again changes nothing.${refusalNote}${protocolNote} No tools changed and no domain work ran.`,
+        data: {
+          readOnlyOperation: true,
+          alreadyLoadedTools: loadable,
+          ...reported,
+          loadedOperationCount: 0,
+          loadedTools: [],
+        },
+      };
+    }
+    return {
+      success: true,
+      transcriptVisibility: "internal",
+      modelReplyRequired: true,
+      text:
+        refusalNote || protocolNote
+          ? `Loaded with complete schemas and ready to call: ${loadable.join(", ")}.${refusalNote}${protocolNote} No domain work or data mutation ran. Use the loaded tools to continue the requested work.`
+          : "Named tools enabled for execution with complete schemas in the current tool surface. No domain work or data mutation ran. Use those tools to continue the requested work.",
+      data: {
+        readOnlyOperation: true,
+        ...reported,
+        // Operations may share a canonical parent on the native tool wire.
+        loadedOperationCount: selected.length,
+        loadedTools: selected.map((action) => action.name),
+      },
+    };
+  };
+
   return {
     name: DISCOVER_ACTIONS_NAME,
     similes: [DISCOVER_TOOLS_NAME],
@@ -206,38 +631,9 @@ export function createPlannerToolDiscoveryAction(
     ],
     validate: async () => true,
     handler: async (runtime, message, _state, callOptions) => {
-      const mode = isObjectRecord(callOptions?.parameters)
-        ? callOptions.parameters.mode
-        : undefined;
-      let names = isObjectRecord(callOptions?.parameters)
-        ? callOptions.parameters.names
-        : undefined;
-      let query = isObjectRecord(callOptions?.parameters)
-        ? callOptions.parameters.query
-        : undefined;
-      let contexts = isObjectRecord(callOptions?.parameters)
-        ? callOptions.parameters.contexts
-        : undefined;
-      // Exact names win over query/contexts; empty arrays count as omitted.
-      if (Array.isArray(contexts) && contexts.length === 0)
-        contexts = undefined;
-      if (
-        Array.isArray(names) &&
-        names.length === 0 &&
-        (query !== undefined || contexts !== undefined)
-      )
-        names = undefined;
-      if (
-        Array.isArray(names) &&
-        names.length > 0 &&
-        names.every(
-          (name) => typeof name === "string" && name.trim().length > 0,
-        ) &&
-        (query !== undefined || contexts !== undefined)
-      ) {
-        query = undefined;
-        contexts = undefined;
-      }
+      const selectors = normalizeDiscoverySelectors(callOptions?.parameters);
+      const { mode, contexts } = selectors;
+      let { names, query } = selectors;
       // A load without a planner query searches the current task.
       const searchesCurrentTask =
         (mode === undefined || mode === "load") && query === undefined;
@@ -268,206 +664,15 @@ export function createPlannerToolDiscoveryAction(
           };
         }
       }
-      const searching = query !== undefined || contexts !== undefined;
-      if (searching) {
-        if (
-          names !== undefined ||
-          (mode !== undefined && mode !== "load" && mode !== "describe") ||
-          (query !== undefined &&
-            (typeof query !== "string" || !query.trim())) ||
-          (contexts !== undefined &&
-            (!Array.isArray(contexts) ||
-              !contexts.every(
-                (context): context is string =>
-                  typeof context === "string" && context.trim().length > 0,
-              )))
-        ) {
-          // Reached only by malformed selectors: valid names beside a query
-          // load the names, and empty arrays count as omitted.
-          return {
-            success: false,
-            error:
-              "Malformed selectors. Retry with either query (a non-empty string, optionally with contexts as an array of domain IDs) or names (an array of exact tool names), and mode load or describe. No tools were loaded.",
-            data: {
-              readOnlyOperation: true,
-              coachingFailure: true,
-              retryable: false,
-            },
-          };
-        }
-        const freshActions = resolveAdditionalActions
-          ? await resolveAdditionalActions([])
-          : [...authorizedActions];
-        const availableContexts = [
-          ...new Set(
-            freshActions
-              .flatMap((action) => actionDiscoveryContexts(action))
-              .map(normalizeContextId),
-          ),
-        ].sort();
-        // Resolve only declared aliases of freshly authorized domains. An
-        // unknown explicit context stays restrictive rather than widening to a
-        // global search; canonical domain names take precedence over aliases.
-        const explicitContexts = contexts?.flatMap((context) => {
-          const normalized = normalizeContextId(context);
-          if (availableContexts.includes(normalized)) return [normalized];
-          const matching = availableContexts.filter((candidate) =>
-            runtime.contexts
-              ?.get(candidate)
-              ?.aliases?.some(
-                (alias) => normalizeContextId(alias) === normalized,
-              ),
-          );
-          return matching.length > 0 ? matching : [normalized];
+      if (query !== undefined || contexts !== undefined)
+        return searchAndLoad(runtime, message, {
+          mode,
+          names,
+          query,
+          contexts,
+          emptyLoad,
+          searchesCurrentTask,
         });
-        // Context-only loading serves this turn's work. Explicit describe/catalog
-        // reads retain membership semantics; an explicit query remains authoritative.
-        const taskQuery =
-          query === undefined && mode !== "describe"
-            ? getUserMessageText(message) ||
-              options?.taskIntents?.join("\n") ||
-              ""
-            : "";
-        // Routing tiers are not domains: as an explicit scope they hide every
-        // domain-owned operation. A ranked search drops them; with no domain
-        // left it searches as if contexts were omitted. A query-less describe
-        // still lists the members of the contexts it names.
-        const domainContexts =
-          mode === "describe" && query === undefined
-            ? explicitContexts
-            : explicitContexts?.filter(
-                (context) => !isRoutingTierContext(context),
-              );
-        const scopedContexts =
-          domainContexts && domainContexts.length > 0
-            ? domainContexts
-            : undefined;
-        // A discovery query can name its domain without repeating `contexts`.
-        // Match whole registered domain phrases, not arbitrary description words;
-        // unknown domains keep global search and exact catalog loads stay available.
-        // The planner did not author a current-task search's text: a domain
-        // word in the request must not scope out the owner of the requested
-        // outcome; intent domains only add members.
-        const inferredContexts =
-          scopedContexts === undefined && !searchesCurrentTask
-            ? inferActionSearchContexts(
-                freshActions,
-                query ?? "",
-                (context) => runtime.contexts?.get(context)?.aliases,
-              )
-            : [];
-        const searchContexts =
-          scopedContexts ??
-          (inferredContexts.length > 0 ? inferredContexts : undefined);
-        const scopedActions =
-          searchContexts === undefined
-            ? freshActions
-            : freshActions.filter((action) =>
-                actionDiscoveryContexts(action).some((context) =>
-                  searchContexts
-                    .map(normalizeContextId)
-                    .includes(normalizeContextId(context)),
-                ),
-              );
-        const search = {
-          query: query ?? taskQuery,
-          intents:
-            (query === undefined || emptyLoad) && mode !== "describe"
-              ? options?.taskIntents
-              : undefined,
-          explicitDiscovery: true,
-        };
-        let selection = retrieveContextualPlannerActions({
-          ...search,
-          actions: scopedActions,
-          contexts: searchContexts,
-        });
-        // A domain the query names scopes the search, as an explicit `contexts`
-        // argument does. The planner searches for tools it lacks, so when that
-        // inferred scope yields only tools it already holds, search the whole
-        // catalog with the domain's members added to the ranking. An explicit
-        // `contexts` argument is never widened.
-        const heldTools = options?.exposedToolNames?.();
-        if (
-          scopedContexts === undefined &&
-          inferredContexts.length > 0 &&
-          heldTools !== undefined &&
-          selection.actions.every((action) => heldTools.includes(action.name))
-        )
-          selection = retrieveContextualPlannerActions({
-            ...search,
-            actions: freshActions,
-            queryContexts: inferredContexts,
-          });
-        const selected = selection.actions;
-        const exposedBefore = options?.exposedToolNames?.();
-        if (mode !== "describe" && selected.length > 0)
-          onDiscover(
-            selected,
-            selected.map((action) => action.name),
-          );
-        const exposedAfter = options?.exposedToolNames?.();
-        // The planner runs a task search for tools it lacks. When every match
-        // is already exposed the call adds nothing, and a plain success would
-        // read as "nothing else exists". Report that nothing was added and
-        // return the authorized index to pick a family by name.
-        if (
-          searchesCurrentTask &&
-          selected.length > 0 &&
-          exposedBefore !== undefined &&
-          exposedAfter !== undefined &&
-          sameToolSurface(exposedBefore, exposedAfter)
-        ) {
-          const alreadyLoadedTools = selected.map((action) => action.name);
-          return {
-            success: true,
-            transcriptVisibility: "internal",
-            modelReplyRequired: true,
-            text: `Nothing new loaded: the current-task search matched only ${alreadyLoadedTools.join(", ")}, already in this request's tool list. This does not prove another capability is unavailable. ${catalogIndex ? "Choose the family for the requested outcome from the authorized index below" : "Read mode=describe,names=[] and choose the family for the requested outcome"}, then load it with exact names. No domain work ran.`,
-            data: {
-              readOnlyOperation: true,
-              alreadyLoadedTools,
-              loadedOperationCount: 0,
-              loadedTools: [],
-              ...(catalogIndex
-                ? { catalog: routingIndex(catalogFor(freshActions)) }
-                : {}),
-            },
-          };
-        }
-        return {
-          success: true,
-          transcriptVisibility: "internal",
-          modelReplyRequired: true,
-          text:
-            selected.length === 0
-              ? "No matching operations. Rephrase the query or select from availableContexts to retry a scoped search. Explicit mode=describe,names=[] remains available for a complete catalog read. No tools were loaded or executed."
-              : mode === "describe"
-                ? "Complete descriptions and schemas for the selected matching operations. Deferred matches remain discoverable. No tools were enabled or executed."
-                : "Selected matching tools enabled. Deferred matches remain available through exact names, a narrower search or mode=describe,names=[] for the complete catalog; no domain work was executed.",
-          data: {
-            readOnlyOperation: true,
-            ...(inferredContexts.length > 0 ? { inferredContexts } : {}),
-            ...(selected.length === 0 ? { availableContexts } : {}),
-            matchCount: selection.matchCount,
-            selectedCount: selection.selectedCount,
-            deferredCount: selection.deferredCount,
-            completeMatches: selection.deferredCount === 0,
-            ...(mode === "describe"
-              ? {
-                  catalog: selected.map((action) => ({
-                    name: action.name,
-                    description: action.description,
-                    parameters: normalizeActionJsonSchema(action),
-                  })),
-                }
-              : {
-                  loadedOperationCount: selected.length,
-                  loadedTools: selected.map((action) => action.name),
-                }),
-          },
-        };
-      }
       if (
         (mode !== undefined && mode !== "load" && mode !== "describe") ||
         !Array.isArray(names) ||
@@ -490,190 +695,9 @@ export function createPlannerToolDiscoveryAction(
           },
         };
       }
-      if (names.length === 0 || mode === "describe") {
-        // A mistaken Stage-1 domain must not make another authorized
-        // domain undiscoverable. This explicit read refreshes admission;
-        // it neither loads schemas nor changes execution permission.
-        const freshActions = resolveAdditionalActions
-          ? await resolveAdditionalActions(names)
-          : [...authorizedActions];
-        const admittedNames = new Set(
-          freshActions.map((action) => action.name),
-        );
-        if (!names.every((name) => admittedNames.has(name))) {
-          return {
-            success: false,
-            error:
-              "Requested descriptions were not admitted by current capability and permission checks. No tools were loaded. Use mode=describe,names=[] to inspect the current authorized catalog.",
-            data: { readOnlyOperation: true, coachingFailure: true },
-          };
-        }
-        const describedActions =
-          names.length === 0
-            ? freshActions
-            : collectBudgetedStageOneCandidateActions({
-                actions: freshActions,
-                candidateActions: names,
-                contexts: [],
-                deferUnselectedContexts: true,
-              });
-        const completeCatalog = catalogFor(describedActions);
-        const parameterSchemas = new Map(
-          names.length === 0
-            ? []
-            : describedActions.map((action) => [
-                action.name,
-                normalizeActionJsonSchema(action),
-              ]),
-        );
-        if (catalogIndex && names.length === 0 && mode !== "describe") {
-          return {
-            success: true,
-            transcriptVisibility: "internal",
-            modelReplyRequired: true,
-            text: "Complete authorized name index. Summaries are for routing; use mode=describe with exact names for full descriptions, or mode=describe,names=[] for all descriptions. No tools were loaded or executed.",
-            data: {
-              readOnlyOperation: true,
-              catalog: routingIndex(completeCatalog),
-            },
-          };
-        }
-        return {
-          success: true,
-          transcriptVisibility: "internal",
-          modelReplyRequired: true,
-          text:
-            names.length === 0
-              ? "Complete authorized catalog descriptions. Select exact names to load schemas; no domain work was performed."
-              : "Complete descriptions and parameter schemas for the requested authorized tools. Other families remain discoverable with mode=describe,names=[]. No tools were enabled or domain work performed.",
-          data: {
-            readOnlyOperation: true,
-            catalog: completeCatalog.parents.map((parent) => ({
-              name: parent.name,
-              description: parent.source.description,
-              ...(names.length > 0
-                ? { parameters: parameterSchemas.get(parent.name) }
-                : {}),
-              children: parent.childNames,
-              childDefinitions: parent.children.map((child) => ({
-                name: child.name,
-                description: child.source.description,
-                ...(names.length > 0
-                  ? { parameters: parameterSchemas.get(child.name) }
-                  : {}),
-              })),
-            })),
-          },
-        };
-      }
-      // Stage 1 can omit a domain even when the planner explicitly requests
-      // its family. Reuse canonical candidate admission with that exact name;
-      // never turn routing context into a permanent capability denial.
-      const admitted = new Map(
-        (resolveAdditionalActions
-          ? await resolveAdditionalActions(names)
-          : authorizedActions
-        ).map((action) => [action.name, action]),
-      );
-      // Load the names that pass admission and report the rest, so one unknown
-      // name does not keep valid tools from loading. Everything loaded still
-      // comes from the fresh admission above, and a refused name reads the
-      // same whether it is unknown or unavailable to this caller.
-      const requested = [...new Set(names)];
-      const loadable = requested.filter((name) => admitted.has(name));
-      const unadmitted = requested.filter((name) => !admitted.has(name));
-      // The loop offers its own protocol tools; they are not catalog entries.
-      const protocolTools = unadmitted.filter(isPlannerProtocolToolName);
-      const notAdmitted = unadmitted.filter(
-        (name) => !isPlannerProtocolToolName(name),
-      );
-      const refusal =
-        notAdmitted.length > 0
-          ? `Names not admitted: ${notAdmitted.join(", ")} (not in this request's authorized catalog; a wrong name and an unavailable tool read the same)`
-          : "";
-      const protocolNote =
-        protocolTools.length > 0
-          ? ` ${protocolTools.join(", ")} ${protocolTools.length === 1 ? "is a planner protocol tool" : "are planner protocol tools"}, offered directly whenever applicable and never loaded here.`
-          : "";
-      const reported = {
-        ...(notAdmitted.length > 0 ? { notAdmitted } : {}),
-        ...(protocolTools.length > 0 ? { protocolTools } : {}),
-      };
-      if (loadable.length === 0) {
-        if (notAdmitted.length === 0)
-          return {
-            success: true,
-            transcriptVisibility: "internal",
-            modelReplyRequired: true,
-            text: `Nothing to load.${protocolNote} No tools changed and no domain work ran.`,
-            data: {
-              readOnlyOperation: true,
-              ...reported,
-              loadedOperationCount: 0,
-              loadedTools: [],
-            },
-          };
-        return {
-          success: false,
-          error: `${refusal}. No tools were loaded.${protocolNote} Search by query/context, or use mode=describe,names=[] for the complete catalog. Do not substitute an unrelated family for the requested operation.`,
-          data: {
-            readOnlyOperation: true,
-            coachingFailure: true,
-            ...reported,
-          },
-        };
-      }
-      const refusalNote = refusal
-        ? ` ${refusal}; the loaded tools are unaffected. Do not substitute an unrelated family for an operation that did not load.`
-        : "";
-      const selected = collectBudgetedStageOneCandidateActions({
-        actions: [...admitted.values()],
-        candidateActions: loadable,
-        contexts: [],
-        deferUnselectedContexts: true,
-      });
-      const exposedBefore = options?.exposedToolNames?.();
-      onDiscover(selected, loadable);
-      const exposedAfter = options?.exposedToolNames?.();
-      // Loading tools the planner already holds leaves its surface unchanged.
-      // Admission still ran above; say plainly that the requested tools were
-      // already callable.
-      if (
-        exposedBefore !== undefined &&
-        exposedAfter !== undefined &&
-        loadable.every((name) => exposedBefore.includes(name)) &&
-        sameToolSurface(exposedBefore, exposedAfter)
-      ) {
-        return {
-          success: true,
-          transcriptVisibility: "internal",
-          modelReplyRequired: true,
-          text: `Already loaded: ${loadable.join(", ")} ${loadable.length === 1 ? "is" : "are"} in this request's tool list with complete schemas. Call ${loadable.length === 1 ? "it" : "them"} directly; loading again changes nothing.${refusalNote}${protocolNote} No tools changed and no domain work ran.`,
-          data: {
-            readOnlyOperation: true,
-            alreadyLoadedTools: loadable,
-            ...reported,
-            loadedOperationCount: 0,
-            loadedTools: [],
-          },
-        };
-      }
-      return {
-        success: true,
-        transcriptVisibility: "internal",
-        modelReplyRequired: true,
-        text:
-          refusalNote || protocolNote
-            ? `Loaded with complete schemas and ready to call: ${loadable.join(", ")}.${refusalNote}${protocolNote} No domain work or data mutation ran. Use the loaded tools to continue the requested work.`
-            : "Named tools enabled for execution with complete schemas in the current tool surface. No domain work or data mutation ran. Use those tools to continue the requested work.",
-        data: {
-          readOnlyOperation: true,
-          ...reported,
-          // Operations may share a canonical parent on the native tool wire.
-          loadedOperationCount: selected.length,
-          loadedTools: selected.map((action) => action.name),
-        },
-      };
+      return names.length === 0 || mode === "describe"
+        ? describeNames(names, mode)
+        : loadNames(names);
     },
     examples: [],
   };
