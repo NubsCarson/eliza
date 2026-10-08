@@ -190,7 +190,7 @@ export function createPlannerToolDiscoveryAction(
       },
       {
         name: "query",
-        description: `Find operations by intent without knowing names. Cannot combine with names. Selects up to ${DEFAULT_PLANNER_QUERY_TOOL_LIMIT} ranked complete operations; remaining matches stay available through exact names or a narrower search.`,
+        description: `Find operations by intent without knowing names. Registered domain names in the query scope the search when contexts is omitted. Cannot combine with names. Selects up to ${DEFAULT_PLANNER_QUERY_TOOL_LIMIT} ranked complete operations; remaining matches stay available through exact names or a narrower search.`,
         required: false,
         schema: { type: "string", minLength: 1 },
       },
@@ -367,35 +367,53 @@ export function createPlannerToolDiscoveryAction(
                 (context) => runtime.contexts?.get(context)?.aliases,
               )
             : [];
-        // Only an explicit `contexts` argument restricts the catalog. A domain
-        // the query names narrows the search when the query requests one of
-        // that domain's operations ("search the web for X"); otherwise its
-        // members join the global ranking. Hard-scoping on the word alone
-        // loaded ATTACHMENT, WEB_FETCH and WEB_SEARCH for "build deploy
-        // publish static web app page to nubilio.org apps path" while TASKS
-        // was authorized, and the page was never built (live 2026-10-08,
-        // step-1791429033817-826yz3).
+        const searchContexts =
+          scopedContexts ??
+          (inferredContexts.length > 0 ? inferredContexts : undefined);
         const scopedActions =
-          scopedContexts === undefined
+          searchContexts === undefined
             ? freshActions
             : freshActions.filter((action) =>
                 actionDiscoveryContexts(action).some((context) =>
-                  scopedContexts
+                  searchContexts
                     .map(normalizeContextId)
                     .includes(normalizeContextId(context)),
                 ),
               );
-        const selection = retrieveContextualPlannerActions({
-          actions: scopedActions,
+        const search = {
           query: query ?? taskQuery,
           intents:
             (query === undefined || emptyLoad) && mode !== "describe"
               ? options?.taskIntents
               : undefined,
-          contexts: scopedContexts,
-          queryContexts: inferredContexts,
           explicitDiscovery: true,
+        };
+        let selection = retrieveContextualPlannerActions({
+          ...search,
+          actions: scopedActions,
+          contexts: searchContexts,
         });
+        // A domain the query names scopes the search, as an explicit `contexts`
+        // argument does. The planner searches for tools it lacks, so a scope
+        // inferred from a word that yields only tools it already holds answered
+        // nothing: "build deploy publish static web app page to nubilio.org
+        // apps path" returned ATTACHMENT, WEB_FETCH and WEB_SEARCH, all held,
+        // while TASKS was authorized, and the page was never built (live
+        // 2026-10-08, step-1791429033817-826yz3). Only then search the whole
+        // catalog, with the domain's members added to the ranking. An explicit
+        // `contexts` argument is never widened.
+        const heldTools = options?.exposedToolNames?.();
+        if (
+          scopedContexts === undefined &&
+          inferredContexts.length > 0 &&
+          heldTools !== undefined &&
+          selection.actions.every((action) => heldTools.includes(action.name))
+        )
+          selection = retrieveContextualPlannerActions({
+            ...search,
+            actions: freshActions,
+            queryContexts: inferredContexts,
+          });
         const selected = selection.actions;
         const exposedBefore = options?.exposedToolNames?.();
         if (mode !== "describe" && selected.length > 0)

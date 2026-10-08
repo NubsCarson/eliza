@@ -536,21 +536,7 @@ describe("contextual native discovery", () => {
         { parameters: { query: `write ${noun} and read it` } },
       );
       expect(result?.data?.inferredContexts).toEqual(["files"]);
-      // FILE names no operation, so the alias adds the owner and the global
-      // ranking may fill beside it; explicit contexts keep the hard scope.
-      expect(result?.data?.loadedTools).toContain("FILE");
-      const scopedToFiles = await discovery.handler?.(
-        currentRuntime,
-        message,
-        undefined,
-        {
-          parameters: {
-            query: `write ${noun} and read it`,
-            contexts: ["files"],
-          },
-        },
-      );
-      expect(scopedToFiles?.data?.loadedTools).toEqual(["FILE"]);
+      expect(result?.data?.loadedTools).toEqual(["FILE"]);
       const mixed = await discovery.handler?.(
         currentRuntime,
         message,
@@ -1694,20 +1680,8 @@ describe("contextual native discovery", () => {
     const scoped = await discovery.handler?.(runtime, message, undefined, {
       parameters: { query: "inspect project notes" },
     });
-    // "inspect" names no operation of the domain: its member is added and
-    // the global ranking fills beside it.
-    expect(scoped?.data?.loadedTools).toEqual([
-      "ARCHIVE_INSPECT",
-      "OTHER_INSPECT",
-    ]);
+    expect(scoped?.data?.loadedTools).toEqual(["ARCHIVE_INSPECT"]);
     expect(scoped?.data?.inferredContexts).toEqual(["project-notes"]);
-    const hardScoped = await discovery.handler?.(runtime, message, undefined, {
-      parameters: {
-        query: "inspect project notes",
-        contexts: ["project-notes"],
-      },
-    });
-    expect(hardScoped?.data?.loadedTools).toEqual(["ARCHIVE_INSPECT"]);
     const noncontiguous = await discovery.handler?.(
       runtime,
       message,

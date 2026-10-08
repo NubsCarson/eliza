@@ -3,6 +3,18 @@
 import type { Action, IAgentRuntime, Memory } from "@elizaos/core";
 import { promoteSubactionsToActions } from "@elizaos/core";
 import { describe, expect, it } from "vitest";
+import {
+  calendarAction,
+  calendarActionPromotionOptions,
+} from "../../../../plugin-personal-assistant/src/actions/calendar.ts";
+import {
+  ownerAlarmsAction,
+  ownerRemindersAction,
+  ownerRemindersPromotionOptions,
+  ownerRoutinesAction,
+  ownerTodosAction,
+} from "../../../../plugin-personal-assistant/src/actions/owner-surfaces.ts";
+import { scheduledTaskAction } from "../../../../plugin-personal-assistant/src/actions/scheduled-task.ts";
 import { memoryAction } from "../../actions/memories.ts";
 import { retrieveContextualPlannerActions } from "./action-surface.ts";
 import { createPlannerToolDiscoveryAction } from "./tool-discovery.ts";
@@ -321,7 +333,7 @@ describe("current-task search for a web page build", () => {
   const liveQuery =
     "build deploy publish static web app page to nubilio.org apps path";
 
-  it("adds a named domain's members when the planner query requests none of its operations", async () => {
+  it("searches past a query-named domain whose scope holds only loaded tools", async () => {
     const exposed = [...livePlannerTools];
     const result = await liveDiscovery(exposed)({ query: liveQuery });
     expect(result?.text).toContain("Selected matching tools enabled");
@@ -332,6 +344,56 @@ describe("current-task search for a web page build", () => {
     expect(exposed).toContain("TASKS");
   });
 
+  // The scope answers the query while it still adds a tool: the same query
+  // from a planner without WEB_FETCH loads the web reads and nothing else.
+  it.each([[liveQuery], ["fetch a web page"]])(
+    "keeps the planner query %j scoped to the domain it names while the scope adds a tool",
+    async (query) => {
+      const exposed = livePlannerTools.filter((name) => name !== "WEB_FETCH");
+      const result = await liveDiscovery(exposed)({ query });
+      expect(result?.text).toContain("Selected matching tools enabled");
+      expect(result?.data?.inferredContexts).toEqual(["web"]);
+      const loaded = result?.data?.loadedTools as string[];
+      expect(loaded).toContain("WEB_FETCH");
+      for (const name of loaded)
+        expect(
+          liveCatalog.find((action) => action.name === name)?.contexts,
+        ).toContain("web");
+      expect(exposed).not.toContain("TASKS");
+      expect(result?.data).not.toHaveProperty("alreadyLoadedTools");
+    },
+  );
+
+  it("keeps the scope for a host that does not report its tool list", async () => {
+    const discovery = createPlannerToolDiscoveryAction(
+      liveCatalog,
+      () => {},
+      async () => liveCatalog,
+    );
+    const result = await discovery.handler?.(runtime, followUp, undefined, {
+      parameters: { query: liveQuery },
+    });
+    expect(result?.data?.inferredContexts).toEqual(["web"]);
+    expect(result?.data?.loadedTools).toEqual([
+      "ATTACHMENT",
+      "WEB_FETCH",
+      "WEB_SEARCH",
+    ]);
+  });
+
+  it("describes past the scope the same way without loading", async () => {
+    const exposed = [...livePlannerTools];
+    const result = await liveDiscovery(exposed)({
+      mode: "describe",
+      query: liveQuery,
+    });
+    const described = ((result?.data?.catalog ?? []) as { name: string }[]).map(
+      (entry) => entry.name,
+    );
+    expect(described).toEqual(expect.arrayContaining(["TASKS", "WEB_FETCH"]));
+    expect(exposed).toEqual(livePlannerTools);
+  });
+
   it("narrows a planner query to the domain operation it requests", async () => {
     const result = await liveDiscovery([...livePlannerTools])({
       query: "search the web for the homonym plugin",
@@ -340,20 +402,23 @@ describe("current-task search for a web page build", () => {
     expect(result?.data?.loadedTools).toEqual(["WEB_SEARCH"]);
   });
 
-  it("keeps an explicit contexts argument as a hard scope", async () => {
-    const result = await liveDiscovery([...livePlannerTools])({
+  it("keeps an explicit contexts argument as a hard scope over loaded tools", async () => {
+    const exposed = [...livePlannerTools];
+    const result = await liveDiscovery(exposed)({
       query: liveQuery,
       contexts: ["web"],
     });
-    const loaded = result?.data?.loadedTools as string[];
-    expect(loaded.length).toBeGreaterThan(0);
     expect(result?.data).not.toHaveProperty("inferredContexts");
-    for (const name of loaded)
-      expect(
-        liveCatalog.find((action) => action.name === name)?.contexts,
-      ).toContain("web");
+    expect(result?.data?.loadedTools).toEqual([
+      "ATTACHMENT",
+      "WEB_FETCH",
+      "WEB_SEARCH",
+    ]);
+    expect(exposed).not.toContain("TASKS");
   });
 
+  // The search past the scope: retrieval over the whole catalog with the
+  // query's domain passed as queryContexts.
   it("adds a query-named domain's members beside the ranked operation in retrieval", () => {
     const pageCreate: Action = {
       name: "PAGE_CREATE",
@@ -398,5 +463,53 @@ describe("current-task search for a web page build", () => {
       expect(names).not.toContain("TASKS");
       expect(names).toContain("WEB_FETCH");
     }
+  });
+});
+
+// Review of 248c22c05fc: with the owner families in the catalog, a domain
+// word that only added members made "what's on my calendar tomorrow" load
+// CALENDAR plus five more life-management umbrellas (10 tools, 25 matches)
+// where the scope had loaded CALENDAR alone.
+describe("planner query naming a domain among the owner families", () => {
+  const ownerCatalog: Action[] = [
+    ...promoteSubactionsToActions(
+      calendarAction,
+      calendarActionPromotionOptions,
+    ),
+    ...promoteSubactionsToActions(
+      ownerRemindersAction,
+      ownerRemindersPromotionOptions,
+    ),
+    ...promoteSubactionsToActions(ownerAlarmsAction),
+    ...promoteSubactionsToActions(ownerTodosAction),
+    ...promoteSubactionsToActions(ownerRoutinesAction),
+    ...promoteSubactionsToActions(scheduledTaskAction),
+  ];
+  const turn = {
+    content: { text: "what's on my calendar tomorrow" },
+  } as Memory;
+  function ownerDiscovery(exposed: string[]) {
+    const discovery = createPlannerToolDiscoveryAction(
+      ownerCatalog,
+      (actions) => {
+        for (const action of actions)
+          if (!exposed.includes(action.name)) exposed.push(action.name);
+      },
+      async () => ownerCatalog,
+      { catalogIndex: true, exposedToolNames: () => [...exposed] },
+    );
+    return (parameters: Record<string, unknown>) =>
+      discovery.handler?.(runtime, turn, undefined, { parameters });
+  }
+
+  it("loads only CALENDAR for a calendar read", async () => {
+    const exposed = ["DISCOVER_ACTIONS", "REPLY", "IGNORE", "STOP"];
+    const result = await ownerDiscovery(exposed)({
+      query: "what's on my calendar tomorrow",
+    });
+    expect(result?.data?.inferredContexts).toEqual(["calendar"]);
+    expect(result?.data?.loadedTools).toEqual(["CALENDAR"]);
+    expect(result?.data?.matchCount).toBe(1);
+    expect(exposed.filter((name) => name.startsWith("OWNER_"))).toEqual([]);
   });
 });
