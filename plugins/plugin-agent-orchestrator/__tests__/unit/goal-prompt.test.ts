@@ -141,7 +141,7 @@ describe("buildGoalFollowUp", () => {
   });
 });
 
-describe("verification boundary (live 2026-10-07 bubble-pop)", () => {
+describe("verification boundary", () => {
   it("ends every validation_failed follow-up with the boundary rule", () => {
     const out = buildGoalFollowUp({
       goal: "Serve the page",
