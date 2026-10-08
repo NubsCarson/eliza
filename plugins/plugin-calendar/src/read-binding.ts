@@ -3,6 +3,7 @@
 import {
   CALENDAR_READ_ACTIONS,
   type CalendarReadBinding,
+  calendarReadBindingsRequireExecution,
 } from "@elizaos/contracts";
 import {
   isObjectRecord,
@@ -141,7 +142,7 @@ export const calendarReadBindingEvaluator: ResponseHandlerEvaluator = {
         !Object.values(CALENDAR_READ_ACTIONS).some((read) => read === name),
     );
     return {
-      ...(bindings.some((binding) => binding.execution === "required")
+      ...(calendarReadBindingsRequireExecution(bindings)
         ? { requiresTool: true }
         : {}),
       addContexts: ["calendar"],
