@@ -6444,8 +6444,8 @@ export class OrchestratorTaskService extends Service {
     // the parent's trace, and point ELIZA_TRAJECTORY_DIR at a per-task child dir
     // this service scans on task_complete. When the gate is off we forward an
     // explicit ELIZA_TRAJECTORY_LOGGING="0": the broad ELIZA_ env forwarding
-    // (acp-service.forwardableSubAgentEnv) would otherwise leak the parent's
-    // ambiguous value to the child.
+    // (sub-agent-env-policy.forwardableSubAgentEnv) would otherwise leak the
+    // parent's ambiguous value to the child.
     const traceEnv = this.buildChildTraceEnv(taskId);
 
     const subscriptionExecutionAuthorization =
