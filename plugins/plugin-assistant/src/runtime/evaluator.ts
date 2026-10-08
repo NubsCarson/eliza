@@ -2014,7 +2014,7 @@ function unprovenCalendarReadBindings(
   return bindings.filter((_, index) => !verdicts[index]);
 }
 
-/** Read coverage is verified only when no well-formed binding stays unproven. */
+/** Read coverage is verified only when the bindings are well-formed and none stays unproven. */
 function calendarCoverageOf(unproven: readonly unknown[] | undefined): {
   verified: boolean;
   unverifiedIntentIds: string[];
