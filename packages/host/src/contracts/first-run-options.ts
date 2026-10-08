@@ -45,6 +45,11 @@ export interface CharacterFailureTemplates {
   plannerExhaustionFailureReply?: string;
   /** Provider is throttling; retrying shortly should succeed. */
   rateLimitedReply?: string;
+  /**
+   * A turn failed without a reply. Its work may already be committed, so
+   * this line must not invite a retry.
+   */
+  replyUnavailableFailureReply?: string;
   /** Any other failure once every model call has already failed. */
   transientFailureReply?: string;
 }

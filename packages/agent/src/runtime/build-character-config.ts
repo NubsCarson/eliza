@@ -38,6 +38,7 @@ const FAILURE_TEMPLATE_KEYS = Object.keys({
   noModelProviderReply: true,
   plannerExhaustionFailureReply: true,
   rateLimitedReply: true,
+  replyUnavailableFailureReply: true,
   transientFailureReply: true,
 } satisfies Record<keyof CharacterFailureTemplates, true>) as Array<
   keyof CharacterFailureTemplates

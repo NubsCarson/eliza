@@ -32,6 +32,7 @@ import {
 } from "@elizaos/core";
 import { lifeOpsPassiveConnectorsEnabled } from "@elizaos/host/protocol";
 import {
+	characterFailureTemplate,
 	type FetchedDocumentUrl as FetchedKnowledgeUrl,
 	fetchDocumentFromUrl,
 } from "@elizaos/plugin-assistant";
@@ -3282,11 +3283,22 @@ export class MessageManager {
 				await abortPendingDraft();
 
 				if (!responseEmitted) {
-					await sendFailureReply(
-						generationTimedOut
-							? "I timed out while generating that reply. Please retry."
-							: "I hit a provider issue while generating the reply. Please retry.",
+					// The character owns this wording. With no line nothing is sent, and
+					// the slot is released so the sweeper cannot re-run committed work.
+					const line = characterFailureTemplate(
+						this.runtime,
+						{ values: {}, data: {}, text: "" },
+						"reply_generation_error",
 					);
+					if (line) {
+						await sendFailureReply(line);
+					} else if (speakerLease) {
+						await releaseSpeakerLease(
+							this.runtime,
+							speakerLease,
+							"generation-failed",
+						);
+					}
 				}
 				if (!inboundMemoryCommitted) {
 					inboundMemoryCommitted =

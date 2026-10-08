@@ -15,6 +15,8 @@ import { buildCharacterFromConfig } from "../src/runtime/build-character-config.
 
 const ENTRY_CREDITS_REPLY =
   "cant answer rn, my model account is out of credits. owner has to top it up";
+const ENTRY_REPLY_UNAVAILABLE =
+  "couldnt put a reply together for that one. check what already went through";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -48,6 +50,7 @@ it("overlays agent-entry failure replies from eliza.json on the preset's", () =>
           name: "remilio",
           templates: {
             insufficientCreditsReply: ENTRY_CREDITS_REPLY,
+            replyUnavailableFailureReply: ENTRY_REPLY_UNAVAILABLE,
             rateLimitedReply: "",
             authFailedReply: "   ",
             messageHandlerTemplate: "{{name}} handles every message",
@@ -62,6 +65,7 @@ it("overlays agent-entry failure replies from eliza.json on the preset's", () =>
   expect(character.templates).toEqual({
     ...presetTemplates,
     insufficientCreditsReply: ENTRY_CREDITS_REPLY,
+    replyUnavailableFailureReply: ENTRY_REPLY_UNAVAILABLE,
   });
 });
 
@@ -72,7 +76,10 @@ it("accepts failure replies on an agent entry and rejects other template keys", 
 
   expect(
     ElizaSchema.safeParse(
-      entry({ insufficientCreditsReply: ENTRY_CREDITS_REPLY }),
+      entry({
+        insufficientCreditsReply: ENTRY_CREDITS_REPLY,
+        replyUnavailableFailureReply: ENTRY_REPLY_UNAVAILABLE,
+      }),
     ).success,
   ).toBe(true);
   expect(

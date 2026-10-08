@@ -312,7 +312,10 @@ describe("Discord inbound durable idempotency", () => {
 
 		expect(service.buildMemoryFromMessage).toHaveBeenCalledTimes(2);
 		expect(harness.handleCalls()).toBe(2);
-		expect(harness.sends).toHaveLength(2);
+		// The failed attempt sends nothing: this character has no failure line.
+		expect(harness.sends.map((send) => send.content)).toEqual([
+			"one durable reply",
+		]);
 		expect(
 			harness.memories.has(makeInboundMemory(messageId).id as string),
 		).toBe(true);

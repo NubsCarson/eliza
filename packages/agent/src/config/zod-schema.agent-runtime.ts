@@ -488,6 +488,7 @@ const AgentFailureTemplatesSchema = z
     noModelProviderReply: z.string().optional(),
     plannerExhaustionFailureReply: z.string().optional(),
     rateLimitedReply: z.string().optional(),
+    replyUnavailableFailureReply: z.string().optional(),
     transientFailureReply: z.string().optional(),
   } satisfies Record<
     keyof CharacterFailureTemplates,

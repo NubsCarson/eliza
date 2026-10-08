@@ -3,8 +3,8 @@
  * drives the REAL `MessageManager.handleMessage` and asserts the connector
  * now (a) threads an `abortSignal` into `messageService.handleMessage`,
  * (b) ABORTS that signal when the generation timeout fires, and (c) sends
- * exactly ONE "I timed out" reply without a second dispatch when the
- * orphaned run resolves late.
+ * exactly ONE failure line, the character's own, without a second dispatch
+ * when the orphaned run resolves late.
  *
  * This is the connector-level reproduction of the screenshot bug: real
  * questions hit the ~2min timeout while the underlying model call kept
@@ -28,6 +28,12 @@ import type { ICompatRuntime, IDiscordService } from "../types.ts";
 
 const AGENT_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" as UUID;
 const noop = () => {};
+/** The connector has no wording of its own; a failed turn sends this line. */
+const FAILURE_LINE = "sentinel: i could not put a reply together.";
+const CHARACTER = {
+	name: "Eliza",
+	templates: { replyUnavailableFailureReply: FAILURE_LINE },
+};
 
 const INBOUND_MEMORY: Memory = {
 	id: "12345678-1234-1234-1234-123456789abc" as UUID,
@@ -72,7 +78,7 @@ function makeHangingRuntime(settings: Record<string, string> = {}): {
 	let handleCalls = 0;
 	const runtime = {
 		agentId: AGENT_ID,
-		character: { name: "Eliza" },
+		character: CHARACTER,
 		logger: {
 			debug: noop,
 			info: noop,
@@ -231,9 +237,7 @@ describe("Discord generation timeout aborts the underlying run (dispatch path)",
 		// The abort MUST have propagated to the model-facing signal.
 		expect(captured.signal?.aborted).toBe(true);
 		// Exactly one timeout reply.
-		const timeoutReplies = sends.filter((s) =>
-			String(s.content).includes("timed out"),
-		);
+		const timeoutReplies = sends.filter((s) => s.content === FAILURE_LINE);
 		expect(timeoutReplies).toHaveLength(1);
 	});
 
@@ -246,7 +250,7 @@ describe("Discord generation timeout aborts the underlying run (dispatch path)",
 		// promptly after replying — the healthy path the timeout must not touch.
 		const runtime = {
 			agentId: AGENT_ID,
-			character: { name: "Eliza" },
+			character: CHARACTER,
 			logger: { debug: noop, info: noop, warn: noop, error: noop },
 			getSetting: (key: string) =>
 				key === "ELIZA_LIFEOPS_PASSIVE_CONNECTORS"
@@ -279,9 +283,7 @@ describe("Discord generation timeout aborts the underlying run (dispatch path)",
 		await vi.advanceTimersByTimeAsync(31_000);
 
 		expect(captured.signal?.aborted).toBe(false);
-		expect(sends.some((s) => String(s.content).includes("timed out"))).toBe(
-			false,
-		);
+		expect(sends.some((s) => s.content === FAILURE_LINE)).toBe(false);
 		expect(sends.some((s) => String(s.content).includes("prompt answer"))).toBe(
 			true,
 		);
@@ -299,7 +301,7 @@ describe("Discord generation timeout aborts the underlying run (dispatch path)",
 		let capturedSignal: AbortSignal | undefined;
 		const runtime = {
 			agentId: AGENT_ID,
-			character: { name: "Eliza" },
+			character: CHARACTER,
 			logger: { debug: noop, info: noop, warn: noop, error: noop },
 			getSetting: (key: string) =>
 				key === "ELIZA_LIFEOPS_PASSIVE_CONNECTORS"
@@ -335,8 +337,8 @@ describe("Discord generation timeout aborts the underlying run (dispatch path)",
 		await handled;
 
 		expect(capturedSignal?.aborted).toBe(true);
-		const timeoutRepliesBefore = sends.filter((s) =>
-			String(s.content).includes("timed out"),
+		const timeoutRepliesBefore = sends.filter(
+			(s) => s.content === FAILURE_LINE,
 		).length;
 		expect(timeoutRepliesBefore).toBe(1);
 
@@ -347,8 +349,8 @@ describe("Discord generation timeout aborts the underlying run (dispatch path)",
 		await Promise.resolve();
 
 		expect(handleCalls).toBe(1);
-		const timeoutRepliesAfter = sends.filter((s) =>
-			String(s.content).includes("timed out"),
+		const timeoutRepliesAfter = sends.filter(
+			(s) => s.content === FAILURE_LINE,
 		).length;
 		expect(timeoutRepliesAfter).toBe(1);
 	});
@@ -366,7 +368,7 @@ describe("Discord generation timeout aborts the underlying run (dispatch path)",
 		let capturedCallback: ((content: Content) => Promise<unknown>) | undefined;
 		const runtime = {
 			agentId: AGENT_ID,
-			character: { name: "Eliza" },
+			character: CHARACTER,
 			logger: { debug: noop, info: noop, warn: noop, error: noop },
 			getSetting: (key: string) =>
 				key === "ELIZA_LIFEOPS_PASSIVE_CONNECTORS"
@@ -438,7 +440,7 @@ describe("Discord generation timeout aborts the underlying run (dispatch path)",
 		let capturedSignal: AbortSignal | undefined;
 		const runtime = {
 			agentId: AGENT_ID,
-			character: { name: "Eliza" },
+			character: CHARACTER,
 			logger: { debug: noop, info: noop, warn: noop, error: noop },
 			getSetting: (key: string) =>
 				key === "ELIZA_LIFEOPS_PASSIVE_CONNECTORS"
@@ -474,9 +476,7 @@ describe("Discord generation timeout aborts the underlying run (dispatch path)",
 		// Abort fired (harmless — the task-agent lives in a separate service).
 		expect(capturedSignal?.aborted).toBe(true);
 		// But NO timeout reply: the task-agent will deliver its result later.
-		const timeoutReplies = sends.filter((s) =>
-			String(s.content).includes("timed out"),
-		);
+		const timeoutReplies = sends.filter((s) => s.content === FAILURE_LINE);
 		expect(timeoutReplies).toHaveLength(0);
 	});
 
@@ -492,7 +492,7 @@ describe("Discord generation timeout aborts the underlying run (dispatch path)",
 		let rejectFirst!: (error: unknown) => void;
 		const runtime = {
 			agentId: AGENT_ID,
-			character: { name: "Eliza" },
+			character: CHARACTER,
 			logger: {
 				debug: noop,
 				warn: noop,
@@ -570,7 +570,7 @@ describe("Discord generation timeout aborts the underlying run (dispatch path)",
 		const errors: unknown[][] = [];
 		const runtime = {
 			agentId: AGENT_ID,
-			character: { name: "Eliza" },
+			character: CHARACTER,
 			logger: {
 				debug: noop,
 				warn: noop,
@@ -597,8 +597,54 @@ describe("Discord generation timeout aborts the underlying run (dispatch path)",
 		await manager.handleMessage(makeInbound(channel));
 
 		expect(errors).not.toEqual([]);
-		expect(
-			sends.some((send) => String(send.content).includes("provider issue")),
-		).toBe(true);
+		expect(sends.map((send) => send.content)).toEqual([FAILURE_LINE]);
+	});
+
+	it.each([
+		["the character's own line", CHARACTER, [FAILURE_LINE]],
+		// A retry-inviting transient line must never stand in for it.
+		[
+			"nothing without that line",
+			{
+				name: "Eliza",
+				templates: { transientFailureReply: "Try again in a moment." },
+			},
+			[],
+		],
+	])("sends %s when the turn throws", async (_label, character, expected) => {
+		const sends: Sent[] = [];
+		const reactionEvents: string[] = [];
+		const channel = makeDmChannel(sends);
+		const client = { user: { id: "888000000000000000" } };
+		const runtime = {
+			agentId: AGENT_ID,
+			character,
+			logger: { debug: noop, info: noop, warn: noop, error: noop },
+			getSetting: (key: string) =>
+				key === "ELIZA_LIFEOPS_PASSIVE_CONNECTORS" ? "false" : undefined,
+			getService: () => null,
+			ensureConnection: async () => {},
+			...canonicalRoomMethods,
+			getMemoryById: async () => null,
+			createMemory: async (memory: Memory) => memory.id,
+			messageService: {
+				handleMessage: () =>
+					Promise.reject(
+						Object.assign(
+							new Error(
+								"A grounded conversational reply could not be generated",
+							),
+							{ code: "REPLY_GROUNDING_FAILED" },
+						),
+					),
+			},
+		} as unknown as ICompatRuntime;
+
+		const manager = new MessageManager(makeDiscordService(client), runtime);
+		await manager.handleMessage(makeInbound(channel, reactionEvents));
+		await vi.advanceTimersByTimeAsync(0);
+
+		expect(sends.map((send) => send.content)).toEqual(expected);
+		expect(reactionEvents).toContain("add:❌");
 	});
 });

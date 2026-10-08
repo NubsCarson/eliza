@@ -20,26 +20,34 @@ const evidence = JSON.stringify({
   original: "Keep every original observation.",
   receipt: "note-receipt",
 });
+const envelope = JSON.stringify({
+  response: prose,
+  effectReceiptIds: ["note-receipt"],
+});
+const invokeRewrite = (runtime: AgentRuntime) =>
+  rewriteActionCallbackInCharacter({
+    runtime,
+    message: {
+      id: "00000000-0000-4000-8000-000000000001",
+      roomId: "00000000-0000-4000-8000-000000000002",
+      entityId: "00000000-0000-4000-8000-000000000003",
+    },
+    response: { text: "Raw action output" },
+    text: "Raw action output",
+    jsonPayload: { evidence },
+  });
 const cases = [
   {
     name: "rewrite",
-    raw: JSON.stringify({
-      response: prose,
-      effectReceiptIds: ["note-receipt"],
-    }),
+    raw: envelope,
     expected: { text: prose, effectReceiptIds: ["note-receipt"] },
-    invoke: (runtime: AgentRuntime) =>
-      rewriteActionCallbackInCharacter({
-        runtime,
-        message: {
-          id: "00000000-0000-4000-8000-000000000001",
-          roomId: "00000000-0000-4000-8000-000000000002",
-          entityId: "00000000-0000-4000-8000-000000000003",
-        },
-        response: { text: "Raw action output" },
-        text: "Raw action output",
-        jsonPayload: { evidence },
-      }),
+    invoke: invokeRewrite,
+  },
+  {
+    name: "rewrite followed by a stray closing brace",
+    raw: `${envelope}}`,
+    expected: { text: prose, effectReceiptIds: ["note-receipt"] },
+    invoke: invokeRewrite,
   },
   {
     name: "grounding",

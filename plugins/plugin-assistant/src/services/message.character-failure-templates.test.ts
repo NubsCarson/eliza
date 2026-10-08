@@ -54,6 +54,8 @@ const TEMPLATES = {
   noModelProviderReply: "sentinel: i have no model provider yet.",
   plannerExhaustionFailureReply: "sentinel: i could not finish in time.",
   rateLimitedReply: "sentinel: my provider is throttling me.",
+  // Sent by a connector host after the turn throws, never by handleMessage.
+  replyUnavailableFailureReply: "sentinel: i could not put a reply together.",
   transientFailureReply: "sentinel: something broke on my end.",
 } satisfies Required<CharacterFailureTemplates>;
 /** The error shape plugin-elizacloud throws when Eliza Cloud returns 402. */
@@ -290,9 +292,9 @@ describe("character failure templates on the connector delivery path", () => {
       // Only the key matching this failure kind may be selected — a
       // mis-wired branch that reads e.g. transientFailureReply for every
       // kind would tell a rate-limited user to "try again" forever.
-      const otherKeys = CASES.map((entry) => entry.key).filter(
-        (key) => key !== testCase.key,
-      );
+      const otherKeys = (
+        Object.keys(TEMPLATES) as Array<keyof typeof TEMPLATES>
+      ).filter((key) => key !== testCase.key);
       const visibleTexts = await runTurn(testCase.error(), {
         ...testCase.options,
         templates: TEMPLATES,
