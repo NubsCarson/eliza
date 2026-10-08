@@ -1,137 +1,87 @@
 /** The planner hears which Stage-1 operations it already holds, so it does not spend a round loading them. */
-import {
-  ChannelType,
-  type IAgentRuntime,
-  type Memory,
-  ModelType,
-  ResponseHandlerFieldRegistry,
-  type State,
-  type UUID,
-} from "@elizaos/core";
+import { ChannelType, ModelType } from "@elizaos/core/protocol";
 import { describe, expect, it, vi } from "vitest";
-import { BUILTIN_RESPONSE_HANDLER_FIELD_EVALUATORS } from "../../runtime/builtin-field-evaluators";
-import { runV5MessageRuntimeStage1 } from "./pipeline";
+import {
+  makeMessage,
+  makeRuntime,
+  runStage1,
+  stage1Response,
+  useModelCalls,
+} from "../../__tests__/stage1/fixtures.js";
 
-const id = (value: string) =>
-  `00000000-0000-4000-8000-${value.padStart(12, "0")}` as UUID;
+const toolCall = (name: string, args: Record<string, string>) => ({
+  text: "",
+  toolCalls: [
+    { id: name, name, arguments: { ...args, eliza_turn_scope: "final" } },
+  ],
+});
+const readsTheNote = [
+  toolCall("NOTE_READ", { title: "bike lights" }),
+  JSON.stringify({
+    decision: "FINISH",
+    success: true,
+    thought: "Note read.",
+    messageToUser: "The note says to buy bike lights on Saturday.",
+  }),
+];
 
 describe("Stage-1 operations already on the planner wire", () => {
-  async function plannerRequest(candidateActionNames: string[]) {
-    const state: State = { values: {}, data: {}, text: "" };
-    const message: Memory = {
-      id: id("1"),
-      entityId: id("2"),
-      agentId: id("3"),
-      roomId: id("4"),
-      content: {
-        text: "jot this down: buy bike lights saturday",
-        source: "test",
-        channelType: ChannelType.DM,
-      },
-    };
-    const fields = new ResponseHandlerFieldRegistry();
-    for (const field of BUILTIN_RESPONSE_HANDLER_FIELD_EVALUATORS)
-      fields.register(field);
-    const plannerRequests: string[] = [];
-    const runtime = {
-      agentId: id("3"),
-      character: { name: "Test Agent", system: "Be concise.", bio: "Test." },
-      actions: [
-        {
-          name: "NOTE_SAVE",
-          similes: ["NOTES"],
-          description: "Save a durable note.",
-          contexts: ["general"],
-          parameters: [{ name: "body", schema: { type: "string" } }],
-          validate: async () => true,
-          handler: vi.fn(async () => ({ success: true, text: "Saved." })),
-        },
-      ],
-      providers: [],
-      getService: vi.fn(() => null),
-      getRoom: vi.fn(async () => ({
-        id: message.roomId,
-        agentId: id("3"),
-        type: ChannelType.DM,
-        source: "test",
-      })),
-      getWorld: vi.fn(async () => null),
-      getModelRegistrations: vi.fn(() => []),
-      composeState: vi.fn(async () => structuredClone(state)),
-      runActionsByMode: vi.fn(async () => undefined),
-      emitEvent: vi.fn(async () => undefined),
-      reportError: vi.fn(),
-      getSetting: vi.fn(),
-      logger: {
-        debug: vi.fn(),
-        info: vi.fn(),
-        warn: vi.fn(),
-        error: vi.fn(),
-        trace: vi.fn(),
-      },
-      responseHandlerFieldRegistry: fields,
-      responseHandlerFieldEvaluators: fields.list(),
-      responseHandlerEvaluators: [],
-      useModel: vi.fn(async (type: string, request: object) => {
-        if (type === ModelType.RESPONSE_HANDLER && plannerRequests.length === 0)
-          return {
-            text: "",
-            toolCalls: [
-              {
-                id: "handle",
-                name: "HANDLE_RESPONSE",
-                arguments: {
-                  shouldRespond: "RESPOND",
-                  contexts: ["general"],
-                  intents: ["save a note: buy bike lights saturday"],
-                  candidateActionNames,
-                  contextRequests: [],
-                  replyText: "",
-                  replyEffectStatus: "pending",
-                  facts: [],
-                  relationships: [],
-                  addressedTo: [],
-                  emotion: "none",
-                },
-              },
-            ],
-          };
-        if (type === ModelType.RESPONSE_HANDLER)
-          return JSON.stringify({
-            decision: "FINISH",
-            success: true,
-            thought: "Handled.",
-            messageToUser: "Handled.",
-          });
-        if (type !== ModelType.ACTION_PLANNER)
-          throw new Error(`Unexpected model ${type}`);
-        plannerRequests.push(JSON.stringify(request));
-        // Only the first planner request is under test.
-        throw new Error("stop after the first planner request");
+  async function plannerRequest(
+    candidateActionNames: string[],
+    plannerTurn: unknown[],
+  ) {
+    const runtime = makeRuntime([
+      stage1Response({
+        contexts: ["general"],
+        intents: ["read the bike lights note"],
+        candidateActionNames,
+        extra: { replyEffectStatus: "pending" },
       }),
-    } as unknown as IAgentRuntime;
-    await runV5MessageRuntimeStage1({
+      ...plannerTurn,
+    ]);
+    runtime.actions = [
+      {
+        name: "NOTE_READ",
+        similes: ["NOTES"],
+        description: "Read a saved note.",
+        contexts: ["general"],
+        parameters: [{ name: "title", schema: { type: "string" } }],
+        validate: async () => true,
+        handler: vi.fn(async () => ({
+          success: true,
+          text: "Buy bike lights on Saturday.",
+        })),
+      },
+    ] as never;
+    await runStage1({
       runtime,
-      message,
-      state,
-      responseId: id("5"),
-    }).catch(() => undefined);
-    return plannerRequests[0] ?? "";
+      message: makeMessage({
+        text: "what does my bike lights note say?",
+        channelType: ChannelType.DM,
+      }),
+    });
+    const planner = useModelCalls(runtime).find(
+      ([type]) => type === ModelType.ACTION_PLANNER,
+    );
+    expect(planner).toBeDefined();
+    return JSON.stringify(planner?.[1]);
   }
 
-  it.each([["NOTE_SAVE"], ["NOTES"]])(
+  it.each([["NOTE_READ"], ["NOTES"]])(
     "names the held operation for a %s hint",
     async (hint) => {
-      const request = await plannerRequest([hint]);
-      expect(request).toContain(
-        "Already in your tool list with complete schemas: NOTE_SAVE. Loading them through DISCOVER_ACTIONS changes nothing.",
+      expect(await plannerRequest([hint], readsTheNote)).toContain(
+        "Already in your tool list with complete schemas: NOTE_READ.",
       );
     },
   );
 
   it("adds nothing when Stage 1 named no held operation", async () => {
-    const request = await plannerRequest(["CALENDAR_CREATE_EVENT"]);
-    expect(request).not.toBe("");
-    expect(request).not.toContain("Already in your tool list");
+    expect(
+      await plannerRequest(
+        ["CALENDAR_CREATE_EVENT"],
+        [toolCall("REPLY", { text: "I have no tool that reads notes." })],
+      ),
+    ).not.toContain("Already in your tool list");
   });
 });
