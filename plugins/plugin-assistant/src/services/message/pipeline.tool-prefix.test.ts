@@ -1,10 +1,4 @@
-/**
- * The provider caches the planner's tool list as a prompt prefix, and the
- * planner names the first offered tool in every later shared parameter
- * description. Name order put a per-turn tool first, so two turns with
- * different tools shared no cached prefix (live 2026-10-07: 68 of 82 first
- * planner calls read no prompt cache).
- */
+/** The planner's tool list leads with the protocol tools, so turns with different tools share the provider's cached tool prefix. */
 import { ChannelType, ModelType, type UUID } from "@elizaos/core/protocol";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -69,14 +63,7 @@ async function firstPlannerTools(actionName: string): Promise<WireTool[]> {
   );
   const params = planner?.[1] as { tools: WireTool[] } | undefined;
   expect(params?.tools).toBeDefined();
-  return params?.tools ?? [];
-}
-
-/** Characters two serialized tool lists share from the start. */
-function sharedPrefixLength(left: string, right: string): number {
-  let index = 0;
-  while (index < left.length && left[index] === right[index]) index++;
-  return index;
+  return (params?.tools ?? []).filter(({ name }) => name !== "RESTORE_CONTEXT");
 }
 
 describe("planner tool order across turns", () => {
@@ -89,16 +76,9 @@ describe("planner tool order across turns", () => {
     expect(events.slice(0, head.length).map(({ name }) => name)).toEqual(head);
     // Shared parameter descriptions name the first tool, so the leading
     // definitions are byte-identical across the two turns.
-    const notesWire = JSON.stringify(notes);
-    const eventsWire = JSON.stringify(events);
     const headWire = JSON.stringify(notes.slice(0, head.length)).slice(0, -1);
-    expect(eventsWire.startsWith(headWire)).toBe(true);
-    expect(sharedPrefixLength(notesWire, eventsWire)).toBeGreaterThan(
-      headWire.length,
-    );
+    expect(JSON.stringify(events).startsWith(headWire)).toBe(true);
     // Turn tools follow the protocol tools.
-    expect(notes.findIndex(({ name }) => name === "ALPHA_NOTE_CREATE")).toBe(
-      notes.length - 1 - Number(notes.at(-1)?.name === "RESTORE_CONTEXT"),
-    );
+    expect(notes.at(-1)?.name).toBe("ALPHA_NOTE_CREATE");
   });
 });
