@@ -193,13 +193,13 @@ export function createPlannerToolDiscoveryAction(
       },
       {
         name: "query",
-        description: `Find operations by intent without knowing names. Registered domain names in the query scope the search when contexts is omitted. Cannot combine with names. Selects up to ${DEFAULT_PLANNER_QUERY_TOOL_LIMIT} ranked complete operations; remaining matches stay available through exact names or a narrower search.`,
+        description: `Find operations by intent without knowing names. Registered domain names in the query scope the search when contexts is omitted. Ignored when names is non-empty; an empty array counts as omitted. Selects up to ${DEFAULT_PLANNER_QUERY_TOOL_LIMIT} ranked complete operations; remaining matches stay available through exact names or a narrower search.`,
         required: false,
         schema: { type: "string", minLength: 1 },
       },
       {
         name: "contexts",
-        description: `Optional exact domain IDs to scope search. Without a query, load ranks the current task; describe lists domain members. Selects up to ${DEFAULT_PLANNER_QUERY_TOOL_LIMIT} operations. Cannot combine with names.`,
+        description: `Optional exact domain IDs to scope search. Without a query, load ranks the current task; describe lists domain members. Selects up to ${DEFAULT_PLANNER_QUERY_TOOL_LIMIT} operations. Ignored when names is non-empty; an empty array counts as omitted.`,
         required: false,
         schema: { type: "array", items: { type: "string" } },
       },
@@ -218,12 +218,7 @@ export function createPlannerToolDiscoveryAction(
       let contexts = isObjectRecord(callOptions?.parameters)
         ? callOptions.parameters.contexts
         : undefined;
-      // An empty array selects nothing: `contexts: []` scopes no domain, and
-      // `names: []` beside a query or contexts names no tool. Both were
-      // refused as "query and/or contexts, or exact names, not both" although
-      // the planner had sent one selector (live 2026-10-08,
-      // step-1791429033817-826yz3: {contexts: []} once and {names: [], query}
-      // twice while it looked for the tool that builds a web page).
+      // Exact names win over query/contexts; empty arrays count as omitted.
       if (Array.isArray(contexts) && contexts.length === 0)
         contexts = undefined;
       if (
@@ -232,10 +227,6 @@ export function createPlannerToolDiscoveryAction(
         (query !== undefined || contexts !== undefined)
       )
         names = undefined;
-      // Exact names are the stronger request: when a planner also sends a
-      // query or contexts, load the named tools instead of rejecting the call.
-      // Live 2026-10-07: qwen sent {names: ["NOTES_CREATE"], query} three
-      // times, each rejected, and the note was never saved.
       if (
         Array.isArray(names) &&
         names.length > 0 &&
