@@ -1572,7 +1572,6 @@ async function withChildTrajectoryStep<T>(
 		if (
 			options.purpose === "evaluation" &&
 			trajectoryId &&
-			(!options.deferUntilModelCall || hasChildStep) &&
 			typeof trajectoryLogger.flushWriteQueue === "function"
 		) {
 			try {
