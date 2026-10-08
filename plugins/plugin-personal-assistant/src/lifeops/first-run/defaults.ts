@@ -130,9 +130,7 @@ export const DEFAULT_PACK_IDEMPOTENCY_KEYS = {
 
 /**
  * Owner-facing daily pokes fire at owner-local wall time resolved when they
- * fire (`owner_local`), not in a zone baked in at first run. Live 2026-10-07:
- * gm was seeded as `0 6 * * *` UTC on a UTC host before the owner's zone was
- * known, so "good morning" arrived at 02:00-02:31 EDT and never moved.
+ * fire, not in a zone fixed at first run.
  */
 function cronAtOwnerLocal(hhmm: string): ScheduledTaskInput["trigger"] {
   const [h, m] = hhmm.split(":").map((part) => Number.parseInt(part, 10));

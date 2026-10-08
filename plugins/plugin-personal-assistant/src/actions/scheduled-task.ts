@@ -1075,9 +1075,7 @@ async function handleList(
     text: `${filtered.length} scheduled item${filtered.length === 1 ? "" : "s"} match${windowNote}.`,
     data: {
       subaction: "list",
-      // Live 2026-10-07 (step-1791366230750-rr2hxh): a list holding only the
-      // paused weekly-review starter was reported as the owner's "open
-      // reminders" while two owner reminders were active. They never live here.
+      // Owner reminders, todos and routines are not stored as scheduled tasks.
       scope:
         "Agent scheduled tasks only. The owner's saved reminders, todos and routines are separate records listed by OWNER_REMINDERS, OWNER_TODOS and OWNER_ROUTINES.",
       tasks: filtered,

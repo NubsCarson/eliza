@@ -331,12 +331,8 @@ export const ownerRemindersAction: Action = {
     "owner reminders/deadlines: action=create|update|cancel|delete|complete|skip|snooze|review; cancel archives, delete removes",
 };
 
-// A request naming an operation word ("cancel") exposes that promoted child in
-// place of the OWNER_REMINDERS umbrella, ranked by the child's own text. Without
-// an operation description that text is the bare 'operation "cancel"', so a
-// retraction like "actually scratch that reminder" (live 2026-10-07, P5c2)
-// ranked the child below the planner's tool budget while TRIGGER and sibling
-// umbrellas stayed exposed, and the planner toggled a nonexistent trigger.
+// A promoted child is ranked by its own text; without an operation
+// description the cancel child has only its name.
 export const ownerRemindersPromotionOptions: PromoteSubactionsOptions = {
   overrides: {
     cancel: {

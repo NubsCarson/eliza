@@ -601,8 +601,7 @@ function resolveDeferredLifeDraftReuseMode(args: {
   const explicitOperationMatchesDraft =
     explicitOperation === draftOperation ||
     (explicitOperation === "create" && draftOperation.startsWith("create_"));
-  // A change to an unsaved preview often arrives as an update ("actually make
-  // that birthday card one sunday" -> OWNER_REMINDERS update). It edits the
+  // A change to an unsaved preview often arrives as an update. It edits the
   // preview only when the follow-up classifier says edit and no saved item
   // answers to the update target; every other mismatch leaves the draft alone.
   const updateEditsUnsavedDraft =
@@ -1380,9 +1379,7 @@ async function resolveDefinitionForMutation(
 
   const ownerTokens = new Set(tokenizeTitle(ownerText));
   // A cancel only stops a reminder from firing. One with nothing left to stop
-  // is selected by its ID or an exactly named title, never by word overlap
-  // (live 2026-10-07: two already-fired one-offs joined "pls cancel the jordan
-  // reminder" as candidates through the word "the").
+  // is selected by its ID or an exactly named title, never by word overlap.
   const now = Date.now();
   const candidates = archiveOnly
     ? defs.filter((entry) => !definitionHasNothingToCancel(entry, now))
@@ -1967,9 +1964,8 @@ async function renderLifeActionReply(args: {
     fallback,
     context,
   });
-  // in_app reminders reach the owner's app chat, not the requesting room.
-  // Live 2026-10-07: API-room requests got "i'll ping you here" and every
-  // delivery landed in the app DM room 0d4ae72e.
+  // in_app delivers to the owner's app chat, which is the requesting room
+  // only for app-chat messages.
   const inAppDestination =
     message.content.source === MESSAGE_SOURCE_CLIENT_CHAT
       ? "describe in_app as 'here' or 'in this app'"
@@ -6337,8 +6333,7 @@ async function runLifeOperationHandlerInner(
     };
 
     // Likewise a which-one question: the persona asks it from the candidates
-    // carried here as data. Live 2026-10-07 (P5c2-retry) shipped the
-    // sentence-case "Multiple items match — which one?" literal verbatim.
+    // carried here as data.
     const ambiguousTarget = async (
       ambiguousCandidates: string[],
       question = "which one?",

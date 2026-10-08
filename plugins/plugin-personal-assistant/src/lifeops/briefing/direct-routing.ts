@@ -9,13 +9,10 @@
 import type { ContextDefinition, DirectActionRoutingRule } from "@elizaos/core";
 
 /**
- * BRIEF declares `briefing`, but nothing registered it, so Stage 1 never saw
- * it in the catalog and routed briefs to calendar/todos reads. Live 2026-10-07:
- * "give me the brief for today" chose [general] + a Calendar feed binding,
- * "can i get the morning rundown" chose [calendar, todos], and neither turn
- * exposed BRIEF; both replies omitted active owner reminders. The aliases
- * also let a Stage-1 intent naming a brief, rundown or digest add this
- * domain to planner exposure through the shared context-alias inference.
+ * Stage 1 is offered only registered contexts, so the `briefing` context BRIEF
+ * declares is defined here for the plugin to register. Its aliases let a
+ * Stage-1 intent naming a brief, rundown or digest add this domain to planner
+ * exposure through the shared context-alias inference.
  */
 export const BRIEFING_CONTEXT: ContextDefinition = {
   id: "briefing",
