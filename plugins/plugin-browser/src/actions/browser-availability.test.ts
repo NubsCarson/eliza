@@ -27,7 +27,7 @@ function runtimeWith(service: BrowserService | null): IAgentRuntime {
 
 function message(metadata?: Record<string, unknown>): Memory {
   return {
-    content: { text: "check github for the newest release", metadata },
+    content: { text: "check the newest release", metadata },
   } as Memory;
 }
 
@@ -66,7 +66,7 @@ function target(
   };
 }
 
-/** The live VPS registry: unbridged workspace and an unconnected device Chromium. */
+/** A headless host's registry: unbridged workspace and an unconnected device Chromium. */
 function headlessService(): BrowserService {
   const service = new BrowserService();
   service.registerTarget(target("workspace", { available: false }));

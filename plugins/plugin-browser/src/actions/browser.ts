@@ -840,12 +840,9 @@ export const browserAction: Action = {
   // Wait for the browser result before the model writes its reply. A speculative
   // Stage-1 acknowledgement would race the result and duplicate text/voice.
   suppressEarlyReply: true,
-  // Offered only when a browser can act. The requesting native Browser is
-  // its own target; otherwise some target must be able to open or navigate a
-  // page, or every call fails UNAVAILABLE before dispatch (live 2026-10-07: a
-  // headless host whose only targets were the unbridged app workspace and an
-  // unconnected device Chromium ranked BROWSER above WEB_FETCH for "check
-  // github"). Without the service the handler drives the workspace directly.
+  // Offered only when a browser can act: the requesting native Browser is its
+  // own target; otherwise some target must be able to open or navigate a page.
+  // Without the service the handler drives the workspace directly.
   validate: async (runtime, message) => {
     if (isNativeBrowserRequest(message)) return true;
     const browserService =
@@ -883,8 +880,7 @@ export const browserAction: Action = {
         transcriptVisibility: "internal",
         text: "BROWSER action=get reads an element on the current page and does not accept url. No read was dispatched. First use action=navigate with the requested url, wait for its result, then use action=get with selector and no url.",
         // A rejected read is a read miss, like the dispatch-failure path
-        // below: without this marker it held failure authority over a later
-        // successful WEB_FETCH answer (live 2026-10-07).
+        // below, so it does not outrank a later successful read.
         data: { actionName: "BROWSER", readOnlyOperation: true },
       };
     }
