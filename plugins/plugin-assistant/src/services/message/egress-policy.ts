@@ -25,7 +25,6 @@ import {
   hashString,
   isPlainObject,
   isObjectRecord as isRecord,
-  ModelType,
   mergeEffectReceipts,
   ownerExclusiveDisclosureWasUsed,
   PRIVACY_DENIED_TEXT,
@@ -51,10 +50,7 @@ import {
   financialObservationProviders,
 } from "./financial-observations.ts";
 import { referenceRepeatedHistory } from "./history-wire.ts";
-import {
-  recordReplyRecoveryStage,
-  reviewRecoveredReply,
-} from "./recovery-grounding.ts";
+import { reviewRecoveredReply } from "./recovery-grounding.ts";
 import {
   emptyTrackedStateClaimScopes,
   replyClaimsCompletedSideEffect,
@@ -893,12 +889,11 @@ export async function resolvePlannedReplyEgress(args: {
         : {}),
     },
   });
-  const rewrite = async (selected: boolean) => {
+  const rewrite = (selected: boolean) => {
     getStreamingContext()?.abortSignal?.throwIfAborted();
     const jsonPayload = payload(selected);
     const text = JSON.stringify(jsonPayload);
-    const startedAt = Date.now();
-    const rewritten = await rewriteActionCallbackInCharacter({
+    return rewriteActionCallbackInCharacter({
       runtime: args.runtime,
       message: args.message,
       response: { text },
@@ -907,19 +902,6 @@ export async function resolvePlannedReplyEgress(args: {
       allowFullContextRequest: selected && historySelection !== undefined,
       groundingFailure: reason,
     });
-    recordReplyRecoveryStage(args.runtime, {
-      stageId: `stage-reply-recovery-${reason}-${startedAt}`,
-      startedAt,
-      endedAt: Date.now(),
-      model: {
-        modelType: ModelType.TEXT_SMALL,
-        prompt: text,
-        response: rewritten?.contextRequest
-          ? JSON.stringify({ contextRequest: rewritten.contextRequest })
-          : (rewritten?.text ?? ""),
-      },
-    });
-    return rewritten;
   };
   let selected = historySelection !== undefined;
   let rewritten = await rewrite(selected);
