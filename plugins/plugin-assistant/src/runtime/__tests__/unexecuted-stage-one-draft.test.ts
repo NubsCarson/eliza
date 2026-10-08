@@ -3,6 +3,7 @@ import {
   type ContextObject,
   ElizaError,
   type EvaluatorOutput,
+  type JsonValue,
   type PlannerTrajectory,
 } from "@elizaos/core";
 import { describe, expect, it } from "vitest";
@@ -13,8 +14,8 @@ const DRAFT =
   "Already handled. It is not coming up, so there is nothing to cancel.";
 
 function stageOneContext(
-  plan: Record<string, unknown>,
-  metadata: Record<string, unknown> = {},
+  plan: Record<string, JsonValue>,
+  metadata: ContextObject["metadata"] = {},
 ): ContextObject {
   return {
     id: "stage-one-draft",

@@ -460,6 +460,7 @@ describe("contextual native discovery", () => {
         parameters: [
           {
             name: "action",
+            description: "Calendar operation.",
             required: true,
             schema: {
               type: "string",

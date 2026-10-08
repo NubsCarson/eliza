@@ -4,6 +4,7 @@
  * Stage 1 drafted and the handoff action held, instead of a forced synthesis,
  * a rescue and the host's reply recovery.
  */
+import type { PlannerToolResult } from "@elizaos/core";
 import { describe, expect, it } from "vitest";
 import { runPlannerLoop } from "../planner-loop";
 import { runSubPlanner } from "../sub-planner";
@@ -22,13 +23,13 @@ const spawnResult = {
   effectReceipts: [ACCEPTED_SPAWN_RECEIPT],
   data: { actionName: "TASKS_SPAWN_AGENT" },
   continueChain: false,
-};
+} satisfies PlannerToolResult;
 
 async function runSpawnTurn(options: {
   replyEffectStatus?: string;
   draft?: string;
   synthesized?: string;
-  result?: object;
+  result?: PlannerToolResult;
   evaluate?: Parameters<typeof runPlannerLoop>[0]["evaluate"];
   nested?: true;
 }) {
