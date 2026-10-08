@@ -480,7 +480,7 @@ export const AgentModelSchema = z.union([
     .strict(),
 ]);
 /** Per-agent failure-reply overrides; keys bound to `CharacterFailureTemplates`. */
-const AgentFailureTemplatesSchema = z
+export const AgentFailureTemplatesSchema = z
   .object({
     authFailedReply: z.string().optional(),
     insufficientCreditsReply: z.string().optional(),

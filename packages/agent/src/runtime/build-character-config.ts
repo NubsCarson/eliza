@@ -23,6 +23,7 @@ import {
   resolveStylePresetByName,
 } from "@elizaos/host/protocol";
 import { assertNoRetiredCharacterToolRestrictions } from "../config/retired-tool-policy.ts";
+import { AgentFailureTemplatesSchema } from "../config/zod-schema.agent-runtime.ts";
 import {
   applyAdvancedCapabilitySettings,
   resolveAdvancedCapabilitiesEnabled,
@@ -31,18 +32,8 @@ import { defaultCharacterSystemTemplate } from "./default-character-prompt.js";
 import { projectConnectorSettings } from "./project-connector-settings.ts";
 
 /** The failure-reply keys the message service reads; config may set no others. */
-const FAILURE_TEMPLATE_KEYS = Object.keys({
-  authFailedReply: true,
-  insufficientCreditsReply: true,
-  missingCapabilityFailureReply: true,
-  noModelProviderReply: true,
-  plannerExhaustionFailureReply: true,
-  rateLimitedReply: true,
-  replyUnavailableFailureReply: true,
-  transientFailureReply: true,
-} satisfies Record<keyof CharacterFailureTemplates, true>) as Array<
-  keyof CharacterFailureTemplates
->;
+const FAILURE_TEMPLATE_KEYS =
+  AgentFailureTemplatesSchema.unwrap().keyof().options;
 
 /**
  * Overlay the agent entry's failure replies on the preset's, key by key. The
