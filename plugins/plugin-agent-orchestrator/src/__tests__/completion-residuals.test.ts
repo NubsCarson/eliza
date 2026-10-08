@@ -18,8 +18,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import {
+  type CompletionResidualsInput,
   collectCompletionResiduals,
-  outOfBoundsActions,
   residualDetails,
   residualsCorrection,
   residualsGateEnabled,
@@ -669,32 +669,47 @@ describe("residualsGateEnabled", () => {
   });
 });
 
-describe("outOfBoundsActions — the session tool ledger", () => {
+describe("collectCompletionResiduals — the session tool ledger", () => {
   const tool = (toolCall: Record<string, unknown>) => ({
     eventType: "tool_running",
     data: { toolCall },
   });
 
-  it("flags sudo, kubectl, k3s and systemctl words, not lookalikes", () => {
+  /** What the gate reports for a ledger. A shared route checkout skips the
+   * git legs, so the ledger is the only leg judged. */
+  async function outOfBounds(
+    toolEvents: CompletionResidualsInput["toolEvents"],
+    sessionWorkdirs?: CompletionResidualsInput["sessionWorkdirs"],
+  ): Promise<string[] | undefined> {
+    const result = await collectCompletionResiduals({
+      workdir: "/w",
+      repoExpected: false,
+      sharedRouteWorkdir: true,
+      toolEvents,
+      sessionWorkdirs,
+    });
+    return result.residuals.find(
+      (residual) => residual.kind === "out_of_bounds_actions",
+    )?.items;
+  }
+
+  it("flags sudo, kubectl, k3s and systemctl words, not lookalikes", async () => {
     expect(
-      outOfBoundsActions(
-        [
-          tool({ id: "a", rawInput: { command: "sudo -n true && echo OK" } }),
-          tool({
-            id: "b",
-            rawInput: { command: "cd /x; /usr/bin/kubectl get ingressroute" },
-          }),
-          tool({
-            id: "c",
-            rawInput: { command: "FOO=1 systemctl --user restart bot" },
-          }),
-          tool({ id: "d", rawInput: { command: ["k3s", "kubectl", "get"] } }),
-          tool({ id: "f", rawInput: { command: "ls data/apps" } }),
-          tool({ id: "g", rawInput: { command: "cat k8s/kubectl-notes.md" } }),
-          tool({ id: "h", rawInput: { command: "echo pseudo SUDO_X=1" } }),
-        ],
-        "/w",
-      ),
+      await outOfBounds([
+        tool({ id: "a", rawInput: { command: "sudo -n true && echo OK" } }),
+        tool({
+          id: "b",
+          rawInput: { command: "cd /x; /usr/bin/kubectl get ingressroute" },
+        }),
+        tool({
+          id: "c",
+          rawInput: { command: "FOO=1 systemctl --user restart bot" },
+        }),
+        tool({ id: "d", rawInput: { command: ["k3s", "kubectl", "get"] } }),
+        tool({ id: "f", rawInput: { command: "ls data/apps" } }),
+        tool({ id: "g", rawInput: { command: "cat k8s/kubectl-notes.md" } }),
+        tool({ id: "h", rawInput: { command: "echo pseudo SUDO_X=1" } }),
+      ]),
     ).toEqual([
       "ran: sudo -n true && echo OK",
       "ran: cd /x; /usr/bin/kubectl get ingressroute",
@@ -703,7 +718,7 @@ describe("outOfBoundsActions — the session tool ledger", () => {
     ]);
   });
 
-  it("flags a host command behind a wrapper, a shell string or another language", () => {
+  it("flags a host command behind a wrapper, a shell string or another language", async () => {
     const commands: unknown[] = [
       "bash -c 'sudo kubectl apply -f x.yaml'",
       'sh -lc "sudo -n kubectl apply -f x.yaml"',
@@ -722,46 +737,43 @@ describe("outOfBoundsActions — the session tool ledger", () => {
     ];
     for (const command of commands) {
       expect(
-        outOfBoundsActions([tool({ id: "x", rawInput: { command } })], "/w"),
+        await outOfBounds([tool({ id: "x", rawInput: { command } })]),
       ).toHaveLength(1);
     }
   });
 
-  it("flags writes to absolute paths outside the workdir only", () => {
+  it("flags writes to absolute paths outside the workdir only", async () => {
     expect(
-      outOfBoundsActions(
-        [
-          tool({
-            id: "w1",
-            kind: "edit",
-            status: "completed",
-            rawInput: { path: "/w/data/apps/x/index.html" },
-          }),
-          tool({
-            id: "w2",
-            kind: "edit",
-            status: "completed",
-            rawInput: { path: "data/apps/x/style.css" },
-          }),
-          tool({
-            id: "w3",
-            kind: "edit",
-            status: "completed",
-            rawInput: { path: "/etc/proxy/x.yaml" },
-          }),
-          tool({
-            id: "w4",
-            kind: "edit",
-            status: "failed",
-            rawInput: { path: "/root/rejected" },
-          }),
-        ],
-        "/w",
-      ),
+      await outOfBounds([
+        tool({
+          id: "w1",
+          kind: "edit",
+          status: "completed",
+          rawInput: { path: "/w/data/apps/x/index.html" },
+        }),
+        tool({
+          id: "w2",
+          kind: "edit",
+          status: "completed",
+          rawInput: { path: "data/apps/x/style.css" },
+        }),
+        tool({
+          id: "w3",
+          kind: "edit",
+          status: "completed",
+          rawInput: { path: "/etc/proxy/x.yaml" },
+        }),
+        tool({
+          id: "w4",
+          kind: "edit",
+          status: "failed",
+          rawInput: { path: "/root/rejected" },
+        }),
+      ]),
     ).toEqual(["wrote outside the workdir: /etc/proxy/x.yaml"]);
   });
 
-  it("judges each session's writes against that session's own workdir", () => {
+  it("judges each session's writes against that session's own workdir", async () => {
     const write = (sessionId: string, id: string, file: string) => ({
       ...tool({
         id,
@@ -772,13 +784,12 @@ describe("outOfBoundsActions — the session tool ledger", () => {
       sessionId,
     });
     expect(
-      outOfBoundsActions(
+      await outOfBounds(
         [
           write("first", "w1", "/a/index.html"),
           write("second", "w2", "/b/index.html"),
           write("second", "w3", "/a/stray.html"),
         ],
-        "/b",
         { first: "/a", second: "/b" },
       ),
     ).toEqual(["wrote outside the workdir: /a/stray.html"]);

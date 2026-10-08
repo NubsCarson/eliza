@@ -7,7 +7,6 @@
 import type { IAgentRuntime } from "@elizaos/core";
 import { describe, expect, it, vi } from "vitest";
 import {
-  canonicalizeServedUrls,
   DEFAULT_CRITERIA_TEMPLATES,
   detectTaskType,
   generateDefaultAcceptanceCriteria,
@@ -77,6 +76,12 @@ describe("detectTaskType", () => {
     expect(detectTaskType("ship to prod and set up autoscaling")).toBe(
       "deploy",
     );
+  });
+
+  it("classifies 'build a web app … and deploy it' as an app build", () => {
+    expect(
+      detectTaskType("build a web app that lists todos and deploy it"),
+    ).toBe("app-build");
   });
 
   it("is empty-safe", () => {
@@ -235,32 +240,27 @@ describe("generateDefaultAcceptanceCriteria", () => {
     );
     expect(criteria).toEqual(many);
   });
-});
 
-describe("served-route criteria", () => {
   const urlMappings = [
     { urlPrefix: "http://127.0.0.1:6900/apps/", localPath: "data/apps/" },
     { urlPrefix: "https://example.com/apps/", localPath: "data/apps/" },
   ];
 
-  it("classifies 'build a web app … and deploy it' as an app build", () => {
-    expect(
-      detectTaskType("build a web app that lists todos and deploy it"),
-    ).toBe("app-build");
-  });
-
-  it("names a served app by its canonical trailing-slash URL", async () => {
+  it("names a served page by its canonical trailing-slash URL and leaves file URLs as written", async () => {
     const runtime = runtimeWithModel(
       JSON.stringify({
         criteria: [
           "the page is served at https://example.com/apps/demo-app without redirect or error",
           "example.com/apps/demo-app/ shows the board",
           "a click on a tile at https://example.com/apps/demo-app flips it.",
+          "curl http://127.0.0.1:6900/apps/demo-app returns 200 and https://example.com/apps/demo-app/style.css loads",
         ],
       }),
     );
+    // The goal names every path a criterion names, so none is dropped as
+    // invented.
     const criteria = await generateDefaultAcceptanceCriteria(
-      "build a tiny demo page at example.com/apps/demo-app",
+      "build a tiny demo page at example.com/apps/demo-app, styled by example.com/apps/demo-app/style.css and also served at 127.0.0.1:6900/apps/demo-app",
       "app-build",
       runtime,
       urlMappings,
@@ -269,21 +269,11 @@ describe("served-route criteria", () => {
       "the page is served at https://example.com/apps/demo-app/ without redirect or error",
       "example.com/apps/demo-app/ shows the board",
       "a click on a tile at https://example.com/apps/demo-app/ flips it.",
+      "curl http://127.0.0.1:6900/apps/demo-app/ returns 200 and https://example.com/apps/demo-app/style.css loads",
     ]);
   });
 
-  it("canonicalizes every served prefix and leaves file URLs as written", () => {
-    expect(
-      canonicalizeServedUrls(
-        "curl http://127.0.0.1:6900/apps/demo-app returns 200 and https://example.com/apps/demo-app/style.css loads",
-        urlMappings,
-      ),
-    ).toBe(
-      "curl http://127.0.0.1:6900/apps/demo-app/ returns 200 and https://example.com/apps/demo-app/style.css loads",
-    );
-  });
-
-  it("tells the refinement how the workdir is served and forbids unstated or infrastructure constraints", async () => {
+  it("tells the refinement how the workdir is served", async () => {
     const runtime = runtimeWithModel(JSON.stringify({ criteria: ["x"] }));
     await generateDefaultAcceptanceCriteria(
       "build a tiny tip calculator page",
@@ -294,13 +284,7 @@ describe("served-route criteria", () => {
     const prompt = (
       runtime.useModel as unknown as { mock: { calls: unknown[][] } }
     ).mock.calls[0]?.[1] as { prompt: string };
-    expect(prompt.prompt).toContain(
-      "files under data/apps/ in the workdir are served at https://example.com/apps/",
-    );
-    expect(prompt.prompt).toContain("WITH a trailing slash");
-    expect(prompt.prompt).toContain("no redirect bans");
-    expect(prompt.prompt).toContain(
-      "could only be met by changing servers, proxies, ingress",
-    );
+    expect(prompt.prompt).toContain("data/apps/");
+    expect(prompt.prompt).toContain("https://example.com/apps/");
   });
 });

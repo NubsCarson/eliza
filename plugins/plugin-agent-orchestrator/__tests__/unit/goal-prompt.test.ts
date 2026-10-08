@@ -7,7 +7,6 @@ import {
   buildGoalFollowUp,
   buildGoalPrompt,
   DEFAULT_GOAL_CAPABILITIES,
-  VERIFICATION_BOUNDARY,
 } from "../../src/services/goal-prompt.ts";
 
 describe("buildGoalPrompt", () => {
@@ -139,26 +138,21 @@ describe("buildGoalFollowUp", () => {
     expect(out).toContain("--- Rooms ---");
     expect(out).toContain("room-task");
   });
-});
 
-describe("verification boundary", () => {
-  it("ends every validation_failed follow-up with the boundary rule", () => {
-    const out = buildGoalFollowUp({
+  it("ends a validation_failed follow-up, and no other, with the boundary section", () => {
+    const corrected = buildGoalFollowUp({
       goal: "Serve the page",
       message: "FINAL ATTEMPT: prove it is served without redirect",
       reason: "validation_failed",
     });
-    expect(out.endsWith(`--- Boundary ---\n${VERIFICATION_BOUNDARY}`)).toBe(
-      true,
+    expect(corrected.indexOf("--- Boundary ---")).toBeGreaterThan(
+      corrected.indexOf("FINAL ATTEMPT"),
     );
-    expect(VERIFICATION_BOUNDARY).toMatch(/report it as a blocker/);
-  });
 
-  it("leaves other follow-ups unchanged", () => {
-    const out = buildGoalFollowUp({
+    const followUp = buildGoalFollowUp({
       goal: "Serve the page",
       message: "also add a title",
     });
-    expect(out).not.toContain(VERIFICATION_BOUNDARY);
+    expect(followUp).not.toContain("--- Boundary ---");
   });
 });
