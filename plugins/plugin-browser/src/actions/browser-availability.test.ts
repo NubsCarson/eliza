@@ -134,12 +134,12 @@ describe("BROWSER exposure follows target availability", () => {
     for (const action of [browserAction, navigate, snapshot]) {
       expect(await exposed(action, runtime)).toBe(false);
     }
-    // One probe: `open`, then `navigate`, each asking the single target once.
-    expect(workspace.available).toHaveBeenCalledTimes(2);
+    // One probe asks the single target once.
+    expect(workspace.available).toHaveBeenCalledTimes(1);
 
     service.registerTarget(target("stagehand", { available: true }));
     expect(await exposed(browserAction, runtime)).toBe(true);
     expect(await exposed(navigate, runtime)).toBe(true);
-    expect(workspace.available).toHaveBeenCalledTimes(3);
+    expect(workspace.available).toHaveBeenCalledTimes(2);
   });
 });

@@ -159,6 +159,18 @@ export interface BrowserTarget {
   }>;
 }
 
+/** Unpinned selection: the highest-ranked candidate that accepts the command. */
+function firstSupportingTarget(
+  candidates: readonly BrowserTarget[],
+  command: BrowserWorkspaceCommand,
+): BrowserTarget | null {
+  return (
+    candidates.find(
+      (candidate) => !candidate.supports || candidate.supports(command),
+    ) ?? null
+  );
+}
+
 function findBlockedGenericCommand(
   command: BrowserWorkspaceCommand,
 ): "eval" | "upload" | "realistic-upload" | null {
@@ -351,18 +363,12 @@ export class BrowserService extends Service {
   }
 
   private async probeNavigationTargets(): Promise<boolean> {
-    for (const subaction of NAVIGATION_SUBACTIONS) {
-      const command: BrowserWorkspaceCommand = { subaction };
-      const candidates = await this.resolveTargets(undefined, command);
-      if (
-        candidates.some(
-          (target) => !target.supports || target.supports(command),
-        )
-      ) {
-        return true;
-      }
-    }
-    return false;
+    const candidates = await this.resolveTargets(undefined, {
+      subaction: "open",
+    });
+    return NAVIGATION_SUBACTIONS.some(
+      (subaction) => firstSupportingTarget(candidates, { subaction }) !== null,
+    );
   }
 
   listTargets(): BrowserTarget[] {
@@ -738,12 +744,7 @@ export class BrowserService extends Service {
         }
       }
     } else {
-      for (const candidate of candidates) {
-        if (!candidate.supports || candidate.supports(command)) {
-          selected = candidate;
-          break;
-        }
-      }
+      selected = firstSupportingTarget(candidates, command);
       if (!selected) {
         // Every available target declined this subaction.
         throw new BrowserDispatchFailure(
