@@ -157,10 +157,8 @@ describe("planner-owned LifeOps replies", () => {
     expect(result.modelReplyFallback).toBeUndefined();
     expect(result.data?.replyGrounding).toBe(h.grounding());
     expect(result.promptData?.replyGrounding).toBe(h.grounding());
-    // Live 2026-10-07 (step-1791376837199-k9fl3s): each OWNER_REMINDERS_*
-    // grounding carried a second persona copy (characterVoice, 5.5K chars)
-    // and the standalone renderer's generic rules, replayed to the evaluator,
-    // planner and post-turn review although the planner prefix holds both.
+    // The grounding holds the action's facts only; the planner prefix
+    // already carries the persona and the reply rules.
     expect(JSON.parse(String(h.grounding()))).toEqual({
       scenario: "created",
       intent: "save corrected reminder",

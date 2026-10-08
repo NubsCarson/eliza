@@ -1,9 +1,4 @@
-/**
- * Live planner stages recorded modelInputBudget.contextWindowTokens=1000000
- * (the chaining-loop default) for a 131,072-token model while Stage-1 and the
- * evaluator recorded the real window; a 297K-token planner request reached
- * the provider (step-1791342572665-xpdkmf).
- */
+/** A planner stage budgets its input against the dispatched model's declared context window. */
 import type { RecordedStage, TrajectoryRecorder } from "@elizaos/core";
 import { describe, expect, it } from "vitest";
 import { runPlannerLoop } from "../planner-loop";
