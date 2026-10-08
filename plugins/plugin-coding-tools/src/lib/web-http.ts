@@ -14,7 +14,6 @@ import {
 } from "@elizaos/core";
 
 const DEFAULT_TIMEOUT_MS = 15_000;
-const DEFAULT_MAX_BYTES = 256 * 1024;
 const DEFAULT_MAX_REDIRECTS = 3;
 const DEFAULT_USER_AGENT = "ElizaCodingTools/1.0 (+https://elizaos.ai)";
 
@@ -51,13 +50,11 @@ export interface GuardedTextHttpOptions {
   body?: string;
   headers?: Record<string, string>;
   timeoutMs?: number;
-  /** Body byte ceiling, or one chosen from the response's content type. */
-  maxBytes?: number | ((contentType: string) => number);
   /**
-   * Past the ceiling, stop reading and return what was read with
-   * `truncated: true` instead of throwing.
+   * Body byte ceiling for the response's content type. Past it, reading stops
+   * and what was read is returned with `truncated: true`.
    */
-  truncateAtLimit?: boolean;
+  maxBytes: (contentType: string) => number;
 }
 
 export interface GuardedTextHttpResult {
@@ -110,7 +107,6 @@ function isTextualContentType(contentType: string): boolean {
 async function readTextWithinLimit(
   response: Response,
   maxBytes: number,
-  truncateAtLimit: boolean,
 ): Promise<{ text: string; bytesRead: number; truncated: boolean }> {
   if (!response.body) return { text: "", bytesRead: 0, truncated: false };
   const reader = response.body.getReader();
@@ -125,11 +121,6 @@ async function readTextWithinLimit(
       if (done) break;
       if (bytes + value.byteLength > maxBytes) {
         await reader.cancel();
-        if (!truncateAtLimit) {
-          throw new Error(
-            `Response body exceeds the ${maxBytes}-byte safety ceiling`,
-          );
-        }
         chunks.push(value.subarray(0, maxBytes - bytes));
         bytes = maxBytes;
         truncated = true;
@@ -200,7 +191,7 @@ function resolveHttpsOnlyTransport(): ResolvedTransport {
 
 export async function guardedTextHttpRequest(
   url: string,
-  options: GuardedTextHttpOptions = {},
+  options: GuardedTextHttpOptions,
 ): Promise<GuardedTextHttpResult> {
   const parsed = new URL(url);
   if (parsed.protocol !== "https:") {
@@ -242,15 +233,8 @@ export async function guardedTextHttpRequest(
       void guarded.response.body?.cancel().catch(() => {});
       throw new Error(`Unsupported content type: ${contentType || "unknown"}`);
     }
-    const maxBytes =
-      typeof options.maxBytes === "function"
-        ? options.maxBytes(contentType)
-        : (options.maxBytes ?? DEFAULT_MAX_BYTES);
-    const read = await readTextWithinLimit(
-      guarded.response,
-      maxBytes,
-      options.truncateAtLimit === true,
-    );
+    const maxBytes = options.maxBytes(contentType);
+    const read = await readTextWithinLimit(guarded.response, maxBytes);
     const declaredBytes = declaredBodyBytes(guarded.response.headers);
     return {
       ok: guarded.response.ok,

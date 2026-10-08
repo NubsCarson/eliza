@@ -1003,7 +1003,6 @@ export const webFetchAction: Action = {
           readsAsJson(contentType, extract)
             ? WEB_FETCH_MAX_JSON_BYTES
             : WEB_FETCH_MAX_BYTES,
-        truncateAtLimit: true,
       });
       const retrievedAt = new Date().toISOString();
       if (!response.ok) {
