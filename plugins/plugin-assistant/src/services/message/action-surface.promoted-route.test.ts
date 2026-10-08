@@ -132,12 +132,13 @@ describe("promoted direct-route family coverage", () => {
         2,
       ),
     );
+    // Protocol tools lead so turns share the cached tool-list prefix.
     expect(tools.map((tool) => tool.name)).toEqual([
-      "BRIEF",
-      "DISCOVER_ACTIONS",
-      "IGNORE",
       "REPLY",
+      "IGNORE",
       "STOP",
+      "DISCOVER_ACTIONS",
+      "BRIEF",
     ]);
   });
 

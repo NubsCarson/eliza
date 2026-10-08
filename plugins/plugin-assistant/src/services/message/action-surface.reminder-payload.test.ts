@@ -127,12 +127,13 @@ describe("registered owner distinguishes reminder payload from phone work", () =
     expect(result.selected.map((action) => action.name)).toEqual([
       "OWNER_REMINDERS_CREATE",
     ]);
+    // Protocol tools lead so turns share the cached tool-list prefix.
     expect(result.tools.map((tool) => tool.name)).toEqual([
-      "DISCOVER_ACTIONS",
-      "IGNORE",
-      "OWNER_REMINDERS_CREATE",
       "REPLY",
+      "IGNORE",
       "STOP",
+      "DISCOVER_ACTIONS",
+      "OWNER_REMINDERS_CREATE",
     ]);
     expect(
       result.tools.find((tool) => tool.name === "OWNER_REMINDERS_CREATE"),
