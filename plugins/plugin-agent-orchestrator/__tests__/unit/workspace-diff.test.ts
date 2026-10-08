@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   captureBaselineDirty,
@@ -411,88 +411,105 @@ describe("workspace-diff — unborn-HEAD scoop flood (#11605)", () => {
 // config, attributes and hooks that make git run its command when the
 // unsandboxed runtime later reads or commits the tree.
 describe("workspace-diff — hostile work tree", () => {
+  let dir: string;
+  let markers: string;
+  const marker = (name: string) => join(markers, name);
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "wsdiff-hostile-"));
+    markers = mkdtempSync(join(tmpdir(), "wsdiff-markers-"));
+    git(dir, ["init", "-q", "-b", "main"]);
+    git(dir, ["config", "user.email", "t@t.t"]);
+    git(dir, ["config", "user.name", "t"]);
+    writeFileSync(join(dir, "a.txt"), "aaaa\n");
+    writeFileSync(join(dir, "b.bin"), "b\n");
+    git(dir, ["add", "."]);
+    git(dir, ["commit", "-q", "-m", "base"]);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(markers, { recursive: true, force: true });
+  });
+
   it("never runs a hostile repo's config, attributes or hooks on read or commit", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "wsdiff-hostile-"));
-    const markers = mkdtempSync(join(tmpdir(), "wsdiff-markers-"));
-    const marker = (name: string) => join(markers, name);
-    try {
-      git(dir, ["init", "-q", "-b", "main"]);
-      git(dir, ["config", "user.email", "t@t.t"]);
-      git(dir, ["config", "user.name", "t"]);
-      writeFileSync(join(dir, "a.txt"), "aaaa\n");
-      writeFileSync(join(dir, "b.bin"), "b\n");
-      git(dir, ["add", "."]);
-      git(dir, ["commit", "-q", "-m", "base"]);
-
-      git(dir, [
-        "config",
-        "core.fsmonitor",
-        `touch ${marker("fsmonitor")}; false`,
-      ]);
-      git(dir, [
-        "config",
-        "diff.evil.textconv",
-        `touch ${marker("textconv")}; cat`,
-      ]);
-      git(dir, [
-        "config",
-        "diff.external",
-        `touch ${marker("external")}; true`,
-      ]);
-      git(dir, [
-        "config",
-        "filter.evil.clean",
-        `touch ${marker("clean")}; cat`,
-      ]);
-      git(dir, ["config", "commit.gpgsign", "true"]);
-      const gpg = marker("gpg.sh");
-      writeFileSync(gpg, `#!/bin/sh\ntouch ${marker("gpg")}\nexit 1\n`, {
-        mode: 0o755,
-      });
-      git(dir, ["config", "gpg.program", gpg]);
+    git(dir, [
+      "config",
+      "core.fsmonitor",
+      `touch ${marker("fsmonitor")}; false`,
+    ]);
+    git(dir, [
+      "config",
+      "diff.evil.textconv",
+      `touch ${marker("textconv")}; cat`,
+    ]);
+    git(dir, ["config", "diff.external", `touch ${marker("external")}; true`]);
+    git(dir, ["config", "filter.evil.clean", `touch ${marker("clean")}; cat`]);
+    git(dir, ["config", "commit.gpgsign", "true"]);
+    const gpg = join(dir, ".git", "gpg.sh");
+    writeFileSync(gpg, `#!/bin/sh\ntouch ${marker("gpg")}\nexit 1\n`, {
+      mode: 0o755,
+    });
+    git(dir, ["config", "gpg.program", gpg]);
+    writeFileSync(
+      join(dir, ".gitattributes"),
+      "*.bin diff=evil\n*.txt filter=evil\n",
+    );
+    for (const hook of ["pre-commit", "post-commit", "commit-msg"]) {
       writeFileSync(
-        join(dir, ".gitattributes"),
-        "*.bin diff=evil\n*.txt filter=evil\n",
+        join(dir, ".git", "hooks", hook),
+        `#!/bin/sh\ntouch ${marker(`hook-${hook}`)}\n`,
+        { mode: 0o755 },
       );
-      for (const hook of ["pre-commit", "post-commit", "commit-msg"]) {
-        writeFileSync(
-          join(dir, ".git", "hooks", hook),
-          `#!/bin/sh\ntouch ${marker(`hook-${hook}`)}\n`,
-          { mode: 0o755 },
-        );
-      }
-      // Uncommitted edits, so status/diff must hash the working tree.
-      writeFileSync(join(dir, "a.txt"), "bbbb\n");
-      writeFileSync(join(dir, "b.bin"), "b2\n");
-
-      // The repo really is hostile: un-hardened git fires the fsmonitor hook.
-      execFileSync("git", ["status", "--porcelain"], {
-        cwd: dir,
-        stdio: "ignore",
-      });
-      expect(existsSync(marker("fsmonitor"))).toBe(true);
-      for (const stale of readdirSync(markers)) {
-        if (stale !== "gpg.sh") rmSync(marker(stale));
-      }
-
-      const changeSet = await captureChangeSet(dir);
-      expect(changeSet?.changedFiles).toEqual(
-        expect.arrayContaining(["a.txt", "b.bin"]),
-      );
-
-      const hash = await commit(
-        dir,
-        { message: "harden", all: true },
-        () => {},
-      );
-      expect(hash).toMatch(/^[0-9a-f]{40}$/);
-
-      expect(readdirSync(markers).filter((name) => name !== "gpg.sh")).toEqual(
-        [],
-      );
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-      rmSync(markers, { recursive: true, force: true });
     }
+    // Uncommitted edits, so status/diff must hash the working tree.
+    writeFileSync(join(dir, "a.txt"), "bbbb\n");
+    writeFileSync(join(dir, "b.bin"), "b2\n");
+
+    // The repo really is hostile: un-hardened git fires the fsmonitor hook.
+    git(dir, ["status", "--porcelain"]);
+    expect(existsSync(marker("fsmonitor"))).toBe(true);
+    for (const name of readdirSync(markers)) rmSync(marker(name));
+
+    const changeSet = await captureChangeSet(dir);
+    expect(changeSet?.changedFiles).toEqual(
+      expect.arrayContaining(["a.txt", "b.bin"]),
+    );
+
+    const hash = await commit(dir, { message: "harden", all: true }, () => {});
+    expect(hash).toMatch(/^[0-9a-f]{40}$/);
+
+    expect(readdirSync(markers)).toEqual([]);
   }, 20_000);
+
+  it("fails on a missing object instead of fetching it from a promisor remote the repo names", async () => {
+    // Stands in for ssh: it runs whenever git opens that transport.
+    vi.stubEnv("GIT_SSH_COMMAND", `touch ${marker("ssh")}; false`);
+    const ext = join(dir, ".git", "ext.sh");
+    writeFileSync(ext, `#!/bin/sh\ntouch ${marker("ext")}\n`, { mode: 0o755 });
+    git(dir, ["config", "protocol.ext.allow", "always"]);
+    git(dir, ["config", "core.repositoryformatversion", "1"]);
+    git(dir, ["config", "extensions.partialclone", "origin"]);
+    git(dir, ["config", "remote.origin.url", `ext::${ext}`]);
+    git(dir, ["config", "remote.origin.promisor", "true"]);
+    git(dir, ["config", "remote.mirror.url", "ssh://host.invalid/repo.git"]);
+    git(dir, ["config", "remote.mirror.promisor", "true"]);
+    const blob = execFileSync("git", ["rev-parse", "HEAD:a.txt"], {
+      cwd: dir,
+      encoding: "utf8",
+    }).trim();
+    rmSync(join(dir, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
+    writeFileSync(join(dir, "a.txt"), "bbbb\n");
+
+    // Plain git asks each remote for the blob the diff needs.
+    expect(() => git(dir, ["diff", "HEAD"])).toThrow();
+    expect(readdirSync(markers)).toEqual(["ext", "ssh"]);
+    for (const name of readdirSync(markers)) rmSync(marker(name));
+
+    await expect(captureChangeSet(dir)).rejects.toMatchObject({
+      code: "WORKSPACE_GIT_COMMAND_FAILED",
+    });
+    expect(readdirSync(markers)).toEqual([]);
+  });
 });

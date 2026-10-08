@@ -66,13 +66,12 @@ export const GIT_ALLOWED_PROTOCOLS = "http:https:ssh";
 
 // Highest-precedence config that a helper-writable repository cannot override.
 // Only `-c` outranks repo-local config, so these neutralise a hostile
-// core.fsmonitor (status/diff), core.hooksPath (commit), core.sshCommand and an
-// ext/ssh lazy-fetch promisor (any read), commit signing, and the auto-gc hook.
+// core.fsmonitor (status/diff), core.hooksPath (commit), core.sshCommand (ssh
+// transport), commit signing, and the auto-gc hook.
 const HARDENED_GIT_CONFIG = [
   "core.fsmonitor=false",
   "core.hooksPath=/dev/null",
   "core.sshCommand=/bin/false",
-  "protocol.ext.allow=never",
   "commit.gpgSign=false",
   "gc.auto=0",
 ].flatMap((override) => ["-c", override]);
@@ -87,11 +86,15 @@ const HARDENED_GIT_CONFIG = [
  *
  * `-c` overrides outrank repo-local config; GIT_ATTR_SOURCE resolves attributes
  * from the empty tree so an in-tree `.gitattributes` cannot select a filter or
- * diff driver; GIT_ALLOW_PROTOCOL and GIT_TERMINAL_PROMPT close the lazy-fetch
- * and credential-prompt surfaces. `diff` also gets --no-ext-diff/--no-textconv,
- * which disable the external-diff and textconv drivers that attributes do not
- * gate. A `.git/info/attributes` filter is the one residual flags cannot reach
- * and needs the sandbox launcher instead.
+ * diff driver. GIT_NO_LAZY_FETCH stops git fetching a missing object from a
+ * promisor remote the repository names, which would run that remote's
+ * transport, credential helper or askpass; the command fails on the missing
+ * object instead. Where git is too old to honour it, GIT_ALLOW_PROTOCOL still
+ * rules out the `ext` transport and GIT_TERMINAL_PROMPT a wait on a terminal.
+ * `diff` also gets --no-ext-diff/--no-textconv, which disable the external-diff
+ * and textconv drivers that attributes do not gate. A `.git/info/attributes`
+ * filter is the one residual flags cannot reach and needs the sandbox launcher
+ * instead.
  */
 export function hardenedGitSpawn(args: readonly string[]): {
   args: string[];
@@ -103,6 +106,7 @@ export function hardenedGitSpawn(args: readonly string[]): {
     GIT_OPTIONAL_LOCKS: "0",
     GIT_TERMINAL_PROMPT: "0",
     GIT_ALLOW_PROTOCOL: GIT_ALLOWED_PROTOCOLS,
+    GIT_NO_LAZY_FETCH: "1",
     GIT_ATTR_SOURCE: EMPTY_TREE_HASH,
   };
   // Capture owns selector semantics; inherited Git modes must not reinterpret
