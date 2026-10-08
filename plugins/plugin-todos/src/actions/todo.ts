@@ -418,10 +418,8 @@ async function missResult(
 ): Promise<ActionResult> {
   if (miss?.kind !== "ambiguous") {
     // A todo miss says nothing about reminders, alarms or routines kept by an
-    // OWNER_* family. Live 2026-10-07 (step-1791372682775-lmc2nv): TODO delete
-    // "call the bank" missed an OWNER_REMINDERS reminder, the reply said it
-    // "may not have stuck", and the reminder stayed active. Naming the family
-    // that holds the name lets the planner switch to it in the same turn.
+    // OWNER_* family. Naming the family that holds the name lets the planner
+    // switch to it in the same turn.
     const ownerItems =
       locator.match === undefined
         ? []
