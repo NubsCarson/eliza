@@ -237,7 +237,7 @@ export function actionOwnsResponseHandlerEarlyReply(
  * appended. Providers cache the tool list as a prefix, so a reordered list
  * discards the cache.
  */
-export function appendDiscoveredPlannerTools<T extends { name: string }>(
+function plannerToolsAfterDiscovery<T extends { name: string }>(
   current: readonly T[],
   expanded: readonly T[],
 ): T[] {
@@ -1500,7 +1500,7 @@ export async function runV5MessageRuntimeStage1(
             plannerTools.splice(
               0,
               plannerTools.length,
-              ...appendDiscoveredPlannerTools(plannerTools, expandedTools),
+              ...plannerToolsAfterDiscovery(plannerTools, expandedTools),
             );
           },
           // [] is a fresh full-catalog admission, not a Stage-1 hint list.
