@@ -1608,13 +1608,8 @@ export class MessageProcessor {
       responseContent,
       stage1Extract,
     );
-    // The lexical gate selects memory extraction, not history indexing. A room
-    // of plain Q&A would otherwise never get a reviewed-history checkpoint and
-    // would render its complete transcript every turn. Only index lanes run.
-    // Queue that work only where a later turn can consume the checkpoint: the
-    // foreground projects reviewed history for the message's own progressive
-    // channel outside coding mode (pipeline Stage 1), and history review skips
-    // agent-authored triggers. Elsewhere the job would only re-read the room.
+    // History indexing runs without the lexical memory signal, but only for a
+    // turn whose reviewed-history checkpoint a later Stage 1 can read.
     const contextIndexOnly =
       !semanticSignal &&
       opts.codingMode !== true &&
