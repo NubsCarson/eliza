@@ -8,7 +8,7 @@ import type {
   IAgentRuntime,
   Memory,
 } from "@elizaos/core";
-import { validateToolArgs } from "@elizaos/core";
+import { OWNER_ITEM_LOOKUP_SERVICE, validateToolArgs } from "@elizaos/core";
 import {
   TODO_LIST_LIMIT_ERROR_CODE,
   TodosService,
@@ -1100,9 +1100,6 @@ describe("TODO action", () => {
       expect(service.rows.length).toBe(0);
     });
 
-    // Live 2026-10-07 (step-1791372682775-lmc2nv): OWNER_REMINDERS held "call
-    // the bank", "never mind, cancel the bank one" reached TODO delete, and
-    // the bare miss became "it may not have stuck" while the reminder stayed.
     it("names the owner family that holds a missed name", async () => {
       const lookups: string[][] = [];
       const ownerItemLookup = {
@@ -1114,7 +1111,7 @@ describe("TODO action", () => {
       const withLookup = {
         ...runtime,
         getService: (name: string) =>
-          name === "owner_item_lookup"
+          name === OWNER_ITEM_LOOKUP_SERVICE
             ? ownerItemLookup
             : runtime.getService(name),
       } as IAgentRuntime;
