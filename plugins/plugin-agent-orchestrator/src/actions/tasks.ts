@@ -797,9 +797,8 @@ function looksLikePersonalLifeOpsTask(text: string): boolean {
 /**
  * The durable task kind, which picks its acceptance-criteria template. A
  * workdir route whose urlMappings serve its files at URLs is an app build:
- * hard-coding "coding" gave live static apps typecheck/lint/PR criteria no
- * served page can meet (live 2026-10-07, tip-calc parked waiting_on_user
- * while its URL served). Otherwise the goal text decides.
+ * a served static app cannot meet the coding template's typecheck, lint and
+ * PR criteria. Otherwise the goal text decides.
  */
 function durableTaskKind(
   route: ResolvedWorkdirRoute | undefined,
@@ -1224,16 +1223,6 @@ async function runCreateLegacy(
     return errorResult("SMITHERS_DURABLE_TASK_UNAVAILABLE", textOut);
   }
 
-  // Per-root-origin spawn budget (ELIZA_MAX_SPAWNS_PER_ORIGIN), the one
-  // spawn_agent's re-spawn gate and the router's verify-retries spend. A create
-  // that left it untouched let its chain run one spawn past the cap that bounds
-  // a spawn_agent-started chain. Each create counts ONCE per origin key, after
-  // its first session for that key exists: the parts of one create (or lanes of
-  // one plan) are one attempt at the request, not serial re-spawns, so a
-  // multi-part create cannot exhaust the budget its own retries need. The key
-  // is the one the router derives for these sessions' retries: their metadata
-  // carries the same connector id / message id, and on a re-injected
-  // completion the inbound's spawnRootMessageId (via extraMetadata).
   const spawnCapRouter = resolveSpawnCapRouter(runtime);
 
   const settled = await Promise.allSettled(
@@ -1320,9 +1309,13 @@ async function runCreateLegacy(
           [ORIGIN_SENDER_ROLE_METADATA_KEY]: originRole,
         },
       });
-      // Counted before the first prompt: the session's task_complete (and a
-      // router verify-retry it triggers) can land while that prompt runs.
-      // Keyed on the spawned type, the type the router keys this session by.
+      // Per-root-origin spawn budget (ELIZA_MAX_SPAWNS_PER_ORIGIN), the one
+      // spawn_agent's re-spawn gate and the router's verify-retries spend. A
+      // create counts once per origin key: its parts (or the lanes of one
+      // plan) are one attempt at the request, not serial re-spawns. Counted
+      // before the first prompt: the session's task_complete (and a router
+      // verify-retry it triggers) can land while that prompt runs. Keyed on
+      // the spawned type, the type the router keys this session by.
       const spawnOriginKey = spawnOriginKeyFor(
         message,
         content,
@@ -1460,8 +1453,8 @@ async function runCreateLegacy(
       } else {
         // The first prompt runs until the sub-agent finishes, and the router
         // relays that result as a follow-up: the contract this result states.
-        // Awaiting it here held the turn, and the model's ack, for the whole
-        // build (live 2026-10-07: 46.5 s of silence on an app build).
+        // Awaiting it here would hold the turn, and the model's ack, for the
+        // whole build.
         promptRun.catch((error) => {
           // error-policy:J5 fire-and-forget first prompt, like spawn_agent's
           // initial task; the prompt helpers and AcpService surface the
@@ -1538,20 +1531,17 @@ async function runCreateLegacy(
   const ownerOnlyDenied = routedBase?.ownerOnlyDenied ?? partOwnerOnlyDenied;
 
   // No callback and no user-facing text: the model phrases the turn's ack
-  // from this result (or keeps its Stage-1 draft). The canned "Created task
-  // agent." plus a [TASK] widget, whose title is the raw brief, reached
-  // Discord as two chat lines (live 2026-10-07); the widget stays out of the
-  // text too, so a reply composed from it cannot copy the brief into chat.
-  // The task id is a fact in `data.taskId`.
+  // from this result (or keeps its Stage-1 draft). The [TASK] widget, whose
+  // title is the raw brief, stays out of the text too, so a reply composed
+  // from it cannot copy the brief into chat. The task id is a fact in
+  // `data.taskId`.
   return {
     success: true,
     // The planner-facing result states the delegation contract as plain
     // status, like spawn_agent's: the agent owns the request and its verified
     // result is routed back as a follow-up message. A bare "Created task
-    // agent." read to the evaluator as build/deploy still pending, so the
-    // planner kept calling TASKS (live 2026-10-07: three input-less sends to
-    // the finished session, then the repeated-failure limit replaced the
-    // reply with a generic error).
+    // agent." reads to the evaluator as build/deploy still pending, so the
+    // planner keeps calling TASKS.
     text: `${createdText} The delegated work continues asynchronously — its verified result is not available yet and will arrive as a follow-up message.${
       ownerOnlyDenied
         ? ownerOnlyFallbackNote(
@@ -2319,8 +2309,8 @@ async function runSpawnAgent(
     // task record a runtime restart orphans the live session SILENTLY: the
     // sub-agent's work may finish on disk, but the "result will arrive as a
     // follow-up" promise below dies with the process and nothing resumes or
-    // relays (observed live 2026-08-16: the session built its artifact,
-    // a restart killed the relay, and no record existed to recover it).
+    // relays: the session builds its artifact, a restart kills the relay,
+    // and no record exists to recover it.
     // create-path tasks persist their owner BEFORE the first prompt;
     // spawn_agent mirrors that contract post-spawn. Only user-originated
     // top-level spawns mint a record — router respawns and swarm children
@@ -2559,9 +2549,8 @@ async function runSend(
     // Planner-input error: the failure reaches the model via the ActionResult
     // and the planner corrects or reports — posting the raw diagnostic mid-turn
     // produced a bare "Failed to send to agent: …" message before the answer.
-    // A bare code left the planner retrying the same input-less send to "wait
-    // for" a delegated task (live 2026-10-07: three in a row, then the
-    // repeated-failure limit), so say why and where the result comes from.
+    // A bare code leaves the planner retrying the same input-less send to
+    // "wait for" a delegated task, so say why and where the result comes from.
     // The failure depends only on the call's own arguments, so an identical
     // repeat cannot succeed: retryable:false lets the planner skip it with
     // feedback instead of re-running it into the repeated-failure limit.
@@ -2897,9 +2886,7 @@ function textValue(value: unknown): string | undefined {
  * Sentinel words a weak planner emits for an *absent* structural id filter
  * ("no project", "no session"). Left as-is they become a literal filter — a
  * task query for a project/session named "none" matches nothing — and leak
- * into the reply as "project none" / "that session" (live 2026-08-10: a
- * rhetorical "any burning fires?" routed to TASKS with `projectId:"none"`,
- * answered shaw with the reconstructed junk filter). Only structural id
+ * into the reply as "project none" / "that session". Only structural id
  * filters normalize these; a free-text `search` term is never coerced.
  */
 const ABSENT_FILTER_SENTINELS = new Set([
@@ -3158,8 +3145,8 @@ function taskMatchesSearch(task: TaskThreadDto, search: string): boolean {
     .toLowerCase();
   if (haystack.includes(needle)) return true;
   // Token-AND fallback: planner-composed searches are noun phrases in the
-  // planner's word order ("nubs website"), while the stored title carries the
-  // user's ("personal website for nubs") — a whole-phrase substring miss then
+  // planner's word order ("todo app"), while the stored title carries the
+  // user's ("app for todos") — a whole-phrase substring miss then
   // reads as "no task exists" against a store that plainly holds it (observed
   // live). Every whitespace token present somewhere in the haystack matches.
   const tokens = needle.split(/\s+/).filter((token) => token.length > 0);
@@ -3278,11 +3265,11 @@ export function hasDistinctSlugIdentity(a: string, b: string): boolean {
  * only anchors ONE user request; a status-shaped follow-up ("so is my site
  * done?? where can i see it") arrives as a NEW message, the planner re-composes
  * a near-identical goal, and a duplicate agent spawns against work that is
- * already in flight or parked validating (observed live: "Nubs mechanical
- * keyboard site" re-spawned while the original build task sat `validating`,
- * then zombied). When a non-terminal task or session with a near-identical
- * goal exists, report it instead of spawning; explicit "again/fresh/retry"
- * phrasing bypasses the guard.
+ * already in flight or parked validating (observed live: a site build
+ * re-spawned while the original build task sat `validating`, then zombied).
+ * When a non-terminal task or session with a near-identical goal exists,
+ * report it instead of spawning; explicit "again/fresh/retry" phrasing
+ * bypasses the guard.
  */
 async function findNearDuplicateInFlightWork(args: {
   runtime: IAgentRuntime;
@@ -3458,9 +3445,8 @@ async function runHistory(
         : undefined;
       // A count renders no document field, and without a search its filter
       // reads only status and activity time, so it counts header rows instead
-      // of parsing every unarchived task document (live 2026-09-09 a "count,
-      // window active" history; 199 documents, 32 MB, by 2026-10-07). A search
-      // also matches summary and session fields, so it still reads documents.
+      // of parsing every unarchived task document. A search also matches
+      // summary and session fields, so it still reads documents.
       const countedHeaders =
         metric === "count" &&
         !search &&
@@ -4328,9 +4314,9 @@ function parseLabels(input: unknown): string[] {
 /**
  * Create an issue with labels applied as a SEPARATE best-effort step. Labels
  * on GitHub's create call require push/triage access, so a read-tier token
- * fails the ENTIRE creation over a decoration (live incident 2026-08-10: a
- * good issue died on "You do not have permission to create labels"). Title
- * and body always land; a label failure degrades to a short note.
+ * fails the ENTIRE creation over a decoration (a good issue dies on "You do
+ * not have permission to create labels"). Title and body always land; a label
+ * failure degrades to a short note.
  */
 export async function createIssueWithBestEffortLabels(
   service: CodingWorkspaceService,
@@ -4541,7 +4527,7 @@ async function handleIssueAction(
         if (callback) await callback({ text: commentedText });
         // Settled like create/list/get: the callback is the sole delivery, so
         // the planner does not append a second "done, commented" bubble
-        // (live double-message 2026-08-10, same class as the create paths).
+        // (same class as the create paths).
         return {
           success: true,
           text: commentedText,
@@ -4614,8 +4600,7 @@ async function handleIssueAction(
   } catch (error) {
     // error-policy:J1 issue-operation boundary → in-voice user line +
     // structured failure. The raw provider message stays planner/log-facing
-    // only: shipping API JSON and docs links to chat was the 2026-08-10
-    // incident's second half.
+    // only: API JSON and docs links do not belong in chat.
     const errorMessage = error instanceof Error ? error.message : String(error);
     if (callback)
       await callback({ text: issueFailureReply(repo, errorMessage) });
@@ -5217,19 +5202,15 @@ async function settleTasksOperation(args: {
   capturedCallbacks: CapturedCallback[];
   callback?: HandlerCallback;
 }): Promise<ActionResult> {
+  const { receipt, outcomeUnknown } = tasksEffectReceipt(args);
   // A read-only op's text is planner observation, never a user reply: keep it
   // out of the canonical callback so the planner composes the answer instead of
   // shipping the raw tool text. Covers the GitHub-issue reads (#18248) AND the
   // orchestrator reads that share the same "no visible callback" contract —
-  // list_agents/history/share — whose internal text otherwise leaks verbatim
-  // (live 2026-08-10: a status-y ask routed to list_agents shipped
-  // "No active task agents. Use TASKS { action: \"create\" }..." to chat).
-  const { receipt, outcomeUnknown } = tasksEffectReceipt(args);
+  // list_agents/history/share — whose internal text otherwise leaks verbatim.
   // An accepted create or spawn_agent is an async handoff with the same
   // contract: its text states the delegation to the planner, and the model
-  // phrases the turn's ack. Promoted to verified copy, that text shipped
-  // verbatim (live 2026-10-07: "Spawned coding sub-agent ... will arrive as a
-  // follow-up message." posted to Discord for a cat dice build).
+  // phrases the turn's ack.
   const plannerOnly =
     TASKS_READ_ONLY_OPERATIONS.has(args.operation) ||
     isIssueReadOperation(args.operation, args.params, args.content) ||
