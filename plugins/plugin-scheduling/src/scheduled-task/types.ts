@@ -245,7 +245,6 @@ export interface ScheduledTaskResolvedContext {
     minutesSinceLastSeen?: number;
     lastSeenPlatform?: string;
   };
-  recentConversation?: string[];
 }
 export type ScheduledTaskMetadata = Record<string, unknown>;
 export interface ScheduledTaskPipeline {
