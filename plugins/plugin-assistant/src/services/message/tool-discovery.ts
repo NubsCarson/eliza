@@ -366,7 +366,7 @@ export function createPlannerToolDiscoveryAction(
           scopedContexts === undefined && !searchesCurrentTask
             ? inferActionSearchContexts(
                 freshActions,
-                query ?? taskQuery,
+                query ?? "",
                 (context) => runtime.contexts?.get(context)?.aliases,
               )
             : [];
