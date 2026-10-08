@@ -537,6 +537,11 @@ describe("explicit discovery survives planner surface construction", () => {
           .map(({ name }) => name);
       // Tools offered earlier keep their positions and a discovery appends
       // what it loads, so the cached tool prefix survives the discovery.
+      expect(
+        plannerTools(2)
+          .slice(0, initial.length)
+          .map(({ name }) => name),
+      ).toEqual(initialNames);
       expect(familyNames(2)).toEqual(
         selectedChild ? ["LEDGER_CREATE", "LEDGER"] : ["LEDGER"],
       );
