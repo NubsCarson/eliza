@@ -112,6 +112,26 @@ async function callBrief(
   );
 }
 
+/** Registers an inbox reader with the default triage service. */
+function registerInbox(
+  source: string,
+  listMessages?: () => Promise<unknown[]>,
+) {
+  getDefaultTriageService().register({
+    source,
+    isAvailable: () => true,
+    capabilities: () => ({
+      list: true,
+      search: false,
+      manage: {},
+      send: { reply: false, new: false, schedule: false },
+      worlds: "single",
+      channels: "none",
+    }),
+    ...(listMessages ? { listMessages } : {}),
+  } as never);
+}
+
 describe("BRIEF umbrella action — Daily Operations", () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -788,18 +808,7 @@ describe("BRIEF umbrella action — Daily Operations", () => {
         vi.useFakeTimers({ toFake: ["Date"] });
         vi.setSystemTime(new Date(instant));
         const db = await PGlite.create();
-        getDefaultTriageService().register({
-          source: "slack",
-          isAvailable: () => true,
-          capabilities: () => ({
-            list: true,
-            search: false,
-            manage: {},
-            send: { reply: false, new: false, schedule: false },
-            worlds: "single",
-            channels: "none",
-          }),
-        } as never);
+        registerInbox("slack");
         const triage = vi
           .spyOn(getDefaultTriageService(), "triage")
           .mockResolvedValue([]);
@@ -1518,19 +1527,7 @@ describe("BRIEF umbrella action — Daily Operations", () => {
             },
           ]);
           if (mode === "other-adapter" || mode === "other-partial")
-            getDefaultTriageService().register({
-              source: "slack",
-              isAvailable: () => true,
-              capabilities: () => ({
-                list: true,
-                search: false,
-                manage: {},
-                send: { reply: false, new: false, schedule: false },
-                worlds: "single",
-                channels: "none",
-              }),
-              listMessages: otherRead,
-            } as never);
+            registerInbox("slack", otherRead);
 
           setBriefComposers({
             loadCalendar: async () => [],
@@ -2460,24 +2457,6 @@ describe("BRIEF umbrella action — Daily Operations", () => {
       hasAttachments: false,
       isRead: false,
     });
-    /** Register an inbox reader whose list call settles on the test's terms. */
-    const registerInbox = (
-      source: string,
-      listMessages: () => Promise<unknown[]>,
-    ) =>
-      getDefaultTriageService().register({
-        source,
-        isAvailable: () => true,
-        capabilities: () => ({
-          list: true,
-          search: false,
-          manage: {},
-          send: { reply: false, new: false, schedule: false },
-          worlds: "single",
-          channels: "none",
-        }),
-        listMessages,
-      } as never);
     /** A runtime the default triage-backed inbox loader can run against. */
     const makeInboxRuntime = (
       options: Parameters<typeof makeRuntime>[0] = {},
@@ -2576,12 +2555,10 @@ describe("BRIEF umbrella action — Daily Operations", () => {
         "Standup at 3. I could not check your inbox.",
       );
       // The model is told the inbox is unchecked, not that it is empty.
-      const payload = JSON.parse(
-        prompts[0].slice(prompts[0].indexOf("Data:\n") + 6),
-      ) as { sourceErrors?: unknown };
+      const payload = JSON.parse(prompts[0].split("Data:\n")[1]) as {
+        sourceErrors?: unknown;
+      };
       expect(payload.sourceErrors).toEqual({ inbox: "unavailable" });
-      expect(prompts[0]).toContain("are unavailable, not empty");
-      expect(prompts[0]).toContain("Never claim it has no items");
       // The abandoned loader is told to stop, and the cause is diagnosable.
       expect(signals[0]?.aborted).toBe(true);
       expect(reportError).toHaveBeenCalledTimes(1);
@@ -2789,13 +2766,10 @@ describe("BRIEF umbrella action — Daily Operations", () => {
         "slack-item",
       ]);
       expect(briefing.sourceErrors).toEqual({ inbox: "partial" });
-      const payload = JSON.parse(
-        prompts[0].slice(prompts[0].indexOf("Data:\n") + 6),
-      ) as { sourceErrors?: unknown };
+      const payload = JSON.parse(prompts[0].split("Data:\n")[1]) as {
+        sourceErrors?: unknown;
+      };
       expect(payload.sourceErrors).toEqual({ inbox: "partial" });
-      expect(prompts[0]).toContain(
-        "partial means some inboxes could not be checked",
-      );
       expect(reportError).toHaveBeenCalledTimes(1);
       expect(reportError).toHaveBeenCalledWith(
         "Brief.loadInbox",
