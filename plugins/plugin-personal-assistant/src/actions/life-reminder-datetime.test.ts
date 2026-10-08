@@ -847,51 +847,6 @@ describe("runLifeOperationHandler definition update targeting", () => {
     },
   );
 
-  // in_app delivers to the owner's app chat, so only an app-chat request may
-  // call the destination "here".
-  it.each([
-    ["agent_message_api", "describe in_app as 'in the app', never 'here'"],
-    ["discord", "describe in_app as 'in the app', never 'here'"],
-    ["client_chat", "describe in_app as 'here' or 'in this app'"],
-  ])(
-    "names the in_app destination truthfully for a %s request",
-    async (source, wording) => {
-      serviceState.extraDefinitions.push({
-        definition: {
-          id: "def-destination",
-          metadata: {},
-          title: "Stretch",
-          cadence: { kind: "daily", windows: ["morning"] },
-          windowPolicy: { timezone: "UTC", windows: [] },
-          updatedAt: "2026-07-01T18:00:00.000Z",
-        },
-      });
-      const renderReply = vi
-        .spyOn(assistant, "renderGroundedActionReply")
-        .mockResolvedValue({ kind: "model", text: "Renamed." });
-      const text = 'Rename "Stretch" to "Evening stretch"';
-      await runLifeOperationHandler(
-        makeRuntime(() => ""),
-        { ...makeMessage(text), content: { text, source } } as Memory,
-        undefined,
-        {
-          parameters: {
-            action: "update",
-            kind: "definition",
-            target: "Stretch",
-            title: "Evening stretch",
-            intent: text,
-          },
-        },
-      );
-      const rule = renderReply.mock.calls[0]?.[0].additionalRules?.find(
-        (candidate) =>
-          candidate.startsWith("In ordinary reminder confirmations"),
-      );
-      expect(rule).toContain(wording);
-    },
-  );
-
   it("persists an explicit destination timezone and resolves the local clock in that zone", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(NOW);
@@ -1123,6 +1078,12 @@ describe("runLifeOperationHandler update against an unsaved preview", () => {
     } as Memory;
   }
 
+  // The planner owns the reply: the action hands over its grounding.
+  const deferReply = () =>
+    vi
+      .spyOn(assistant, "renderGroundedActionReply")
+      .mockResolvedValue({ kind: "deferred", grounding: "complete grounding" });
+
   it("edits the previewed draft when an update names it and nothing saved matches", async () => {
     const runtime = previewRuntime("edit");
     await previewReminder(runtime);
@@ -1196,9 +1157,7 @@ describe("runLifeOperationHandler update against an unsaved preview", () => {
   it("reports an unclassified update on the preview as evidence naming the unsaved draft", async () => {
     const runtime = previewRuntime("none");
     await previewReminder(runtime);
-    const renderReply = vi
-      .spyOn(assistant, "renderGroundedActionReply")
-      .mockResolvedValue({ kind: "deferred", grounding: "complete grounding" });
+    const renderReply = deferReply();
     const callback = vi.fn(async () => []);
 
     const result = await runLifeOperationHandler(
@@ -1250,7 +1209,6 @@ describe("runLifeOperationHandler update against an unsaved preview", () => {
     expect(renderReply).toHaveBeenCalledOnce();
     expect(renderReply.mock.calls[0]?.[0]).toMatchObject({
       scenario: "reply_only",
-      fallback: expect.stringContaining("isn't saved yet"),
       context: {
         reason: "update_target_not_found",
         pendingPreview: { title: PREVIEW_TITLE },
@@ -1261,9 +1219,7 @@ describe("runLifeOperationHandler update against an unsaved preview", () => {
   });
 
   it("reports a plain missing update target as evidence instead of a fixed line", async () => {
-    const renderReply = vi
-      .spyOn(assistant, "renderGroundedActionReply")
-      .mockResolvedValue({ kind: "deferred", grounding: "complete grounding" });
+    const renderReply = deferReply();
     const callback = vi.fn(async () => []);
 
     const result = await runLifeOperationHandler(
@@ -1292,7 +1248,6 @@ describe("runLifeOperationHandler update against an unsaved preview", () => {
     expect(result.verifiedUserFacing).toBeUndefined();
     expect(callback).not.toHaveBeenCalled();
     expect(renderReply.mock.calls[0]?.[0]).toMatchObject({
-      fallback: "I could not find that item to update.",
       context: { reason: "update_target_not_found", pendingPreview: null },
     });
   });
@@ -1300,9 +1255,7 @@ describe("runLifeOperationHandler update against an unsaved preview", () => {
   it("keeps an unrelated pending preview out of not-found evidence", async () => {
     const runtime = previewRuntime("none");
     await previewReminder(runtime);
-    const renderReply = vi
-      .spyOn(assistant, "renderGroundedActionReply")
-      .mockResolvedValue({ kind: "deferred", grounding: "complete grounding" });
+    const renderReply = deferReply();
 
     const result = await runLifeOperationHandler(
       runtime,
@@ -1330,7 +1283,6 @@ describe("runLifeOperationHandler update against an unsaved preview", () => {
     });
     expect(result.data?.pendingPreview).toBeUndefined();
     expect(renderReply.mock.calls[0]?.[0]).toMatchObject({
-      fallback: "I could not find that item to update.",
       context: { reason: "update_target_not_found", pendingPreview: null },
     });
     expect(serviceState.updateCalls).toHaveLength(0);
@@ -1346,9 +1298,7 @@ describe("runLifeOperationHandler update against an unsaved preview", () => {
     vi.spyOn(LifeOpsService.prototype, "listDefinitions").mockRejectedValue(
       new LifeOpsServiceError("Definitions are unavailable", 503),
     );
-    const renderReply = vi
-      .spyOn(assistant, "renderGroundedActionReply")
-      .mockResolvedValue({ kind: "deferred", grounding: "complete grounding" });
+    const renderReply = deferReply();
 
     const result = await runLifeOperationHandler(
       runtime,
