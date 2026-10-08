@@ -30,10 +30,9 @@ describe("userAuthorizedCalendarAttendees", () => {
   });
 
   it("creates on the built-in calendar without an invented guest and says why", () => {
-    // Live 2026-10-07 P9a and P9c1 planner attendees, verbatim.
     expect(
       userAuthorizedCalendarAttendees(
-        [{ email: "sam@nubilio.org", displayName: "Sam" }],
+        [{ email: "sam@acme.com", displayName: "Sam" }],
         ["put a car inspection on my calendar friday at 3pm"],
         builtIn,
       ),
@@ -41,7 +40,7 @@ describe("userAuthorizedCalendarAttendees", () => {
       attendees: undefined,
       notAdded: [
         {
-          email: "sam@nubilio.org",
+          email: "sam@acme.com",
           displayName: "Sam",
           reason: "not_requested",
         },
@@ -145,7 +144,7 @@ describe("userAuthorizedCalendarAttendees", () => {
       userAuthorizedCalendarAttendees(
         [{ email: "Sam@Acme.com", displayName: "Sam" }],
         ["sam here: book the review friday at 3pm"],
-        { sharesWithGuests: true, accountEmails: ["sam@acme.com", null] },
+        { sharesWithGuests: true, accountEmails: ["sam@acme.com"] },
       ),
     ).toEqual({
       attendees: undefined,
@@ -176,21 +175,12 @@ describe("userAuthorizedCalendarAttendees", () => {
     ).toEqual([{ email: "someone@example.com", reason: "address_unverified" }]);
   });
 
-  it("treats an unknown destination as shared", () => {
-    expect(() =>
-      userAuthorizedCalendarAttendees(
-        [{ email: "marcus@unknown.com" }],
-        ["add a 30 min call with marcus thursday at 10am"],
-      ),
-    ).toThrow("gave no email address");
-  });
-
   it("passes undefined through and drops an empty list", () => {
-    expect(userAuthorizedCalendarAttendees(undefined, ["x"])).toEqual({
+    expect(userAuthorizedCalendarAttendees(undefined, ["x"], shared)).toEqual({
       attendees: undefined,
       notAdded: [],
     });
-    expect(userAuthorizedCalendarAttendees([], ["x"])).toEqual({
+    expect(userAuthorizedCalendarAttendees([], ["x"], shared)).toEqual({
       attendees: undefined,
       notAdded: [],
     });

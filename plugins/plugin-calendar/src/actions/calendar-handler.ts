@@ -3803,7 +3803,7 @@ type CreateEventRequestBuildArgs = {
   /** The user's current authoritative text: model-authored recurrence and travel fields are honored only when it states them. */
   authorizingUserTexts?: ReadonlyArray<string | null | undefined>;
   /** The destination calendar's own account addresses; never a guest. */
-  calendarAccountEmails?: ReadonlyArray<string | null | undefined>;
+  calendarAccountEmails?: ReadonlyArray<string>;
 };
 
 type CreateEventRequestBuildResult = {
@@ -4721,7 +4721,7 @@ function calendarAttendeeArgumentInvalid(): CalendarServiceError {
 }
 
 /** A proposed attendee that was not written to the event, and why. */
-export type CalendarAttendeeNotAdded = {
+type CalendarAttendeeNotAdded = {
   email: string;
   displayName?: string;
   /**
@@ -4745,8 +4745,8 @@ export function userAuthorizedCalendarAttendees(
     /** False only for the built-in calendar, which never contacts attendees. */
     sharesWithGuests: boolean;
     /** The destination calendar's own account addresses. */
-    accountEmails?: ReadonlyArray<string | null | undefined>;
-  } = { sharesWithGuests: true },
+    accountEmails?: ReadonlyArray<string>;
+  },
 ): {
   attendees: CreateLifeOpsCalendarEventAttendee[] | undefined;
   notAdded: CalendarAttendeeNotAdded[];
@@ -4764,10 +4764,8 @@ export function userAuthorizedCalendarAttendees(
       .filter((token) => token.length > 0),
   );
   const accountEmails = new Set(
-    (destination.accountEmails ?? []).flatMap((email) =>
-      typeof email === "string" && email.trim()
-        ? [email.trim().toLowerCase()]
-        : [],
+    (destination.accountEmails ?? []).map((email) =>
+      email.trim().toLowerCase(),
     ),
   );
   const kept: CreateLifeOpsCalendarEventAttendee[] = [];
@@ -4817,7 +4815,7 @@ const CALENDAR_ATTENDEE_NOT_ADDED_FACTS: Record<
 };
 
 /** Reply facts for proposed attendees an applied create left off. */
-export function describeCalendarAttendeesNotAdded(
+function describeCalendarAttendeesNotAdded(
   notAdded: readonly CalendarAttendeeNotAdded[],
 ): string {
   return notAdded
@@ -5787,7 +5785,9 @@ const calendarAction: CalendarHandlerAction = {
           authorizingUserTexts,
           calendarAccountEmails: calendarContext.calendars
             .filter((calendar) => calendar.grantId === destination.key.grantId)
-            .map((calendar) => calendar.accountEmail),
+            .flatMap((calendar) =>
+              calendar.accountEmail ? [calendar.accountEmail] : [],
+            ),
           // The outer planner identifies CALENDAR and supplies hints; this
           // domain-specific extraction has the authoritative calendar context,
           // timezone, and local-date anchors needed to normalize wall time.
