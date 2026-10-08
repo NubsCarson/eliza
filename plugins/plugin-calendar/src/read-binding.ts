@@ -10,6 +10,7 @@ import {
   type ResponseHandlerEvaluator,
   type ResponseHandlerFieldEvaluator,
 } from "@elizaos/core";
+import { SIMPLE_CONTEXT_ID } from "@elizaos/plugin-assistant";
 
 type RequestedRead = Pick<
   CalendarReadBinding,
@@ -78,7 +79,9 @@ export const calendarReadBindingField: ResponseHandlerFieldEvaluator<
     // domain serves.
     const domains = (Array.isArray(parsed.contexts) ? parsed.contexts : [])
       .map(String)
-      .filter((context) => context !== "general" && context !== "simple");
+      .filter(
+        (context) => context !== "general" && context !== SIMPLE_CONTEXT_ID,
+      );
     const readContexts = runtime.actions
       .filter((action) =>
         value.some(
