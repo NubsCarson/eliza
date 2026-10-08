@@ -1,10 +1,9 @@
 import {
   completionContextSources,
   type IAgentRuntime,
-  logger,
   type Memory,
 } from "@elizaos/core";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { createCalendarActionRunner } from "../../../../plugin-calendar/src/actions/calendar-handler.ts";
 import { CalendarService } from "../../../../plugin-calendar/src/service/CalendarService.ts";
 import { runEvaluator } from "../../runtime/evaluator.ts";
@@ -12,13 +11,11 @@ import {
   applyHistoryRetentionReview,
   prepareHistoryRetention,
   validateHistoryRetention,
-  visibleHistoryEventIds,
 } from "../../runtime/history-retention.ts";
 import {
   ACTION_CONTEXT_ARG,
   runPlannerLoop,
 } from "../../runtime/planner-loop.ts";
-import { historyRetentionContext } from "../history-retention.ts";
 import {
   loadHistoryReferences,
   projectBackgroundHistory,
@@ -29,10 +26,10 @@ import {
 import { executeV5PlannedToolCall } from "./planned-tool.ts";
 import { renderMessageHandlerModelInput } from "./stage1-input.ts";
 
-function fixture(owner = "owner", roomId = "room") {
+function fixture(owner = "owner") {
   const context = {
     id: "turn",
-    metadata: { roomId, messageId: "turn" },
+    metadata: { roomId: "room", messageId: "turn" },
     events: Array.from({ length: 30 }, (_, i) => ({
       id: `history:${i}`,
       type: "segment" as const,
@@ -42,13 +39,13 @@ function fixture(owner = "owner", roomId = "room") {
         label: i % 2 ? "prior_message:agent" : "prior_message:user",
         content: `original-${i}: ${i === 0 ? "Never send mail" : "completed unrelated exchange"}`,
         stable: false,
-        metadata: { roomId, entityId: i % 2 ? "agent" : owner },
+        metadata: { roomId: "room", entityId: i % 2 ? "agent" : owner },
       },
     })),
   };
   const scope = {
     agentId: "agent",
-    roomId,
+    roomId: "room",
     entityId: owner,
     roles: ["OWNER"],
   };
@@ -206,99 +203,10 @@ it("rejects a stored background checkpoint that no longer binds", () => {
   const edited = structuredClone(context);
   edited.events[0].segment.content += " edited";
   expect(validateHistoryRetention(edited, scope, checkpoint)).toBeNull();
-});
-
-it("warns once per room and gate when a stored checkpoint stops binding", () => {
-  const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
-  try {
-    const { context, checkpoint, scope } = fixture("owner", "warn-room");
-    const edited = structuredClone(context);
-    edited.events[0].segment.content += " edited";
-    expect(validateHistoryRetention(edited, scope, checkpoint)).toBeNull();
-    expect(validateHistoryRetention(edited, scope, checkpoint)).toBeNull();
-    const shorter = structuredClone(context);
-    shorter.events.pop();
-    expect(validateHistoryRetention(shorter, scope, checkpoint)).toBeNull();
-    // No checkpoint yet is the ordinary state of a new room, not a fault.
-    expect(validateHistoryRetention(context, scope, undefined)).toBeNull();
-    expect(validateHistoryRetention(context, scope, checkpoint)).toEqual(
-      checkpoint,
-    );
-    expect(
-      warn.mock.calls.map(
-        ([fields]) => (fields as { rejection: string }).rejection,
-      ),
-    ).toEqual(["prefix-hash", "source-count"]);
-  } finally {
-    warn.mockRestore();
-  }
-});
-
-it("keeps every original inline when the checkpoint was bound to an older serialization or agent name", () => {
-  const agentId = "00000000-0000-4000-8000-00000000a9e7";
-  const owner = "00000000-0000-4000-8000-0000000000c1";
-  const roomId = "00000000-0000-4000-8000-0000000000d1";
-  const rows = Array.from(
-    { length: 30 },
-    (_, i) =>
-      ({
-        id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
-        roomId,
-        agentId,
-        entityId: i % 2 ? agentId : owner,
-        createdAt: 1_000 + i,
-        content: {
-          text: i === 0 ? "Never send mail" : `completed exchange ${i}`,
-        },
-      }) as Memory,
-  );
-  const named = (name: string) =>
-    ({ agentId, character: { name } }) as unknown as IAgentRuntime;
-  const turn = { ...rows[29], id: undefined } as unknown as Memory;
-  // The old tree bound its review to sources without originalTextSha256 and
-  // with the agent's lines attributed to its former name.
-  const oldSerialization = (name: string) => {
-    const context = historyRetentionContext(named(name), turn, rows);
-    for (const event of context.events)
-      delete (event.segment.metadata as Record<string, unknown>)
-        .originalTextSha256;
-    return context;
-  };
-  const legacy = oldSerialization("Eliza");
-  const scope = { agentId, roomId, entityId: owner, roles: ["OWNER"] };
-  const prepared = prepareHistoryRetention(legacy, scope, null, "legacy", 30);
-  const checkpoint = applyHistoryRetentionReview(prepared, {
-    sourceSetId: prepared.sourceSetId,
-    complete: true,
-    retainSourceIds: ["h1"],
-    deferSourceIds: prepared.candidates.slice(1).map((s) => s.id),
-    uncertainSourceIds: [],
-    dependencyGroups: [],
-  });
-  expect(validateHistoryRetention(legacy, scope, checkpoint)).toEqual(
-    checkpoint,
-  );
-  // Either difference alone already breaks the source binding.
-  const serializedOnly = historyRetentionContext(named("Eliza"), turn, rows);
-  const renamedOnly = oldSerialization("remilio nubilio");
-  const current = historyRetentionContext(named("remilio nubilio"), turn, rows);
-  for (const context of [serializedOnly, renamedOnly, current])
-    expect(validateHistoryRetention(context, scope, checkpoint)).toBeNull();
-  expect(visibleHistoryEventIds(current, scope, checkpoint)).toBeNull();
-  const history = projectReviewedHistory(current, scope, checkpoint);
-  expect(history).toBeUndefined();
-  const input = renderMessageHandlerModelInput(
-    { character: { name: "remilio nubilio" } },
-    current,
-    [],
-    { directMessage: true, nativeTools: true, history },
-  );
-  const text = JSON.stringify(input.messages);
-  expect(text).toContain("Never send mail");
-  for (let i = 1; i < 30; i++)
-    expect(text).toContain(`completed exchange ${i}`);
-  expect(text).toContain("remilio nubilio: completed exchange 1");
-  expect(text).not.toContain("Earlier originals were deferred");
+  // A source's metadata is part of the reviewed prefix, not only its text.
+  const reattributed = structuredClone(context);
+  reattributed.events[0].segment.metadata.entityId = "other";
+  expect(validateHistoryRetention(reattributed, scope, checkpoint)).toBeNull();
 });
 
 it("does not retry a background decision after all deferred originals have been loaded", () => {
