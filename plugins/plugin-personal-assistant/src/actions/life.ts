@@ -111,6 +111,11 @@ import {
   getZonedDateParts,
 } from "../lifeops/time.js";
 import {
+  normalizeLifeInputText,
+  normalizeTitle,
+  titlesNameEachOther,
+} from "../lifeops/title-match.js";
+import {
   extractGoalCreatePlanWithLlm,
   extractGoalUpdatePlanWithLlm,
   mergeGoalMetadataWithGrounding,
@@ -700,16 +705,8 @@ function pendingCreatePreviewForUpdate(args: {
     !draft ||
     deferredLifeDraftExpiryReason(args) !== null ||
     draft.operation !==
-      (args.kind === "goal" ? "create_goal" : "create_definition")
-  ) {
-    return null;
-  }
-  const title = normalizeTitle(draft.request.title);
-  const target = normalizeTitle(args.target ?? "");
-  if (
-    title.length === 0 ||
-    target.length === 0 ||
-    !(title.includes(target) || target.includes(title))
+      (args.kind === "goal" ? "create_goal" : "create_definition") ||
+    !titlesNameEachOther(draft.request.title, args.target ?? "")
   ) {
     return null;
   }
@@ -935,17 +932,6 @@ function requestedOwnership(domain?: LifeOpsDomain) {
   return { domain: "user_lifeops" as const, subjectType: "owner" as const };
 }
 
-function normalizeIntentText(value: string): string {
-  return normalizeLifeInputText(value).toLowerCase();
-}
-
-function normalizeLifeInputText(value: string): string {
-  return value
-    .replace(/[\u00a0\u1680\u2000-\u200b\u202f\u205f\u3000]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
 function extractPrimaryLifeInputText(value: string): string {
   const startMarker = "<<<EXTERNAL_UNTRUSTED_CONTENT>>>";
   const endMarker = "<<<END_EXTERNAL_UNTRUSTED_CONTENT>>>";
@@ -960,10 +946,6 @@ function extractPrimaryLifeInputText(value: string): string {
   const delimiter = block.lastIndexOf("\n---");
   const payload = (delimiter >= 0 ? block.slice(delimiter + 4) : block).trim();
   return payload.length > 0 ? payload : value;
-}
-
-function normalizeTitle(value: string): string {
-  return normalizeIntentText(value);
 }
 
 function goalSuccessCriteriaLooksConcrete(
@@ -984,7 +966,7 @@ function goalSuccessCriteriaLooksConcrete(
 }
 
 function ownerTextHasConcreteGoalCriteria(value: string): boolean {
-  const text = normalizeIntentText(value);
+  const text = normalizeLifeInputText(value).toLowerCase();
   return (
     /(?:\$|€|£)\s*\d/.test(text) ||
     /\b\d+\s*(?:x|times?|sessions?|blocks?|minutes?|mins?|hours?|days?|weeks?|months?|years?|percent|%)\b/.test(

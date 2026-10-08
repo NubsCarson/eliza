@@ -12,10 +12,7 @@ import {
 } from "@elizaos/core";
 import { resolveOwnerDefinitionSurface } from "./definition-owner-surface.js";
 import { LifeOpsRepository } from "./repository.js";
-
-function normalizeTitle(value: string): string {
-  return value.toLowerCase().replace(/\s+/g, " ").trim();
-}
+import { normalizeTitle, titlesNameEachOther } from "./title-match.js";
 
 export class OwnerItemLookupService extends Service implements OwnerItemLookup {
   static override serviceType = OWNER_ITEM_LOOKUP_SERVICE;
@@ -34,8 +31,7 @@ export class OwnerItemLookupService extends Service implements OwnerItemLookup {
     ownerEntityId: string,
     name: string,
   ): Promise<OwnerItemMatch[]> {
-    const query = normalizeTitle(name);
-    if (!query) return [];
+    if (!normalizeTitle(name)) return [];
     const definitions = await new LifeOpsRepository(
       this.runtime,
     ).listActiveDefinitions(this.runtime.agentId, {
@@ -44,9 +40,8 @@ export class OwnerItemLookupService extends Service implements OwnerItemLookup {
       subjectId: ownerEntityId,
     });
     return definitions.flatMap((definition) => {
-      const title = normalizeTitle(definition.title);
       const family = resolveOwnerDefinitionSurface(definition);
-      return family && title && (title.includes(query) || query.includes(title))
+      return family && titlesNameEachOther(definition.title, name)
         ? [{ family, title: definition.title }]
         : [];
     });
