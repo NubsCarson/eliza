@@ -16,9 +16,10 @@
  * relay behavior, without standing up the whole spawn pipeline.
  */
 
-import type { Memory } from "@elizaos/core";
+import type { IAgentRuntime, Memory } from "@elizaos/core";
 import { describe, expect, it } from "vitest";
 import {
+  createTaskAction,
   spawnOriginKeyFor as rawSpawnOriginKeyFor,
   spawnRootIdFor,
 } from "../actions/tasks.ts";
@@ -26,6 +27,13 @@ import {
   SubAgentRouter,
   spawnRootIdFromMeta,
 } from "../services/sub-agent-router.ts";
+import {
+  callback,
+  memory,
+  runtimeWith,
+  serviceMock,
+  state,
+} from "../test-utils/action-test-utils.ts";
 
 /** These fixtures always carry an id, so the key is always defined; assert that
  * once here so every callsite gets a concrete `string`. */
@@ -244,5 +252,52 @@ describe("per-origin spawn cap key (#8875)", () => {
       expect(respawnKey).toBe(firstKey);
       expect(router.bestResultFor(respawnKey)?.deliverable).toBe("42");
     });
+
+    it.each([
+      ["a create", { task: "fix bug" }, 1],
+      // Parallel parts are one attempt at the request, not serial re-spawns:
+      // counting each would leave a three-part create no budget for retries.
+      [
+        "a multi-part create",
+        { agents: "fix the header | fix the footer | fix the sidebar" },
+        3,
+      ],
+    ])(
+      "counts %s once against its request",
+      async (_label, parameters, sessions) => {
+        const router = new SubAgentRouter(runtime);
+        const svc = serviceMock();
+        const actionRuntime = {
+          ...runtimeWith(svc),
+          getService: (type: string) =>
+            type === "ACPX_SUB_AGENT_ROUTER" ? router : svc,
+        } as IAgentRuntime;
+        const message = { ...memory(), ...msg(ROOT_MSG) };
+
+        const result = await createTaskAction.handler(
+          actionRuntime,
+          message,
+          state,
+          {
+            parameters: {
+              action: "create",
+              agentType: "codex",
+              // Must exist on disk: resolveSpawnWorkdir drops a missing workdir.
+              workdir: process.cwd(),
+              ...parameters,
+            },
+          },
+          callback(),
+        );
+
+        expect(result?.success).toBe(true);
+        expect(svc.spawnSession).toHaveBeenCalledTimes(sessions);
+        expect(
+          router.spawnCountForOrigin(
+            spawnOriginKeyFor(message, message.content, "codex"),
+          ),
+        ).toBe(1);
+      },
+    );
   });
 });
