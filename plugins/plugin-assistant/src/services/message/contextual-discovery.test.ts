@@ -17,9 +17,15 @@ import {
   briefAction,
   briefDeliveredImpressionsAction,
 } from "../../../../plugin-personal-assistant/src/actions/brief.ts";
+import {
+  ownerAlarmsAction,
+  ownerRemindersAction,
+} from "../../../../plugin-personal-assistant/src/actions/owner-surfaces.ts";
 import { scheduledTaskAction } from "../../../../plugin-personal-assistant/src/actions/scheduled-task.ts";
 import { createHouseholdOperationsAction } from "../../../../plugin-personal-assistant/src/lifeops/household-operations/action.ts";
 import { createResourceCapacityAction } from "../../../../plugin-personal-assistant/src/lifeops/resource-capacity/action.ts";
+import { createContactActions } from "../../actions/contact.ts";
+import { memoryAction } from "../../actions/memories.ts";
 import { messageAction } from "../../features/advanced-capabilities/actions/message.ts";
 import { postAction } from "../../features/advanced-capabilities/actions/post.ts";
 import { DEFAULT_CONTEXT_DEFINITIONS } from "../../runtime/default-contexts.ts";
@@ -416,6 +422,77 @@ describe("contextual native discovery", () => {
     }).actions;
     expect(selected).toContain(codingAction);
   });
+
+  it.each([
+    [
+      ["general"],
+      "cancel the stretch reminder",
+      [
+        "OWNER_REMINDERS_CANCEL",
+        "OWNER_REMINDERS_DELETE",
+        "OWNER_REMINDERS_SKIP",
+      ],
+    ],
+    [
+      ["general"],
+      "cancel the 7am alarm",
+      ["OWNER_ALARMS_DELETE", "OWNER_ALARMS_SKIP"],
+    ],
+    [["general"], "delete the dentist appointment", ["CALENDAR_DELETE_EVENT"]],
+    [["general"], "list tomorrow's events", ["CALENDAR_SEARCH_EVENTS"]],
+    // CONTACT owns people, not stored facts, so it stays out of memory work.
+    [
+      ["memory"],
+      "delete the stored fact about the favorite color",
+      ["MEMORY_DELETE"],
+    ],
+  ])(
+    "bootstraps %j work from the domain its intent names: %s",
+    (contexts, intent, expected) => {
+      const { contactAction } = createContactActions({
+        resolveGraph: async () => null,
+        hasContextSignal: () => false,
+      });
+      const calendarAction: Action = {
+        name: "CALENDAR",
+        description: "Search, create, update or delete calendar events.",
+        contexts: ["calendar"],
+        parameters: [
+          {
+            name: "action",
+            required: true,
+            schema: {
+              type: "string",
+              enum: [
+                "search_events",
+                "create_event",
+                "update_event",
+                "delete_event",
+              ],
+            },
+          },
+        ],
+      };
+      const registry = new ContextRegistry([...DEFAULT_CONTEXT_DEFINITIONS]);
+      const selected = retrieveContextualPlannerActions({
+        actions: [
+          ownerRemindersAction,
+          ownerAlarmsAction,
+          scheduledTaskAction,
+          calendarAction,
+          contactAction,
+          memoryAction,
+        ].flatMap((action) => promoteSubactionsToActions(action)),
+        // The request names no domain; only the intent does.
+        query: "Take care of that one.",
+        intents: [intent],
+        contexts,
+        contextAliases: (context) => registry.get(context)?.aliases,
+        deferUnscopedBootstrap: true,
+      }).actions;
+      expect(selected.map((action) => action.name)).toEqual(expected);
+    },
+  );
 
   it("defers ambiguous initial routing but preserves explicit hints and global discovery", async () => {
     const actions: Action[] = [
