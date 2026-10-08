@@ -2598,6 +2598,32 @@ function fallbackModelRetry(
   };
 }
 
+/** HTTP status of a provider failure, read through an exhausted SDK retry envelope. */
+function providerErrorStatus(error: unknown): number | undefined {
+  const failure = (RetryError.isInstance(error) ? error.lastError : error) as
+    | { statusCode?: number; status?: number }
+    | undefined;
+  return failure?.statusCode ?? failure?.status;
+}
+
+/** Marks a streamed call's trajectory record as failed, keeping the provider's own finish reason. */
+function stampStreamError(
+  runtime: IAgentRuntime,
+  details: RecordLlmCallDetails,
+  error: unknown
+): void {
+  details.providerMetadata = {
+    ...(details.providerMetadata && typeof details.providerMetadata === "object"
+      ? details.providerMetadata
+      : {}),
+    providerFinishReason: details.finishReason,
+    error: composeToolDiagnosticRedactor(runtime)(
+      error instanceof Error ? error.message : String(error)
+    ),
+  };
+  details.finishReason = "error";
+}
+
 function noteRateLimitCooldown(
   models: Map<string, number>,
   modelName: string,
@@ -3174,11 +3200,7 @@ async function generateTextByModelType(
       : params;
   const yieldRateLimit = (error: unknown) => {
     if (!canFallback || delivered || params.signal?.aborted) return false;
-    const failure = RetryError.isInstance(error) ? error.lastError : error;
-    const status =
-      (failure as { statusCode?: number; status?: number } | undefined)?.statusCode ??
-      (failure as { status?: number } | undefined)?.status;
-    return status === 429;
+    return providerErrorStatus(error) === 429;
   };
   try {
     return await generateTextAtEndpoint(
@@ -3211,11 +3233,7 @@ async function generateTextByModelType(
     // error-policy:J4 operator-approved alternate inference preserves the
     // complete request after rate limiting, only before any output delivery.
     if (!canFallback || !modelName || !apiKey || delivered || params.signal?.aborted) throw error;
-    const failure = RetryError.isInstance(error) ? error.lastError : error;
-    const status =
-      (failure as { statusCode?: number; status?: number } | undefined)?.statusCode ??
-      (failure as { status?: number } | undefined)?.status;
-    if (status !== 429) throw error;
+    if (providerErrorStatus(error) !== 429) throw error;
     logger.info(
       { src: "plugin:openai", modelType, model: modelName, provider: "openrouter" },
       "[OpenAI] Cerebras rate limited; retrying this model call through the configured OpenRouter fallback"
@@ -3805,29 +3823,12 @@ async function generateTextAtEndpoint(
         (getSetting(runtime, "OPENROUTER_FALLBACK_MODEL") &&
           getSetting(runtime, "OPENROUTER_API_KEY")))
     ) {
-      const failure = RetryError.isInstance(capturedStreamError)
-        ? capturedStreamError.lastError
-        : capturedStreamError;
-      const status =
-        (failure as { statusCode?: number; status?: number }).statusCode ??
-        (failure as { status?: number }).status;
-      if (status === 429) {
+      if (providerErrorStatus(capturedStreamError) === 429) {
         // Record the failed attempt as the stream finalizer would have.
+        stampStreamError(runtime, details, capturedStreamError);
         logActiveTrajectoryLlmCall(runtime, {
           ...details,
           response: "",
-          finishReason: "error",
-          providerMetadata: {
-            ...(details.providerMetadata && typeof details.providerMetadata === "object"
-              ? details.providerMetadata
-              : {}),
-            providerFinishReason: details.finishReason,
-            error: composeToolDiagnosticRedactor(runtime)(
-              capturedStreamError instanceof Error
-                ? capturedStreamError.message
-                : String(capturedStreamError)
-            ),
-          },
           latencyMs: Math.max(0, Math.round(performance.now() - startedAt)),
         });
         throw capturedStreamError;
@@ -3929,18 +3930,7 @@ async function generateTextAtEndpoint(
         streamIterationErrorForTelemetry ??
         capturedStreamError ??
         companionStreamError;
-      if (streamError !== undefined) {
-        details.providerMetadata = {
-          ...(details.providerMetadata && typeof details.providerMetadata === "object"
-            ? details.providerMetadata
-            : {}),
-          providerFinishReason: details.finishReason,
-          error: composeToolDiagnosticRedactor(runtime)(
-            streamError instanceof Error ? streamError.message : String(streamError)
-          ),
-        };
-        details.finishReason = "error";
-      }
+      if (streamError !== undefined) stampStreamError(runtime, details, streamError);
       const elapsed =
         (typeof performance !== "undefined" && typeof performance.now === "function"
           ? performance.now()
