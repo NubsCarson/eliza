@@ -48,7 +48,7 @@ export function webChatWorldId(agentId: UUID): UUID {
 }
 
 /** The web-chat world id used before it was keyed by agent id. */
-export function legacyWebChatWorldId(agentName: string): UUID {
+function legacyWebChatWorldId(agentName: string): UUID {
   return stringToUuid(`${agentName}-web-chat-world`);
 }
 
@@ -58,11 +58,11 @@ export function legacyWebChatWorldId(agentName: string): UUID {
  * name recorded on the agent's own entity (a renamed agent keeps its earlier
  * names there). Legacy worlds are only read; nothing is written to them.
  */
-export async function webChatWorldIds(rt: AgentRuntime): Promise<UUID[]> {
+async function webChatWorldIds(rt: AgentRuntime): Promise<UUID[]> {
   const names = new Set<string>([rt.character.name ?? "Eliza"]);
   const agentEntity = await rt.getEntityById(rt.agentId);
   for (const name of agentEntity?.names ?? []) {
-    if (typeof name === "string" && name.length > 0) names.add(name);
+    if (name.length > 0) names.add(name);
   }
   return [
     ...new Set([

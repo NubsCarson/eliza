@@ -26,7 +26,6 @@ import {
 } from "@elizaos/plugin-sql";
 import { expect, it } from "vitest";
 import {
-  legacyWebChatWorldId,
   restoreConversationFromDb,
   restoreConversationsFromDb,
   webChatWorldId,
@@ -109,7 +108,7 @@ async function seedNameKeyedConversation(
     entityId: OWNER_ID,
     roomId,
     roomName: `Chat under ${agentName}`,
-    worldId: legacyWebChatWorldId(agentName),
+    worldId: stringToUuid(`${agentName}-web-chat-world`),
     userName: "Owner",
     source: MESSAGE_SOURCE_CLIENT_CHAT,
     channelId: `web-conv-${convId}`,
