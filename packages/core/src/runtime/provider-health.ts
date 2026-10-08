@@ -9,6 +9,7 @@
  */
 import {
 	classifyModelFailureCode,
+	isOperatorActionFailure,
 	type ModelFailureCode,
 } from "../security/model-failure.ts";
 import type { IAgentRuntime } from "../types/runtime.js";
@@ -30,11 +31,6 @@ export interface ModelProviderHealth {
 	providers: Record<string, ModelProviderOutcome>;
 }
 
-const OPERATOR_ACTION_FAILURES: ReadonlySet<ModelFailureCode | null> = new Set([
-	"MODEL_INSUFFICIENT_CREDITS",
-	"MODEL_AUTH_FAILED",
-]);
-
 const outcomesByRuntime = new WeakMap<
 	IAgentRuntime,
 	Map<string, ModelProviderOutcome>
@@ -49,7 +45,8 @@ export function getModelProviderHealth(
 	const degraded = outcomes.some(
 		([, outcome]) =>
 			outcome.status === "failing" &&
-			OPERATOR_ACTION_FAILURES.has(outcome.lastFailureKind),
+			outcome.lastFailureKind !== null &&
+			isOperatorActionFailure(outcome.lastFailureKind),
 	);
 	return {
 		status: degraded ? "degraded" : "ok",

@@ -276,6 +276,7 @@ export {
 export { validateMcpServerConfig } from "./security/mcp-server-config.js";
 export {
 	buildFailureReplyPrompt,
+	classifyModelFailureCode,
 	classifyStructuredFailureCause,
 	INSUFFICIENT_CREDITS_REPLY,
 	isAuthError,
@@ -283,6 +284,7 @@ export {
 	isInsufficientCreditsMessage,
 	isModelProviderFallbackError,
 	isModelProviderRetryBudgetExhaustedError,
+	isOperatorActionFailure,
 	isRateLimitError,
 	MODEL_PROVIDER_RETRY_BUDGET_EXHAUSTED,
 	type StructuredFailureCause,

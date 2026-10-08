@@ -11,11 +11,10 @@ import {
   addHeader,
   buildCharacterStyleDirections,
   buildFailureReplyPrompt,
+  classifyModelFailureCode,
   conversationMessagesHeader,
   getRecentMessagesData,
   INSUFFICIENT_CREDITS_REPLY,
-  isAuthError,
-  isInsufficientCreditsError,
   isModelProviderRetryBudgetExhaustedError,
   isProviderSchemaRejection,
   isRateLimitError,
@@ -90,9 +89,14 @@ export function characterFailureTemplate(
 function terminalProviderFailure(
   error: unknown,
 ): FailureReplyAttempt | undefined {
-  if (isInsufficientCreditsError(error)) return { kind: "creditsExhausted" };
-  if (isAuthError(error)) return { kind: "authFailed" };
-  if (isRateLimitError(error)) return { kind: "rateLimited" };
+  switch (classifyModelFailureCode(error)) {
+    case "MODEL_INSUFFICIENT_CREDITS":
+      return { kind: "creditsExhausted" };
+    case "MODEL_AUTH_FAILED":
+      return { kind: "authFailed" };
+    case "MODEL_RATE_LIMITED":
+      return { kind: "rateLimited" };
+  }
   if (isProviderSchemaRejection(error)) return { kind: "schemaRejected" };
   return undefined;
 }

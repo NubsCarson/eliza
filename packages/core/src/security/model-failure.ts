@@ -280,6 +280,11 @@ export function classifyModelFailureCode(error: unknown): ModelFailureCode {
 	return "UNCLASSIFIED";
 }
 
+/** Credits or credentials: a retry cannot help until the operator acts. */
+export function isOperatorActionFailure(code: ModelFailureCode): boolean {
+	return code === "MODEL_INSUFFICIENT_CREDITS" || code === "MODEL_AUTH_FAILED";
+}
+
 const modelCallFailures = new WeakSet<object>();
 
 /** Brands an error a model handler threw during `useModel` dispatch. */

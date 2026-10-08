@@ -12,6 +12,7 @@ import {
   Service as BaseService,
   ChannelType,
   CONVERSATION_MESSAGES_HEADER_PREFIX,
+  classifyModelFailureCode,
   composeToolDiagnosticRedactor,
   computePrefixHashes,
   ElizaError,
@@ -21,8 +22,7 @@ import {
   EventType,
   hashStableJson,
   type IAgentRuntime,
-  isAuthError,
-  isInsufficientCreditsError,
+  isOperatorActionFailure,
   isObjectRecord as isRecord,
   type JSONSchema,
   type JsonValue,
@@ -1654,7 +1654,7 @@ export class EvaluatorService extends BaseService {
         error: messageText,
         retryAt,
         providerUnavailable:
-          isInsufficientCreditsError(error) || isAuthError(error) || undefined,
+          isOperatorActionFailure(classifyModelFailureCode(error)) || undefined,
       };
     }
   }
