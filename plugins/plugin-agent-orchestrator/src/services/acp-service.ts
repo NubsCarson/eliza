@@ -133,8 +133,8 @@ import { buildSkillsManifest } from "./skill-manifest.js";
 import { SMITHERS_DURABLE_RUN_METADATA_KEY } from "./smithers-task-integration.js";
 import {
   applyDevCloudAuthorityToSubAgentEnv,
-  forwardableSubAgentEnv as applySubAgentEnvPolicy,
   canonicalForwardedEnvKey,
+  forwardableSubAgentEnv,
   isCloudKeyForwardingOptIn,
   isDeniedSubAgentEnvKey,
   SUB_AGENT_SYSTEM_ENV_KEYS,
@@ -208,15 +208,6 @@ export function isCloudKeyForwardingEnabled(): boolean {
   return isCloudKeyForwardingOptIn(
     readConfigEnvKey("ELIZA_FORWARD_CLOUD_KEY_TO_SUBAGENTS"),
   );
-}
-
-/** Preserve the public config-backed helper while delegating policy to a pure module. */
-export function forwardableSubAgentEnv(
-  source: Record<string, string | undefined>,
-  forwardCloudKey = isCloudKeyForwardingEnabled(),
-  agentType?: string,
-): Record<string, string> {
-  return applySubAgentEnvPolicy(source, forwardCloudKey, agentType);
 }
 
 type RuntimeLike = IAgentRuntime & {
@@ -1204,7 +1195,7 @@ export class AcpService extends Service {
   private async createWarmNativeClient(): Promise<void> {
     const bootstrapHome = await mkdtemp(join(tmpdir(), "eliza-acp-warm-"));
     const claimToken = randomBytes(32).toString("hex");
-    const projected = applySubAgentEnvPolicy(process.env);
+    const projected = forwardableSubAgentEnv(process.env);
     const allowedBootstrapKeys = new Set<string>(SUB_AGENT_SYSTEM_ENV_KEYS);
     const env: NodeJS.ProcessEnv = Object.fromEntries(
       Object.entries(projected).filter(([key]) =>
@@ -5544,7 +5535,7 @@ export class AcpService extends Service {
     // model keys a backend has no use for.
     let env: NodeJS.ProcessEnv = forwardableSubAgentEnv(
       process.env,
-      undefined,
+      isCloudKeyForwardingEnabled(),
       agentType,
     );
     // #14118: the raw owner cloud key is broker-gated by default. When an
