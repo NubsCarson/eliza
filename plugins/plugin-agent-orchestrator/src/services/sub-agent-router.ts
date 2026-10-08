@@ -675,21 +675,16 @@ export class SubAgentRouter extends Service {
   // drops its room from the memo so the next event in that room retries.
   private readonly sweptLegacyEntityRooms = new Set<string>();
   private readonly legacySweepProbedSessions = new Set<string>();
-  // Completion lineage → when its one failure relay was posted. A burst of
-  // failures for one task (a verify-retry successor that dies at spawn, the
-  // predecessor failure the router then surfaces, a session's repeated error
-  // events) reaches the user once (live 2026-10-07: two contradictory
-  // "Couldn't finish" lines for one codex task, 2 s apart).
-  private readonly failureRelayedLineages = new Map<string, number>();
   // Deterministic shared entityId, constant per runtime (agentId-derived).
   private sharedEntityIdMemo: UUID | undefined;
   // The two runaway-loop backstops (per-session round-trip cap + per-lineage
-  // state_lost respawn cap) and the cross-session completion-dedupe compare-
-  // and-set are consolidated into one pure, fuzz-tested reducer. Every counter
-  // lives in `loopState`; `handleEvent` drives `routerLoopTransition` once per
-  // decision point and executes the returned decision. See router-loop-guard.ts
-  // and the fuzz test (router-loop-guard.test.ts) for the invariants — no
-  // double-post, no early force-stop, no leaked session (#9960, #7967).
+  // state_lost respawn cap), the cross-session completion-dedupe compare-
+  // and-set and the one-failure-relay-per-lineage claim are consolidated into
+  // one pure, fuzz-tested reducer. Every counter lives in `loopState`;
+  // `handleEvent` drives `routerLoopTransition` once per decision point and
+  // executes the returned decision. See router-loop-guard.ts and the fuzz test
+  // (router-loop-guard.test.ts) for the invariants — no double-post, no early
+  // force-stop, no leaked session (#9960, #7967).
   private loopState: RouterLoopState = createRouterLoopState();
 
   // Per-root-origin spawn cap. The completion-dedupe slot above only
@@ -935,7 +930,6 @@ export class SubAgentRouter extends Service {
     this.verifyRetryClaimedSessions.clear();
     this.sweptLegacyEntityRooms.clear();
     this.legacySweepProbedSessions.clear();
-    this.failureRelayedLineages.clear();
     this.loopState = createRouterLoopState({
       roundTripCap: this.loopState.roundTripCap,
       stateLostRespawnCap: this.loopState.stateLostRespawnCap,
@@ -1644,8 +1638,8 @@ export class SubAgentRouter extends Service {
         return;
       }
     }
-    // One failure relay per task lineage (see failureRelayedLineages); a
-    // user's follow-up after it may fail and be reported again.
+    // One failure relay per lineage; a burst of failures for one task reaches
+    // the user once.
     const failureKey =
       event === "error" ||
       event === "stopped" ||
@@ -1655,11 +1649,14 @@ export class SubAgentRouter extends Service {
         ? completionLineageKey(session, origin)
         : null;
     if (failureKey) {
-      const relayedAt = this.failureRelayedLineages.get(failureKey);
-      if (
-        relayedAt !== undefined &&
-        !(lastUserInputAt(relayMeta) > relayedAt)
-      ) {
+      const claim = routerLoopTransition(this.loopState, {
+        type: "claim_failure",
+        lineageKey: failureKey,
+        eventAt,
+        lastUserInputAt: lastUserInputAt(relayMeta),
+      });
+      this.loopState = claim.state;
+      if (claim.decision.kind === "already_claimed") {
         this.log(
           "info",
           "suppressing failure relay: this task already reported a failure",
@@ -1668,11 +1665,6 @@ export class SubAgentRouter extends Service {
         rollbackRoundTrip();
         return;
       }
-      this.failureRelayedLineages.set(failureKey, eventAt);
-      pruneOldestTracked(
-        this.failureRelayedLineages,
-        PARENT_AGENT_TRACKING_CAP,
-      );
     }
     // Origin-message dedupe: if a DIFFERENT sub-agent session for the
     // SAME user prompt has already posted a task_complete to the user,

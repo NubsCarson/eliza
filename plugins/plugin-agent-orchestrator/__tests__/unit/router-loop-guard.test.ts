@@ -262,6 +262,22 @@ function assertInvariants(
     }
   }
 
+  // --- Invariant 1b: one failure relay per lineage until the user speaks ---
+  // A second relayed failure for a lineage needs user input after the first.
+  const failureRelayedAt = new Map<string, number>();
+  for (const r of recorded) {
+    if (r.event.type === "claim_failure" && r.kind === "claimed") {
+      const prev = failureRelayedAt.get(r.event.lineageKey);
+      if (prev !== undefined) {
+        expect(
+          r.event.lastUserInputAt,
+          `${ctx} repeated failure relay for ${r.event.lineageKey}`,
+        ).toBeGreaterThan(prev);
+      }
+      failureRelayedAt.set(r.event.lineageKey, r.event.eventAt);
+    }
+  }
+
   // --- Invariant 2: no early force-stop ---
   const committed = new Map<string, number>();
   const forceStops = new Map<string, number>();
@@ -345,6 +361,9 @@ function assertInvariants(
   expect(final.completionFirstPostedSession.size).toBeLessThanOrEqual(
     ROUTER_LOOP_STATE_BOUND,
   );
+  expect(final.failureRelayedAt.size).toBeLessThanOrEqual(
+    ROUTER_LOOP_STATE_BOUND,
+  );
 }
 
 describe("routerLoopTransition — fuzz over event orderings", () => {
@@ -390,11 +409,19 @@ describe("routerLoopTransition — fuzz over event orderings", () => {
             sessionId,
             expectedCount,
           });
-        } else if (roll < 0.8) {
+        } else if (roll < 0.72) {
           events.push({
             type: "claim_completion",
             completionKey: pick(KEYS),
             sessionId: pick(SESSIONS),
+          });
+        } else if (roll < 0.8) {
+          // Event times advance; the last user input is anywhere before now.
+          events.push({
+            type: "claim_failure",
+            lineageKey: pick(KEYS),
+            eventAt: i + 1,
+            lastUserInputAt: Math.floor(rng() * (i + 1)),
           });
         } else if (roll < 0.92) {
           events.push({ type: "state_lost", lineageKey: pick(LINEAGES) });
