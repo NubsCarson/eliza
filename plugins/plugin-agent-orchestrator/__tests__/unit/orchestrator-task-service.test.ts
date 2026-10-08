@@ -3533,29 +3533,4 @@ describe("residualsSpawnBaseline — spawn-time metadata classification", () => 
       residualsSpawnBaseline({ metadata: { workdirRouteId: "   " } }),
     ).toEqual({});
   });
-
-  it("carries a shared route's served directories and the spawn time for the stray-path listing", () => {
-    expect(
-      residualsSpawnBaseline({
-        spawnedAt: 1_791_000_000_000,
-        metadata: {
-          workdirRouteId: "agent-home-local-apps",
-          workdirRoute: {
-            id: "agent-home-local-apps",
-            urlMappings: [
-              {
-                urlPrefix: "https://nubilio.org/apps/",
-                localPath: "data/apps/",
-              },
-              { urlPrefix: "x", localPath: 7 },
-            ],
-          },
-        },
-      }),
-    ).toEqual({
-      sharedRouteWorkdir: true,
-      servedLocalPaths: ["data/apps/"],
-      spawnedAtMs: 1_791_000_000_000,
-    });
-  });
 });

@@ -813,17 +813,10 @@ function residualsToolLedger(
  * metadata contributes nothing — prior behavior is unchanged. Exported for
  * direct unit coverage. */
 export function residualsSpawnBaseline(
-  session:
-    | (Pick<OrchestratorTaskSession, "metadata"> &
-        Partial<Pick<OrchestratorTaskSession, "spawnedAt">>)
-    | undefined,
+  session: Pick<OrchestratorTaskSession, "metadata"> | undefined,
 ): Pick<
   CompletionResidualsInput,
-  | "baselineDirtyPaths"
-  | "baselineUntrackedPaths"
-  | "sharedRouteWorkdir"
-  | "servedLocalPaths"
-  | "spawnedAtMs"
+  "baselineDirtyPaths" | "baselineUntrackedPaths" | "sharedRouteWorkdir"
 > {
   const meta = session?.metadata;
   if (!isRecord(meta)) return {};
@@ -841,24 +834,10 @@ export function residualsSpawnBaseline(
     typeof meta.workdirRouteId === "string" &&
     meta.workdirRouteId.trim().length > 0 &&
     meta[ACP_METADATA_ISOLATED_WORKDIR] !== true;
-  const route = isRecord(meta.workdirRoute) ? meta.workdirRoute : undefined;
-  const servedLocalPaths = Array.isArray(route?.urlMappings)
-    ? route.urlMappings.flatMap((mapping) =>
-        isRecord(mapping) && typeof mapping.localPath === "string"
-          ? [mapping.localPath]
-          : [],
-      )
-    : [];
   return {
     ...(baselineDirtyPaths.length > 0 ? { baselineDirtyPaths } : {}),
     ...(baselineUntrackedPaths.length > 0 ? { baselineUntrackedPaths } : {}),
     ...(sharedRouteWorkdir ? { sharedRouteWorkdir: true } : {}),
-    ...(sharedRouteWorkdir && servedLocalPaths.length > 0
-      ? { servedLocalPaths }
-      : {}),
-    ...(sharedRouteWorkdir && typeof session?.spawnedAt === "number"
-      ? { spawnedAtMs: session.spawnedAt }
-      : {}),
   };
 }
 

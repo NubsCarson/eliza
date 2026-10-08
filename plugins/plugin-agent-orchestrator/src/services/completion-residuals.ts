@@ -106,12 +106,6 @@ export interface CompletionResidualsResult {
    * to this run. Rides the persisted snapshot so the exemption is auditable,
    * never a silent pass. */
   gitLegsSkipped?: "shared_route_workdir";
-  /** In a shared route checkout: files changed since the session spawned
-   * outside the directories the route serves. Non-blocking, because sibling
-   * tasks write to the same checkout; listed so the owner sees a worker's
-   * leftovers (live 2026-10-07: k8s/bubble-pop-noslash.yaml and
-   * output/bubble-pop-live.html beside data/apps/bubble-pop/). */
-  strayPaths?: string[];
   workdir?: string;
   checkedAt: number;
 }
@@ -174,52 +168,6 @@ export interface CompletionResidualsInput {
   /** Each session's own workdir by session id; a write is judged against the
    *  workdir of the session that made it, else against `workdir`. */
   sessionWorkdirs?: Readonly<Record<string, string>>;
-  /** For a shared route checkout: the workdir-relative directories its
-   *  urlMappings serve, and when the session spawned (epoch ms). Together
-   *  they give the snapshot's `strayPaths`. */
-  servedLocalPaths?: readonly string[];
-  spawnedAtMs?: number;
-}
-
-/**
- * Files in a shared route checkout changed since `spawnedAtMs` outside every
- * served directory. Listed per file (`--untracked-files=all`) and dated by
- * mtime, so a new file inside a directory that was already untracked at spawn
- * still shows. A deleted path has no mtime and is not listed.
- */
-function strayPathsSinceSpawn(
-  workdir: string,
-  servedLocalPaths: readonly string[],
-  spawnedAtMs: number,
-): string[] {
-  const served = servedLocalPaths
-    .map((dir) => dir.trim().replace(/^\.\//, ""))
-    .filter((dir) => dir.length > 0)
-    .map((dir) => (dir.endsWith("/") ? dir : `${dir}/`));
-  if (served.length === 0) return [];
-  const status = runGit(workdir, [
-    "status",
-    "--porcelain",
-    "--untracked-files=all",
-  ]);
-  // error-policy:J4 the stray list is a non-blocking disclosure; a failed
-  // probe lists nothing rather than blocking or inventing paths.
-  if (!status.ok) return [];
-  const stray: string[] = [];
-  for (const line of status.stdout.split("\n")) {
-    for (const changed of porcelainPaths(line.trimEnd())) {
-      if (served.some((dir) => changed.startsWith(dir))) continue;
-      try {
-        if (statSync(path.join(workdir, changed)).mtimeMs >= spawnedAtMs) {
-          stray.push(changed);
-        }
-      } catch {
-        // error-policy:J3 a path git listed but that is gone (deleted, or a
-        // rename source) has no mtime to date; it is not listed.
-      }
-    }
-  }
-  return stray;
 }
 
 /** Command words that change the host rather than the task's workdir. */
@@ -431,7 +379,6 @@ export async function collectCompletionResiduals(
   const sharedWorkdirExempt =
     input.sharedRouteWorkdir === true && !input.repoExpected;
   let gitLegsSkipped: CompletionResidualsResult["gitLegsSkipped"];
-  let strayPaths: string[] = [];
 
   // Envelope legs apply regardless of workspace presence: a self-reported
   // failing test contradicts "done" even for a Q&A task.
@@ -572,13 +519,6 @@ export async function collectCompletionResiduals(
     // sharedWorkdirExempt above): deliberately not inspected. The marker rides
     // the persisted snapshot so the skip is visible, never a silent pass.
     gitLegsSkipped = "shared_route_workdir";
-    if (input.spawnedAtMs !== undefined) {
-      strayPaths = strayPathsSinceSpawn(
-        workdir,
-        input.servedLocalPaths ?? [],
-        input.spawnedAtMs,
-      );
-    }
   } else if (workdir !== undefined) {
     const status = runGit(workdir, ["status", "--porcelain"]);
     if (!status.ok) {
@@ -659,7 +599,6 @@ export async function collectCompletionResiduals(
   return {
     status: residuals.length > 0 ? "residuals" : "clean",
     ...(gitLegsSkipped !== undefined ? { gitLegsSkipped } : {}),
-    ...(strayPaths.length > 0 ? { strayPaths } : {}),
     ...base,
   };
 }
