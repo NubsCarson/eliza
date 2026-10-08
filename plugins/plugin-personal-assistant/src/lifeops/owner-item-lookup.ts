@@ -4,11 +4,12 @@
  * TRIGGER or TODO to OWNER_REMINDERS/OWNER_TODOS/OWNER_ALARMS in the same turn.
  */
 import {
+  type IAgentRuntime,
   OWNER_ITEM_LOOKUP_SERVICE,
   type OwnerItemLookup,
   type OwnerItemMatch,
-} from "@elizaos/agent";
-import { type IAgentRuntime, Service } from "@elizaos/core";
+  Service,
+} from "@elizaos/core";
 import { resolveOwnerDefinitionSurface } from "./definition-owner-surface.js";
 import { LifeOpsRepository } from "./repository.js";
 

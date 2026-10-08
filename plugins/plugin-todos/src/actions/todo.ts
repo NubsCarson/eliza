@@ -14,7 +14,11 @@ import type {
   Memory,
   State,
 } from "@elizaos/core";
-import { isAffirmativeConfirmationReply, validateUuid } from "@elizaos/core";
+import {
+  findActiveOwnerItems,
+  isAffirmativeConfirmationReply,
+  validateUuid,
+} from "@elizaos/core";
 
 import {
   type CreateTodoInput,
@@ -41,52 +45,6 @@ import {
 } from "../types.js";
 
 const PARENT_TRAJECTORY_STEP_ENV_KEY = "ELIZA_PARENT_TRAJECTORY_STEP_ID";
-
-/**
- * Service type of the owner item lookup whose contract @elizaos/agent defines
- * (OWNER_ITEM_LOOKUP_SERVICE). Personal-assistant registers it over owner
- * reminders, alarms, routines and todos, which this store never holds.
- */
-const OWNER_ITEM_LOOKUP_SERVICE = "owner_item_lookup";
-
-interface OwnerItemMatch {
-  /** The action family that manages the item, e.g. OWNER_REMINDERS. */
-  family: string;
-  title: string;
-}
-
-interface OwnerItemLookup {
-  findActiveOwnerItems(
-    ownerEntityId: string,
-    name: string,
-  ): Promise<OwnerItemMatch[]>;
-}
-
-function isOwnerItemLookup(service: unknown): service is OwnerItemLookup {
-  return (
-    typeof (service as Partial<OwnerItemLookup> | null)
-      ?.findActiveOwnerItems === "function"
-  );
-}
-
-// The lookup only enriches a miss, so its own failure leaves the miss as it was.
-async function findOwnerItems(
-  runtime: IAgentRuntime,
-  entityId: string,
-  name: string,
-): Promise<OwnerItemMatch[]> {
-  const service = runtime.getService(OWNER_ITEM_LOOKUP_SERVICE);
-  if (!isOwnerItemLookup(service)) return [];
-  return service
-    .findActiveOwnerItems(entityId, name)
-    .catch((error: unknown) => {
-      runtime.logger.warn(
-        { src: "todos", error: String(error) },
-        "Owner item lookup failed after a todo miss",
-      );
-      return [];
-    });
-}
 
 interface TodoActionParameters {
   action?: unknown;
@@ -467,7 +425,7 @@ async function missResult(
     const ownerItems =
       locator.match === undefined
         ? []
-        : await findOwnerItems(runtime, entityId, locator.match);
+        : await findActiveOwnerItems(runtime, entityId, locator.match);
     const held = ownerItems
       .map((item) => `${item.family} item ${quotedContent(item.title)}`)
       .join(", ");

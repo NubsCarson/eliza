@@ -22,6 +22,8 @@ import {
   type ActionExample,
   type ActionResult,
   type EffectReceipt,
+  findActiveOwnerItems,
+  getOwnerItemLookupService,
   type HandlerCallback,
   type HandlerOptions,
   type IAgentRuntime,
@@ -63,12 +65,7 @@ import {
   parseCronExpression,
   parseScheduledAtIso,
 } from "../triggers/scheduling.ts";
-import {
-  OWNER_ITEM_LOOKUP_SERVICE,
-  type OwnerItemLookup,
-  type OwnerItemMatch,
-  type TriggerTaskMetadata,
-} from "../triggers/types.ts";
+import type { TriggerTaskMetadata } from "../triggers/types.ts";
 
 type AutonomyRoomService = {
   getAutonomousRoomId?(): UUID;
@@ -80,44 +77,10 @@ function isAutonomyRoomService(
   return typeof service === "object" && service !== null;
 }
 
-function isOwnerItemLookup(service: unknown): service is OwnerItemLookup {
-  return (
-    typeof (service as Partial<OwnerItemLookup> | null)
-      ?.findActiveOwnerItems === "function"
-  );
-}
-
-// With the owner-item family registered, reminders, todos and alarms live
-// outside TRIGGER, so an empty trigger read is no fact about them. Live
-// 2026-10-07 (step-1791366166432-2urc1s): "No triggers exist." became "it
-// won't go off at 6:02" while the owner reminder was active, and it fired.
-function ownerItemsKeptSeparately(runtime: IAgentRuntime): boolean {
-  return isOwnerItemLookup(runtime.getService(OWNER_ITEM_LOOKUP_SERVICE));
-}
-
+// With an owner-item family registered, an empty trigger read says nothing
+// about reminders, todos or alarms.
 const TRIGGER_SCOPE_NOTE =
   "This covers TRIGGER tasks only; owner reminders, todos and alarms are kept by separate families this read does not see.";
-
-// Owner reminders, todos and alarms kept by another family are not trigger
-// tasks. The lookup only enriches a miss, so its own failure leaves the miss
-// as it was.
-async function findOwnerItems(
-  runtime: IAgentRuntime,
-  ownerEntityId: string,
-  name: string,
-): Promise<OwnerItemMatch[]> {
-  const service = runtime.getService(OWNER_ITEM_LOOKUP_SERVICE);
-  if (!isOwnerItemLookup(service)) return [];
-  return service
-    .findActiveOwnerItems(ownerEntityId, name)
-    .catch((error: unknown) => {
-      runtime.logger.warn(
-        { src: "trigger", error: String(error) },
-        "Owner item lookup failed after a trigger miss",
-      );
-      return [];
-    });
-}
 
 const TRIGGER_OPS = [
   "create",
@@ -558,7 +521,7 @@ async function resolveTriggerRef(
   // Nothing was changed by a miss, so the failure never outranks a later
   // successful call's reply (readOnlyOperation), and a call with no target
   // at all is a malformed call, not a lookup miss.
-  const separateOwnerItems = ownerItemsKeptSeparately(runtime);
+  const separateOwnerItems = getOwnerItemLookupService(runtime) !== undefined;
   if (!query && !rawId) {
     return failed(
       op,
@@ -576,15 +539,12 @@ async function resolveTriggerRef(
           : "You don't have any reminders set right now.",
     );
   }
-  // A trigger miss says nothing about reminders kept by another family, so
-  // the miss carries no user-facing claim about them. Live 2026-10-07 (P5c2,
-  // step-1791366166432-2urc1s): TRIGGER_DELETE "pay the electric bill" missed
-  // an OWNER_REMINDERS reminder, the canned "You don't have any reminders set"
-  // became "it won't go off at 6:02", and the reminder fired later. Naming the
-  // family that holds the name lets the planner switch to it in the same turn.
+  // A miss says nothing about items another family keeps, so it carries no
+  // user-facing claim; naming the family that holds the name lets the planner
+  // switch to it.
   const ownerItems =
     query && message
-      ? await findOwnerItems(runtime, message.entityId, query)
+      ? await findActiveOwnerItems(runtime, message.entityId, query)
       : [];
   const held = ownerItems
     .map((item) => `${item.family} item "${item.title}"`)
@@ -1185,7 +1145,7 @@ async function opList(
       )}${paused}`,
     );
   }
-  const scopeNote = ownerItemsKeptSeparately(runtime)
+  const scopeNote = getOwnerItemLookupService(runtime)
     ? ` ${TRIGGER_SCOPE_NOTE}`
     : "";
   if (lines.length === 0) {
@@ -1293,11 +1253,6 @@ export const triggerAction: Action = {
     "ENABLE_REMINDER",
     "STOP_REMINDER",
   ],
-  // Owner reminders, todos and alarms saved through OWNER_* families are not
-  // trigger tasks, and these operations never see them. A description that
-  // claimed "user reminders" sent a live owner-reminder cancel to
-  // TRIGGER_DELETE although OWNER_REMINDERS_DELETE was loaded beside it
-  // (2026-10-07, P5c2).
   routingHint:
     "agent automations and scheduled prompts ('every morning check X', a workflow on a schedule) -> TRIGGER_CREATE. Reminders, alarms and timers ('remind me in N minutes / at TIME to …') use TRIGGER only as the core fallback when OWNER_REMINDERS is unavailable; when OWNER_REMINDERS is exposed, the owner's reminders — create, cancel, delete, snooze, list — belong to OWNER_REMINDERS, whose items TRIGGER operations never see. For a one-off relative delay pass delaySeconds or delayMinutes only. For a RECURRING request ('every morning/day/week at …') pass cronExpression ALONE — no delaySeconds/delayMinutes/scheduledAtIso, those express a single fire. PAUSE/RESUME a trigger: 'pause the X trigger', 'turn X back on' -> toggle (enabled:false to pause, enabled:true to resume) — pausing is NOT delete, the trigger is kept and can be resumed. Do NOT use TASKS_* (those spawn coding sub-agents) and do NOT declare reminders unavailable because OWNER_REMINDERS is absent.",
   description:

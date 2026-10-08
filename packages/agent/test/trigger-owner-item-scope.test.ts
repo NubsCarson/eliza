@@ -1,20 +1,18 @@
 import { randomUUID } from "node:crypto";
-import type {
-  ActionResult,
-  IAgentRuntime,
-  JsonObject,
-  Memory,
-  UUID,
+import {
+  type ActionResult,
+  type IAgentRuntime,
+  type JsonObject,
+  type Memory,
+  OWNER_ITEM_LOOKUP_SERVICE,
+  type UUID,
 } from "@elizaos/core";
 import { createTestRuntime } from "@elizaos/testing/runtime";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { triggerAction } from "../src/actions/trigger.ts";
-import { OWNER_ITEM_LOOKUP_SERVICE } from "../src/triggers/types.ts";
 
-// Live 2026-10-07 (step-1791366166432-2urc1s): an empty TRIGGER read said
-// "No triggers exist." while an owner reminder was active; the reply claimed
-// the reminder would not go off, and it fired. With the owner-item family
-// registered, an empty trigger read must not read as a fact about reminders.
+// With an owner-item family registered, an empty TRIGGER read makes no claim
+// about owner reminders.
 let fixture: Awaited<ReturnType<typeof createTestRuntime>>;
 beforeAll(async () => {
   fixture = await createTestRuntime({ characterName: "TriggerScope" });
