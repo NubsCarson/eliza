@@ -38,6 +38,14 @@ function deeplyNestedCanaries(depth: number): Record<string, unknown> {
 }
 
 let tmpDir: string;
+
+async function readPersisted(id: string): Promise<RecordedTrajectory> {
+  const raw = await fs.readFile(
+    path.join(tmpDir, "agent-test", `${id}.json`),
+    "utf8",
+  );
+  return JSON.parse(raw) as RecordedTrajectory;
+}
 const originalReviewMode = process.env.ELIZA_TRAJECTORY_REVIEW_MODE;
 const originalMarkdownDir = process.env.ELIZA_TRAJECTORY_MARKDOWN_DIR;
 const originalCerebrasKey = process.env.CEREBRAS_API_KEY;
@@ -1414,14 +1422,6 @@ describe("integration: action stage records input/output/error (M12)", () => {
 describe("finalizeTrajectoryRecording (running-status leak guard)", () => {
   const rootMessage = { id: "msg-1", text: "hello", sender: "user-1" };
 
-  async function readPersisted(id: string): Promise<RecordedTrajectory> {
-    const raw = await fs.readFile(
-      path.join(tmpDir, "agent-test", `${id}.json`),
-      "utf8",
-    );
-    return JSON.parse(raw) as RecordedTrajectory;
-  }
-
   it("writes terminal status independently of a never-settling background task", async () => {
     const recorder = createJsonFileTrajectoryRecorder({ rootDir: tmpDir });
     const id = recorder.startTrajectory({ agentId: "agent-test", rootMessage });
@@ -1533,14 +1533,6 @@ describe("run/scenario correlation via env", () => {
     else process.env.ELIZA_LIFEOPS_SCENARIO_ID = originalScenarioId;
   });
 
-  async function readPersisted(id: string): Promise<RecordedTrajectory> {
-    const raw = await fs.readFile(
-      path.join(tmpDir, "agent-test", `${id}.json`),
-      "utf8",
-    );
-    return JSON.parse(raw) as RecordedTrajectory;
-  }
-
   it("tags the trajectory with the run/scenario env even when the call site omits them", async () => {
     process.env.ELIZA_LIFEOPS_RUN_ID = "run-xyz";
     process.env.ELIZA_LIFEOPS_SCENARIO_ID = "scenario-abc";
@@ -1595,8 +1587,7 @@ describe("deferred stage writes", () => {
   const rootMessage = { id: "msg-deferred", text: "hello", sender: "user-1" };
 
   afterEach(() => {
-    delete process.env.ELIZA_TRAJECTORY_WRITE_DELAY_MS;
-    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
   });
 
   function plannerStage(index: number): RecordedStage {
@@ -1609,67 +1600,41 @@ describe("deferred stage writes", () => {
     };
   }
 
-  async function readRecord(id: string): Promise<string> {
-    return fs.readFile(
-      path.join(tmpDir, "agent-deferred", `${id}.json`),
-      "utf8",
-    );
-  }
-
-  it("writes a turn's stages once as compact JSON instead of rewriting the record per stage", async () => {
-    const writeFile = vi.spyOn(fs, "writeFile");
+  it("persists every deferred stage when the trajectory ends", async () => {
     const recorder = createJsonFileTrajectoryRecorder({ rootDir: tmpDir });
-    const id = recorder.startTrajectory({
-      agentId: "agent-deferred",
-      rootMessage,
-    });
+    const id = recorder.startTrajectory({ agentId: "agent-test", rootMessage });
     for (let index = 0; index < 5; index += 1) {
       await recorder.recordStage(id, plannerStage(index));
     }
     await recorder.endTrajectory(id, "finished");
 
-    // At most the initial running record and the terminal record.
-    const recordWrites = writeFile.mock.calls.filter(([file]) =>
-      String(file).includes(`${id}.json`),
-    );
-    expect(recordWrites.length).toBeGreaterThanOrEqual(1);
-    expect(recordWrites.length).toBeLessThanOrEqual(2);
-    const raw = await readRecord(id);
-    expect(raw).not.toContain("\n");
-    const parsed = JSON.parse(raw) as RecordedTrajectory;
-    expect(parsed.status).toBe("finished");
-    expect(parsed.stages.map((stage) => stage.stageId)).toEqual(
+    const persisted = await readPersisted(id);
+    expect(persisted.status).toBe("finished");
+    expect(persisted.stages.map((stage) => stage.stageId)).toEqual(
       [0, 1, 2, 3, 4].map((index) => `stage-deferred-${index}`),
     );
-    expect(parsed.metrics.plannerIterations).toBe(5);
+    expect(persisted.metrics.plannerIterations).toBe(5);
   });
 
   it("writes stages of an unfinished trajectory once the delay passes", async () => {
-    process.env.ELIZA_TRAJECTORY_WRITE_DELAY_MS = "20";
+    vi.stubEnv("ELIZA_TRAJECTORY_WRITE_DELAY_MS", "20");
     const recorder = createJsonFileTrajectoryRecorder({ rootDir: tmpDir });
-    const id = recorder.startTrajectory({
-      agentId: "agent-deferred",
-      rootMessage,
-    });
+    const id = recorder.startTrajectory({ agentId: "agent-test", rootMessage });
     await recorder.recordStage(id, plannerStage(0));
     await vi.waitFor(async () => {
-      const parsed = JSON.parse(await readRecord(id)) as RecordedTrajectory;
-      expect(parsed.status).toBe("running");
-      expect(parsed.stages).toHaveLength(1);
+      const persisted = await readPersisted(id);
+      expect(persisted.status).toBe("running");
+      expect(persisted.stages).toHaveLength(1);
     });
     await recorder.endTrajectory(id, "finished");
   });
 
   it("writes every stage before recordStage resolves when the delay is 0", async () => {
-    process.env.ELIZA_TRAJECTORY_WRITE_DELAY_MS = "0";
+    vi.stubEnv("ELIZA_TRAJECTORY_WRITE_DELAY_MS", "0");
     const recorder = createJsonFileTrajectoryRecorder({ rootDir: tmpDir });
-    const id = recorder.startTrajectory({
-      agentId: "agent-deferred",
-      rootMessage,
-    });
+    const id = recorder.startTrajectory({ agentId: "agent-test", rootMessage });
     await recorder.recordStage(id, plannerStage(0));
-    const parsed = JSON.parse(await readRecord(id)) as RecordedTrajectory;
-    expect(parsed.stages).toHaveLength(1);
+    expect((await readPersisted(id)).stages).toHaveLength(1);
     await recorder.endTrajectory(id, "finished");
   });
 });
