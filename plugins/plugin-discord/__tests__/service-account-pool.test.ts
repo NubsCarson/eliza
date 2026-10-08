@@ -1137,6 +1137,51 @@ describe("DiscordService account-scoped primitives", () => {
 		expect(graph.textChannel.messages.fetch).toHaveBeenCalledTimes(4);
 	});
 
+	it("stops an unlimited history read at the after boundary and skips a channel with nothing newer", async () => {
+		const { graph, runtime, service } = makeService();
+		const all = Array.from({ length: 201 }, (_, index) =>
+			makeMessage({
+				id: String(900_000_000_000_000_000n - BigInt(index)),
+				content: `message ${index}`,
+				createdTimestamp: 2_000_000 - index,
+			}),
+		);
+		const fetch = vi.fn(async (params: { before?: string; limit?: number }) => {
+			const start = params.before
+				? all.findIndex((message) => message.id === params.before) + 1
+				: 0;
+			const page = all.slice(start, start + (params.limit ?? 100));
+			return new Collection(page.map((message) => [message.id, message]));
+		});
+		graph.textChannel.messages.fetch = fetch;
+		const target = { source: "discord", channelId: graph.textChannel.id };
+		const read = (after: string) =>
+			service.fetchConnectorMessages({ runtime, target }, { target, after });
+
+		// The walk ends on the page that reaches the boundary: two requests for
+		// the 150 newer messages, not four for the whole history.
+		expect(await read(all[150].id)).toHaveLength(150);
+		expect(fetch).toHaveBeenCalledTimes(2);
+
+		// An unknown newest id is not evidence of an idle channel.
+		fetch.mockClear();
+		(graph.textChannel as { lastMessageId?: string | null }).lastMessageId =
+			null;
+		expect(await read(all[0].id)).toEqual([]);
+		expect(fetch).toHaveBeenCalledTimes(1);
+
+		// The gateway cache already knows nothing is newer: no request at all.
+		fetch.mockClear();
+		(graph.textChannel as { lastMessageId?: string | null }).lastMessageId =
+			all[0].id;
+		expect(await read(all[0].id)).toEqual([]);
+		expect(fetch).not.toHaveBeenCalled();
+
+		// One newer message is enough to read the channel.
+		expect(await read(all[1].id)).toHaveLength(1);
+		expect(fetch).toHaveBeenCalledTimes(1);
+	});
+
 	it("serves chat-context history from the gateway cache without a REST fetch or room read", async () => {
 		const { graph, runtime, service } = makeService();
 		for (let index = 0; index < 12; index++) {

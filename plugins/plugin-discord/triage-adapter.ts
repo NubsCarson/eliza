@@ -45,6 +45,22 @@ interface DiscordConnectorFetchParams {
 	target?: TargetInfo;
 	channelId?: string;
 	limit?: number;
+	before?: string;
+	after?: string;
+}
+
+/** First millisecond a Discord snowflake id can encode (2015-01-01Z). */
+const DISCORD_EPOCH_MS = 1_420_070_400_000n;
+
+/**
+ * The largest snowflake id strictly older than `sinceMs`: every message
+ * created at or after `sinceMs` has a greater id. Undefined when `sinceMs`
+ * predates Discord, where no boundary can exclude anything.
+ */
+function snowflakeBefore(sinceMs: number): string | undefined {
+	if (!Number.isFinite(sinceMs)) return undefined;
+	const elapsed = BigInt(Math.floor(sinceMs)) - DISCORD_EPOCH_MS;
+	return elapsed > 0n ? ((elapsed << 22n) - 1n).toString() : undefined;
 }
 
 /**
@@ -191,6 +207,15 @@ export class DiscordTriageAdapter extends BaseMessageAdapter {
 		const channelIds = await this.resolveChannelIds(runtime, service, opts);
 		if (channelIds.length === 0) return [];
 
+		// Without a limit the service reads a channel's history until it runs
+		// out, so a sweep bounded only by `sinceMs` would walk every channel
+		// back to its first message and discard almost all of it (a "today"
+		// brief held a turn for 283 s). The boundary stops each walk at the
+		// first page that reaches the period start.
+		const after =
+			limit === undefined && opts.sinceMs !== undefined
+				? snowflakeBefore(opts.sinceMs)
+				: undefined;
 		const merged: MessageRef[] = [];
 		for (const channelId of channelIds) {
 			// The limit counts triage candidates, not raw messages: the agent's
@@ -208,6 +233,7 @@ export class DiscordTriageAdapter extends BaseMessageAdapter {
 							channelId,
 							...(limit === undefined ? {} : { limit }),
 							...(before ? { before } : {}),
+							...(after ? { after } : {}),
 						},
 					);
 				} catch (error) {

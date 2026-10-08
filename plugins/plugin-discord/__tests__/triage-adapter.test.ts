@@ -366,6 +366,88 @@ describe("DiscordTriageAdapter", () => {
 		expect(refs.map((r) => r.externalId)).toEqual(["new"]);
 	});
 
+	// Live 2026-10-08: a "today" inbox sweep passed sinceMs and no limit, the
+	// service read every channel back to its first message, and the brief that
+	// asked for it held its turn for 283 s.
+	it("stops an unlimited sinceMs sweep at the period start instead of reading whole histories", async () => {
+		const sinceMs = Date.UTC(2026, 9, 7, 4, 0, 0);
+		const snowflakeAt = (ms: number, sequence = 0n) =>
+			(((BigInt(ms) - 1_420_070_400_000n) << 22n) | sequence).toString();
+		const fetches: Array<{
+			channelId?: string;
+			limit?: number;
+			before?: string;
+			after?: string;
+		}> = [];
+		const service = {
+			...createFakeDiscordService({
+				channels: [{ channelId: "c1" }, { channelId: "c2" }],
+			}),
+			async fetchConnectorMessages(
+				_context: MessageConnectorQueryContext,
+				params: {
+					channelId?: string;
+					limit?: number;
+					before?: string;
+					after?: string;
+				},
+			): Promise<Memory[]> {
+				fetches.push({ ...params });
+				return [];
+			},
+		};
+
+		await new DiscordTriageAdapter().listMessages(createRuntime(service), {
+			sinceMs,
+		});
+
+		expect(fetches.map((fetch) => fetch.channelId)).toEqual(["c1", "c2"]);
+		for (const fetch of fetches) {
+			expect(fetch.limit).toBeUndefined();
+			expect(fetch.before).toBeUndefined();
+			const boundary = BigInt(fetch.after as string);
+			// The first id of the period is kept; the last id before it is not.
+			expect(BigInt(snowflakeAt(sinceMs)) > boundary).toBe(true);
+			expect(BigInt(snowflakeAt(sinceMs - 1, 0x3fffffn)) <= boundary).toBe(
+				true,
+			);
+		}
+	});
+
+	it("never combines the period boundary with its own before cursor", async () => {
+		const fetches: Array<{ before?: string; after?: string }> = [];
+		const service = {
+			...createFakeDiscordService(),
+			async fetchConnectorMessages(
+				_context: MessageConnectorQueryContext,
+				params: { before?: string; after?: string },
+			): Promise<Memory[]> {
+				fetches.push({ before: params.before, after: params.after });
+				return [];
+			},
+		};
+
+		await new DiscordTriageAdapter().listMessages(createRuntime(service), {
+			channelIds: ["555"],
+			sinceMs: Date.UTC(2026, 9, 7, 4, 0, 0),
+			limit: 5,
+		});
+		await new DiscordTriageAdapter().listMessages(createRuntime(service), {
+			channelIds: ["555"],
+		});
+		// A period before Discord existed cannot be expressed as a boundary.
+		await new DiscordTriageAdapter().listMessages(createRuntime(service), {
+			channelIds: ["555"],
+			sinceMs: 0,
+		});
+
+		expect(fetches).toEqual([
+			{ before: undefined, after: undefined },
+			{ before: undefined, after: undefined },
+			{ before: undefined, after: undefined },
+		]);
+	});
+
 	it("continues the sweep when one channel fetch fails", async () => {
 		const service = createFakeDiscordService({
 			channels: [{ channelId: "locked" }, { channelId: "open" }],
