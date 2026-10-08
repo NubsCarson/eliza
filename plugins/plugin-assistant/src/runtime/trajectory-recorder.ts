@@ -501,6 +501,7 @@ class JsonFileTrajectoryRecorder implements TrajectoryRecorder {
   private readonly reportError?: CreateJsonFileRecorderOptions["reportError"];
   private readonly enabled: boolean;
   private readonly markdownEnabled: boolean;
+  private readonly writeDelayMs: number;
   private readonly redactText: ToolDiagnosticTextRedactor;
   private readonly active = new Map<string, MutableTrajectory>();
   private readonly flushQueues = new Map<string, Promise<void>>();
@@ -524,6 +525,7 @@ class JsonFileTrajectoryRecorder implements TrajectoryRecorder {
         ? opts.enabled
         : isTrajectoryRecordingEnabled();
     this.markdownEnabled = this.enabled && isTrajectoryMarkdownReviewEnabled();
+    this.writeDelayMs = resolveTrajectoryWriteDelayMs();
   }
 
   startTrajectory(input: StartTrajectoryInput): string {
@@ -614,9 +616,8 @@ class JsonFileTrajectoryRecorder implements TrajectoryRecorder {
 
     // Stage files are diagnostic: a turn's stages share one deferred write and
     // endTrajectory stays the durability boundary for the complete record.
-    const delayMs = resolveTrajectoryWriteDelayMs();
-    if (delayMs > 0) {
-      this.scheduleDeferredFlush(trajectory, delayMs);
+    if (this.writeDelayMs > 0) {
+      this.scheduleDeferredFlush(trajectory, this.writeDelayMs);
       return;
     }
     await this.queueFlushTrajectory(trajectory);
