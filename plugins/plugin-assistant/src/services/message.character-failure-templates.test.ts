@@ -21,6 +21,7 @@
 import type { IAgentRuntime, Memory, Room, State } from "@elizaos/core";
 import {
   asUUID,
+  buildFailureReplyPrompt,
   ChannelType,
   type Content,
   ResponseHandlerFieldRegistry,
@@ -33,6 +34,7 @@ import { createMockRuntime } from "@elizaos/testing";
 import { v4 } from "uuid";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BUILTIN_RESPONSE_HANDLER_FIELD_EVALUATORS } from "../runtime/builtin-field-evaluators.ts";
+import { MessageFailures } from "./message/failures.ts";
 import {
   DefaultMessageService,
   INSUFFICIENT_CREDITS_REPLY,
@@ -353,5 +355,47 @@ describe("character failure templates on the connector delivery path", () => {
     expect(deliveries.map((content) => content.text)).toContain(
       "sentinel: callback rate limit reply.",
     );
+  });
+});
+
+describe("character style on a model-phrased failure reply", () => {
+  const message = makeMessage();
+  const unstyledPrompt = buildFailureReplyPrompt(
+    String(message.content.text),
+    "transient",
+  );
+  /** The prompts sent to the model that phrases a non-provider failure. */
+  async function failurePrompts(
+    style?: IAgentRuntime["character"]["style"],
+  ): Promise<string[]> {
+    const runtime = makeFailingRuntime(transientError());
+    runtime.character.style = style;
+    const prompts: string[] = [];
+    runtime.useModel = vi.fn(async (_type, params: { prompt: string }) => {
+      prompts.push(params.prompt);
+      return "sentinel: phrased by the model.";
+    }) as IAgentRuntime["useModel"];
+    const reply = await new MessageFailures().buildStructuredFailureReply(
+      runtime,
+      message,
+      makeState(),
+      RUN_ID,
+      "running the native tool message runtime",
+    );
+    expect(reply.responseContent?.text).toBe("sentinel: phrased by the model.");
+    return prompts;
+  }
+  it("leads the prompt with the character's chat directions", async () => {
+    const prompts = await failurePrompts({
+      all: ["Answer in one sentence."],
+      chat: ["Keep replies short."],
+    });
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain("Answer in one sentence.");
+    expect(prompts[0]).toContain("Keep replies short.");
+    expect(prompts[0].endsWith(`\n\n${unstyledPrompt}`)).toBe(true);
+  });
+  it("leaves the prompt unchanged for a character with no chat style", async () => {
+    expect(await failurePrompts()).toEqual([unstyledPrompt]);
   });
 });
