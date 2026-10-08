@@ -7,6 +7,7 @@ import type {
 	TargetInfo,
 	UUID,
 } from "@elizaos/core";
+import { DiscordSnowflake } from "@sapphire/snowflake";
 import { describe, expect, it } from "vitest";
 import { DiscordTriageAdapter, mapDiscordMemoryToRef } from "../triage-adapter";
 
@@ -368,8 +369,21 @@ describe("DiscordTriageAdapter", () => {
 	// asked for it held its turn for 283 s.
 	it("stops an unlimited sinceMs sweep at the period start instead of reading whole histories", async () => {
 		const sinceMs = Date.UTC(2026, 9, 7, 4, 0, 0);
-		const snowflakeAt = (ms: number, sequence = 0n) =>
-			(((BigInt(ms) - 1_420_070_400_000n) << 22n) | sequence).toString();
+		// The first and the last id one millisecond can hold.
+		const firstIdAt = (timestamp: number) =>
+			DiscordSnowflake.generate({
+				timestamp,
+				increment: 0n,
+				workerId: 0n,
+				processId: 0n,
+			});
+		const lastIdAt = (timestamp: number) =>
+			DiscordSnowflake.generate({
+				timestamp,
+				increment: 0xfffn,
+				workerId: 0b11111n,
+				processId: 0b11111n,
+			});
 		const fetches: Array<{
 			channelId?: string;
 			limit?: number;
@@ -404,10 +418,8 @@ describe("DiscordTriageAdapter", () => {
 			expect(fetch.before).toBeUndefined();
 			const boundary = BigInt(fetch.after as string);
 			// The first id of the period is kept; the last id before it is not.
-			expect(BigInt(snowflakeAt(sinceMs)) > boundary).toBe(true);
-			expect(BigInt(snowflakeAt(sinceMs - 1, 0x3fffffn)) <= boundary).toBe(
-				true,
-			);
+			expect(firstIdAt(sinceMs) > boundary).toBe(true);
+			expect(lastIdAt(sinceMs - 1) <= boundary).toBe(true);
 		}
 	});
 

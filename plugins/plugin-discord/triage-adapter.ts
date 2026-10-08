@@ -36,6 +36,7 @@ import {
 	type MessageRef,
 	type MessageSource,
 } from "@elizaos/plugin-assistant";
+import { DiscordSnowflake } from "@sapphire/snowflake";
 import { DISCORD_SERVICE_NAME } from "./constants";
 
 /** Bounded MessageRef cache so long-running agents don't grow unbounded. */
@@ -49,18 +50,23 @@ interface DiscordConnectorFetchParams {
 	after?: string;
 }
 
-/** First millisecond a Discord snowflake id can encode (2015-01-01Z). */
-const DISCORD_EPOCH_MS = 1_420_070_400_000n;
-
 /**
  * The largest snowflake id strictly older than `sinceMs`: every message
  * created at or after `sinceMs` has a greater id. Undefined when `sinceMs`
  * predates Discord, where no boundary can exclude anything.
  */
 function snowflakeBefore(sinceMs: number): string | undefined {
-	if (!Number.isFinite(sinceMs)) return undefined;
-	const elapsed = BigInt(Math.floor(sinceMs)) - DISCORD_EPOCH_MS;
-	return elapsed > 0n ? ((elapsed << 22n) - 1n).toString() : undefined;
+	const timestamp = Math.floor(sinceMs);
+	if (!Number.isFinite(sinceMs) || timestamp <= DiscordSnowflake.epochNumber)
+		return undefined;
+	return (
+		DiscordSnowflake.generate({
+			timestamp,
+			increment: 0n,
+			workerId: 0n,
+			processId: 0n,
+		}) - 1n
+	).toString();
 }
 
 /**
