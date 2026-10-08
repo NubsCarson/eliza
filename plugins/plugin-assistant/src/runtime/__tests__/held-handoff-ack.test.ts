@@ -1,8 +1,8 @@
 /**
- * Live 2026-10-07 (step-1791372774381-joasgc): TASKS_SPAWN_AGENT was accepted
- * at +16.2 s, then a forced synthesis, a rescue, the host's reply recovery and
- * a 43K-token grounding review (into a 429) delivered the ack at +25.5 s.
- * Stage 1 had already drafted the acknowledgement the handoff action held.
+ * An accepted async handoff has nothing more to report this turn, and Stage 1
+ * has already drafted the acknowledgement the handoff action held. The planner
+ * loop delivers that draft instead of a forced synthesis, a rescue and the
+ * host's reply recovery.
  */
 import { describe, expect, it } from "vitest";
 import { evaluatePlannedReplyEgress } from "../../services/message/egress-policy";

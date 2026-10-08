@@ -245,8 +245,6 @@ export interface PlannerToolResult {
 	verifiedUserFacing?: boolean;
 	/** Canonical mutation outcomes propagated from the action result. */
 	effectReceipts?: readonly EffectReceipt[];
-	/** Set by the executor when the action it ran is an `asyncHandoff`. */
-	asyncHandoff?: true;
 	/** Receipt IDs described by the exact canonical user-facing text. */
 	userFacingEffectReceiptIds?: readonly string[];
 	/**
@@ -282,6 +280,8 @@ export interface PlannerToolResult {
 	modelReplyFallback?: string;
 	/** An explicit false aborts the remaining planner queue, including failed and fire-and-forget results. This differs from the conservative turnComplete fast path. */
 	continueChain?: boolean;
+	/** The action that produced this result is an `asyncHandoff`. */
+	asyncHandoff?: true;
 }
 
 export interface PlannerStep {

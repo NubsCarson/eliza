@@ -8602,9 +8602,7 @@ async function ensureToolTurnFinalMessage(
   if (!hasSuccessfulNonTerminalToolStep(result.trajectory)) return result;
   // An accepted handoff has nothing more to report this turn. Deliver Stage
   // 1's held acknowledgement instead of a forced synthesis, a rescue and the
-  // host's reply recovery with its grounding review (live 2026-10-07,
-  // step-1791372774381-joasgc: spawn accepted at +16.2 s, ack at +25.5 s after
-  // ~50K more tokens and a 429).
+  // host's reply recovery with its grounding review.
   const heldAck = heldAsyncHandoffAck(result.trajectory);
   if (heldAck) return { ...result, finalMessage: heldAck };
   if (
