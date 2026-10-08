@@ -40,6 +40,7 @@ import {
   ownerExclusiveDisclosureWasUsed,
   parseBooleanFromText,
   RunTerminalOwner,
+  recordInferenceSpan,
   resolveTraceCorrelationFromEnv,
   runWithInferenceTiming,
   runWithStreamingContext,
@@ -335,11 +336,12 @@ export class MessageTurnLifetime {
         : trajectoryContextBase,
       async (): Promise<MessageProcessingResult> => {
         const senderRoleStartedAt = Date.now();
-        const senderRole = await timeInferenceSpan(
-          "message:ingress:sender-role",
-          () => resolveStage1SenderRole(runtime, message),
-        );
+        const senderRole = await resolveStage1SenderRole(runtime, message);
         preRunTiming.senderRoleMs = Date.now() - senderRoleStartedAt;
+        recordInferenceSpan(
+          "message:ingress:sender-role",
+          preRunTiming.senderRoleMs,
+        );
         const trajectoryContext = getTrajectoryContext();
         if (trajectoryContext) trajectoryContext.userRole = senderRole;
 
