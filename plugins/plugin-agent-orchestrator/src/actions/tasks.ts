@@ -3100,7 +3100,7 @@ async function historyCountHeaders(
     (task) =>
       statusAndActivityMatchHistoryFilters(
         task.status,
-        task.lastActivityAt ?? Date.parse(task.updatedAt),
+        task.lastActivityAt,
         statuses,
         windowFilters,
       ) &&
