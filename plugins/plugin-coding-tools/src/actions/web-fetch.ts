@@ -360,6 +360,8 @@ interface ExtractedBody {
   extractBuilt?: boolean;
   /** Each extract path that did not resolve, with where it stopped. */
   extractMisses?: Record<string, string>;
+  /** jsonOutline of the JSON `value` holds, unless extract built it. */
+  outline?: string;
 }
 
 /**
@@ -374,14 +376,14 @@ interface ExtractedBody {
 function extractJson(parsed: unknown, extract: string): ExtractedBody {
   const whole = resolveExtractPath(parsed, extract);
   if ("value" in whole) {
-    const built = whole.keys.includes(ANY_SEGMENT);
+    const extractPath = formatExtractPath(whole.keys);
     return {
       value: JSON.stringify(whole.value),
       kind: "json",
       extractResolved: true,
-      ...(built
+      ...(whole.keys.includes(ANY_SEGMENT)
         ? { extractBuilt: true }
-        : { extractPath: formatExtractPath(whole.keys) }),
+        : { extractPath, outline: jsonOutline(whole.value, extractPath) }),
     };
   }
   const listed = [...new Set(splitExtractList(extract))];
@@ -430,6 +432,7 @@ function extractJson(parsed: unknown, extract: string): ExtractedBody {
       kind: "json",
       extractResolved: false,
       extractMisses,
+      outline: jsonOutline(parsed, ""),
     };
   }
   return {
@@ -479,7 +482,11 @@ function extractBody(
       const parsed = JSON.parse(body) as unknown;
       return extract
         ? extractJson(parsed, extract)
-        : { value: JSON.stringify(parsed), kind: "json" };
+        : {
+            value: JSON.stringify(parsed),
+            kind: "json",
+            outline: jsonOutline(parsed, ""),
+          };
     } catch {
       // error-policy:J4 Malformed JSON falls back to raw text extraction rather than failing
       return { value: body.trim(), kind: "text", ...unresolved };
@@ -788,16 +795,10 @@ function pagedBodyResult(
       : start > 0
         ? `[WEB_FETCH partial body: ${shown}; final page.${earlier}]`
         : `[WEB_FETCH body: ${shown}; complete.]`;
-  let outline = "";
-  if (hasMore && start === 0 && body.kind === "json" && !body.extractBuilt) {
-    try {
-      outline = `JSON outline (${body.extractPath ? "full extract path from the response root" : "extract path"}: type):\n${jsonOutline(JSON.parse(body.value), body.extractPath ?? "")}\n`;
-    } catch {
-      // error-policy:J3 the outline is an addressing aid; the page and
-      // continuation remain complete without it.
-      outline = "";
-    }
-  }
+  const outline =
+    hasMore && start === 0 && body.outline
+      ? `JSON outline (${body.extractPath ? "full extract path from the response root" : "extract path"}: type):\n${body.outline}\n`
+      : "";
   const readView = buildReadView({
     reference: {
       kind: "tool-result",
