@@ -54,10 +54,9 @@ const ACTION_PLANNER_MODEL_TYPE = ModelType.ACTION_PLANNER as string;
 /**
  * Input window of the configured text models, from
  * `OPENAI_CONTEXT_WINDOW_TOKENS`, declared on every text registration so the
- * runtime, planner and evaluator budget requests against the served model
- * (live: a 297K-token planner request reached the 131,072-token Cerebras
- * model). Registration metadata carries no runtime, so the environment is
- * read when a request is budgeted. One value covers every text slot and the
+ * runtime, planner and evaluator budget requests against the served model.
+ * Registration metadata carries no runtime, so the environment is read when a
+ * request is budgeted. One value covers every text slot and the
  * `OPENAI_FALLBACK_MODEL` that serves a slot's request during a rate-limit
  * hold; set the smallest of their windows. Unset, or not a positive integer,
  * declares none and the runtime keeps its default.
