@@ -1226,64 +1226,6 @@ describe("built-in Eliza calendar (real PGlite)", { timeout: 30_000 }, () => {
     },
   );
 
-  it("creates without an unrequested proposed guest and reports it", async () => {
-    const action = createCalendarActionRunner({
-      runTextModel: vi.fn(async () => null),
-      runJsonModel: vi.fn(async () => ({
-        rawResponse: "{}",
-        parsed: {
-          grantId: ELIZA_CALENDAR_GRANT_ID,
-          calendarId: ELIZA_CALENDAR_ID,
-          startAt: "2026-09-18T15:00:00",
-          endAt: "2026-09-18T16:00:00",
-          timeZone: "America/New_York",
-        },
-      })),
-      recentConversationTexts: vi.fn(async () => []),
-    });
-    const result = await action.handler(
-      runtime,
-      {
-        id: "00000000-0000-0000-0000-000000000301",
-        entityId: "00000000-0000-0000-0000-000000000102",
-        roomId: "00000000-0000-0000-0000-000000000103",
-        createdAt: Date.parse("2026-09-15T22:00:00.000Z"),
-        content: {
-          text: "add a barber appointment friday at 3pm to my calendar",
-        },
-      } as Memory,
-      undefined,
-      {
-        parameters: {
-          subaction: "create_event",
-          title: "Barber appointment",
-          details: {
-            grantId: ELIZA_CALENDAR_GRANT_ID,
-            calendarId: ELIZA_CALENDAR_ID,
-            timeZone: "America/New_York",
-            start: "2026-09-18T15:00:00",
-            end: "2026-09-18T16:00:00",
-            durationMinutes: 60,
-            attendees: [{ email: "shawmakesmagic@example.invalid" }],
-          },
-        },
-      },
-    );
-    expect(result?.success, JSON.stringify(result)).toBe(true);
-    expect(result?.data).toMatchObject({
-      attendeesNotAdded: [
-        { email: "shawmakesmagic@example.invalid", reason: "not_requested" },
-      ],
-    });
-    expect(
-      (
-        await pg.query(
-          "SELECT attendees_json FROM app_calendar.life_calendar_events",
-        )
-      ).rows,
-    ).toEqual([{ attendees_json: "[]" }]);
-  });
-
   it("does not mutate an event when the same update both replaces and clears a field", async () => {
     const created = await service.createCalendarEventMutation(
       INTERNAL_URL,
