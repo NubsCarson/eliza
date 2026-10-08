@@ -72,6 +72,10 @@ class FakeAcp {
     | ((sessionId: string, event: string, data: unknown) => void)
     | null = null;
 
+  async getSession(): Promise<undefined> {
+    return undefined;
+  }
+
   onSessionEvent(
     cb: (sessionId: string, event: string, data: unknown) => void,
   ): () => void {

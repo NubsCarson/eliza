@@ -52,6 +52,11 @@ class FakeAcp {
   private handler:
     | ((sessionId: string, event: string, data: unknown) => void)
     | null = null;
+  readonly sessions = new Map<string, { status: string; lastError?: string }>();
+
+  async getSession(sessionId: string) {
+    return this.sessions.get(sessionId);
+  }
 
   onSessionEvent(
     cb: (sessionId: string, event: string, data: unknown) => void,
@@ -199,6 +204,30 @@ describe("OrchestratorTaskService.attachSession", () => {
     expect(detail?.status).toBe("open"); // NOT promoted
     expect(detail?.sessions[0]?.status).toBe("completed");
     expect(detail?.sessions[0]?.stoppedAt).toBeTypeOf("number");
+  });
+
+  it("fails the task for a session that errored before the task existed", async () => {
+    // The error event of such a session found no task to land on, so the
+    // stored failure is all that is left of it at attach time.
+    const acp = new FakeAcp();
+    const { service, taskId } = await makeService(acp);
+    acp.sessions.set("chat-sess-dead", {
+      status: "errored",
+      lastError: "helper exited",
+    });
+
+    await service.attachSession(taskId, {
+      sessionId: "chat-sess-dead",
+      agentType: "codex",
+      workdir: "/tmp/workdir",
+      status: "running",
+      label: "planner",
+    });
+
+    const detail = await service.getTask(taskId);
+    expect(detail?.status).toBe("failed");
+    expect(detail?.activeSessionCount).toBe(0);
+    expect(detail?.sessions[0]?.status).toBe("errored");
   });
 
   it("makes resolveTaskId route post-attach session events onto the task", async () => {
