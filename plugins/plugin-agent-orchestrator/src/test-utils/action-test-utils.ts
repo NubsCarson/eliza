@@ -23,6 +23,17 @@ export function session(overrides: Partial<SessionInfo> = {}): SessionInfo {
   };
 }
 
+/** Routing with a shared default backend and the owner's own subscription
+ * logins (claude, codex) kept for work the owner asked for. */
+export const OWNER_ONLY_ROUTING = {
+  coding: {
+    default: "elizaos",
+    ownerDefault: "claude",
+    allow: ["elizaos", "claude", "codex"],
+    ownerOnly: ["claude", "codex"],
+  },
+};
+
 export function serviceMock(overrides: Record<string, unknown> = {}) {
   const s = session();
   return {

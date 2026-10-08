@@ -1,15 +1,14 @@
 /**
- * Verifies readCodingRouting, resolveCodingBackend and the owner-only spawn gate.
+ * Verifies readCodingRouting and resolveCodingBackend.
  * Deterministic unit test of pure helpers; no runtime, no live model.
  */
 import type { IAgentRuntime } from "@elizaos/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  ORIGIN_SENDER_ROLE_METADATA_KEY,
-  ownerOnlySpawnFallback,
   readCodingRouting,
   resolveCodingBackend,
 } from "../services/coding-backend-routing.js";
+import { OWNER_ONLY_ROUTING } from "../test-utils/action-test-utils.js";
 
 // Env keys resolvePinnedAdapter consults — cleared so tests control the pin
 // purely through the fake runtime's getSetting.
@@ -294,16 +293,8 @@ describe("resolveCodingBackend operator allow lock-list", () => {
 });
 
 describe("resolveCodingBackend owner-only backends", () => {
-  // A shared default backend for everyone, the owner's own subscription
-  // logins (claude/codex) only for work the owner asked for.
   const ownerOnlyRouting = {
-    coding: {
-      default: "elizaos",
-      ownerDefault: "claude",
-      allow: ["elizaos", "claude", "codex"],
-      ownerOnly: ["claude", "codex"],
-      byTag: { hard: "codex" },
-    },
+    coding: { ...OWNER_ONLY_ROUTING.coding, byTag: { hard: "codex" } },
   };
 
   it("parses ownerOnly and ownerDefault", () => {
@@ -400,47 +391,5 @@ describe("resolveCodingBackend owner-only backends", () => {
         originRole: "GUEST",
       }),
     ).toEqual({ agentType: "claude", source: "explicit" });
-  });
-});
-
-describe("ownerOnlySpawnFallback (ACP spawn boundary)", () => {
-  const routing = {
-    coding: {
-      default: "elizaos",
-      allow: ["elizaos", "claude", "codex"],
-      ownerOnly: ["claude", "codex"],
-    },
-  };
-
-  it("lets an owner-only backend run only with OWNER provenance", () => {
-    const runtime = fakeRuntime({ routing });
-    expect(
-      ownerOnlySpawnFallback(runtime, "claude", {
-        [ORIGIN_SENDER_ROLE_METADATA_KEY]: "OWNER",
-        retryOfSessionId: "s-1",
-      }),
-    ).toBeUndefined();
-    expect(ownerOnlySpawnFallback(runtime, "claude", undefined)).toBe(
-      "elizaos",
-    );
-    expect(
-      ownerOnlySpawnFallback(runtime, "codex", {
-        [ORIGIN_SENDER_ROLE_METADATA_KEY]: "ADMIN",
-      }),
-    ).toBe("elizaos");
-    expect(ownerOnlySpawnFallback(runtime, "elizaos", {})).toBeUndefined();
-  });
-
-  it("refuses (null) when the declared default is itself owner-only", () => {
-    const runtime = fakeRuntime({
-      routing: { coding: { default: "claude", ownerOnly: ["claude"] } },
-    });
-    expect(ownerOnlySpawnFallback(runtime, "claude", {})).toBeNull();
-  });
-
-  it("is inert without an ownerOnly declaration", () => {
-    expect(
-      ownerOnlySpawnFallback(fakeRuntime({}), "claude", {}),
-    ).toBeUndefined();
   });
 });

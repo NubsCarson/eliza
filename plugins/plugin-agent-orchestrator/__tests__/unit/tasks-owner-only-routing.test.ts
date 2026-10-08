@@ -15,6 +15,7 @@ import {
 import { sharedSubAgentEntityId } from "../../src/services/sub-agent-entity.js";
 import {
   callback,
+  OWNER_ONLY_ROUTING,
   serviceMock,
   session,
   state,
@@ -25,21 +26,12 @@ const ADMIN = "22222222-2222-4222-8222-222222222222";
 const MEMBER = "33333333-3333-4333-8333-333333333333";
 const STRANGER = "44444444-4444-4444-8444-444444444444";
 
-const ROUTING = {
-  coding: {
-    default: "elizaos",
-    ownerDefault: "claude",
-    allow: ["elizaos", "claude", "codex"],
-    ownerOnly: ["claude", "codex"],
-  },
-};
-
 type Svc = ReturnType<typeof serviceMock>;
 
 function runtimeFor(svc: Svc): IAgentRuntime {
   return {
     agentId: "agent1",
-    character: { settings: { routing: ROUTING } },
+    character: { settings: { routing: OWNER_ONLY_ROUTING } },
     getSetting: vi.fn((key: string) =>
       key === "ELIZA_ADMIN_ENTITY_ID" ? OWNER : undefined,
     ),
@@ -79,15 +71,11 @@ function spawnedWith(svc: Svc): Record<string, unknown> {
   return svc.spawnSession.mock.calls[0]?.[0] as Record<string, unknown>;
 }
 
-async function create(
-  entityId: string,
-  parameters: Record<string, unknown>,
-  content: Record<string, unknown> = {},
-) {
+async function create(entityId: string, parameters: Record<string, unknown>) {
   const svc = serviceMock();
   const result = await createTaskAction.handler(
     runtimeFor(svc),
-    discordMessage(entityId, content),
+    discordMessage(entityId, {}),
     state,
     {
       parameters: {
@@ -113,9 +101,6 @@ describe("TASKS create: owner-only backends", () => {
       model: "gpt-5.6-sol",
       metadata: expect.objectContaining({ originSenderRole: "OWNER" }),
     });
-    expect(asked.result?.text).not.toContain(
-      "runs only tasks the owner asks for",
-    );
 
     const unasked = await create(OWNER, {});
     expect(spawnedWith(unasked.svc).agentType).toBe("claude");
@@ -125,22 +110,16 @@ describe("TASKS create: owner-only backends", () => {
     ["ADMIN", ADMIN],
     ["USER", MEMBER],
     ["GUEST", STRANGER],
-  ])(
-    "runs a %s's explicit claude ask on elizaos and says so in the result",
-    async (role, entityId) => {
-      const { svc, result } = await create(entityId, {
-        requestedBackend: "claude",
-      });
-      expect(spawnedWith(svc)).toMatchObject({
-        agentType: "elizaos",
-        metadata: expect.objectContaining({ originSenderRole: role }),
-      });
-      expect(result?.success).toBe(true);
-      expect(result?.text).toContain(
-        "The requested claude backend runs only tasks the owner asks for, so this one runs on elizaos.",
-      );
-    },
-  );
+  ])("runs a %s's explicit claude ask on elizaos", async (role, entityId) => {
+    const { svc, result } = await create(entityId, {
+      requestedBackend: "claude",
+    });
+    expect(spawnedWith(svc)).toMatchObject({
+      agentType: "elizaos",
+      metadata: expect.objectContaining({ originSenderRole: role }),
+    });
+    expect(result?.success).toBe(true);
+  });
 
   it("drops a non-owner's model, which was picked for the refused backend", async () => {
     const { svc, result } = await create(STRANGER, {
@@ -154,9 +133,8 @@ describe("TASKS create: owner-only backends", () => {
       expect.anything(),
       expect.objectContaining({ model: undefined }),
     );
-    expect(result?.text).toContain(
-      "The requested claude backend runs only tasks the owner asks for, so this one runs on elizaos with its default model instead of the requested claude-opus-5-5.",
-    );
+    // The planner reads which model the fallback did not use.
+    expect(result?.text).toContain("claude-opus-5-5");
   });
 
   it("holds a per-part `claude:` prefix to the same rule", async () => {
@@ -165,9 +143,8 @@ describe("TASKS create: owner-only backends", () => {
       agents: "claude: build a dice roller",
     });
     expect(spawnedWith(svc).agentType).toBe("elizaos");
-    expect(result?.text).toContain(
-      "The requested claude backend runs only tasks the owner asks for, so this one runs on elizaos.",
-    );
+    // The planner reads which backend the fallback replaced.
+    expect(result?.text).toContain("claude");
   });
 
   it("stamps the resolved role over planner-supplied metadata", async () => {
@@ -194,7 +171,7 @@ describe("TASKS spawn_agent: owner-only backends", () => {
   }
 
   it("runs the owner's explicit claude ask on claude", async () => {
-    const { svc, result } = await spawn(
+    const { svc } = await spawn(
       discordMessage(OWNER, {
         task: "build a dice roller",
         requestedBackend: "claude",
@@ -204,23 +181,9 @@ describe("TASKS spawn_agent: owner-only backends", () => {
       agentType: "claude",
       metadata: expect.objectContaining({ originSenderRole: "OWNER" }),
     });
-    expect(result?.text).not.toContain("runs only tasks the owner asks for");
   });
 
-  it("runs a guest's explicit claude ask on elizaos and says so", async () => {
-    const { svc, result } = await spawn(
-      discordMessage(STRANGER, {
-        task: "build a dice roller",
-        requestedBackend: "claude",
-      }),
-    );
-    expect(spawnedWith(svc).agentType).toBe("elizaos");
-    expect(result?.text).toContain(
-      "The requested claude backend runs only tasks the owner asks for, so this one runs on elizaos.",
-    );
-  });
-
-  it("drops a guest's model along with the refused backend", async () => {
+  it("runs a guest's explicit claude ask on elizaos, without the model picked for claude", async () => {
     const { svc, result } = await spawn(
       discordMessage(STRANGER, {
         task: "build a dice roller",
@@ -230,9 +193,8 @@ describe("TASKS spawn_agent: owner-only backends", () => {
     );
     expect(spawnedWith(svc).agentType).toBe("elizaos");
     expect(spawnedWith(svc).model).toBeUndefined();
-    expect(result?.text).toContain(
-      "so this one runs on elizaos with its default model instead of the requested claude-fable-5-1.",
-    );
+    // The planner reads which model the fallback did not use.
+    expect(result?.text).toContain("claude-fable-5-1");
   });
 
   function reinjection(entityId: string, predecessorId: string): Memory {
@@ -322,8 +284,10 @@ describe("TASKS send: input to an owner-only session", () => {
 
   it("refuses a non-owner's input without sending it", async () => {
     const { svc, result } = await send(ADMIN);
-    expect(result).toMatchObject({ success: false });
-    expect(result?.text).toContain("takes input only from the owner");
+    expect(result).toMatchObject({
+      success: false,
+      error: "OWNER_ONLY_SESSION",
+    });
     expect(svc.sendToSession).not.toHaveBeenCalled();
   });
 

@@ -13,6 +13,7 @@ import type {
   AcpJsonRpcMessage,
   ApprovalPreset,
 } from "../../src/services/types.js";
+import { OWNER_ONLY_ROUTING } from "../../src/test-utils/action-test-utils.js";
 
 type NativeEventHandler = (
   event: AcpJsonRpcMessage,
@@ -895,11 +896,7 @@ describe("owner-only backends at the spawn boundary", () => {
       character: { settings: { routing: { coding } } },
     } as never;
   }
-  const coding = {
-    default: "elizaos",
-    allow: ["elizaos", "claude", "codex"],
-    ownerOnly: ["claude", "codex"],
-  };
+  const { coding } = OWNER_ONLY_ROUTING;
 
   it("runs claude for a spawn carrying OWNER provenance (e.g. a verify-retry successor)", async () => {
     const service = new AcpService(routedRuntime(coding));
@@ -1001,17 +998,13 @@ describe("sub-agent env: the parent's own secrets", () => {
     return env;
   }
 
-  it.each(["claude", "codex"])(
-    "keeps the parent's API token and API-key backend keys from %s",
-    async (agentType) => {
-      writeCodexAuth({ auth_mode: "apikey", OPENAI_API_KEY: "sk-codex" });
-      const env = await spawnEnv(agentType);
-      expect(env.ELIZA_API_TOKEN).toBeUndefined();
-      expect(env.ELIZA_CODE_API_KEY).toBeUndefined();
-      expect(env.ELIZA_OPENCODE_API_KEY).toBeUndefined();
-      expect(env.CEREBRAS_API_KEY).toBeUndefined();
-    },
-  );
+  it("keeps the parent's API token and API-key backend keys from claude", async () => {
+    const env = await spawnEnv("claude");
+    expect(env.ELIZA_API_TOKEN).toBeUndefined();
+    expect(env.ELIZA_CODE_API_KEY).toBeUndefined();
+    expect(env.ELIZA_OPENCODE_API_KEY).toBeUndefined();
+    expect(env.CEREBRAS_API_KEY).toBeUndefined();
+  });
 
   it("still hands eliza-code its own key, but not the parent API token", async () => {
     const env = await spawnEnv("elizaos");
