@@ -18,6 +18,10 @@ describe("provider tokenizer", () => {
     expect(exactTokenCounterForModel(model)?.(text)).toBe(expected.length);
   });
 
+  it("offers no exact counter for a model js-tiktoken does not know", () => {
+    expect(exactTokenCounterForModel("qwen-3.8-27b")).toBeUndefined();
+  });
+
   it("round trips the complete long unbroken source", () => {
     const text = `${"A".repeat(140_000)}-FINAL-SOURCE-🧭`;
     const owner = runtime("gpt-4o");
