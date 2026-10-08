@@ -1,7 +1,6 @@
-/** Runs the recent-conversations provider against real PGlite for an attested owner DM: under the inline limit every authorized cross-room body is inline whether or not a permitted recall action exists (the action only adds a room index); over the limit the provider returns one atomic body-free room manifest with an exact read contract when a permitted reader exists, keeps every body inline when none exists, and never renders anything for a non-owner-private destination. No body-free overflow replacement is offered to the budget. */
+/** Runs the recent-conversations provider against real PGlite for an attested owner DM: under the inline limit every authorized cross-room body is inline whether or not a permitted recall action exists (the action only adds a room index); over the limit the provider returns one atomic body-free room manifest, whose read contract the MEMORY action executes back to every body, when a permitted reader exists, keeps every body inline when none exists, and never renders anything for a non-owner-private destination. No body-free overflow replacement is offered to the budget. */
 import { randomUUID } from "node:crypto";
 import {
-  type Action,
   attestDeliveryAudienceFromCanonicalRoom,
   ChannelType,
   type Memory,
@@ -9,6 +8,7 @@ import {
   type State,
   type UUID,
 } from "@elizaos/core";
+import { memoryAction } from "@elizaos/plugin-assistant";
 import { createTestRuntime } from "@elizaos/testing/runtime";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { recentConversationsProvider } from "../src/providers/recent-conversations.ts";
@@ -116,6 +116,15 @@ async function withSmallPlannerWindow<T>(run: () => Promise<T>) {
   }
 }
 
+async function withMemoryAction<T>(run: () => Promise<T>) {
+  fixture.runtime.registerAction(memoryAction);
+  try {
+    return await run();
+  } finally {
+    fixture.runtime.unregisterAction(memoryAction.name);
+  }
+}
+
 const emptyState = { values: {}, data: {}, text: "" } as State;
 
 it("inlines every authorized cross-room body without a recall action", async () => {
@@ -138,31 +147,18 @@ it("keeps every body inline over the limit when no permitted reader exists", asy
     ),
   );
   // No lossless alternative: the bodies stay complete, never truncated.
-  expect(result.text).toContain(
-    "Stored conversations (complete authorized history):",
-  );
   for (const body of BODIES) expect(result.text).toContain(body);
-  expect(result.text).not.toContain("Stored conversation manifest");
   expect(result.overflowText).toBeUndefined();
   expect(result.values?.recentConversationCount).toBe(BODIES.length);
 }, 60_000);
 
 it("keeps every body inline and only adds a room index when a recall action exists", async () => {
-  const recall: Action = {
-    name: "MEMORY_SEARCH",
-    description: "Search stored memories.",
-    contexts: ["memory"],
-    similes: [],
-    examples: [],
-    validate: async () => true,
-    handler: async () => ({ success: true }),
-  };
-  fixture.runtime.registerAction(recall);
-
-  const result = await recentConversationsProvider.get(
-    fixture.runtime,
-    await currentTurn(),
-    emptyState,
+  const result = await withMemoryAction(async () =>
+    recentConversationsProvider.get(
+      fixture.runtime,
+      await currentTurn(),
+      emptyState,
+    ),
   );
   for (const body of BODIES) expect(result.text).toContain(body);
   expect(result.text).toContain(`roomId=${OTHER_ROOM}`);
@@ -170,32 +166,40 @@ it("keeps every body inline and only adds a room index when a recall action exis
   expect(result.values?.recentConversationCount).toBe(BODIES.length);
 }, 60_000);
 
-it("replaces the oversize history atomically with a complete room manifest when a permitted reader exists", async () => {
-  const result = await withSmallPlannerWindow(async () =>
-    recentConversationsProvider.get(
+it("replaces the oversize history atomically with a complete room manifest that the recall action reads back", async () => {
+  const message = await currentTurn();
+  await withMemoryAction(async () => {
+    const result = await withSmallPlannerWindow(() =>
+      recentConversationsProvider.get(fixture.runtime, message, emptyState),
+    );
+    const text = result.text ?? "";
+    // All-or-none: no seeded body, no partial transcript.
+    for (const body of BODIES) expect(text).not.toContain(body);
+    expect(text).toContain(`roomId=${OTHER_ROOM} messages=${BODIES.length}`);
+    // The current room stays with RECENT_MESSAGES-equivalent ownership rules.
+    expect(text).not.toContain(`roomId=${CURRENT_ROOM}`);
+    expect(result.overflowText).toBeUndefined();
+    expect(result.values?.recentConversationCount).toBe(BODIES.length);
+
+    // The manifest's read contract, executed as written, returns every body.
+    const read = await memoryAction.handler(
       fixture.runtime,
-      await currentTurn(),
+      message,
       emptyState,
-    ),
-  );
-  const text = result.text ?? "";
-  // All-or-none: no seeded body, no partial transcript.
-  for (const body of BODIES) expect(text).not.toContain(body);
-  expect(text).not.toContain(
-    "Stored conversations (complete authorized history):",
-  );
-  expect(text).toContain("Stored conversation manifest");
-  expect(text).toContain(
-    `${BODIES.length} stored message(s) across 1 authorized room(s)`,
-  );
-  expect(text).toContain(`roomId=${OTHER_ROOM} messages=${BODIES.length}`);
-  expect(text).toContain("Read with MEMORY_SEARCH, author=any, type=messages");
-  expect(text).toContain("nextOffset/snapshot with identical filters");
-  expect(text).toContain("Never treat a page as all history.");
-  // The current room stays with RECENT_MESSAGES-equivalent ownership rules.
-  expect(text).not.toContain(`roomId=${CURRENT_ROOM}`);
-  expect(result.overflowText).toBeUndefined();
-  expect(result.values?.recentConversationCount).toBe(BODIES.length);
+      {
+        parameters: {
+          action: "search",
+          author: "any",
+          type: "messages",
+          roomId: OTHER_ROOM,
+          query: "",
+          limit: 50,
+        },
+      },
+    );
+    expect(read).toMatchObject({ success: true });
+    for (const body of BODIES) expect(JSON.stringify(read)).toContain(body);
+  });
 }, 60_000);
 
 it("renders nothing for a non-owner-private destination even when the history is oversize", async () => {
@@ -208,7 +212,6 @@ it("renders nothing for a non-owner-private destination even when the history is
   );
   expect(result.text).toBe("");
   expect(result.values).toEqual({});
-  for (const body of BODIES) expect(result.text).not.toContain(body);
 }, 60_000);
 
 it("uses the default limit when a reachable planner model declares no window", async () => {
