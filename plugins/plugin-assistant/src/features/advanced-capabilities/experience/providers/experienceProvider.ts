@@ -17,9 +17,9 @@ import { getUserMessageText, logger } from "@elizaos/core";
 import type { ExperienceService } from "../service.ts";
 import { formatExperienceForPrompt } from "../utils/experienceFormatter.ts";
 
-/** Closest lessons offered per turn. The rest stay searchable through
- * SEARCH_EXPERIENCES; listing the whole store cost every planner call. */
-export const EXPERIENCE_CONTEXT_LIMIT = 5;
+/** Closest lessons offered per turn; the rest stay searchable through
+ * SEARCH_EXPERIENCES. */
+const EXPERIENCE_CONTEXT_LIMIT = 5;
 
 export const experienceProvider: Provider = {
   name: "experienceProvider",
