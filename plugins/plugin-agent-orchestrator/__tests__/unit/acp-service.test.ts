@@ -2092,8 +2092,6 @@ describe("AcpService", () => {
   });
 
   it("keeps a read image's base64 bytes out of tool events and the captured transcript", async () => {
-    // Live 2026-10-07 (bubble-pop): each screenshot read put ~0.5 MB of base64
-    // into a tool_running event and the task_complete reply was 1.8 MB.
     const create = nextProc();
     const service = new AcpService(runtime());
     const toolOutputs: string[] = [];
@@ -3359,8 +3357,6 @@ describe("AcpService", () => {
   });
 
   it("closes a finished task session again after a turn reopens it", async () => {
-    // Live 2026-10-07: the goal verifier re-engaged a closed cat-dice session
-    // twice; after those turns its process kept running for 15+ minutes.
     const service = new AcpService(runtime({ ELIZA_ACP_TRANSPORT: "native" }));
     await service.start();
     const { sessionId } = await service.spawnSession({
@@ -3391,8 +3387,6 @@ describe("AcpService", () => {
   });
 
   it("marks the close after a reported turn as teardown, never a stop mid-turn", async () => {
-    // Live 2026-10-07 bubble-pop: the close after the goal verifier's turn-4
-    // re-engage reached Discord as "<label> — stopped before completion.".
     const service = new AcpService(runtime({ ELIZA_ACP_TRANSPORT: "native" }));
     const stops: Array<Record<string, unknown>> = [];
     service.onSessionEvent((_sid, event, payload) => {
@@ -3400,12 +3394,12 @@ describe("AcpService", () => {
     });
     await service.start();
     const { sessionId } = await service.spawnSession({
-      name: "bubble-pop",
+      name: "reported-turn",
       agentType: "claude",
       workdir: "/tmp/acp-test",
-      initialTask: "build bubble pop",
+      initialTask: "build the page",
       metadata: {
-        initialTask: "build bubble pop",
+        initialTask: "build the page",
         keepAliveAfterComplete: false,
       },
     });

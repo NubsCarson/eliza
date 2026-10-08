@@ -2595,14 +2595,9 @@ export class AcpService extends Service {
   }
 
   /**
-   * A non-keep-alive task session is closed once its initial task finishes.
-   * A prompt that reopens it later (the goal verifier's corrective turns, a
-   * follow-up send) or resumes it after a restart used to leave the process
-   * running: live 2026-10-07 a finished cat-dice session sat "tool_running"
-   * and a frog-flip session "ready" with a live acp.js for 35+ min, blocking
-   * deploys and inflating ACTIVE_SUB_AGENTS. The last such turn closes it
-   * again; a turn already in flight keeps it open and closes it when it ends.
-   * A later follow-up reopens it the same way (session/load), so reuse holds.
+   * A task session reopened by a later prompt (verifier re-engage, follow-up,
+   * restart resume) is closed again when that turn ends; a turn in flight
+   * keeps it open.
    */
   private async closeReopenedTaskSessionAfterTurn(
     sessionId: string,
@@ -5669,8 +5664,8 @@ export class AcpService extends Service {
       // A Codex ChatGPT subscription login lives in the injected CODEX_HOME,
       // or in the ambient one (`codex login` → ~/.codex/auth.json).
       if (env.OPENAI_BASE_URL) {
-        // The parent's OpenAI-compatible endpoint (e.g. Cerebras) is not
-        // where a ChatGPT login authenticates.
+        // The parent's OpenAI-compatible endpoint is not where a ChatGPT
+        // login authenticates.
         delete env.OPENAI_BASE_URL;
       }
       if (env.OPENAI_API_KEY) {
@@ -6539,15 +6534,9 @@ export function extractUsageUpdate(
 }
 
 /**
- * A tool call's output with every inline image's base64 bytes replaced by a
- * note of what was omitted and where the image comes from (the tool call's
- * own input, e.g. the file a Read named). A worker reading its
- * own screenshot gets back an ACP image block: live 2026-10-07 (bubble-pop)
- * four reads put 0.5 MB each into the task timeline's tool_running events
- * and, through the captured transcript, 1.8 MB into one task_complete reply.
- * Every streamed chunk then re-read and rewrote that document, and a text
- * verifier cannot read image bytes anyway. A base64 `data:image/...` URI inside
- * text output (a page's source, a printed file) gets the same note.
+ * Inline image bytes in tool output are replaced by a note: a text judge
+ * cannot read them and they bloat every stored event. A base64
+ * `data:image/...` URI inside text output gets the same note.
  */
 function withoutInlineImageBytes(value: unknown, depth = 0): unknown {
   if (typeof value === "string") {
