@@ -193,6 +193,16 @@ export function resolveMaxSpawnsPerOrigin(runtime: {
   return Number.isFinite(n) && n > 0 ? n : 3;
 }
 
+/** The per-root-origin spawn-cap / best-result key: root user message id +
+ * agent type. One builder so the planner gate and the router count against
+ * the same key. */
+export function spawnOriginKey(
+  rootMessageId: string,
+  agentType: string,
+): string {
+  return `${rootMessageId}\0${agentType}`;
+}
+
 /** The metadata key both the durable session `retryCount` and the router's
  * respawn-lineage counter fold into, so the two subsystems name ONE counter.
  * The router carries this forward across respawns via `sanitizeSuccessorMetadata`;
@@ -605,6 +615,16 @@ export const TERMINAL_TASK_SESSION_STATUSES: ReadonlySet<string> = new Set([
 
 export const TERMINAL_TASK_STATUSES: ReadonlySet<OrchestratorTaskStatus> =
   new Set(["done", "failed", "archived"]);
+
+/** Statuses whose work is still in flight, or parked awaiting a verdict or a
+ * person: current state even with no live session attached. */
+export const IN_FLIGHT_TASK_STATUSES: readonly OrchestratorTaskStatus[] = [
+  "open",
+  "active",
+  "validating",
+  "waiting_on_user",
+  "blocked",
+];
 
 /**
  * The named lifecycle triggers that drive a task's status. Every durable

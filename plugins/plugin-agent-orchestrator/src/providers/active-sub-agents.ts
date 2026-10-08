@@ -14,6 +14,11 @@ import {
   toWellFormedUnicode,
 } from "@elizaos/core";
 import { getAcpService } from "../actions/common.js";
+import {
+  IN_FLIGHT_TASK_STATUSES,
+  type OrchestratorTaskHeader,
+  type TaskListFilter,
+} from "../services/orchestrator-task-types.js";
 import { TASK_WATCHDOG_SERVICE_TYPE } from "../services/task-watchdog-service.js";
 import {
   type AcpCapacity,
@@ -116,11 +121,9 @@ function bucketStatus(status: string): string {
 const PROVIDER_NAME = "ACTIVE_SUB_AGENTS";
 
 /** Bound on this provider's ACP reads (session list, capacity, live output)
- * in one compose. The provider composes on every planner turn, and the session
- * list and capacity are session-store queries; with no bound a stalled backend
- * held every turn's compose. Past the bound the session list reads as
- * unavailable with the in-flight task headers (and their running-session
- * counts) still listed, and capacity and live output degrade as they do on a
+ * in one compose, so a stalled session store cannot hold a planner turn. Past
+ * the bound the session list reads as unavailable with the in-flight task
+ * headers still listed, and capacity and live output degrade as they do on a
  * read error. */
 const ACP_READ_BUDGET_MS = 1_000;
 
@@ -183,7 +186,7 @@ export const activeSubAgentsProvider: Provider = {
     const waves = readWaveStatuses(runtime);
     const inFlightTaskLines = await readInFlightTaskLines(
       runtime,
-      message?.roomId,
+      message.roomId,
     );
     const service = getAcpService(runtime);
     if (!service || typeof service.listSessions !== "function") {
@@ -282,10 +285,8 @@ export const activeSubAgentsProvider: Provider = {
     }
     lines.push(...inFlightTaskLines);
     const text = lines.join("\n");
-    // Live buffers grow without bound (live: an idle session's 21K-char
-    // directory listing and page source rode every planner and evaluator
-    // call). The structural lines stay inline; the complete output is one
-    // provider read away.
+    // Live buffers grow without bound, so the structural lines stay inline
+    // and the complete output is one provider read away.
     if (liveByName.size > 0)
       discoveryLines.push(
         "Each session's complete captured output (liveOutputChars) is available through the ACTIVE_SUB_AGENTS provider reference. Read that reference when a progress answer or a send/stop decision needs the latest activity; omitted output is not empty or unavailable.",
@@ -345,62 +346,35 @@ interface AdmissionSnapshot {
   queuedTaskIds: string[];
 }
 
-/** Structural task rows the provider needs from the orchestrator task service
- * for the in-flight section. Read by serviceType like the admission snapshot. */
-interface InFlightTaskService {
-  listTaskHeaders?(filter: { statuses: readonly string[] }): Promise<
-    Array<{
-      id: string;
-      title: string;
-      status: string;
-      activeSessionCount: number;
-      lastActivityAt?: number | null;
-      roomId?: string | null;
-      taskRoomId?: string | null;
-    }>
-  >;
-}
-
-/** Task statuses that are CURRENT state even with no live session attached:
- * the work exists and has not reached a terminal verdict. Excluding these made
- * "is my build done?" turns answer from chat vibes (observed live: a task
- * parked `validating` was described as "stopped before shipping" while its
- * deliverable was live), because nothing in stage-1's context carried the
- * store's ground truth. */
-const IN_FLIGHT_TASK_STATUSES: ReadonlySet<string> = new Set([
-  "open",
-  "active",
-  "validating",
-  "waiting_on_user",
-  "blocked",
-]);
-
 /** Statuses parked on a person rather than on running work. */
 const PARKED_TASK_STATUSES: ReadonlySet<string> = new Set([
   "waiting_on_user",
   "blocked",
 ]);
 
-/** A task parked longer than this is history, not in-flight context; live
- * 2026-10-07 a 13-hour-old waiting_on_user task rode every planner prompt.
+/** A task parked longer than this is history, not in-flight context.
  * TASKS_HISTORY still reports it. */
 const PARKED_TASK_MAX_AGE_MS = 2 * 60 * 60 * 1000;
 
 /** Non-terminal tasks of this room as compact structural lines (title —
- * status — id). A task belongs to the room it was requested in (or its swarm
- * task room); other rooms, group rooms included, never see it. The rows are
- * in-flight task headers in one indexed query: the unfiltered list parsed
- * every non-archived task document on each planner turn (live 2026-10-07:
- * 199 tasks, 32 MB, with the provider at 3.5 s), and per-status document
- * lists still parsed an active build's whole document. No timestamps in the
- * text, so the provider segment stays cache-stable turn over turn. */
+ * status — id): the store's ground truth for a task-status question, current
+ * even with no live session attached. A task belongs to the room it was
+ * requested in (or its swarm task room); other rooms, group rooms included,
+ * never see it. The rows are task headers from one status-indexed query, so
+ * no task document is parsed on a planner turn. No timestamps in the text, so
+ * the provider segment stays cache-stable turn over turn. The service is read
+ * by serviceType like the admission snapshot. */
 async function readInFlightTaskLines(
   runtime: IAgentRuntime,
   roomId: string | undefined,
 ): Promise<string[]> {
-  const orchestrator = runtime.getService<Service & InFlightTaskService>(
-    ORCHESTRATOR_TASK_SERVICE_TYPE,
-  );
+  const orchestrator = runtime.getService<
+    Service & {
+      listTaskHeaders?(
+        filter: TaskListFilter,
+      ): Promise<OrchestratorTaskHeader[]>;
+    }
+  >(ORCHESTRATOR_TASK_SERVICE_TYPE);
   if (
     !roomId ||
     !orchestrator ||
@@ -411,15 +385,13 @@ async function readInFlightTaskLines(
   try {
     const now = Date.now();
     const tasks = await orchestrator.listTaskHeaders({
-      statuses: [...IN_FLIGHT_TASK_STATUSES],
+      statuses: IN_FLIGHT_TASK_STATUSES,
     });
     const inFlight = tasks
-      .filter((task) => IN_FLIGHT_TASK_STATUSES.has(task.status))
       .filter((task) => task.roomId === roomId || task.taskRoomId === roomId)
       .filter(
         (task) =>
           !PARKED_TASK_STATUSES.has(task.status) ||
-          typeof task.lastActivityAt !== "number" ||
           now - task.lastActivityAt < PARKED_TASK_MAX_AGE_MS,
       )
       .sort((a, b) => a.id.localeCompare(b.id));
@@ -550,7 +522,7 @@ function emptyResult(
 // failure visible in-context (a failed read is also surfaced via RECENT_ERRORS)
 // so a duplicate spawn over a live worker is avoided. The in-flight task rows
 // come from the task store, not the session list, so they still ground status.
-function unavailableResult(inFlightTaskLines: string[] = []) {
+function unavailableResult(inFlightTaskLines: string[]) {
   const text = [
     "## Active sub-agent sessions\nSub-agent session state is temporarily unavailable (failed to load). Do not assume there are no active sub-agents — retry before spawning a new one.",
     ...inFlightTaskLines,
