@@ -38,71 +38,57 @@ import {
 } from "./fixtures.js";
 
 describe("Stage 1 action routing", () => {
-  it.each(["none", "non_applied"])(
-    "bounds contradictory routing correction and preserves pending-action guards (%s)",
-    async (status) => {
-      const intents = ["open notes", "update the selected note"];
-      const conflict = stage1Response({
-        contexts: ["simple"],
-        intents,
-        replyText: "I will open Notes and update the selected note.",
-        extra: { replyEffectStatus: status },
-      });
-      const runtime = makeRuntime([conflict, conflict]);
-      const dispatch = vi.spyOn(
-        runtime.responseHandlerFieldRegistry,
-        "dispatch",
-      );
-      const run = runStage1({
-        runtime,
-        message: makeMessage({
-          text: "Open Notes and update the selected note.",
-          channelType: ChannelType.DM,
-        }),
-        stage1DecisionOnly: true,
-      });
-      if (status === "non_applied") {
-        // A repeated preview keeps its reply and drops the listed intents.
-        const result = await run;
-        expect(useModelCalls(runtime)).toHaveLength(2);
-        expect(dispatch).toHaveBeenCalledTimes(1);
-        expect(dispatch.mock.calls[0]?.[0].rawParsed.intents).toEqual([]);
-        expect(result.messageHandler.plan.intents ?? []).toEqual([]);
-        return;
-      }
-      const result = await run;
-      expect(useModelCalls(runtime).map(([model]) => model)).toEqual([
-        ModelType.RESPONSE_HANDLER,
-        ModelType.RESPONSE_HANDLER,
-      ]);
-      expect(result.messageHandler.plan.intents).toEqual(intents);
-      expect(result.messageHandler.plan.requiresTool).toBe(true);
-      expect(result.messageHandler.plan.reply).toBe("");
-    },
-  );
+  it("bounds contradictory routing correction and preserves pending-action guards", async () => {
+    const intents = ["open notes", "update the selected note"];
+    const conflict = stage1Response({
+      contexts: ["simple"],
+      intents,
+      replyText: "I will open Notes and update the selected note.",
+      extra: { replyEffectStatus: "none" },
+    });
+    const runtime = makeRuntime([conflict, conflict]);
+    const result = await runStage1({
+      runtime,
+      message: makeMessage({
+        text: "Open Notes and update the selected note.",
+        channelType: ChannelType.DM,
+      }),
+      stage1DecisionOnly: true,
+    });
+    expect(useModelCalls(runtime).map(([model]) => model)).toEqual([
+      ModelType.RESPONSE_HANDLER,
+      ModelType.RESPONSE_HANDLER,
+    ]);
+    expect(result.messageHandler.plan.intents).toEqual(intents);
+    expect(result.messageHandler.plan.requiresTool).toBe(true);
+    expect(result.messageHandler.plan.reply).toBe("");
+  });
 
-  it("delivers a preview repeated after repair instead of failing the turn (live 2026-10-07, kkc896)", async () => {
+  it("delivers a preview repeated after repair instead of failing the turn", async () => {
     const preview =
-      "nothing to move — the theo call never got added. give me his email or say no attendees and i'll drop it thursday 11am.";
+      "Nothing to move: the design review call was never added. Give me an attendee email or say no attendees and I will add it Thursday at 11am.";
     const conflict = stage1Response({
       contexts: ["calendar"],
       intents: [
-        "search calendar for a scheduled 30 min call with theo on thursday",
+        "search calendar for the design review call on thursday",
         "update that event to thursday 11am if found, otherwise create it",
       ],
       replyText: preview,
       extra: { replyEffectStatus: "non_applied" },
     });
     const runtime = makeRuntime([conflict, conflict]);
+    const dispatch = vi.spyOn(runtime.responseHandlerFieldRegistry, "dispatch");
     const result = await runStage1({
       runtime,
       message: makeMessage({
-        text: "push the theo call to 11",
+        text: "Push the design review call to 11.",
         channelType: ChannelType.API,
       }),
       stage1DecisionOnly: true,
     });
     expect(useModelCalls(runtime)).toHaveLength(2);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(dispatch.mock.calls[0]?.[0].rawParsed.intents).toEqual([]);
     expect(result.messageHandler.plan.intents ?? []).toEqual([]);
     expect(result.messageHandler.plan.contexts).toEqual(["simple"]);
     expect(result.messageHandler.plan.requiresTool).not.toBe(true);
