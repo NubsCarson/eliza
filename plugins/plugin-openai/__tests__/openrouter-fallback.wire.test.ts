@@ -8,6 +8,12 @@ import type { GenerateTextParams, IAgentRuntime } from "@elizaos/core";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { handleTextSmall } from "../models/text";
 import type { TextStreamResult } from "../types";
+import {
+  answerCompletion,
+  drainText,
+  VIEWS_TOOL_ARGUMENTS,
+  viewsToolParams,
+} from "./helpers/openai-compatible-fixtures";
 
 let server: Server;
 let baseURL: string;
@@ -52,51 +58,7 @@ beforeAll(async () => {
         );
         return;
       }
-      const toolCall = {
-        id: "tool-home",
-        type: "function",
-        function: {
-          name: "VIEWS",
-          arguments: JSON.stringify({ operation: "show", viewId: "chat" }),
-        },
-      };
-      const tool = body.tools !== undefined;
-      if (body.stream) {
-        response.writeHead(200, { "content-type": "text/event-stream" });
-        const delta = tool
-          ? { tool_calls: [{ index: 0, ...toolCall }] }
-          : { content: "Back home." };
-        for (const choice of [
-          { index: 0, delta, finish_reason: null },
-          { index: 0, delta: {}, finish_reason: tool ? "tool_calls" : "stop" },
-        ])
-          response.write(
-            `data: ${JSON.stringify({ id: "stream", object: "chat.completion.chunk", created: 1, model: body.model, choices: [choice] })}\n\n`
-          );
-        response.end("data: [DONE]\n\n");
-      } else {
-        response.writeHead(200, { "content-type": "application/json" });
-        response.end(
-          JSON.stringify({
-            id: "completion",
-            object: "chat.completion",
-            created: 1,
-            model: body.model,
-            choices: [
-              {
-                index: 0,
-                message: {
-                  role: "assistant",
-                  content: tool ? null : "Back home.",
-                  ...(tool ? { tool_calls: [toolCall] } : {}),
-                },
-                finish_reason: tool ? "tool_calls" : "stop",
-              },
-            ],
-            usage: { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25 },
-          })
-        );
-      }
+      answerCompletion(response, body, "Back home.");
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -152,23 +114,7 @@ function runtime(overrides: Record<string, string> = {}) {
   };
 }
 
-const params: GenerateTextParams = {
-  messages: [{ role: "user", content: "Go home. Do not modify notes or events." }],
-  tools: [
-    {
-      name: "VIEWS",
-      description: "Open a view",
-      parameters: {
-        type: "object",
-        properties: { operation: { type: "string" }, viewId: { type: "string" } },
-        required: ["operation", "viewId"],
-        additionalProperties: false,
-      },
-    },
-  ],
-  toolChoice: "required",
-  stream: false,
-};
+const params: GenerateTextParams = { ...viewsToolParams, stream: false };
 
 describe("explicit OpenRouter fallback", () => {
   it("recovers the same native-tool call, preserves full input and attributes the serving provider", async () => {
@@ -216,13 +162,9 @@ describe("explicit OpenRouter fallback", () => {
       streamStructured: structured,
       onStreamChunk: (chunk) => chunks.push(chunk),
     })) as TextStreamResult;
-    for await (const _chunk of response.textStream) {
-      /* Consume actual provider frames. */
-    }
-    expect(await response.text).toBe(
-      structured ? JSON.stringify({ operation: "show", viewId: "chat" }) : "Back home."
-    );
-    expect(chunks.join("")).toBe(await response.text);
+    const text = await drainText(response);
+    expect(text).toBe(structured ? VIEWS_TOOL_ARGUMENTS : "Back home.");
+    expect(chunks.join("")).toBe(text);
     expect(response.providerMetadata?.provider).toBe("openrouter");
     expect(requests).toHaveLength(2);
   });
@@ -243,10 +185,7 @@ describe("explicit OpenRouter fallback", () => {
               streamStructured: lane === "structured",
             }
       );
-      if (lane !== "generate")
-        for await (const _chunk of (value as TextStreamResult).textStream) {
-          /* Drain actual SDK stream. */
-        }
+      if (lane !== "generate") await drainText(value);
       expect(requests.map((x) => x.path)).toEqual([
         "/primary/v1/chat/completions",
         "/fallback/v1/chat/completions",
@@ -265,12 +204,7 @@ describe("explicit OpenRouter fallback", () => {
       stream: true,
       onStreamChunk: (chunk) => chunks.push(chunk),
     })) as TextStreamResult;
-    const consume = async () => {
-      for await (const _chunk of response.textStream) {
-        /* Consume actual provider frames. */
-      }
-    };
-    await expect(consume()).rejects.toBeDefined();
+    await expect(drainText(response)).rejects.toBeDefined();
     expect(chunks.join("")).toBe("Already visible");
     expect(requests).toHaveLength(1);
   });
