@@ -524,7 +524,7 @@ export interface ScheduledTaskDispatchRecord {
   promptInstructions: string;
   contextRequest: ScheduledTask["contextRequest"];
   subject?: ScheduledTask["subject"];
-  /** Added additively; omitted legacy records never receive owner context. */
+  /** Added additively; legacy host dispatchers may omit it. */
   ownerVisible?: boolean;
   eventPayload?: unknown;
   resolvedContext?: import("./types.js").ScheduledTaskResolvedContext;

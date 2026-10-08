@@ -374,6 +374,12 @@ function buildPrompt(params: {
                   providers: undefined,
                   responseId: undefined,
                   responseMessageId: undefined,
+                  // The connector's raw payload and its retained stamp repeat
+                  // the user's words in text.
+                  currentMessageText: undefined,
+                  metadata: isRecord(record.content.metadata)
+                    ? { ...record.content.metadata, userPayloadText: undefined }
+                    : record.content.metadata,
                   text:
                     typeof record.content.text === "string"
                       ? renderStoredEnvelopesForPrompt(record.content.text)

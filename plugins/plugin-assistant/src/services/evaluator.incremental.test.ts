@@ -172,6 +172,11 @@ describe("managed incremental evaluators", () => {
       content: {
         ...old.content,
         chatIdempotency: { outcome: "TRANSPORT_ACK_CANARY".repeat(15_000) },
+        currentMessageText: old.content.text,
+        metadata: {
+          userPayloadText: old.content.text,
+          externalContentWrapped: true,
+        },
       },
     });
     runtime.useModel = vi.fn(async () => ({
@@ -188,12 +193,14 @@ describe("managed incremental evaluators", () => {
     });
     expect(first.errors).toEqual([]);
     expect(first.processedEvaluators).toEqual(["factMemory"]);
-    expect(
-      vi.mocked(runtime.useModel).mock.calls[0]?.[1]?.messages?.[0]?.content,
-    ).toContain("HISTORICAL_CANARY");
-    expect(
-      vi.mocked(runtime.useModel).mock.calls[0]?.[1]?.messages?.[0]?.content,
-    ).not.toContain("TRANSPORT_ACK_CANARY");
+    const backfill = vi.mocked(runtime.useModel).mock.calls[0]?.[1]
+      ?.messages?.[0]?.content;
+    expect(backfill).toContain("HISTORICAL_CANARY");
+    expect(backfill).not.toContain("TRANSPORT_ACK_CANARY");
+    // Stored copies of the text are not sent beside it; other metadata is.
+    expect(backfill).not.toContain("currentMessageText");
+    expect(backfill).not.toContain("userPayloadText");
+    expect(backfill).toContain('"metadata":{"externalContentWrapped":true}');
     const current = await addMessage("My project is named ORANGE_CANARY.", 2);
     const second = await service.run(current, state, {
       phase: "post_turn",
