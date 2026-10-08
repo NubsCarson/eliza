@@ -3978,8 +3978,7 @@ export async function annotateUnverifiedUrls(
   // HTML, and many static hosts reject HEAD.)
   type ProbeResult = {
     status: string | null;
-    html?: string;
-    servedFrom?: string;
+    page?: { html: string; url: string };
     servedLive: boolean;
   };
   const probeOnce = async (url: string): Promise<ProbeResult> => {
@@ -4037,8 +4036,7 @@ export async function annotateUnverifiedUrls(
       if (contentType.includes("text/html")) {
         return {
           status: null,
-          html: await res.text(),
-          servedFrom: res.url || url,
+          page: { html: await res.text(), url: res.url },
           servedLive: true,
         };
       }
@@ -4107,9 +4105,9 @@ export async function annotateUnverifiedUrls(
       // resolve against the URL the page was served from: a claimed
       // `/apps/x` that redirects to `/apps/x/` serves `script.js` from
       // `/apps/x/script.js`, which the claimed URL would misresolve.
-      if (result.html) {
-        const pageUrl = result.servedFrom ?? url;
-        const subResources = extractSubResources(result.html, pageUrl);
+      if (result.page) {
+        const pageUrl = result.page.url;
+        const subResources = extractSubResources(result.page.html, pageUrl);
         await Promise.all(
           subResources.map(async (subUrl) => {
             const subResult = await probe(subUrl);
