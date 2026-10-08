@@ -2106,31 +2106,22 @@ export class SubAgentRouter extends Service {
             inReplyTo: originReplyTarget,
           }
         : { ...response, source: "sub_agent_complete" };
-      const send = await sendToTarget(
-        {
-          source,
-          roomId: origin.roomId,
-        },
-        threadedResponse,
-      ).then(
-        (delivered) => ({ delivered, failed: false as const }),
-        // error-policy:J1 reply-delivery boundary; the failure is handled
-        // below and returns an empty delivered list (honest "0 delivered").
-        (error: unknown) => ({
-          delivered: undefined,
-          failed: true as const,
-          error,
-        }),
-      );
-      const delivered = send.delivered;
-      if (send.failed) {
+      let delivered: Awaited<SendHandlerResult>;
+      try {
+        delivered = await sendToTarget(
+          { source, roomId: origin.roomId },
+          threadedResponse,
+        );
+      } catch (error) {
+        // error-policy:J1 reply-delivery boundary; a failed send returns an
+        // empty delivered list (honest "0 delivered").
+        //
         // An API-channel origin (POST /api/agents/:id/message and the compat
         // chat endpoints) is request/response: its HTTP reply was already
         // sent, and no connector can push a later message to that caller, so
-        // the send can only fail ("no conversation available to deliver
-        // message", live 2026-10-07) and the delegated result was dropped.
-        // Keep it in the origin room instead, where the requester's next
-        // turn reads it from the room history.
+        // the send can only fail. Keep the delegated result in the origin
+        // room instead, where the requester's next turn reads it from the
+        // room history.
         if (await this.isRequestResponseRoom(origin.roomId)) {
           this.log(
             "info",
@@ -2150,7 +2141,6 @@ export class SubAgentRouter extends Service {
             "sub-agent reply persistence to API origin room failed",
           );
         }
-        const { error } = send;
         this.log("warn", "sub-agent reply delivery failed", {
           sessionId,
           source,
