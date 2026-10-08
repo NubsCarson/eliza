@@ -2,10 +2,15 @@
  * BROWSER action tests for command normalization and target dispatch.
  */
 
-import type { HandlerCallback } from "@elizaos/core";
+import type { Action, HandlerCallback } from "@elizaos/core";
 import { promoteSubactionsToActions, validateToolArgs } from "@elizaos/core";
 import { describe, expect, it, vi } from "vitest";
-import { BROWSER_SERVICE_TYPE } from "../browser-service.js";
+import {
+  BROWSER_SERVICE_TYPE,
+  BrowserService,
+  type BrowserTarget,
+} from "../browser-service.js";
+import { NativeSocketBrowserTarget } from "../native-socket-target.js";
 import { browserAction } from "./browser.js";
 
 function runtimeWithService(service: unknown) {
@@ -1267,6 +1272,125 @@ describe("BROWSER restored interaction vocabulary (#18259)", () => {
   });
 });
 
+describe("BROWSER exposure follows target availability", () => {
+  const family = promoteSubactionsToActions(browserAction);
+  const navigate = family.find((action) => action.name === "BROWSER_NAVIGATE");
+  const snapshot = family.find((action) => action.name === "BROWSER_SNAPSHOT");
+
+  async function exposed(
+    action: Action | undefined,
+    service: BrowserService | null,
+    metadata?: Record<string, unknown>,
+  ): Promise<boolean> {
+    if (!action?.validate) throw new Error("expected a validated action");
+    return Boolean(
+      await action.validate(
+        runtimeWithService(service) as never,
+        { content: { text: "check the newest release", metadata } } as never,
+        undefined,
+      ),
+    );
+  }
+
+  function target(
+    id: string,
+    options: {
+      available: boolean;
+      supports?: readonly string[];
+    },
+  ): BrowserTarget & { available: ReturnType<typeof vi.fn> } {
+    const supported = options.supports;
+    return {
+      id,
+      name: id,
+      description: id,
+      available: vi.fn(async () => options.available),
+      ...(supported
+        ? {
+            supports: (command: { subaction: string }) =>
+              supported.includes(command.subaction),
+          }
+        : {}),
+      execute: async (command) => ({
+        mode: "desktop",
+        subaction: command.subaction,
+      }),
+    };
+  }
+
+  /** A headless host: an unbridged workspace and an unconnected device Chromium. */
+  function headlessService(): BrowserService {
+    const service = new BrowserService();
+    service.registerTarget(target("workspace", { available: false }));
+    service.registerTarget(new NativeSocketBrowserTarget(() => {}));
+    return service;
+  }
+
+  it("is not offered when no registered target can navigate", async () => {
+    const service = headlessService();
+    expect(await exposed(browserAction, service)).toBe(false);
+    expect(await exposed(navigate, service)).toBe(false);
+    expect(await exposed(snapshot, service)).toBe(false);
+  });
+
+  it("is offered when the desktop workspace bridge is available", async () => {
+    const service = new BrowserService();
+    service.registerTarget(target("workspace", { available: true }));
+    service.registerTarget(new NativeSocketBrowserTarget(() => {}));
+    expect(await exposed(browserAction, service)).toBe(true);
+    expect(await exposed(navigate, service)).toBe(true);
+  });
+
+  it("is offered for a connected device that can navigate, not for one that cannot", async () => {
+    const navigating = headlessService();
+    navigating.registerTarget(
+      target("device:phone:profile", {
+        available: true,
+        supports: ["open", "navigate", "snapshot"],
+      }),
+    );
+    expect(await exposed(browserAction, navigating)).toBe(true);
+
+    const readOnly = headlessService();
+    readOnly.registerTarget(
+      target("device:phone:profile", {
+        available: true,
+        supports: ["snapshot"],
+      }),
+    );
+    expect(await exposed(browserAction, readOnly)).toBe(false);
+  });
+
+  it("is offered to the requesting native Browser client without a server target", async () => {
+    expect(
+      await exposed(browserAction, headlessService(), {
+        uiBrowserSurface: "native",
+      }),
+    ).toBe(true);
+  });
+
+  it("keeps the direct workspace path when no browser service is running", async () => {
+    expect(await exposed(browserAction, null)).toBe(true);
+  });
+
+  it("shares one availability probe across the family and re-probes after registry changes", async () => {
+    const service = new BrowserService();
+    const workspace = target("workspace", { available: false });
+    service.registerTarget(workspace);
+    expect(await exposed(browserAction, service)).toBe(false);
+    const probed = workspace.available.mock.calls.length;
+    expect(probed).toBeGreaterThan(0);
+    expect(await exposed(navigate, service)).toBe(false);
+    expect(await exposed(snapshot, service)).toBe(false);
+    expect(workspace.available).toHaveBeenCalledTimes(probed);
+
+    service.registerTarget(target("stagehand", { available: true }));
+    expect(await exposed(browserAction, service)).toBe(true);
+    expect(await exposed(navigate, service)).toBe(true);
+    expect(workspace.available.mock.calls.length).toBeGreaterThan(probed);
+  });
+});
+
 describe("BROWSER routing hint (#12209)", () => {
   it("states its planner boundary versus WEB_FETCH, WEB_SEARCH, and COMPUTER_USE", () => {
     const hint = browserAction.routingHint ?? "";
@@ -1322,58 +1446,35 @@ describe("BROWSER action propagates typed dispatch failures (#18258 review)", ()
         }),
       }),
     );
-  });
-
-  it("types an UNAVAILABLE pre-dispatch decline as a missing capability", async () => {
-    const { BrowserDispatchFailure } = await import("../dispatch-types.js");
-    const service = {
-      execute: vi.fn(async () => {
-        throw new BrowserDispatchFailure(
-          "UNAVAILABLE",
-          'No browser target is available for subaction "navigate". Registered targets: workspace, chromium-device.',
-          { targetId: null },
-        );
-      }),
-    };
-    const { result } = await runBrowserAction({
-      service: service as never,
-      parameters: {
-        action: "navigate",
-        url: "https://github.com/elizaOS/eliza/releases",
-      },
-    });
-    expect(result).toMatchObject({
-      success: false,
-      failureProvenance: {
-        kind: "missing_capability",
-        boundary: "capability",
-        code: "BROWSER_UNAVAILABLE",
-        retryable: false,
-      },
-    });
+    expect(result).not.toHaveProperty("failureProvenance");
   });
 
   it.each([
-    ["UNSUPPORTED", "hover"],
-    ["UNCERTAIN_OUTCOME", "click"],
-    ["POLICY_BLOCKED", "navigate"],
+    ["UNAVAILABLE", true],
+    ["POLICY_BLOCKED", false],
   ] as const)(
-    "keeps %s failures without capability provenance",
-    async (kind, action) => {
+    "a %s decline carries missing-capability provenance: %s",
+    async (kind, missingCapability) => {
       const { BrowserDispatchFailure } = await import("../dispatch-types.js");
-      const service = {
-        execute: vi.fn(async () => {
-          throw new BrowserDispatchFailure(kind, "Declined.", {
-            targetId: "workspace",
-          });
-        }),
-      };
+      const service = browserService();
+      service.execute.mockRejectedValue(
+        new BrowserDispatchFailure(kind, "Declined.", { targetId: null }),
+      );
       const { result } = await runBrowserAction({
-        service: service as never,
-        parameters: { action, selector: "#go", url: "https://example.com" },
+        service,
+        parameters: { action: "navigate", url: "https://example.com" },
       });
       expect(result?.success).toBe(false);
-      expect(result).not.toHaveProperty("failureProvenance");
+      if (missingCapability) {
+        expect(result?.failureProvenance).toEqual({
+          kind: "missing_capability",
+          boundary: "capability",
+          code: "BROWSER_UNAVAILABLE",
+          retryable: false,
+        });
+      } else {
+        expect(result).not.toHaveProperty("failureProvenance");
+      }
     },
   );
 
@@ -1414,6 +1515,7 @@ describe("BROWSER action propagates typed dispatch failures (#18258 review)", ()
         }),
       }),
     );
+    expect(result).not.toHaveProperty("failureProvenance");
   });
 
   it("falls back to BROWSER_FAILED for non-dispatch errors", async () => {
