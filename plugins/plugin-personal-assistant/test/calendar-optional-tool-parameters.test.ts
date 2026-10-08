@@ -537,6 +537,22 @@ describe.each(["CALENDAR_UPDATE_EVENT", "CALENDAR_DELETE_EVENT"])(
           expect(validateToolArgs(update, args).valid).toBe(false);
       },
     );
+
+    it("names only the details keys its own schema accepts", () => {
+      const tool = promoteSubactionsToActions(
+        calendarAction,
+        calendarActionPromotionOptions,
+      ).find((action) => action.name === actionName);
+      if (!tool) throw new Error("Missing promoted tool");
+      const accepted =
+        tool.parameters?.find((parameter) => parameter.name === "details")
+          ?.schema?.properties ?? {};
+      for (const [, key] of JSON.stringify([
+        tool.description,
+        tool.parameters,
+      ]).matchAll(/details\.(\w+)/g))
+        expect(accepted, key).toHaveProperty(key);
+    });
   },
 );
 
