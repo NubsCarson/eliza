@@ -6,7 +6,6 @@ import type {
   ContextObject,
   Evaluator,
   EvaluatorPromptContext,
-  EvaluatorRunOptions,
   IAgentRuntime,
   Memory,
 } from "@elizaos/core";
@@ -114,8 +113,6 @@ async function historyRetentionRoom(
   };
 }
 
-type Evidence = NonNullable<EvaluatorRunOptions["extraction"]>;
-
 /** Uncapped end of the ordered sources a run reviews through: its last
  * selected evidence record. A batch with no new sources is index continuation
  * (EvaluatorService re-offers this lane after a committed window); its journal
@@ -124,12 +121,12 @@ type Evidence = NonNullable<EvaluatorRunOptions["extraction"]>;
  * review replays against the same window. 0 when no anchor is a source. */
 function reviewTarget(
   sources: ReturnType<typeof collectCompletionContextSources>,
-  evidence: Evidence,
+  messages: readonly Memory[],
   message: Memory,
 ): number {
   const anchors = new Set(
-    evidence.messages.length
-      ? evidence.messages.map((record) => String(record.id))
+    messages.length
+      ? messages.map((record) => String(record.id))
       : [String(message.id)],
   );
   let end = 0;
@@ -235,7 +232,7 @@ export const historyRetentionEvaluator: Evaluator<
     if (!evidence.messages.length && !evidence.removedMessageIds.length) {
       const { scope, context } = await historyRetentionRoom(runtime, message);
       const sources = collectCompletionContextSources(context);
-      const target = reviewTarget(sources, evidence, message);
+      const target = reviewTarget(sources, evidence.messages, message);
       const checkpoint = validateHistoryRetention(
         context,
         scope,
@@ -307,7 +304,10 @@ export const historyRetentionEvaluator: Evaluator<
     // per run, the service continues committed windows in paced background
     // rounds, and unreviewed sources stay inline until their turn.
     const reviewEnd = Math.min(
-      Math.max(reviewedCount, reviewTarget(sources, evidence, message)),
+      Math.max(
+        reviewedCount,
+        reviewTarget(sources, evidence.messages, message),
+      ),
       reviewedCount + HISTORY_RETENTION_REVIEW_WINDOW,
     );
     const byId = new Map(rows.map((row) => [row.id, row]));
