@@ -129,7 +129,7 @@ const WEB_FETCH_CUT_WINDOW_CHARS = 262_144;
  */
 const WEB_FETCH_MAX_JSON_BYTES = 8 * 1024 * 1024;
 /** Characters an extract built from several paths may hold. */
-const MAX_JSON_EXTRACT_RESULT_CHARS = WEB_FETCH_MAX_JSON_BYTES;
+const MAX_JSON_EXTRACT_RESULT_CHARS = 8_388_608;
 /**
  * Paths one extract list is read for. Each miss is reported in the result, so
  * the list is bounded.
@@ -850,8 +850,7 @@ export const webFetchAction: Action = {
   similes: ["LOOKUP_WEB", "WEB_LOOKUP", "FETCH_URL", "HTTP_GET", "GET_URL"],
   routingHint:
     "fetch ONE specific URL, JSON API, or data file whose address you have or can construct exactly -> WEB_FETCH; this is the exact-and-fresh path for live NOW-values: spot crypto price -> https://api.coingecko.com/api/v3/simple/price?ids=<coin>&vs_currencies=usd, current weather -> https://wttr.in/<city>?format=j1; to discover pages with no constructable URL -> WEB_SEARCH",
-  description:
-    "Fetch one specific public HTTPS URL and return readable text. Supports HTML extraction, JSON, and plain text. Prefer this over WEB_SEARCH for live NOW-values (spot prices, exchange rates, current weather) by constructing the live API URL yourself. A long body returns one page plus the exact call (offset, expectedRevision) that reads the next page. Reads up to 256 KB of HTML/text and 8 MB of JSON; a larger body returns its first window and says it was cut. Blocks private/internal hosts, redirects to private/internal hosts, non-HTTPS URLs, binary content, and timeouts.",
+  description: `Fetch one specific public HTTPS URL and return readable text. Supports HTML extraction, JSON, and plain text. Prefer this over WEB_SEARCH for live NOW-values (spot prices, exchange rates, current weather) by constructing the live API URL yourself. A long body returns one page plus the exact call (offset, expectedRevision) that reads the next page. Reads up to ${WEB_FETCH_MAX_BYTES / 1024} KB of HTML/text and ${WEB_FETCH_MAX_JSON_BYTES / 1024 ** 2} MB of JSON; a larger body returns its first window and says it was cut. Blocks private/internal hosts, redirects to private/internal hosts, non-HTTPS URLs, binary content, and timeouts.`,
   parameters: [
     {
       name: "url",
