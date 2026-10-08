@@ -3181,6 +3181,20 @@ export class DiscordService extends Service implements IDiscordService {
 		if (afterBoundary && !/^\d+$/.test(afterBoundary)) {
 			throw new RangeError("Discord after must be a snowflake message id");
 		}
+		// The gateway keeps each cached channel's newest message id current, so
+		// a channel whose newest message is not after the boundary has nothing
+		// to return. Answering from the cache spares one history request per
+		// idle channel when a caller sweeps every channel for recent messages.
+		const newestMessageId = (channel as { lastMessageId?: string | null })
+			.lastMessageId;
+		if (
+			afterBoundary &&
+			typeof newestMessageId === "string" &&
+			/^\d+$/.test(newestMessageId) &&
+			BigInt(newestMessageId) <= BigInt(afterBoundary)
+		) {
+			return [];
+		}
 		const memories: Memory[] = [];
 		const seenCursors = new Set<string>();
 		while (requestedLimit === undefined || memories.length < requestedLimit) {

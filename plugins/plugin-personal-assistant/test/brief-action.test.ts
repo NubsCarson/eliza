@@ -24,7 +24,7 @@ import type {
   Memory,
   UUID,
 } from "@elizaos/core";
-import { getConnectorAccountManager, ModelType } from "@elizaos/core";
+import { getConnectorAccountManager, logger, ModelType } from "@elizaos/core";
 import {
   __resetDefaultTriageServiceForTests,
   getDefaultTriageService,
@@ -43,6 +43,8 @@ vi.mock("@elizaos/agent", async (importOriginal) => ({
 
 import {
   __resetBriefComposersForTests,
+  BRIEF_SOURCE_TIMEOUT_MS_DEFAULT,
+  BRIEF_SOURCE_TIMEOUT_MS_SETTING,
   briefAction,
   buildNarrativePrompt,
   setBriefComposers,
@@ -2435,6 +2437,460 @@ describe("BRIEF umbrella action — Daily Operations", () => {
       const data = result.data as { briefing: Record<string, unknown> };
       expect(data.briefing).not.toHaveProperty("narrative");
     });
+  });
+
+  // Live 2026-10-08: "hit me with the rundown for today" held its turn for
+  // 283 s because one inbox source (a Discord history sweep) never came back
+  // in time, and the owner got no reply. Every source is bounded now.
+  describe("source time bound", () => {
+    const never = <T>() => new Promise<T>(() => undefined);
+    const resolveAfter = <T>(ms: number, value: T) =>
+      new Promise<T>((resolve) => setTimeout(() => resolve(value), ms));
+    const calendarItem = {
+      id: "evt-standup",
+      title: "Standup",
+      startAt: "2026-10-08T15:00:00.000Z",
+      endAt: "2026-10-08T15:15:00.000Z",
+    };
+    const inboxRef = (source: string) => ({
+      id: `${source}-item`,
+      source,
+      externalId: `${source}-item`,
+      from: { identifier: "sender", displayName: `${source} sender` },
+      to: [],
+      snippet: `Message from ${source}`,
+      receivedAtMs: Date.now(),
+      hasAttachments: false,
+      isRead: false,
+    });
+    /** Register an inbox reader whose list call settles on the test's terms. */
+    const registerInbox = (
+      source: string,
+      listMessages: () => Promise<unknown[]>,
+    ) =>
+      getDefaultTriageService().register({
+        source,
+        isAvailable: () => true,
+        capabilities: () => ({
+          list: true,
+          search: false,
+          manage: {},
+          send: { reply: false, new: false, schedule: false },
+          worlds: "single",
+          channels: "none",
+        }),
+        listMessages,
+      } as never);
+    /** A runtime the default triage-backed inbox loader can run against. */
+    const makeInboxRuntime = (
+      options: Parameters<typeof makeRuntime>[0] = {},
+    ) => {
+      const runtime = Object.assign(makeRuntime(options), {
+        getService: () => null,
+      });
+      registerCalendarTimeZoneResolver(runtime, async () => "UTC");
+      return runtime;
+    };
+    /**
+     * Start a brief and return once its loaders are running. The handler
+     * does real asynchronous work before it reaches them, so the fake clock
+     * may only be advanced after this resolves. Engagement history is the
+     * last loader started; by then every source's bound is counting.
+     */
+    const startBrief = async (
+      runtime: IAgentRuntime,
+      parameters: Record<string, unknown>,
+      engagement: () => Promise<never[]> = async () => [],
+    ) => {
+      let started: () => void = () => undefined;
+      const loadersRunning = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      setBriefComposers({
+        loadEngagementSummaries: () => {
+          started();
+          return engagement();
+        },
+      });
+      const state = { settled: false };
+      const result = callBrief(runtime, makeMessage(), parameters).finally(
+        () => {
+          state.settled = true;
+        },
+      );
+      await loadersRunning;
+      return { result, state };
+    };
+    const debugLines = (debug: { mock: { calls: unknown[][] } }) =>
+      debug.mock.calls.map(([line]) => String(line));
+    /**
+     * Advance past the bound of a loader that ignores its signal. Such a
+     * loader is abandoned one macrotask after the abort, and the fake clock
+     * runs a zero-delay timer queued during a tick one millisecond later.
+     */
+    const abandonAt = async (boundMs = BRIEF_SOURCE_TIMEOUT_MS_DEFAULT) => {
+      await vi.advanceTimersByTimeAsync(boundMs);
+      await vi.advanceTimersByTimeAsync(1);
+    };
+
+    beforeEach(() => {
+      __resetDefaultTriageServiceForTests();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      vi.setSystemTime(new Date("2026-10-08T03:19:44.000Z"));
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+      __resetDefaultTriageServiceForTests();
+    });
+
+    it("composes from the other sources when one never answers, and says it was not checked", async () => {
+      const reportError = vi.fn();
+      const prompts: string[] = [];
+      const signals: AbortSignal[] = [];
+      const debug = vi.spyOn(logger, "debug").mockImplementation(() => {});
+      setBriefComposers({
+        loadCalendar: async () => [calendarItem],
+        loadInbox: ({ signal }) => {
+          if (signal) signals.push(signal);
+          return never();
+        },
+        loadLife: async () => [],
+        loadCommitments: async () => [],
+      });
+      const brief = await startBrief(
+        makeRuntime({
+          reportError,
+          useModel: async (_type, params) => {
+            prompts.push(params.prompt);
+            return "Standup at 3. I could not check your inbox.";
+          },
+        }),
+        { action: "compose_morning" },
+      );
+
+      await vi.advanceTimersByTimeAsync(BRIEF_SOURCE_TIMEOUT_MS_DEFAULT - 1);
+      expect(brief.state.settled).toBe(false);
+      expect(signals[0]?.aborted).toBe(false);
+      await abandonAt(1);
+      const result = await brief.result;
+
+      const briefing = result.data?.briefing as LifeOpsBriefing;
+      expect(result.success).toBe(true);
+      expect(briefing.sections.calendar).toEqual([calendarItem]);
+      expect(briefing.sections.inbox).toEqual([]);
+      expect(briefing.sourceErrors).toEqual({ inbox: "unavailable" });
+      expect(briefing.narrative).toBe(
+        "Standup at 3. I could not check your inbox.",
+      );
+      // The model is told the inbox is unchecked, not that it is empty.
+      const payload = JSON.parse(
+        prompts[0].slice(prompts[0].indexOf("Data:\n") + 6),
+      ) as { sourceErrors?: unknown };
+      expect(payload.sourceErrors).toEqual({ inbox: "unavailable" });
+      expect(prompts[0]).toContain("are unavailable, not empty");
+      expect(prompts[0]).toContain("Never claim it has no items");
+      // The abandoned loader is told to stop, and the cause is diagnosable.
+      expect(signals[0]?.aborted).toBe(true);
+      expect(reportError).toHaveBeenCalledTimes(1);
+      expect(reportError).toHaveBeenCalledWith(
+        "Brief.loadInbox",
+        expect.objectContaining({
+          code: "BRIEF_SOURCE_TIMED_OUT",
+          context: {
+            source: "inbox",
+            timeoutMs: BRIEF_SOURCE_TIMEOUT_MS_DEFAULT,
+          },
+        }),
+        { source: "inbox" },
+      );
+      expect(debugLines(debug)).toEqual(
+        expect.arrayContaining([
+          expect.stringMatching(
+            /^\[BRIEF\] source=inbox outcome=timed_out durationMs=1000\d boundMs=10000$/,
+          ),
+          "[BRIEF] source=calendar outcome=ok durationMs=0 boundMs=10000",
+        ]),
+      );
+    }, 10_000);
+
+    it.each(["calendar", "life", "commitments"] as const)(
+      "bounds a %s source that never answers",
+      async (source) => {
+        setBriefComposers({
+          loadCalendar: async () => [],
+          loadInbox: async () => [],
+          loadLife: async () => [],
+          loadCommitments: async () => [],
+          ...(source === "calendar" ? { loadCalendar: () => never() } : {}),
+          ...(source === "life" ? { loadLife: () => never() } : {}),
+          ...(source === "commitments"
+            ? { loadCommitments: () => never() }
+            : {}),
+        });
+        const brief = await startBrief(makeRuntime(), {
+          action: "compose_morning",
+          format: "json",
+        });
+        await abandonAt();
+        const result = await brief.result;
+        const briefing = result.data?.briefing as LifeOpsBriefing;
+        expect(result.success).toBe(true);
+        expect(briefing.sourceErrors).toEqual({ [source]: "unavailable" });
+      },
+      10_000,
+    );
+
+    it("covers the evening recap's completed-today read with the same bound, not a second one", async () => {
+      setBriefComposers({
+        loadCalendar: () => never(),
+        loadInbox: async () => [],
+        loadLife: async () => [],
+        loadCommitments: async () => [],
+        loadCompletedToday: () => never(),
+      });
+      const brief = await startBrief(makeRuntime(), {
+        action: "compose_evening",
+        format: "json",
+      });
+      // Read after the other sources, a slow recap would cost a second bound.
+      await abandonAt();
+      expect(brief.state.settled).toBe(true);
+      const briefing = (await brief.result).data?.briefing as LifeOpsBriefing;
+      expect(briefing.sourceErrors).toEqual({
+        calendar: "unavailable",
+        completedToday: "unavailable",
+      });
+    }, 10_000);
+
+    it("does not wait on engagement history that never answers", async () => {
+      const reportError = vi.fn();
+      setBriefComposers({
+        loadCalendar: async () => [calendarItem],
+        loadInbox: async () => [],
+        loadLife: async () => [],
+        loadCommitments: async () => [],
+      });
+      const brief = await startBrief(
+        makeRuntime({ reportError }),
+        { action: "compose_morning", format: "json" },
+        () => never(),
+      );
+      await abandonAt();
+      const briefing = (await brief.result).data?.briefing as LifeOpsBriefing;
+      expect(briefing.sections.calendar).toEqual([calendarItem]);
+      expect(briefing.sourceErrors).toBeUndefined();
+      expect(reportError).toHaveBeenCalledWith(
+        "Brief.loadEngagementSummaries",
+        expect.objectContaining({ code: "BRIEF_SOURCE_TIMED_OUT" }),
+        { surface: "brief-editorial-engagement" },
+      );
+    }, 10_000);
+
+    it("reads the bound from the runtime setting and keeps the default for a malformed value", async () => {
+      setBriefComposers({
+        loadCalendar: () => never(),
+        loadInbox: async () => [],
+        loadLife: async () => [],
+        loadCommitments: async () => [],
+      });
+      const run = async (setting: unknown, elapsedMs: number) => {
+        const runtime = makeRuntime();
+        runtime.getSetting = ((key: string) =>
+          key === BRIEF_SOURCE_TIMEOUT_MS_SETTING
+            ? setting
+            : undefined) as IAgentRuntime["getSetting"];
+        const brief = await startBrief(runtime, {
+          action: "compose_morning",
+          format: "json",
+        });
+        await abandonAt(elapsedMs - 2);
+        expect(brief.state.settled).toBe(false);
+        await abandonAt(2);
+        expect((await brief.result).data?.briefing).toMatchObject({
+          sourceErrors: { calendar: "unavailable" },
+        });
+      };
+      expect(BRIEF_SOURCE_TIMEOUT_MS_DEFAULT).toBe(10_000);
+      await run("250", 250);
+      await run(4_000, 4_000);
+      await run("soon", BRIEF_SOURCE_TIMEOUT_MS_DEFAULT);
+      await run("0", BRIEF_SOURCE_TIMEOUT_MS_DEFAULT);
+    }, 10_000);
+
+    it("drops a result or rejection that arrives after the bound", async () => {
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => unhandled.push(reason);
+      process.on("unhandledRejection", onUnhandled);
+      let resolveInbox: (items: never[]) => void = () => undefined;
+      let rejectCalendar: (error: Error) => void = () => undefined;
+      const reportError = vi.fn();
+      setBriefComposers({
+        loadCalendar: () =>
+          new Promise<never[]>((_resolve, reject) => {
+            rejectCalendar = reject;
+          }),
+        loadInbox: () =>
+          new Promise<never[]>((resolve) => {
+            resolveInbox = resolve;
+          }),
+        loadLife: async () => [],
+        loadCommitments: async () => [],
+      });
+      try {
+        const brief = await startBrief(makeRuntime({ reportError }), {
+          action: "compose_morning",
+          format: "json",
+        });
+        await abandonAt();
+        const briefing = (await brief.result).data?.briefing as LifeOpsBriefing;
+        const delivered = structuredClone(briefing);
+        expect(briefing.sourceErrors).toEqual({
+          calendar: "unavailable",
+          inbox: "unavailable",
+        });
+        expect(reportError).toHaveBeenCalledTimes(2);
+
+        resolveInbox([
+          {
+            id: "late",
+            channel: "discord",
+            senderName: "late sender",
+            snippet: "arrived after the brief",
+            urgency: "unknown",
+            classification: "unread",
+          } as never,
+        ]);
+        rejectCalendar(new Error("calendar failed after the brief"));
+        // Node reports an unhandled rejection after the microtask queue
+        // drains; give it full turns of the real event loop to do so.
+        await new Promise((resolve) => setImmediate(resolve));
+        await new Promise((resolve) => setImmediate(resolve));
+
+        expect(briefing).toEqual(delivered);
+        expect(briefing.sections.inbox).toEqual([]);
+        expect(reportError).toHaveBeenCalledTimes(2);
+        expect(unhandled).toEqual([]);
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
+      }
+    }, 10_000);
+
+    it("reads inbox connectors together so two slow ones fit inside one bound", async () => {
+      const started: string[] = [];
+      for (const source of ["discord", "slack"])
+        registerInbox(source, () => {
+          started.push(source);
+          return resolveAfter(6_000, [inboxRef(source)]);
+        });
+      const debug = vi.spyOn(logger, "debug").mockImplementation(() => {});
+      setBriefComposers({
+        loadCalendar: async () => [],
+        loadLife: async () => [],
+        loadCommitments: async () => [],
+      });
+      const brief = await startBrief(makeInboxRuntime(), {
+        action: "compose_morning",
+        format: "json",
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(started).toEqual(["discord", "slack"]);
+      await vi.advanceTimersByTimeAsync(6_000);
+      const briefing = (await brief.result).data?.briefing as LifeOpsBriefing;
+      expect(briefing.sections.inbox?.map((item) => item.id).sort()).toEqual([
+        "discord-item",
+        "slack-item",
+      ]);
+      expect(briefing.sourceErrors).toBeUndefined();
+      expect(debugLines(debug)).toEqual(
+        expect.arrayContaining([
+          "[BRIEF] inbox source=discord outcome=ok durationMs=6000 items=1",
+          "[BRIEF] inbox source=slack outcome=ok durationMs=6000 items=1",
+          `[BRIEF] source=inbox outcome=ok durationMs=6000 boundMs=${BRIEF_SOURCE_TIMEOUT_MS_DEFAULT}`,
+        ]),
+      );
+    }, 10_000);
+
+    it("keeps the inboxes that answered and marks the rest unchecked at the bound", async () => {
+      const reportError = vi.fn();
+      let finishDiscord: (refs: unknown[]) => void = () => undefined;
+      // The slow reader is registered first: read one after another, the
+      // fast one behind it would never be reached.
+      registerInbox(
+        "discord",
+        () =>
+          new Promise((resolve) => {
+            finishDiscord = resolve;
+          }),
+      );
+      registerInbox("slack", () => resolveAfter(50, [inboxRef("slack")]));
+      const debug = vi.spyOn(logger, "debug").mockImplementation(() => {});
+      setBriefComposers({
+        loadCalendar: async () => [],
+        loadLife: async () => [],
+        loadCommitments: async () => [],
+      });
+      const prompts: string[] = [];
+      const brief = await startBrief(
+        makeInboxRuntime({
+          reportError,
+          useModel: async (_type, params) => {
+            prompts.push(params.prompt);
+            return "One Slack message. Discord was not checked.";
+          },
+        }),
+        { action: "compose_morning" },
+      );
+      await vi.advanceTimersByTimeAsync(BRIEF_SOURCE_TIMEOUT_MS_DEFAULT);
+      const briefing = (await brief.result).data?.briefing as LifeOpsBriefing;
+
+      expect(briefing.sections.inbox?.map((item) => item.id)).toEqual([
+        "slack-item",
+      ]);
+      expect(briefing.sourceErrors).toEqual({ inbox: "partial" });
+      const payload = JSON.parse(
+        prompts[0].slice(prompts[0].indexOf("Data:\n") + 6),
+      ) as { sourceErrors?: unknown };
+      expect(payload.sourceErrors).toEqual({ inbox: "partial" });
+      expect(prompts[0]).toContain(
+        "partial means some inboxes could not be checked",
+      );
+      expect(reportError).toHaveBeenCalledTimes(1);
+      expect(reportError).toHaveBeenCalledWith(
+        "Brief.loadInbox",
+        expect.objectContaining({ code: "BRIEF_SOURCE_TIMED_OUT" }),
+        { source: "inbox", messageSource: "discord" },
+      );
+      expect(debugLines(debug)).toEqual(
+        expect.arrayContaining([
+          `[BRIEF] inbox source=discord outcome=timed_out durationMs=${BRIEF_SOURCE_TIMEOUT_MS_DEFAULT}`,
+          `[BRIEF] source=inbox outcome=returned_at_bound durationMs=${BRIEF_SOURCE_TIMEOUT_MS_DEFAULT} boundMs=${BRIEF_SOURCE_TIMEOUT_MS_DEFAULT}`,
+        ]),
+      );
+
+      // The Discord read finishing later cannot add to the delivered brief.
+      const delivered = structuredClone(briefing);
+      finishDiscord([inboxRef("discord")]);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(briefing).toEqual(delivered);
+    }, 10_000);
+
+    it("marks the inbox unchecked, not empty, when its only reader runs out of time", async () => {
+      registerInbox("discord", () => never());
+      setBriefComposers({
+        loadCalendar: async () => [calendarItem],
+        loadLife: async () => [],
+        loadCommitments: async () => [],
+      });
+      const brief = await startBrief(makeInboxRuntime(), {
+        action: "compose_morning",
+        format: "json",
+      });
+      await vi.advanceTimersByTimeAsync(BRIEF_SOURCE_TIMEOUT_MS_DEFAULT);
+      const briefing = (await brief.result).data?.briefing as LifeOpsBriefing;
+      expect(briefing.sections.calendar).toEqual([calendarItem]);
+      expect(briefing.sections.inbox).toEqual([]);
+      expect(briefing.sourceErrors).toEqual({ inbox: "unavailable" });
+    }, 10_000);
   });
 
   describe("empty inputs", () => {

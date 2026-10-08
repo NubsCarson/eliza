@@ -17,7 +17,7 @@ const message = { content: { text: "" } } as Memory;
 describe("DISCOVER_ACTIONS coaching failures", () => {
   it.each([
     ["an unknown mode", { mode: "list" }],
-    ["names combined with a query", { names: [], query: "create new note" }],
+    ["a blank name beside a query", { names: [""], query: "create new note" }],
     ["an empty load without task context", {}],
   ])(
     "marks %s non-retryable and skips the identical repeat",

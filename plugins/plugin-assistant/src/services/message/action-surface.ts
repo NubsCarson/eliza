@@ -349,6 +349,11 @@ export function retrieveContextualPlannerActions(args: {
   /** Explicit discovery: a domain inferred from intent wording adds its
    * members to the ranked search instead of replacing it. */
   explicitDiscovery?: boolean;
+  /** Domains the planner's own discovery query names, passed when a search
+   * scoped to them returned only tools the planner already holds. They behave
+   * like a domain inferred from an intent, with the query as the operation
+   * text. */
+  queryContexts?: readonly string[];
 }): {
   actions: Action[];
   matchCount: number;
@@ -380,8 +385,19 @@ export function retrieveContextualPlannerActions(args: {
       .map(normalizeContextId)
       .filter((context) => context !== "general" && context !== "simple"),
   );
+  const queryDomains = new Set(
+    (args.queryContexts ?? [])
+      .map(normalizeContextId)
+      .filter(
+        (context) =>
+          context !== "general" &&
+          context !== "simple" &&
+          !declaredDomains.has(context),
+      ),
+  );
   const domains = new Set([
     ...declaredDomains,
+    ...queryDomains,
     ...pendingActionContexts(
       args.actions,
       args.intents,
@@ -632,7 +648,10 @@ export function retrieveContextualPlannerActions(args: {
     );
     let operationNames = preferredOperationNames(
       domain !== undefined && !declaredDomains.has(domain)
-        ? (args.intents ?? [])
+        ? [
+            ...(queryDomains.has(domain) ? [args.query] : []),
+            ...(args.intents ?? []),
+          ]
             .map(positiveIntentText)
             .filter(Boolean)
             .join("\n")
@@ -797,7 +816,11 @@ export function retrieveContextualPlannerActions(args: {
     // DISCOVER_ACTIONS {} loaded only WEB_FETCH, WEB_SEARCH and ATTACHMENT,
     // and TASKS, whose routing hint covers pages hosted at a live link, was
     // never eligible (live 2026-10-07, step-1791393701819-vx66yx). The global
-    // ranking competes for the slots the domain members leave.
+    // ranking competes for the slots the domain members leave. A domain the
+    // planner's own query names gets the same treatment in `queryContexts`:
+    // "build deploy publish static web app page to nubilio.org apps path"
+    // requests no web operation, loaded the same three web reads and left
+    // TASKS out (live 2026-10-08, step-1791429033817-826yz3).
     if (
       args.explicitDiscovery &&
       domain !== undefined &&
