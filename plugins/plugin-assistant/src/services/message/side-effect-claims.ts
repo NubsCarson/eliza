@@ -775,7 +775,7 @@ function claimQuoteContext(
 // explicit uncertainty, not an assertion of that proposition. Ending at the
 // claim prevents uncertainty about an earlier clause from hiding a later claim.
 const UNCERTAIN_EMPTY_CLAIM_LEAD_PATTERN =
-  /\bi\s+(?:cannot|can\s+not|can['’]t|do\s+not|don['’]t|am\s+not\s+able\s+to)\s+(?:say|conclude|confirm|verify|establish|assert|tell)(?:\s+(?:for\s+(?:certain|sure)|with\s+confidence))?\s+(?:that\s+)?$/i;
+  /\bi(?:\s+(?:cannot|can\s+not|can['’]t|could\s+not|couldn['’]t|do\s+not|don['’]t)|(?:['’]m|\s+am|\s+was)\s+(?:not\s+able|unable)\s+to|\s+wasn['’]t\s+able\s+to)\s+(?:say|conclude|confirm|verify|establish|assert|tell)(?:\s+(?:for\s+(?:certain|sure)|with\s+confidence))?\s+(?:that\s+)?$/i;
 
 /** True unless the claim at `index` is a quoted example, a conditional, explicit uncertainty or a question. */
 function claimIsAssertedAt(
@@ -874,9 +874,12 @@ const TRACKED_ITEM_STATE_CLAIM_PATTERNS: readonly RegExp[] = [
 
 export type TrackedItemFamily = "reminders" | "calendar" | "todos" | "notes";
 
-// The reply's own nouns name the family a claim is about ("it won't go off"
-// refers to the reminder named beside it). Without one the wording is not
-// about a tracked item ("the job won't fire twice").
+// The reply's own nouns name the family a claim is about: the ones in the
+// claim's sentence, so a family named only in another sentence is not part of
+// it. A claim whose sentence names none ("so it won't go off at 6:02. nothing
+// to flip.") refers to the nearest sentence that does, looking back first.
+// Without any the wording is not about a tracked item ("the job won't fire
+// twice").
 const TRACKED_ITEM_FAMILY_NOUNS: ReadonlyArray<[TrackedItemFamily, RegExp]> = [
   ["reminders", /\b(?:reminders?|alarms?)\b/i],
   ["calendar", /\b(?:calendars?|meetings?|appointments?)\b/i],
@@ -897,15 +900,29 @@ export function trackedItemStateClaimFamilies(
   const text = reply.trim();
   if (!text) return [];
   const quotes = claimQuoteContext(text);
-  const asserted = TRACKED_ITEM_STATE_CLAIM_PATTERNS.some((pattern) =>
-    [...text.matchAll(pattern)].some((match) =>
-      claimIsAssertedAt(text, quotes, match.index),
-    ),
+  const sentences = [...quotes.projection.matchAll(/[^.!?\n]+/g)].map(
+    (sentence) => ({
+      end: sentence.index + sentence[0].length,
+      families: TRACKED_ITEM_FAMILY_NOUNS.filter(([, noun]) =>
+        noun.test(sentence[0]),
+      ).map(([family]) => family),
+    }),
   );
-  if (!asserted) return [];
-  return TRACKED_ITEM_FAMILY_NOUNS.filter(([, noun]) =>
-    noun.test(quotes.projection),
-  ).map(([family]) => family);
+  const claimed = new Set<TrackedItemFamily>();
+  for (const pattern of TRACKED_ITEM_STATE_CLAIM_PATTERNS) {
+    for (const match of text.matchAll(pattern)) {
+      if (!claimIsAssertedAt(text, quotes, match.index)) continue;
+      const own = sentences.findIndex((sentence) => match.index < sentence.end);
+      const named = [
+        ...sentences.slice(0, own + 1).reverse(),
+        ...sentences.slice(own + 1),
+      ].find((sentence) => sentence.families.length > 0);
+      for (const family of named?.families ?? []) claimed.add(family);
+    }
+  }
+  return TRACKED_ITEM_FAMILY_NOUNS.map(([family]) => family).filter((family) =>
+    claimed.has(family),
+  );
 }
 // ── Progress-promise detection ──────────────────────────────────────────────
 // A short reply whose ENTIRE content is a promise to do work ("On it.",

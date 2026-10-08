@@ -104,11 +104,27 @@ describe("tracked-item state claims at egress", () => {
       "want me to check whether the reminder won't go off?",
       "if there's nothing to cancel, i'll leave your reminders alone.",
       "i can't confirm that it won't go off, so i'll check your reminders.",
+      "i couldn't confirm that it won't go off, so i'll check your reminders.",
+      "i'm unable to verify that it's still set. the reminder lookup failed.",
       "the webhook won't fire twice, nothing to cancel there.",
       "the app is still live at https://nubilio.org/apps/bubble-pop/",
     ]) {
       expect(trackedItemStateClaimFamilies(reply)).toEqual([]);
     }
+  });
+
+  it("takes the family from the claim's own sentence", () => {
+    // The calendar is named in another sentence, so the claim is not about it.
+    const reply =
+      "the stretch reminder won't go off now. next up on your calendar is the 3pm sync.";
+    expect(trackedItemStateClaimFamilies(reply)).toEqual(["reminders"]);
+    expect(verdict(reply, [reminderCancel])).toEqual({ verdict: "allow" });
+    // A claim whose sentence names no family keeps the nearest one.
+    expect(
+      trackedItemStateClaimFamilies(
+        "your calendar is busy tomorrow. i checked the bank reminder. it never saved.",
+      ),
+    ).toEqual(["reminders"]);
   });
 
   it("rejects a claim that no same-family read or cancel grounds", () => {
