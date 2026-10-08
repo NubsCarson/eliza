@@ -576,7 +576,7 @@ function resolveDeferredLifeDraftReuseMode(args: {
   /** Number of messages since the draft was stored. */
   turnsSinceDraft?: number;
   /** An explicit update whose target no saved item answers to. */
-  updateTargetUnsaved?: boolean;
+  updateTargetUnsaved: boolean;
 }): DeferredLifeDraftReuseMode | null {
   if (!args.draft) {
     return null;
@@ -608,7 +608,7 @@ function resolveDeferredLifeDraftReuseMode(args: {
     explicitOperation === "update" &&
     draftOperation.startsWith("create_") &&
     args.llmMode === "edit" &&
-    args.updateTargetUnsaved === true;
+    args.updateTargetUnsaved;
   if (
     explicitOperation &&
     !explicitOperationMatchesDraft &&
@@ -4850,6 +4850,7 @@ async function runLifeOperationHandlerInner(
   );
   const draftKind: LifeKind =
     deferredDraft?.operation === "create_goal" ? "goal" : "definition";
+  const domain = detailString(details, "domain") as LifeOpsDomain | undefined;
   // Only the narrow update-vs-preview case pays for this lookup; a saved
   // target keeps the ordinary update path and leaves the preview untouched.
   // It reads the update branch's own plan, target and owner text. A routed
@@ -4868,9 +4869,9 @@ async function runLifeOperationHandlerInner(
       updateTargetUnsaved = !(await lifeUpdateTargetNamesSavedItem({
         service,
         kind: draftKind,
-        target: lifeOperationTargetName(params, explicitActionPlan.params),
+        target: lifeOperationTargetName(params, undefined),
         ownerText: messageText(message) || requestIntent,
-        domain: detailString(details, "domain") as LifeOpsDomain | undefined,
+        domain,
       }));
     } catch (err) {
       // error-policy:J1 This lookup runs ahead of the action boundary's try; a typed domain failure still settles as the boundary's rejected service_error result.
@@ -4932,8 +4933,7 @@ async function runLifeOperationHandlerInner(
           confidence: 1,
           missing: [] as ExtractedLifeMissingField[],
           operation: "create",
-          kind:
-            deferredDraft.operation === "create_goal" ? "goal" : "definition",
+          kind: draftKind,
           shouldAct: true,
         }
       : (explicitActionPlan ??
@@ -5094,7 +5094,6 @@ async function runLifeOperationHandlerInner(
       },
     };
   }
-  const domain = detailString(details, "domain") as LifeOpsDomain | undefined;
   const ownership = requestedOwnership(domain);
   // Params extracted by the routing pass (resolveActionArgs) fill gaps the
   // planner left open — snooze minutes/preset and the target especially.
