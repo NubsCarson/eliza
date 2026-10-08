@@ -5352,22 +5352,18 @@ export class OrchestratorTaskService extends Service {
     } catch (sendErr) {
       // error-policy:J1 boundary — an inconclusive verifier plus an unavailable
       // worker is surfaced to a human instead of remaining stuck validating.
-      await this.store.addEvent({
-        id: randomUUID(),
+      await this.parkForOwner(
         taskId,
         sessionId,
-        eventType: "auto_verify_retry_failed",
-        summary:
-          "Verification was inconclusive and its retry could not be delivered; escalating to a human.",
-        data: {
+        "auto_verify_retry_failed",
+        "Verification was inconclusive and its retry could not be delivered; escalating to a human.",
+        {
           verifier,
           retryable: true,
           error: sendErr instanceof Error ? sendErr.message : String(sendErr),
         },
-        timestamp: Date.now(),
-        createdAt: nowIso(),
-      });
-      await this.advanceTaskStatus(taskId, "awaiting_user");
+      );
+      return;
     }
     this.emitChange(taskId);
   }
@@ -5559,22 +5555,18 @@ export class OrchestratorTaskService extends Service {
       // escalation (event + waiting_on_user), never a silent stall.
       // The kept-alive session could not take the follow-up — escalate rather
       // than silently leaving the task stuck in `validating`.
-      await this.store.addEvent({
-        id: randomUUID(),
+      await this.parkForOwner(
         taskId,
         sessionId,
-        eventType: "auto_verify_resend_failed",
-        summary:
-          "Automatic verification failed and the corrective follow-up could not be delivered; escalating to a human.",
-        data: {
+        "auto_verify_resend_failed",
+        "Automatic verification failed and the corrective follow-up could not be delivered; escalating to a human.",
+        {
           verifier,
           missing,
           error: sendErr instanceof Error ? sendErr.message : String(sendErr),
         },
-        timestamp: Date.now(),
-        createdAt: nowIso(),
-      });
-      await this.advanceTaskStatus(taskId, "awaiting_user");
+      );
+      return;
     }
     this.emitChange(taskId);
   }
