@@ -4,7 +4,10 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { triggerAction } from "../../../../packages/agent/src/actions/trigger.ts";
 import { todoAction } from "../../../plugin-todos/src/actions/todo.ts";
 import { todosRuntimePlugin } from "../../../plugin-todos/src/plugin.ts";
-import { createLifeOpsTestRuntime } from "../../test/helpers/runtime.js";
+import {
+  createLifeOpsTestRuntime,
+  seedOwnerReminder,
+} from "../../test/helpers/runtime.js";
 import { LifeOpsService } from "./service.js";
 
 let fixture: Awaited<ReturnType<typeof createLifeOpsTestRuntime>>;
@@ -22,27 +25,6 @@ afterAll(async () => {
   await fixture?.cleanup();
   vi.unstubAllEnvs();
 });
-
-async function saveOwnerReminder(title: string): Promise<void> {
-  await service.createDefinition({
-    title,
-    description: "",
-    kind: "habit",
-    timezone: "UTC",
-    priority: 3,
-    cadence: {
-      kind: "once",
-      dueAt: new Date(Date.now() + 1_200_000).toISOString(),
-    },
-    metadata: {
-      ownerSurface: "OWNER_REMINDERS",
-      nativeProjection: "in_app_only",
-    },
-    reminderPlan: {
-      steps: [{ channel: "in_app", offsetMinutes: 0, label: "Notify" }],
-    },
-  });
-}
 
 function ownerMessage(text: string): Memory {
   return {
@@ -85,7 +67,7 @@ it("carries no user-facing reminder claim for a TRIGGER call without a target", 
 // A cancel routed to TRIGGER_DELETE finds no trigger; the miss must point at
 // the owner reminder instead of reporting that no reminder exists.
 it("names the owner reminder that a TRIGGER_DELETE miss was looking for", async () => {
-  await saveOwnerReminder("Pay the electric bill");
+  await seedOwnerReminder(service, "Pay the electric bill");
   const result = await triggerAction.handler(
     fixture.runtime,
     ownerMessage("never mind, cancel the electric one"),
@@ -113,7 +95,7 @@ it("names the owner reminder that a TRIGGER_DELETE miss was looking for", async 
 // A cancel routed to TODO delete finds no todo; its not_found must point at
 // the owner reminder that holds the name.
 it("names the owner reminder that a TODO delete miss was looking for", async () => {
-  await saveOwnerReminder("call the bank");
+  await seedOwnerReminder(service, "call the bank");
   const result = await todoAction.handler(
     fixture.runtime,
     ownerMessage("never mind, cancel the bank one"),

@@ -25,7 +25,10 @@ import {
 import { collectV5PlannerCandidateActions } from "../../../plugin-assistant/src/services/message/action-surface.ts";
 import { runV5MessageRuntimeStage1 } from "../../../plugin-assistant/src/services/message/pipeline.ts";
 import { BUILTIN_RESPONSE_HANDLER_EVALUATORS } from "../../../plugin-assistant/src/services/message/stage1-evaluators.ts";
-import { createLifeOpsTestRuntime } from "../../test/helpers/runtime.js";
+import {
+  createLifeOpsTestRuntime,
+  seedOwnerReminder,
+} from "../../test/helpers/runtime.js";
 import { LifeOpsService } from "../lifeops/service.js";
 import {
   readRecentLifeSaveCache,
@@ -84,27 +87,6 @@ afterAll(async () => {
   vi.useRealTimers();
 });
 
-async function seed(title: string) {
-  return service.createDefinition({
-    title,
-    description: "Original reminder description",
-    kind: "habit",
-    timezone: "UTC",
-    priority: 3,
-    cadence: {
-      kind: "once",
-      dueAt: new Date(Date.now() + 3_600_000).toISOString(),
-    },
-    metadata: {
-      ownerSurface: "OWNER_REMINDERS",
-      nativeProjection: "in_app_only",
-    },
-    reminderPlan: {
-      steps: [{ channel: "in_app", offsetMinutes: 0, label: "Notify" }],
-    },
-  });
-}
-
 async function invoke(
   params: Record<string, unknown>,
   text: string,
@@ -137,7 +119,7 @@ async function invoke(
 }
 
 it("archives the selected reminder and preserves its plan, occurrence history, and unrelated edit fields", async () => {
-  const original = await seed("Sapphire goal reminder");
+  const original = await seedOwnerReminder(service, "Sapphire goal reminder");
   const occurrences = await service.repository.listOccurrencesForDefinition(
     fixture.runtime.agentId,
     original.definition.id,
@@ -213,7 +195,7 @@ function captureReplyGrounding() {
 }
 
 it("hands the cancellation to the planner's in-voice reply instead of a fixed line", async () => {
-  const original = await seed("Garnet voice reminder");
+  const original = await seedOwnerReminder(service, "Garnet voice reminder");
   const render = captureReplyGrounding();
   const result = await invoke(
     {
@@ -286,30 +268,24 @@ it("hands a missing cancellation target to the reply as evidence, not a fixed li
  */
 async function withThreeOneOffReminders(
   run: (seeded: {
-    plants: Awaited<ReturnType<typeof seed>>;
-    trash: Awaited<ReturnType<typeof seed>>;
-    dentist: Awaited<ReturnType<typeof seed>>;
+    plants: Awaited<ReturnType<typeof seedOwnerReminder>>;
+    trash: Awaited<ReturnType<typeof seedOwnerReminder>>;
+    dentist: Awaited<ReturnType<typeof seedOwnerReminder>>;
   }) => Promise<void>,
   othersDueInMinutes: readonly [number, number] = [-180, -2],
 ) {
-  const once = (title: string, offsetMinutes: number) =>
-    service.createDefinition({
-      title,
-      kind: "habit",
-      timezone: "UTC",
-      cadence: {
-        kind: "once",
-        dueAt: new Date(Date.now() + offsetMinutes * 60_000).toISOString(),
-      },
-      metadata: {
-        ownerSurface: "OWNER_REMINDERS",
-        nativeProjection: "in_app_only",
-      },
-    });
   const seeded = {
-    plants: await once("water the plants", othersDueInMinutes[0]),
-    trash: await once("Take the trash out", othersDueInMinutes[1]),
-    dentist: await once("Call dentist back", 19),
+    plants: await seedOwnerReminder(
+      service,
+      "water the plants",
+      othersDueInMinutes[0] * 60_000,
+    ),
+    trash: await seedOwnerReminder(
+      service,
+      "Take the trash out",
+      othersDueInMinutes[1] * 60_000,
+    ),
+    dentist: await seedOwnerReminder(service, "Call dentist back", 19 * 60_000),
   };
   try {
     await run(seeded);
@@ -385,8 +361,11 @@ it("does not offer a reminder with nothing left to fire as a cancel candidate un
 
 it("hands an ambiguous cancellation to the reply as candidates, not a fixed question", async () => {
   const render = captureReplyGrounding();
-  const before = await seed("Call Elena before the flight");
-  const after = await seed("Call Elena after landing");
+  const before = await seedOwnerReminder(
+    service,
+    "Call Elena before the flight",
+  );
+  const after = await seedOwnerReminder(service, "Call Elena after landing");
   try {
     const result = await invoke(
       { action: "cancel", target: "elena call" },
@@ -430,8 +409,11 @@ it("hands an ambiguous cancellation to the reply as candidates, not a fixed ques
 });
 
 it("keeps canonical cancel separate from the recent-save delete/undo path", async () => {
-  const selected = await seed("Selected cancellation reminder");
-  const recent = await seed("Unrelated recent save");
+  const selected = await seedOwnerReminder(
+    service,
+    "Selected cancellation reminder",
+  );
+  const recent = await seedOwnerReminder(service, "Unrelated recent save");
   let message: Memory | undefined;
   const recentSave = {
     definitionId: recent.definition.id,
@@ -464,7 +446,10 @@ it("keeps canonical cancel separate from the recent-save delete/undo path", asyn
 it.each(["archived", "paused", "completed"])(
   "ordinary update cannot acquire %s status authority",
   async (status) => {
-    const original = await seed(`Ordinary update ${status}`);
+    const original = await seedOwnerReminder(
+      service,
+      `Ordinary update ${status}`,
+    );
     const result = await invoke(
       {
         action: "update",
@@ -486,7 +471,7 @@ it.each(["archived", "paused", "completed"])(
 );
 
 it("does not let a non-owner cancellation write the stored reminder", async () => {
-  const original = await seed("Owner-only cancellation");
+  const original = await seedOwnerReminder(service, "Owner-only cancellation");
   const result = await invoke(
     { action: "cancel", target: original.definition.id },
     "Cancel this reminder.",
@@ -505,8 +490,14 @@ it.each([
 ] as const)(
   "%s resolves an exact reminder definition ID to its caller-owned occurrence",
   async (action, expectedState) => {
-    const original = await seed(`Definition-selected reminder ${action}`);
-    const unrelated = await seed(`Unrelated reminder ${action}`);
+    const original = await seedOwnerReminder(
+      service,
+      `Definition-selected reminder ${action}`,
+    );
+    const unrelated = await seedOwnerReminder(
+      service,
+      `Unrelated reminder ${action}`,
+    );
     const [occurrence] = await service.repository.listOccurrencesForDefinition(
       fixture.runtime.agentId,
       original.definition.id,
@@ -541,7 +532,10 @@ it.each([
 );
 
 it("does not let a non-owner complete a definition-selected reminder", async () => {
-  const original = await seed("Owner-only definition-selected completion");
+  const original = await seedOwnerReminder(
+    service,
+    "Owner-only definition-selected completion",
+  );
   const [occurrence] = await service.repository.listOccurrencesForDefinition(
     fixture.runtime.agentId,
     original.definition.id,
@@ -561,7 +555,10 @@ it("does not let a non-owner complete a definition-selected reminder", async () 
 });
 
 it("rejects an ambiguous definition without completing either occurrence", async () => {
-  const original = await seed("Ambiguous definition-selected completion");
+  const original = await seedOwnerReminder(
+    service,
+    "Ambiguous definition-selected completion",
+  );
   const [occurrence] = await service.repository.listOccurrencesForDefinition(
     fixture.runtime.agentId,
     original.definition.id,
@@ -596,7 +593,10 @@ it("rejects an ambiguous definition without completing either occurrence", async
 });
 
 it("does not substitute a title when the exact definition UUID is unknown", async () => {
-  const original = await seed("Known title with unknown definition target");
+  const original = await seedOwnerReminder(
+    service,
+    "Known title with unknown definition target",
+  );
   const result = await invoke(
     {
       action: "complete",
@@ -696,7 +696,10 @@ it("rejects another owner's exact reminder definition ID", async () => {
 });
 
 it("rejects an exact reminder reference outside the requested domain", async () => {
-  const original = await seed("Domain-bound definition-selected completion");
+  const original = await seedOwnerReminder(
+    service,
+    "Domain-bound definition-selected completion",
+  );
   const [occurrence] = await service.repository.listOccurrencesForDefinition(
     fixture.runtime.agentId,
     original.definition.id,
@@ -719,7 +722,7 @@ it("rejects an exact reminder reference outside the requested domain", async () 
 });
 
 async function reminderSource(
-  original: Awaited<ReturnType<typeof seed>>,
+  original: Awaited<ReturnType<typeof seedOwnerReminder>>,
   changes: Partial<Memory> = {},
 ) {
   if (changes.roomId && !(await fixture.runtime.getRoom(changes.roomId))) {
@@ -761,7 +764,10 @@ async function reminderSource(
 }
 
 it("executes source-bound Done through the promoted tool after API language augmentation", async () => {
-  const original = await seed("Actual promoted bound Done");
+  const original = await seedOwnerReminder(
+    service,
+    "Actual promoted bound Done",
+  );
   const { source, occurrence } = await reminderSource(original);
   const result = await invoke(
     { target: "Check the bound Done button" },
@@ -793,7 +799,10 @@ it.each([
 ] as const)(
   "routes typed %s from the captured tasks/household plan directly to %s",
   async (value, operation, state) => {
-    const original = await seed(`Stage-one typed choice ${value}`);
+    const original = await seedOwnerReminder(
+      service,
+      `Stage-one typed choice ${value}`,
+    );
     const { source, occurrence } = await reminderSource(original);
     const message = {
       id: crypto.randomUUID() as UUID,
@@ -918,7 +927,7 @@ it("does not fall back to household operations when the typed choice actor lacks
 });
 
 it("the message pipeline executes a typed Done without an ACTION_PLANNER or discovery call", async () => {
-  const original = await seed("Pipeline typed Done");
+  const original = await seedOwnerReminder(service, "Pipeline typed Done");
   const { source, occurrence } = await reminderSource(original);
   const message = {
     id: crypto.randomUUID() as UUID,
@@ -1203,8 +1212,11 @@ it.each([
 ] as const)(
   "binds clicked %s to the canonical source occurrence despite an unrelated planner target",
   async (value, state) => {
-    const original = await seed(`Bound choice ${value}`);
-    const other = await seed(`Concurrent reminder ${value}`);
+    const original = await seedOwnerReminder(service, `Bound choice ${value}`);
+    const other = await seedOwnerReminder(
+      service,
+      `Concurrent reminder ${value}`,
+    );
     const { source, occurrence } = await reminderSource(original);
     const result = await invoke(
       { action: "complete", target: other.definition.id },
@@ -1243,8 +1255,14 @@ it.each([
 ])(
   "rejects %s reminder choice sources without falling back to the planner target",
   async (mode) => {
-    const original = await seed(`Rejected source ${mode}`);
-    const other = await seed(`Protected planner target ${mode}`);
+    const original = await seedOwnerReminder(
+      service,
+      `Rejected source ${mode}`,
+    );
+    const other = await seedOwnerReminder(
+      service,
+      `Protected planner target ${mode}`,
+    );
     const { source, occurrence } = await reminderSource(original, {
       ...(mode === "foreign_room"
         ? { roomId: crypto.randomUUID() as UUID }
