@@ -42,60 +42,6 @@ const NOTES_CONTEXT: ContextDefinition = {
   cacheScope: "agent",
   roleGate: { minRole: "OWNER" },
 };
-
-/**
- * Conversational lead-ins stripped before matching a command ("hey X,", "ok,",
- * "also", "could u pls", "i need you to", "help me"). Mirrors LifeOps'
- * reminder-route DIRECT_REQUEST_LEAD_IN, plus bare greetings and the chat
- * spellings u/pls/plz; copied rather than imported because Notes does not
- * depend on LifeOps.
- */
-const DIRECT_REQUEST_LEAD_IN =
-  /^(?:(?:(?:hey|hi|hello)(?:\s+[\p{L}'’-]+)?[,!]|(?:hey|hi|hello|okay|ok|alright|also|and|then)[,!]?|please|pls|plz|(?:can|could|would|will)\s+(?:you|u)(?:\s+(?:please|pls|plz))?|i\s+(?:need|want)\s+(?:(?:you|u)\s+)?to|i(?:['’]d|\s+would)\s+like\s+(?:(?:you|u)\s+)?to|i\s+was\s+hoping\s+(?:you|u)\s+could|help\s+me)\s+)+/iu;
-
-/**
- * A direct note-creation command: the literal create/save/add-a-note form plus
- * the everyday dictation phrasings ("jot this down:", "make a note to …",
- * "note for me:"). Those are the ones that carry a date and otherwise lose the
- * turn to reminders. A bare "jot down" needs a delimiter, since "jot down some
- * ideas" is drafting.
- */
-const NOTE_CREATE_COMMAND =
-  /^(?:(?:create|save|add)\s+(?:(?:a|an|my|new)\s+)*notes?(?:\s|$|[,:])|(?:jot|write)\s+(?:this|that|it|these|those)\s+down(?=\s|$|[,.:;!?-])|(?:jot|write)\s+down\s*(?::|[–—]|-+\s)|(?:make|take)\s+a\s+(?:quick\s+)?note(?=\s|$|[,.:;!?])|note\s+(?:for|to)\s+(?:me|myself|self)\s*[:\-–—])/iu;
-
-/**
- * Where the command ends and the dictated note begins: a colon (not a clock
- * time's), a spaced or long dash, or an opening double quote. Whatever follows
- * is note content, so "Save a note: remind me to call mom" is still a note.
- */
-const DICTATION_DELIMITER = /(?<!\d):|:(?!\d)|\s-+\s|[–—"“]/u;
-
-/**
- * Command wording that asks for something other than a plain saved note.
- * "make a note to remind me at 5" also asks for a reminder, and forcing it into
- * the note route would bury that request; ordinary routing can select both
- * domains. Matched against the command only, never the dictated note.
- */
-const NON_NOTE_REQUEST: readonly RegExp[] = [
-  // Another store or a schedule: "remind me", "set an alarm", "on my
-  // calendar", "jot that down as a todo".
-  /\b(?:remind\s+(?:me|myself)|(?:set|add|create|schedule)\s+(?:(?:a|an|my)\s+)?(?:reminder|alarm)|(?:on|in|to)\s+(?:my|the)\s+calendar|as\s+an?\s+(?:to[-\s]?do|task|reminder|event|appointment))\b/iu,
-  // Another place: "write it down in the shared google doc" (but not "in my
-  // notes" or "in a note").
-  /\b(?:down\s+(?:in|into|on|onto)|note\s+(?:in|into))\s+(?:the|a|an|my|our|your|this|that)\s+(?!(?:[\p{L}'’-]+\s+){0,2}notes?\b)/iu,
-  // The idiom "take a note from someone's book".
-  /\btake\s+a\s+note\s+(?:from|out\s+of)\s+\S+\s+book\b/iu,
-  // Withdrawn on the spot: "jot this down? just kidding".
-  /\b(?:just\s+kidding|jk|never\s*mind|nvm)\b|[?!.,;]\s*(?:actually\s+)?(?:disregard|ignore|cancel|scratch|forget)\s+(?:it|this|that)\b/iu,
-];
-
-function isDirectNoteCreateRequest(text: string): boolean {
-  const request = text.trim().replace(DIRECT_REQUEST_LEAD_IN, "");
-  if (!NOTE_CREATE_COMMAND.test(request)) return false;
-  const command = request.split(DICTATION_DELIMITER, 1)[0] ?? request;
-  return !NON_NOTE_REQUEST.some((pattern) => pattern.test(command));
-}
-
 export const notesPlugin: Plugin = {
   name: "@elizaos/plugin-notes",
   description:
@@ -110,8 +56,11 @@ export const notesPlugin: Plugin = {
       contexts: ["notes"],
       // A backend save does not depend on an open Notes view. Only direct
       // creation commands seed this operation; drafting, reported speech,
-      // explanations, reminders and other CRUD requests retain ordinary routing.
-      matches: isDirectNoteCreateRequest,
+      // explanations and other CRUD requests retain ordinary routing.
+      matches: (text) =>
+        /^\s*(?:please\s+)?(?:create|save|add)\s+(?:(?:a|an|my|new)\s+)*notes?(?:\s|$|[,:])/iu.test(
+          text,
+        ),
     });
     registerDirectActionRoutingRule(runtime, {
       id: "notes.read",

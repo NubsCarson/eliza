@@ -68,3 +68,22 @@ export function resolveTrajectoryGate(
 
 	return { enabled: true, reason: "dev-default-on" };
 }
+
+const DEFAULT_TRAJECTORY_WRITE_DELAY_MS = 5_000;
+
+/**
+ * How long a queued trajectory write waits for the turn's later records to
+ * join it (`ELIZA_TRAJECTORY_WRITE_DELAY_MS`; 0 writes each record at once).
+ * The database capture queue and the file recorder both read it here, so the
+ * two stores share one default and one parse.
+ */
+export function resolveTrajectoryWriteDelayMs(
+	env: NodeJS.ProcessEnv = process.env,
+): number {
+	const raw = env.ELIZA_TRAJECTORY_WRITE_DELAY_MS?.trim();
+	if (!raw) return DEFAULT_TRAJECTORY_WRITE_DELAY_MS;
+	const value = Number(raw);
+	return Number.isFinite(value) && value >= 0
+		? value
+		: DEFAULT_TRAJECTORY_WRITE_DELAY_MS;
+}

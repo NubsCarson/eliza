@@ -60,7 +60,9 @@ import {
   replyClaimsCompletedSideEffect,
   replyClaimsEmptyTrackedWorkState,
   type TrackedItemFamily,
+  type TrackedItemStateClaim,
   trackedItemStateClaimFamilies,
+  trackedItemStateClaims,
 } from "./side-effect-claims.ts";
 import {
   getSourceReplyBinding,
@@ -284,8 +286,9 @@ export function appliedEffectReceiptIdsForReply(
 /**
  * An action result grounds only the capability it actually proves.
  * Empty tracked-work claims require a `resource:tracked-work` read action.
- * Tracked-item state claims require a successful read or cancel of every
- * claimed family in this turn.
+ * Tracked-item state claims require a read or cancel of every claimed family
+ * in this turn; a failed call grounds only what its not-found code or failed
+ * create shows.
  * Completion claims require exact action-owned or evaluator-authored text bound to an active
  * committed receipt from this turn — applied, or a replayed no-op proving the
  * desired state was already committed; bare success, previews, non-replayed
@@ -311,12 +314,12 @@ export function plannedReplyHasClaimGroundingReceipt(args: {
     ]),
   );
   if (args.kind === "tracked_item_state") {
-    const families = trackedItemStateClaimFamilies(args.reply);
+    const claims = trackedItemStateClaims(args.reply);
     return (
-      families.length > 0 &&
-      families.every((family) =>
+      claims.length > 0 &&
+      claims.every((claim) =>
         args.results.some((result) =>
-          resultReadsOrCancelsFamily(result, family, actionsByName),
+          resultGroundsTrackedItemClaim(result, claim, actionsByName),
         ),
       )
     );
@@ -408,31 +411,45 @@ const TRACKED_ITEM_FAMILY_TAGS: Record<TrackedItemFamily, readonly string[]> = {
   notes: ["resource:notes"],
 };
 
+const receiptIsForCreate = (receipt: { operation: string }): boolean =>
+  receipt.operation.toLowerCase().split(/[._]/).includes("create");
+
 /**
- * A successful call of a tool in `family` that read its store or changed an
+ * A call of a tool in the claim's family that read its store or changed an
  * existing item there (a cancel archives through an update). A create proves
- * only the item it made; a failure or not-found proves nothing.
+ * only the item it made. A failed call grounds a claim only through what its
+ * handler reported: a not-found code shows the item is not there, and a failed
+ * create shows only that its own item did not save ("the calendar hit a snag
+ * and didn't save the gym session yet"). Neither shows an item will not fire
+ * or is still live, and any other failure proves nothing: a rejected delete,
+ * an ambiguous target and a preview awaiting confirmation all leave the item
+ * in place (live 2026-10-07, step-1791354487154-12x6ni: a cancel that matched
+ * several reminders failed while the one it named stayed active).
  */
-function resultReadsOrCancelsFamily(
+function resultGroundsTrackedItemClaim(
   result: ActionResult,
-  family: TrackedItemFamily,
+  claim: TrackedItemStateClaim,
   actionsByName: ReadonlyMap<string, Action>,
 ): boolean {
-  if (result.success !== true) return false;
   const name =
     typeof result.data?.actionName === "string" ? result.data.actionName : "";
   const tags = actionsByName.get(normalizeActionIdentifier(name))?.tags ?? [];
-  if (!TRACKED_ITEM_FAMILY_TAGS[family].some((tag) => tags.includes(tag)))
+  if (!TRACKED_ITEM_FAMILY_TAGS[claim.family].some((tag) => tags.includes(tag)))
     return false;
-  const applied = (result.effectReceipts ?? []).filter(
-    (receipt) => receipt.outcome === "applied",
-  );
-  return !(
-    applied.length > 0 &&
-    applied.every((receipt) =>
-      receipt.operation.toLowerCase().split(/[._]/).includes("create"),
-    )
-  );
+  const receipts = result.effectReceipts ?? [];
+  if (result.success !== true) {
+    if (claim.asserts === "schedule") return false;
+    const failed = receipts.filter((receipt) => receipt.outcome === "failed");
+    // What a failed create could not find is never the item it was creating.
+    if (failed.some(receiptIsForCreate)) return claim.asserts === "unsaved";
+    return [
+      result.data?.error,
+      result.values?.error,
+      ...failed.map((receipt) => receipt.failure.code),
+    ].some((code) => typeof code === "string" && code.endsWith("NOT_FOUND"));
+  }
+  const applied = receipts.filter((receipt) => receipt.outcome === "applied");
+  return !(applied.length > 0 && applied.every(receiptIsForCreate));
 }
 
 /** Egress decision for a planner-composed final reply (see below). */
@@ -702,29 +719,27 @@ export function evaluatePlannedReplyEgress(args: {
       (args.evaluator.success === true && args.evaluator.decision === "FINISH"))
       ? withoutObservedTimestampLabels(reply, args.actionResults)
       : reply;
+  const claimsCompletion = replyClaimsCompletedSideEffect(assertionText, {
+    pendingWork: args.pendingWork,
+  });
   if (
-    replyClaimsCompletedSideEffect(assertionText, {
-      pendingWork: args.pendingWork,
+    claimsCompletion &&
+    !plannedReplyHasClaimGroundingReceipt({
+      kind: "completed_side_effect",
+      reply,
+      results: args.actionResults,
+      actions: args.actions,
+      evaluator: args.evaluator,
     })
   ) {
-    if (
-      plannedReplyHasClaimGroundingReceipt({
-        kind: "completed_side_effect",
-        reply,
-        results: args.actionResults,
-        actions: args.actions,
-        evaluator: args.evaluator,
-      })
-    ) {
-      return { verdict: "allow" };
-    }
     return {
       verdict: "reject",
       kind: "completed_side_effect",
     };
   }
-  // Grounding this claim allows only itself; an empty-collection claim in the
-  // same reply is still checked below.
+  // Grounding this claim allows only itself: a receipt for the completed
+  // change beside it proves nothing about another item's state, and an
+  // empty-collection claim in the same reply is still checked below.
   if (
     trackedItemStateClaimFamilies(reply).length > 0 &&
     !plannedReplyHasClaimGroundingReceipt({
@@ -736,6 +751,7 @@ export function evaluatePlannedReplyEgress(args: {
   ) {
     return { verdict: "reject", kind: "tracked_item_state" };
   }
+  if (claimsCompletion) return { verdict: "allow" };
   if (replyClaimsEmptyTrackedWorkState(reply)) {
     if (
       plannedReplyHasClaimGroundingReceipt({

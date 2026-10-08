@@ -4,7 +4,7 @@
  * startup warnings for policy keys that loosen a declared gate or match no
  * registered action.
  */
-import { promotedSubactionParentName } from "../actions/promote-subactions";
+import { promotedSubactionParent } from "../actions/promote-subactions";
 import { ElizaError } from "../errors";
 import { logger } from "../logger";
 import type { RoleGateRole } from "../types/contexts";
@@ -126,7 +126,7 @@ export function resolveActionRolePolicyRole(
 	const policy = readActionRolePolicy();
 	if (typeof action === "string") return policy[action];
 	const own = policy[action.name];
-	const parentName = promotedSubactionParentName(action);
+	const parentName = promotedSubactionParent(action);
 	const inherited = parentName ? policy[parentName] : undefined;
 	if (!own || !inherited) return own ?? inherited;
 	return roleRank(inherited) > roleRank(own) ? inherited : own;

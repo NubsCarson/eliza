@@ -2011,16 +2011,6 @@ export function enqueueStepWrite(
   });
   return current;
 }
-/** Default wait before a queued capture batch writes; see ELIZA_TRAJECTORY_WRITE_DELAY_MS. */
-export const DEFAULT_TRAJECTORY_WRITE_DELAY_MS = 5_000;
-export function resolveTrajectoryWriteDelayMs(): number {
-  const raw = process.env.ELIZA_TRAJECTORY_WRITE_DELAY_MS?.trim();
-  if (!raw) return DEFAULT_TRAJECTORY_WRITE_DELAY_MS;
-  const value = Number(raw);
-  return Number.isFinite(value) && value >= 0
-    ? value
-    : DEFAULT_TRAJECTORY_WRITE_DELAY_MS;
-}
 /**
  * Queue work that waits up to `delayMs` at the tail of its owner queue so later
  * captures can join it. Any other write on the owner, an explicit flush or

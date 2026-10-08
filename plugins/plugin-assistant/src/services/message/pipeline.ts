@@ -2589,7 +2589,7 @@ export async function runV5MessageRuntimeStage1(
         // as required, describes an operation that never ran. It is not a
         // completed answer to degrade to (live kjm9fv delivered "nothing to
         // cancel" for an active reminder); the failure reply reports the stop.
-        const stageOneDraftAwaitsExecution =
+        const stageOneDraftDescribesDeclaredWork =
           messageHandler.plan.intents?.some((intent) => intent.trim()) ===
             true ||
           (Array.isArray(messageHandler.plan.calendarReadBindings) &&
@@ -2599,7 +2599,7 @@ export async function runV5MessageRuntimeStage1(
             ));
         const preservedAnswer =
           prePatchStageOneReplyIsUngroundedAppliedClaim ||
-          stageOneDraftAwaitsExecution
+          stageOneDraftDescribesDeclaredWork
             ? undefined
             : prePatchStageOneReply?.trim();
         if (
