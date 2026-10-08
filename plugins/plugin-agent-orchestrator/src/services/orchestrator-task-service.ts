@@ -2482,18 +2482,6 @@ export class OrchestratorTaskService extends Service {
   ): Promise<void> {
     const record = isRecord(data) ? data : {};
     switch (event) {
-      case "ready":
-      case "reconnected":
-      case "tool_running":
-        // The session status and the weak `session_active` promotion were
-        // written with the event row (liveSessionWrite).
-        break;
-      case "message":
-      case "reasoning":
-        // Streamed text (and the stdout message for `message`) is written by
-        // the session's chunk buffer (writeStreamBuffer); an event reaching
-        // here carried no text.
-        break;
       case "plan": {
         // The sub-agent's checklist/plan snapshot (already sanitized in AcpService)
         // becomes the task's durable currentPlan, which drives the plan/checklist
