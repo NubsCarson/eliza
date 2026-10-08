@@ -240,9 +240,7 @@ function splitExtractList(extract: string): string[] {
   return paths.map((path) => path.trim()).filter((path) => path.length > 0);
 }
 
-type PathResolution =
-  | { value: unknown; keys: PathSegment[] }
-  | { miss: string; depth: number };
+type PathResolution = { value: unknown } | { miss: string; depth: number };
 
 /**
  * Walks `keys` from `root`. `*` maps the rest of the path over every item of
@@ -274,7 +272,7 @@ function resolveJsonKeys(
     };
   };
   const walk = (current: unknown, at: number): PathResolution => {
-    if (at === keys.length) return { value: current, keys: [...keys] };
+    if (at === keys.length) return { value: current };
     if (current === null || typeof current !== "object")
       return missAt(at, current);
     const key = keys[at] as PathSegment;
@@ -298,7 +296,6 @@ function resolveJsonKeys(
         value: Array.isArray(current)
           ? mapped.map(([, value]) => value)
           : Object.fromEntries(mapped),
-        keys: [...keys],
       };
     }
     let descriptor: PropertyDescriptor | undefined;
@@ -321,7 +318,10 @@ function resolveJsonKeys(
  * key that really contains brackets is never reinterpreted while it exists.
  * A miss reports the reading that got furthest.
  */
-function resolveExtractPath(root: unknown, path: string): PathResolution {
+function resolveExtractPath(
+  root: unknown,
+  path: string,
+): { value: unknown; keys: PathSegment[] } | { miss: string; depth: number } {
   const dotted = path
     .replace(/^\$(?=\.|\[|$)/, "")
     .replace(/\[(\d+|\*)\]/g, ".$1")
@@ -335,7 +335,7 @@ function resolveExtractPath(root: unknown, path: string): PathResolution {
   for (const keys of candidates) {
     if (!keys) continue;
     const resolved = resolveJsonKeys(root, keys);
-    if ("value" in resolved) return resolved;
+    if ("value" in resolved) return { value: resolved.value, keys };
     if (!furthest || resolved.depth > furthest.depth) furthest = resolved;
   }
   return (
