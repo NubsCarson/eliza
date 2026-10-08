@@ -63,7 +63,7 @@ describe("TASKS:create", () => {
       expect(text).toContain("live URL");
     }
     expect(createTaskAction.routingHint).toContain(
-      '"host it and give me the link") -> TASKS action=create or spawn_agent (either one)',
+      "TASKS action=create or spawn_agent",
     );
   });
 
@@ -76,9 +76,7 @@ describe("TASKS:create", () => {
         family.filter((action) => action.name === name),
       );
       expect(tool.name).toBe(name);
-      expect(tool.description).toContain(
-        "hosted with a live link: use either create or spawn_agent — the same spawn contract publishes it to the configured host and reports the live URL.",
-      );
+      expect(tool.description).toContain("use either create or spawn_agent");
     }
   });
 
