@@ -5215,8 +5215,10 @@ async function recordPlannerStage(args: {
   }
 }
 
-/** The rescue synthesis runs outside every other recorded stage. */
-async function recordReplyRecoveryStage(args: {
+/** The rescue synthesis runs outside every other recorded stage. It goes
+ * through the turn's recorder rather than recordReplyRecoveryStage, which
+ * reaches only the database step and not the trajectory file. */
+async function recordRescueSynthesisStage(args: {
   runtime: PlannerRuntime;
   recorder?: TrajectoryRecorder;
   trajectoryId?: string;
@@ -5257,7 +5259,7 @@ async function recordReplyRecoveryStage(args: {
       { err: (err as Error).message, trajectoryId: args.trajectoryId },
       "[TrajectoryRecorder] failed to record reply recovery stage",
     );
-    args.runtime.reportError?.("PlannerLoop.recordReplyRecovery", err, {
+    args.runtime.reportError?.("PlannerLoop.recordRescueSynthesis", err, {
       trajectoryId: args.trajectoryId,
     });
   }
@@ -8862,7 +8864,7 @@ async function rescueReplyFromSuccessfulResults(
       messages,
     });
     const usage = extractUsage(raw);
-    await recordReplyRecoveryStage({
+    await recordRescueSynthesisStage({
       runtime: params.runtime,
       recorder: params.recorder,
       trajectoryId: params.trajectoryId,
