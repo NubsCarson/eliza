@@ -709,6 +709,12 @@ export function retrieveActions(
           (messageEvidenceByParent.get(left.normalizedName) ?? 0)
         : 0) ||
       right.rrfScore - left.rrfScore ||
+      // Fusion ranks equal stage scores by name, so two results can fuse to
+      // the same value although one scored higher in a stage. Compare that
+      // evidence before the name: "... and call my phone now" tied
+      // PAGE_DELEGATE (keyword 1, bm25 0.88) with VOICE_CALL (keyword 1,
+      // bm25 1) and the name gave the one free slot to PAGE_DELEGATE.
+      stageEvidence(right) - stageEvidence(left) ||
       left.normalizedName.localeCompare(right.normalizedName)
     );
   });
@@ -1095,6 +1101,17 @@ function buildCandidatePatterns(
     }
   }
   return patterns;
+}
+/** One result's summed stage scores, each already normalized to [0, 1]. */
+function stageEvidence(result: {
+  stageScores: ActionRetrievalResult["stageScores"];
+}): number {
+  return roundScore(
+    Object.values(result.stageScores).reduce(
+      (sum, score) => sum + (score ?? 0),
+      0,
+    ),
+  );
 }
 function rankScores(scores: Map<string, number>): Map<string, number> {
   const ranked = new Map<string, number>();
