@@ -350,11 +350,9 @@ function resolveExtractPath(
   );
 }
 
-type WebFetchKind = "html" | "json" | "text";
-
 interface ExtractedBody {
   value: string;
-  kind: WebFetchKind;
+  kind: "html" | "json" | "text";
   extractResolved?: boolean;
   /** Outline-syntax path of the single JSON value `value` holds. */
   extractPath?: string;
@@ -521,20 +519,12 @@ const JSON_OUTLINE_MAX_PATHS = 48;
 const JSON_OUTLINE_MAX_DEPTH = 3;
 const REVISION_PATTERN = /^[0-9a-f]{64}$/;
 
-interface FetchedBody {
+interface FetchedBody extends ExtractedBody {
   /** The URL and extract the model asked for; continuations must repeat them. */
   url: string;
   extract: string | undefined;
-  text: string;
   revision: string;
-  kind: WebFetchKind;
-  extractResolved?: boolean;
-  /** Outline-syntax path of the JSON value `text` holds, when extract resolved. */
-  extractPath?: string;
-  /** `text` was built by extract (a `*` mapping or several paths). */
-  extractBuilt?: boolean;
-  extractMisses?: Record<string, string>;
-  /** Set when reading stopped at the byte ceiling; `text` is its first window. */
+  /** Set when reading stopped at the byte ceiling; `value` is its first window. */
   cut?: {
     declaredBytes?: number;
     /** Read under the JSON ceiling, to be parsed. */
@@ -582,7 +572,7 @@ function rememberBody(scope: string, body: FetchedBody): void {
   });
   let chars = 0;
   for (const entry of continuationBodies.values()) {
-    chars += entry.body.text.length;
+    chars += entry.body.value.length;
   }
   while (
     continuationBodies.size > 1 &&
@@ -592,7 +582,7 @@ function rememberBody(scope: string, body: FetchedBody): void {
     const [oldest, entry] = continuationBodies.entries().next().value ?? [];
     if (oldest === undefined || entry === undefined) break;
     continuationBodies.delete(oldest);
-    chars -= entry.body.text.length;
+    chars -= entry.body.value.length;
   }
 }
 
@@ -754,7 +744,7 @@ function pagedBodyResult(
   offset: number,
   supersededRevision?: string,
 ): ActionResult {
-  const total = body.text.length;
+  const total = body.value.length;
   if (offset >= total) {
     return failureToActionResult(
       {
@@ -764,10 +754,10 @@ function pagedBodyResult(
       { action: "WEB_FETCH", url: body.url, total_characters: total },
     );
   }
-  const start = normalizePageStart(body.text, offset);
-  const end = pageEnd(body.text, start);
+  const start = normalizePageStart(body.value, offset);
+  const end = pageEnd(body.value, start);
   const hasMore = end < total;
-  const page = body.text.slice(start, end);
+  const page = body.value.slice(start, end);
   const shown = `characters ${start}-${end} of ${total} (${body.kind})`;
   const nextCall = JSON.stringify({
     url: body.url,
@@ -801,7 +791,7 @@ function pagedBodyResult(
   let outline = "";
   if (hasMore && start === 0 && body.kind === "json" && !body.extractBuilt) {
     try {
-      outline = `JSON outline (${body.extractPath ? "full extract path from the response root" : "extract path"}: type):\n${jsonOutline(JSON.parse(body.text), body.extractPath ?? "")}\n`;
+      outline = `JSON outline (${body.extractPath ? "full extract path from the response root" : "extract path"}: type):\n${jsonOutline(JSON.parse(body.value), body.extractPath ?? "")}\n`;
     } catch {
       // error-policy:J3 the outline is an addressing aid; the page and
       // continuation remain complete without it.
@@ -980,21 +970,11 @@ export const webFetchAction: Action = {
         : extractBody(response.text, response.contentType, extract);
       const wellFormed = toWellFormedUnicode(extracted.value);
       const body: FetchedBody = {
+        ...extracted,
+        value: wellFormed,
         url,
         extract,
-        text: wellFormed,
         revision: sha256Text(wellFormed),
-        kind: extracted.kind,
-        ...(extracted.extractResolved !== undefined
-          ? { extractResolved: extracted.extractResolved }
-          : {}),
-        ...(extracted.extractPath !== undefined
-          ? { extractPath: extracted.extractPath }
-          : {}),
-        ...(extracted.extractBuilt ? { extractBuilt: true } : {}),
-        ...(extracted.extractMisses
-          ? { extractMisses: extracted.extractMisses }
-          : {}),
         ...(response.truncated
           ? {
               cut: {
