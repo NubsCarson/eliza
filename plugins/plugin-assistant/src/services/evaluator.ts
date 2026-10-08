@@ -815,6 +815,13 @@ export class EvaluatorService extends BaseService {
         : evaluator.incremental === true)
     );
   }
+  /** Background lanes; an index-only job runs only the context-index ones. */
+  private backgroundLanes(indexOnly: boolean): RegisteredEvaluator[] {
+    return this.runtime.evaluators.filter(
+      (entry) =>
+        this.isBackground(entry) && (!indexOnly || entry.contextIndex === true),
+    );
+  }
   /** Persist before the delivery barrier releases. No model inference runs here. */
   async enqueue(
     message: Memory,
@@ -852,12 +859,7 @@ export class EvaluatorService extends BaseService {
     options: EvaluatorRunOptions,
   ): Promise<void> {
     const contextIndexOnly = options.contextIndexOnly === true;
-    const background = this.runtime.evaluators.filter(
-      (entry) =>
-        this.isBackground(entry) &&
-        (!contextIndexOnly || entry.contextIndex === true),
-    );
-    if (background.length) {
+    if (this.backgroundLanes(contextIndexOnly).length) {
       if (!message.id)
         throw new ElizaError(
           "Background extraction requires a persisted message",
@@ -1198,15 +1200,10 @@ export class EvaluatorService extends BaseService {
               }
             // An index-only job runs only context-index lanes; memory
             // extraction keeps its own pending evidence for a semantic turn.
-            const contextIndexOnly = task.metadata?.contextIndexOnly === true;
             const indexContinuation =
               task.metadata?.contextIndexContinuation === true;
             const result = await this.runSelected(
-              this.runtime.evaluators.filter(
-                (entry) =>
-                  this.isBackground(entry) &&
-                  (!contextIndexOnly || entry.contextIndex === true),
-              ),
+              this.backgroundLanes(task.metadata?.contextIndexOnly === true),
               message,
               {
                 ...EMPTY_STATE,
