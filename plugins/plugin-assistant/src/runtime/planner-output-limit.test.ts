@@ -1,17 +1,8 @@
 /** Bounds the single compact replan after a planner response stops at its output-token ceiling. */
 
-import { ElizaError } from "@elizaos/core";
 import { describe, expect, it } from "vitest";
+import { modelOutputIncomplete } from "../__tests__/stage1/fixtures.js";
 import { runPlannerLoop } from "./planner-loop.ts";
-
-const outputStopped = (finishReason = "length") =>
-  new ElizaError(
-    `[openai] Model output did not complete successfully (${finishReason}).`,
-    {
-      code: "MODEL_OUTPUT_INCOMPLETE",
-      context: { provider: "openai", finishReason },
-    },
-  );
 
 const answer = JSON.stringify({
   completed: true,
@@ -27,7 +18,7 @@ describe("planner output-limit stop", () => {
       runtime: {
         useModel: async (_type, params) => {
           prompts.push(JSON.stringify(params.messages));
-          if (prompts.length === 1) throw outputStopped();
+          if (prompts.length === 1) throw modelOutputIncomplete();
           return answer;
         },
       },
@@ -47,7 +38,7 @@ describe("planner output-limit stop", () => {
         runtime: {
           useModel: async () => {
             calls++;
-            throw outputStopped();
+            throw modelOutputIncomplete();
           },
         },
         executeToolCall: async () => ({ success: true }),
@@ -64,7 +55,7 @@ describe("planner output-limit stop", () => {
         runtime: {
           useModel: async () => {
             calls++;
-            throw outputStopped("content_filter");
+            throw modelOutputIncomplete("content_filter");
           },
         },
         executeToolCall: async () => ({ success: true }),
@@ -81,7 +72,7 @@ describe("planner output-limit stop", () => {
       runtime: {
         useModel: async () => {
           calls++;
-          throw outputStopped();
+          throw modelOutputIncomplete();
         },
       },
       executeToolCall: async () => ({ success: true }),

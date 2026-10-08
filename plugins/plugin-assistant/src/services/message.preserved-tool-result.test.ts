@@ -40,6 +40,7 @@ import {
   registerDirectActionRoutingRule,
 } from "@elizaos/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { modelOutputIncomplete } from "../__tests__/stage1/fixtures.js";
 import type { PlannerToolResult } from "../runtime/planner-loop.ts";
 import {
   answerlessToolTurnReport,
@@ -1897,14 +1898,6 @@ describe("planner-loop death after a completed tool", () => {
     plannerExhaustionFailureReply:
       "ran out of attempts before i could finish that. try again or narrow it down.",
   };
-  const outputStopped = () =>
-    new ElizaError(
-      "[openai] Model output did not complete successfully (length).",
-      {
-        code: "MODEL_OUTPUT_INCOMPLETE",
-        context: { provider: "openai", finishReason: "length" },
-      },
-    );
 
   it.each([
     {
@@ -1915,7 +1908,7 @@ describe("planner-loop death after a completed tool", () => {
     },
     {
       failure: "an output-limit stop",
-      error: outputStopped(),
+      error: modelOutputIncomplete(),
       template: "plannerExhaustionFailureReply" as const,
       kind: "planner_exhaustion",
     },
@@ -1959,7 +1952,7 @@ describe("planner-loop death after a completed tool", () => {
       actionResult: { success: true },
       plannerCall: () => {
         plans++;
-        throw outputStopped();
+        throw modelOutputIncomplete();
       },
       templates: FAILURE_TEMPLATES,
     });
