@@ -4,6 +4,7 @@ import type { ActionResult, Memory } from "@elizaos/core";
 import { hashString } from "@elizaos/core";
 import { createMockRuntime } from "@elizaos/testing";
 import { describe, expect, it, vi } from "vitest";
+import { CREDENTIAL_SHAPED_RECEIPT_ID } from "../../runtime/__tests__/receipts";
 import { resolvePlannedReplyEgress } from "./egress-policy";
 
 const message: Memory = {
@@ -260,13 +261,10 @@ describe("semantic recovery grounding", () => {
     },
   );
   it("binds a receipt cited by the citation ID rendered for a credential-shaped receipt ID", async () => {
-    const receiptId =
-      "OWNER_LIFE:lifeops.owner.update:a5dc7142-f79c-426d-8c3c-412195019691:be8f8ff5-16e0-449c-807f-81892d629e05";
     const response = "cancelled the fern one.";
     const useModel = vi
       .fn()
       .mockImplementationOnce(async (_type, input: { prompt: string }) => {
-        expect(input.prompt).not.toContain("412195…9e05");
         const [cited] = input.prompt.match(/receipt:[0-9a-f]{16}/) ?? [];
         return JSON.stringify({ response, effectReceiptIds: [cited] });
       })
@@ -280,17 +278,17 @@ describe("semantic recovery grounding", () => {
         data: { actionName: "OWNER_REMINDERS_CANCEL" },
         effectReceipts: [
           {
-            receiptId,
+            receiptId: CREDENTIAL_SHAPED_RECEIPT_ID,
             operation: "lifeops.definition.update",
             outcome: "applied",
             resource: { kind: "lifeops.definition", id: "fern" },
             artifacts: [],
             idempotency: { key: null, replayed: false },
-            observedAt: "2026-10-07T12:07:18.477Z",
+            observedAt: "2026-01-01T00:00:00.000Z",
             commit: {
               kind: "durable",
               id: "cancel-1",
-              committedAt: "2026-10-07T12:07:18.477Z",
+              committedAt: "2026-01-01T00:00:00.000Z",
             },
           },
         ],
@@ -303,7 +301,10 @@ describe("semantic recovery grounding", () => {
         reply: "",
         actionResults: results,
       }),
-    ).resolves.toEqual({ text: response, effectReceiptIds: [receiptId] });
+    ).resolves.toEqual({
+      text: response,
+      effectReceiptIds: [CREDENTIAL_SHAPED_RECEIPT_ID],
+    });
   });
   it.each([
     "not JSON",

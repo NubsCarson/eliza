@@ -21,14 +21,12 @@ import {
   resolveReceiptCitations,
   withReceiptCitationIds,
 } from "../receipt-citations";
+import { CREDENTIAL_SHAPED_RECEIPT_ID as receiptId } from "./receipts";
 
-const receiptId =
-  "OWNER_LIFE:lifeops.owner.update:a5dc7142-f79c-426d-8c3c-412195019691:be8f8ff5-16e0-449c-807f-81892d629e05";
-const masked =
-  "OWNER_LIFE:lifeops.owner.update:a5dc7142-f79c-426d-8c3c-412195…9e05";
 const redactText = composeToolDiagnosticRedactor({
   redactSecrets: (text) => text,
 });
+const masked = redactText(receiptId);
 
 function cancelReceipt(id: string, resourceId: string): EffectReceipt {
   return {
@@ -51,7 +49,7 @@ function cancelReceipt(id: string, resourceId: string): EffectReceipt {
   };
 }
 
-const fern = cancelReceipt(receiptId, "be8f8ff5-16e0-449c-807f-81892d629e05");
+const fern = cancelReceipt(receiptId, "fern");
 
 async function evaluateCancel(
   receipts: EffectReceipt[],
@@ -132,9 +130,9 @@ describe("receipt citations survive credential-shaped receipt IDs", () => {
       success: true,
       effectReceiptIds: [receiptId],
     });
-    // Neither the masked form nor the credential-shaped span reaches the model.
-    expect(wire).not.toContain("…9e05");
-    expect(wire).not.toContain("412195019691:be8f8ff5");
+    // Neither the masked form nor the credential-shaped ID reaches the model.
+    expect(wire).not.toContain(masked);
+    expect(wire).not.toContain(receiptId);
   });
 
   it("resolves the masked display the live models copied from the result", async () => {
@@ -146,9 +144,10 @@ describe("receipt citations survive credential-shaped receipt IDs", () => {
   });
 
   it("keeps an ambiguous masked display unresolved while each alias binds its own receipt", async () => {
+    // Same masked display: the mask keeps only the ends of the matched span.
     const sibling = cancelReceipt(
-      "OWNER_LIFE:lifeops.owner.update:a5dc7142-f79c-426d-8c3c-412195019691:11111111-16e0-449c-807f-81892d629e05",
-      "11111111-16e0-449c-807f-81892d629e05",
+      receiptId.replace(":aaaaaaaa-", ":11111111-"),
+      "moss",
     );
     expect(redactText(sibling.receiptId)).toBe(masked);
     const ambiguous = await evaluateCancel([fern, sibling], () => masked);
@@ -207,7 +206,7 @@ describe("receipt citations survive credential-shaped receipt IDs", () => {
               ...pending,
             });
           const input = JSON.stringify(params.messages);
-          expect(input).not.toContain("…9e05");
+          expect(input).not.toContain(masked);
           return call("af7dbcad0", "REPLY", {
             text: "cancelled the fern one. you're good.",
             effectReceiptIds:

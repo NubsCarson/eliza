@@ -8,32 +8,18 @@ import { describe, expect, it } from "vitest";
 import { evaluatePlannedReplyEgress } from "../../services/message/egress-policy";
 import { runPlannerLoop } from "../planner-loop";
 import { runSubPlanner } from "../sub-planner";
+import { ACCEPTED_SPAWN_RECEIPT } from "./receipts";
 
 const DRAFT =
   "on it. popping some bubbles at https://nubilio.org/apps/bubble-pop, will ping you when it's up.";
 const SYNTHESIZED =
   "Started the bubble pop build in the background; the link follows when it is live.";
 
-const acceptedReceipt = {
-  receiptId: "spawn-receipt",
-  operation: "agent-orchestrator.tasks.spawn_agent",
-  resource: { kind: "acp.session", id: "session-1" },
-  artifacts: [],
-  idempotency: { key: null, replayed: false },
-  observedAt: "2026-10-07T11:33:10.675Z",
-  outcome: "applied" as const,
-  commit: {
-    kind: "provider_accepted" as const,
-    id: "session-1",
-    committedAt: "2026-10-07T11:33:10.675Z",
-  },
-};
-
 const spawnResult = {
   success: true,
   asyncHandoff: true,
   text: 'Spawned coding sub-agent "bubble pop toy web app" (claude). It is working asynchronously — its result is not available yet and will arrive as a follow-up message.',
-  effectReceipts: [acceptedReceipt],
+  effectReceipts: [ACCEPTED_SPAWN_RECEIPT],
   data: { actionName: "TASKS_SPAWN_AGENT" },
   continueChain: false,
 };
