@@ -3657,29 +3657,26 @@ export async function saveTrajectory(
   );
   const replaceAllSteps = options.changedStepIds === undefined;
   const changedStepIds = new Set(options.changedStepIds ?? []);
+  const requiresConditionalWrite =
+    options.requireActiveExisting === true ||
+    options.expectedUpdatedAt !== undefined;
+  const updatesLegacySnapshot =
+    replaceAllSteps || options.updateLegacySnapshot === true;
   // Upserts and explicit snapshot updates serialize every step anyway.
-  const writesLegacySnapshot =
-    replaceAllSteps ||
-    options.updateLegacySnapshot === true ||
-    !(
-      options.requireActiveExisting === true ||
-      options.expectedUpdatedAt !== undefined
-    );
+  const serializesAllSteps = updatesLegacySnapshot || !requiresConditionalWrite;
   const stepsToPersist = replaceAllSteps
     ? normalizeAllSteps()
-    : writesLegacySnapshot
+    : serializesAllSteps
       ? normalizeAllSteps().filter((step) => changedStepIds.has(step.stepId))
       : trajectory.steps
           .filter((step) => changedStepIds.has(step.stepId))
           .map((step) => normalizeStepForPersistence(trajectory.id, step));
-  const updateLegacyStepsSql =
-    replaceAllSteps || options.updateLegacySnapshot
-      ? "steps_json = EXCLUDED.steps_json,"
-      : "";
-  const updateLegacyStepsValueSql =
-    replaceAllSteps || options.updateLegacySnapshot
-      ? `steps_json = ${serializeLegacySteps()},`
-      : "";
+  const updateLegacyStepsSql = updatesLegacySnapshot
+    ? "steps_json = EXCLUDED.steps_json,"
+    : "";
+  const updateLegacyStepsValueSql = updatesLegacySnapshot
+    ? `steps_json = ${serializeLegacySteps()},`
+    : "";
   // Current schema (Core TrajectoriesService): metrics_json / metadata_json /
   // reward_components_json. Prefer this so active/completed metrics are always
   // valid for strict Core readers that share the table.
@@ -3801,6 +3798,7 @@ export async function saveTrajectory(
       stepsToPersist,
       replaceAllSteps,
       {
+        requiresConditionalWrite,
         requireActiveExisting: options.requireActiveExisting === true,
         expectedUpdatedAt: options.expectedUpdatedAt,
         createOnly: options.createOnly === true,
@@ -3838,21 +3836,19 @@ async function persistTrajectoryAndSteps(
   steps: PersistedStep[],
   replaceAllSteps: boolean,
   precondition: {
+    requiresConditionalWrite: boolean;
     requireActiveExisting: boolean;
     expectedUpdatedAt?: string;
     createOnly: boolean;
   },
 ): Promise<void> {
-  const requiresConditionalWrite =
-    precondition.requireActiveExisting ||
-    precondition.expectedUpdatedAt !== undefined;
   // Materialize the chosen statement before yielding so caller mutations while
   // awaiting the database cannot alter the validated parent snapshot.
-  const parentWriteSql = requiresConditionalWrite
+  const parentWriteSql = precondition.requiresConditionalWrite
     ? parentUpdateSql
     : parentUpsertSql();
   await executeRawSqlTransaction(runtime, async (execute) => {
-    if (!requiresConditionalWrite) {
+    if (!precondition.requiresConditionalWrite) {
       await assertTrajectoryAgentOwnership(
         execute,
         trajectoryId,
