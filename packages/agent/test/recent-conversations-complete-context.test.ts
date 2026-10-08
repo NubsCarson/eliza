@@ -11,12 +11,7 @@ import {
 } from "@elizaos/core";
 import { createTestRuntime } from "@elizaos/testing/runtime";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import {
-  DEFAULT_RECENT_CONVERSATIONS_MAX_INLINE_CHARS,
-  RECENT_CONVERSATIONS_MAX_INLINE_CHARS_SETTING,
-  recentConversationsProvider,
-  resolveRecentConversationsMaxInlineChars,
-} from "../src/providers/recent-conversations.ts";
+import { recentConversationsProvider } from "../src/providers/recent-conversations.ts";
 
 const OWNER_ID = randomUUID() as UUID;
 const GUEST_ID = randomUUID() as UUID;
@@ -28,8 +23,9 @@ const BODIES = [
   "the dentist moved to thursday at 4pm",
   "remember the blue folder is in the car",
 ];
-// Far below the rendered inline history (header plus both bodies).
-const SMALL_CAP = "64";
+// A window whose inline share is far below the rendered history (header plus
+// both bodies).
+const SMALL_WINDOW_TOKENS = 100;
 
 let fixture: Awaited<ReturnType<typeof createTestRuntime>>;
 
@@ -105,27 +101,24 @@ async function currentTurn(roomId: UUID = CURRENT_ROOM): Promise<Memory> {
   return message;
 }
 
-async function withInlineCap<T>(cap: string, run: () => Promise<T>) {
-  fixture.runtime.setSetting(
-    RECENT_CONVERSATIONS_MAX_INLINE_CHARS_SETTING,
-    cap,
+async function withSmallPlannerWindow<T>(run: () => Promise<T>) {
+  fixture.runtime.registerModel(
+    ModelType.ACTION_PLANNER,
+    async () => "",
+    "small-window",
+    0,
+    { contextWindowTokens: SMALL_WINDOW_TOKENS },
   );
   try {
     return await run();
   } finally {
-    fixture.runtime.setSetting(
-      RECENT_CONVERSATIONS_MAX_INLINE_CHARS_SETTING,
-      null,
-    );
+    fixture.runtime.models.delete(ModelType.ACTION_PLANNER);
   }
 }
 
 const emptyState = { values: {}, data: {}, text: "" } as State;
 
 it("inlines every authorized cross-room body without a recall action", async () => {
-  expect(resolveRecentConversationsMaxInlineChars(fixture.runtime)).toBe(
-    DEFAULT_RECENT_CONVERSATIONS_MAX_INLINE_CHARS,
-  );
   const result = await recentConversationsProvider.get(
     fixture.runtime,
     await currentTurn(),
@@ -134,11 +127,10 @@ it("inlines every authorized cross-room body without a recall action", async () 
   for (const body of BODIES) expect(result.text).toContain(body);
   expect(result.overflowText).toBeUndefined();
   expect(result.values?.recentConversationCount).toBe(BODIES.length);
-  expect(result.values?.recentConversationsInline).toBe(true);
 }, 60_000);
 
 it("keeps every body inline over the limit when no permitted reader exists", async () => {
-  const result = await withInlineCap(SMALL_CAP, async () =>
+  const result = await withSmallPlannerWindow(async () =>
     recentConversationsProvider.get(
       fixture.runtime,
       await currentTurn(),
@@ -146,16 +138,13 @@ it("keeps every body inline over the limit when no permitted reader exists", asy
     ),
   );
   // No lossless alternative: the bodies stay complete, never truncated.
-  expect(result.text?.length).toBeGreaterThan(Number(SMALL_CAP));
   expect(result.text).toContain(
     "Stored conversations (complete authorized history):",
   );
   for (const body of BODIES) expect(result.text).toContain(body);
   expect(result.text).not.toContain("Stored conversation manifest");
   expect(result.overflowText).toBeUndefined();
-  expect(result.values?.recentConversationsInline).toBe(true);
   expect(result.values?.recentConversationCount).toBe(BODIES.length);
-  expect(result.data).toMatchObject({ inline: true, oversize: true });
 }, 60_000);
 
 it("keeps every body inline and only adds a room index when a recall action exists", async () => {
@@ -179,11 +168,10 @@ it("keeps every body inline and only adds a room index when a recall action exis
   expect(result.text).toContain(`roomId=${OTHER_ROOM}`);
   expect(result.overflowText).toBeUndefined();
   expect(result.values?.recentConversationCount).toBe(BODIES.length);
-  expect(result.values?.recentConversationsInline).toBe(true);
 }, 60_000);
 
 it("replaces the oversize history atomically with a complete room manifest when a permitted reader exists", async () => {
-  const result = await withInlineCap(SMALL_CAP, async () =>
+  const result = await withSmallPlannerWindow(async () =>
     recentConversationsProvider.get(
       fixture.runtime,
       await currentTurn(),
@@ -197,7 +185,6 @@ it("replaces the oversize history atomically with a complete room manifest when 
     "Stored conversations (complete authorized history):",
   );
   expect(text).toContain("Stored conversation manifest");
-  expect(text).toContain(`above the ${SMALL_CAP}-character inline limit`);
   expect(text).toContain(
     `${BODIES.length} stored message(s) across 1 authorized room(s)`,
   );
@@ -208,16 +195,11 @@ it("replaces the oversize history atomically with a complete room manifest when 
   // The current room stays with RECENT_MESSAGES-equivalent ownership rules.
   expect(text).not.toContain(`roomId=${CURRENT_ROOM}`);
   expect(result.overflowText).toBeUndefined();
-  expect(result.values?.recentConversationsInline).toBe(false);
   expect(result.values?.recentConversationCount).toBe(BODIES.length);
-  expect(result.data).toMatchObject({
-    inline: false,
-    maxInlineChars: Number(SMALL_CAP),
-  });
 }, 60_000);
 
 it("renders nothing for a non-owner-private destination even when the history is oversize", async () => {
-  const result = await withInlineCap(SMALL_CAP, async () =>
+  const result = await withSmallPlannerWindow(async () =>
     recentConversationsProvider.get(
       fixture.runtime,
       await currentTurn(GROUP_ROOM),
@@ -229,39 +211,24 @@ it("renders nothing for a non-owner-private destination even when the history is
   for (const body of BODIES) expect(result.text).not.toContain(body);
 }, 60_000);
 
-it("derives the limit from every reachable planner window and never widens it for an undeclared one", async () => {
-  const handler = async () => "";
-  fixture.runtime.registerModel(
-    ModelType.ACTION_PLANNER,
-    handler,
-    "declared-window",
-    0,
-    { contextWindowTokens: 100 },
-  );
-  // 20% of 100 tokens at 3.5 chars per estimated token.
-  expect(resolveRecentConversationsMaxInlineChars(fixture.runtime)).toBe(70);
-  const result = await recentConversationsProvider.get(
-    fixture.runtime,
-    await currentTurn(),
-    emptyState,
-  );
-  expect(result.values?.recentConversationsInline).toBe(false);
-  for (const body of BODIES) expect(result.text).not.toContain(body);
-
-  await withInlineCap("5000", async () => {
-    // An explicit operator setting wins over the declared window.
-    expect(resolveRecentConversationsMaxInlineChars(fixture.runtime)).toBe(
-      5000,
+it("uses the default limit when a reachable planner model declares no window", async () => {
+  const result = await withSmallPlannerWindow(async () => {
+    fixture.runtime.registerModel(
+      ModelType.TEXT_LARGE,
+      async () => "",
+      "unknown-window",
     );
+    try {
+      return await recentConversationsProvider.get(
+        fixture.runtime,
+        await currentTurn(),
+        emptyState,
+      );
+    } finally {
+      fixture.runtime.models.delete(ModelType.TEXT_LARGE);
+    }
   });
-
-  // A reachable fallback model with no declared window falls back to the default.
-  fixture.runtime.registerModel(
-    ModelType.TEXT_LARGE,
-    handler,
-    "unknown-window",
-  );
-  expect(resolveRecentConversationsMaxInlineChars(fixture.runtime)).toBe(
-    DEFAULT_RECENT_CONVERSATIONS_MAX_INLINE_CHARS,
-  );
+  // The small declared window alone gives a manifest; an undeclared one
+  // beside it must not derive a limit from the declared window.
+  for (const body of BODIES) expect(result.text).toContain(body);
 }, 60_000);

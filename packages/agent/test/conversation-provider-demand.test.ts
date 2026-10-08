@@ -8,6 +8,7 @@ import {
   attestDeliveryAudienceFromCanonicalRoom,
   ChannelType,
   type Memory,
+  ModelType,
   stringToUuid,
   type UUID,
 } from "@elizaos/core";
@@ -179,13 +180,20 @@ it("loads cross-room originals only for their selected context while preserving 
     );
     // Over the inline limit the bodies are replaced atomically by a manifest
     // whose own read contract, executed as written, returns the exact original.
-    runtime.setSetting("RECENT_CONVERSATIONS_MAX_INLINE_CHARS", "200");
+    // A planner model with a small declared window puts the limit below them.
+    runtime.registerModel(
+      ModelType.ACTION_PLANNER,
+      async () => "",
+      "small-window",
+      0,
+      { contextWindowTokens: 100 },
+    );
     const oversize = await recentConversationsProvider.get(
       runtime,
       message,
       emptyState,
     );
-    runtime.setSetting("RECENT_CONVERSATIONS_MAX_INLINE_CHARS", null);
+    runtime.models.delete(ModelType.ACTION_PLANNER);
     expect(oversize.text).not.toContain("END ORIGINAL");
     expect(oversize.text).not.toContain(corrected);
     expect(oversize.text).toContain(

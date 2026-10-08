@@ -61,16 +61,8 @@ function attachmentPromptSummary(attachments: readonly Media[]): string {
     .join(" ");
 }
 
-/** Operator override (positive integer) for the inline rendering's size limit, in characters. */
-export const RECENT_CONVERSATIONS_MAX_INLINE_CHARS_SETTING =
-  "RECENT_CONVERSATIONS_MAX_INLINE_CHARS";
-/**
- * Inline limit when no override is set and some reachable planner model
- * declares no context window: ~27K estimated tokens, about 20% of a 131K
- * window (live: Cerebras registers no window, while a 1M-char history was
- * rejected at 297K tokens against its 131,072-token limit).
- */
-export const DEFAULT_RECENT_CONVERSATIONS_MAX_INLINE_CHARS = 96_000;
+/** Inline limit when no reachable planner model declares a context window. */
+const DEFAULT_MAX_INLINE_CHARS = 96_000;
 /** Share of the smallest declared planner window the inline history may fill. */
 const INLINE_WINDOW_SHARE = 0.2;
 /** Inverse of core `estimateTokensFromChars` (3.5 chars per estimated token). */
@@ -96,19 +88,11 @@ function declaredPlannerWindowTokens(
   return declared.length === windows.length ? Math.min(...declared) : undefined;
 }
 
-/** Explicit setting, else a share of the declared planner window, else the default. */
-export function resolveRecentConversationsMaxInlineChars(
-  runtime: IAgentRuntime,
-): number {
-  const raw = runtime.getSetting(RECENT_CONVERSATIONS_MAX_INLINE_CHARS_SETTING);
-  const configured =
-    typeof raw === "number" || (typeof raw === "string" && raw.trim())
-      ? Number(raw)
-      : Number.NaN;
-  if (Number.isSafeInteger(configured) && configured > 0) return configured;
+/** A share of the declared planner window, else the default. */
+function resolveMaxInlineChars(runtime: IAgentRuntime): number {
   const windowTokens = declaredPlannerWindowTokens(runtime);
   return windowTokens === undefined
-    ? DEFAULT_RECENT_CONVERSATIONS_MAX_INLINE_CHARS
+    ? DEFAULT_MAX_INLINE_CHARS
     : Math.max(
         1,
         Math.floor(
@@ -296,7 +280,7 @@ export const recentConversationsProvider: Provider = {
         );
       }
       const inlineText = lines.join("\n");
-      const maxInlineChars = resolveRecentConversationsMaxInlineChars(runtime);
+      const maxInlineChars = resolveMaxInlineChars(runtime);
       const oversize = inlineText.length > maxInlineChars;
       if (!oversize || !recallCall) {
         if (oversize) {
@@ -321,9 +305,8 @@ export const recentConversationsProvider: Provider = {
           values: {
             recentConversationCount: sorted.length,
             recentConversationRoomCount: rooms.length,
-            recentConversationsInline: true,
           },
-          data: { rooms, inline: true, ...(oversize ? { oversize } : {}) },
+          data: { rooms },
         };
       }
 
@@ -370,14 +353,8 @@ export const recentConversationsProvider: Provider = {
         values: {
           recentConversationCount: sorted.length,
           recentConversationRoomCount: rooms.length,
-          recentConversationsInline: false,
         },
-        data: {
-          rooms,
-          inline: false,
-          inlineChars: inlineText.length,
-          maxInlineChars,
-        },
+        data: { rooms },
       };
     } catch (error) {
       // error-policy:J4 expose retrieval failure before a direct response can mistake it for empty history.
