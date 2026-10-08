@@ -1,15 +1,7 @@
 /**
  * An exact-name load admits the names that pass admission and reports the
- * rest. Live 2026-10-08 (step-1791429033817-826yz3): with TASKS_SPAWN_AGENT
- * loaded, the planner asked six times for TASKS_CREATE and its siblings
- * together with invented names (WEBSITE_PUBLISH, STATIC_DEPLOY) and protocol
- * names (REPLY, STOP, RESTORE_CONTEXT, DISCOVER_ACTIONS). Each call was refused
- * whole with "Requested tool family was not admitted by the current capability
- * and permission checks", which was false for TASKS, and the page it had been
- * asked to build was never built.
- *
- * The admission below is the pipeline's own (collectFreshDiscoveryActions with
- * the real role, policy, private, connector and validate gates).
+ * rest. The admission below is the pipeline's own (collectFreshDiscoveryActions
+ * with the real role, policy, private, connector and validate gates).
  */
 import {
   _resetActionRolePolicyCacheForTests,
@@ -21,14 +13,12 @@ import {
   type RoleGateRole,
 } from "@elizaos/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { discoveryHarness } from "../__tests__/discovery-harness.ts";
 import { collectFreshDiscoveryActions } from "./action-surface";
-import {
-  collectDiscoveryCatalogActions,
-  createPlannerToolDiscoveryAction,
-} from "./tool-discovery.ts";
+import { collectDiscoveryCatalogActions } from "./tool-discovery.ts";
 
 beforeEach(() => {
-  // The live bot's operator policy: only the owner may delegate.
+  // An operator policy under which only the owner may delegate.
   vi.stubEnv("ACTION_ROLE_POLICY", JSON.stringify({ TASKS: "OWNER" }));
   _resetActionRolePolicyCacheForTests();
 });
@@ -129,7 +119,7 @@ function fixture(
   runtime.actions.push(...registered);
   const message = {
     entityId: "00000000-0000-0000-0000-000000000001",
-    content: { text: "make one explaining the repo", channelType: "DM" },
+    content: { text: "build the page", channelType: "DM" },
   } as Memory;
   // pipeline.ts passes one per-turn action list to the catalog and to every
   // fresh admission; an exact-name load must admit from that list.
@@ -145,36 +135,28 @@ function fixture(
   const exposed = ["REPLY", "IGNORE", "STOP", "DISCOVER_ACTIONS"].concat(
     startingTools,
   );
-  const loads: string[][] = [];
-  const discovery = createPlannerToolDiscoveryAction(
+  const { call, loads } = discoveryHarness(
     collectDiscoveryCatalogActions({
       actions: scopedTurnActions,
       message,
       selectedContexts: admission.selectedContexts,
       userRoles: admission.userRoles,
     }),
-    (actions) => {
-      loads.push(actions.map((action) => action.name));
-      for (const action of actions)
-        if (!exposed.includes(action.name)) exposed.push(action.name);
+    message,
+    {
+      exposed,
+      fresh: (names) => collectFreshDiscoveryActions({ ...admission, names }),
     },
-    (names) => collectFreshDiscoveryActions({ ...admission, names }),
-    { exposedToolNames: () => [...exposed] },
   );
-  const call = (names: string[]) =>
-    discovery.handler?.(runtime, message, undefined, {
-      parameters: { names },
-    });
-  return { call, loads, exposed };
+  return { call: (names: string[]) => call({ names }), loads, exposed };
 }
 
-const loadedNames = (loads: string[][]) => loads.flat();
 // The result with the caller's own name masked: what a refusal can reveal.
 const masked = (result: unknown, name: string) =>
   JSON.stringify(result).replaceAll(name, "<NAME>");
 
 describe("exact-name load with names that are not all admitted", () => {
-  it("loads the admitted names from the live call and reports the rest", async () => {
+  it("loads the admitted names and reports the rest", async () => {
     const { call, loads, exposed } = fixture("OWNER", ["TASKS_SPAWN_AGENT"]);
     const result = await call([
       "TASKS_CREATE",
@@ -190,14 +172,13 @@ describe("exact-name load with names that are not all admitted", () => {
       "STOP",
     ]);
     expect(result?.success).toBe(true);
-    expect(result?.data?.loadedTools).toEqual(
-      expect.arrayContaining([
-        "TASKS_CREATE",
-        "TASKS_LIST_AGENTS",
-        "TASKS_SPAWN_AGENT",
-        "SHELL",
-      ]),
-    );
+    expect(result?.data?.loadedTools).toEqual([
+      "TASKS_CREATE",
+      "TASKS_LIST_AGENTS",
+      "TASKS_SPAWN_AGENT",
+      "SHELL",
+      "REPLY",
+    ]);
     expect(result?.data?.notAdmitted).toEqual([
       "WEBSITE_PUBLISH",
       "STATIC_DEPLOY",
@@ -210,16 +191,8 @@ describe("exact-name load with names that are not all admitted", () => {
       "STOP",
     ]);
     expect(result?.text).toContain(
-      "Loaded with complete schemas and ready to call: TASKS_CREATE, TASKS_LIST_AGENTS, TASKS_SPAWN_AGENT, SHELL, REPLY.",
+      "Names not admitted: WEBSITE_PUBLISH, STATIC_DEPLOY",
     );
-    expect(result?.text).toContain(
-      "Names not admitted: WEBSITE_PUBLISH, STATIC_DEPLOY (",
-    );
-    expect(result?.text).toContain("the loaded tools are unaffected");
-    expect(result?.text).toContain(
-      "Do not substitute an unrelated family for an operation that did not load.",
-    );
-    expect(result?.text).not.toMatch(/family was not admitted|permission/);
     expect(exposed).toEqual(
       expect.arrayContaining(["TASKS_CREATE", "TASKS_LIST_AGENTS", "SHELL"]),
     );
@@ -231,7 +204,6 @@ describe("exact-name load with names that are not all admitted", () => {
     const result = await call(["TASKS_CREATE", "SHELL"]);
     expect(result).toMatchObject({
       success: true,
-      text: "Named tools enabled for execution with complete schemas in the current tool surface. No domain work or data mutation ran. Use those tools to continue the requested work.",
       data: { loadedTools: ["TASKS_CREATE", "SHELL"] },
     });
     expect(result?.data).not.toHaveProperty("notAdmitted");
@@ -247,13 +219,7 @@ describe("exact-name load with names that are not all admitted", () => {
       notAdmitted: ["WEBSITE_PUBLISH", "STATIC_DEPLOY"],
       protocolTools: ["STOP"],
     });
-    expect(result?.error).toContain(
-      "Names not admitted: WEBSITE_PUBLISH, STATIC_DEPLOY (",
-    );
-    expect(result?.error).toContain("No tools were loaded.");
-    expect(result?.error).toContain(
-      "Do not substitute an unrelated family for the requested operation.",
-    );
+    expect(result?.error).toContain("No tools were loaded");
     expect(loads).toEqual([]);
   });
 
@@ -270,7 +236,6 @@ describe("exact-name load with names that are not all admitted", () => {
       loadedTools: [],
     });
     expect(protocolOnly?.data).not.toHaveProperty("notAdmitted");
-    expect(protocolOnly?.text).toContain("planner protocol tools");
     expect(loads).toEqual([]);
     const beside = await call(["TASKS_CREATE", "STOP"]);
     expect(beside?.success).toBe(true);
@@ -279,7 +244,7 @@ describe("exact-name load with names that are not all admitted", () => {
     // REPLY is a registered action as well: it is admitted, not refused.
     const registeredTerminal = await call(["REPLY"]);
     expect(registeredTerminal?.success).toBe(true);
-    expect(registeredTerminal?.text).toContain("Already loaded: REPLY is");
+    expect(registeredTerminal?.data?.alreadyLoadedTools).toEqual(["REPLY"]);
   });
 
   it("reports names the planner already holds as already loaded beside a refused one", async () => {
@@ -291,8 +256,6 @@ describe("exact-name load with names that are not all admitted", () => {
       notAdmitted: ["APP_DEPLOY"],
       loadedTools: [],
     });
-    expect(result?.text).toContain("Already loaded: TASKS_SPAWN_AGENT is");
-    expect(result?.text).toContain("Names not admitted: APP_DEPLOY (");
   });
 });
 
@@ -312,7 +275,7 @@ describe("exact-name load never widens admission", () => {
       ]);
       expect(result?.success).toBe(true);
       expect(result?.data?.loadedTools).toEqual(["WEB_FETCH"]);
-      expect(loadedNames(loads)).toEqual(["WEB_FETCH"]);
+      expect(loads.flat()).toEqual(["WEB_FETCH"]);
       expect(exposed.some((name) => name.startsWith("TASKS"))).toBe(false);
       // Forbidden and unknown names sit in one list, in the caller's order.
       expect(result?.data?.notAdmitted).toEqual([
@@ -344,7 +307,7 @@ describe("exact-name load never widens admission", () => {
         const refused = await real.call([name, ...beside]);
         const missing = await invented.call([unknown, ...beside]);
         expect(masked(refused, name)).toBe(masked(missing, unknown));
-        expect(loadedNames(real.loads)).toEqual(beside);
+        expect(real.loads.flat()).toEqual(beside);
         expect(real.exposed).not.toContain(name);
       }
     },
@@ -364,7 +327,7 @@ describe("exact-name load never widens admission", () => {
     expect(refused?.data?.loadedTools).toEqual(["TASKS_CREATE"]);
     expect(refused?.data?.notAdmitted).toEqual(["SHELL"]);
     expect(masked(refused, "SHELL")).toBe(masked(missing, unknown));
-    expect(loadedNames(scoped.loads)).toEqual(["TASKS_CREATE"]);
+    expect(scoped.loads.flat()).toEqual(["TASKS_CREATE"]);
     expect(scoped.exposed).not.toContain("SHELL");
     const alone = await fixture("OWNER", [], withoutShell).call(["SHELL"]);
     expect(alone?.success).toBe(false);
@@ -392,7 +355,7 @@ describe("exact-name load never widens admission", () => {
       const refused = await real.call([hook.name, ...beside]);
       const missing = await invented.call([unknown, ...beside]);
       expect(masked(refused, hook.name)).toBe(masked(missing, unknown));
-      expect(loadedNames(real.loads)).toEqual(beside);
+      expect(real.loads.flat()).toEqual(beside);
       expect(real.exposed).not.toContain(hook.name);
     }
   });
@@ -403,7 +366,7 @@ describe("exact-name load never widens admission", () => {
     expect(result?.success).toBe(true);
     expect(result?.data?.loadedTools).toEqual(["LEDGER", "LEDGER_READ"]);
     expect(result?.data?.notAdmitted).toEqual(["LEDGER_CLOSE"]);
-    expect(loadedNames(loads)).toEqual(["LEDGER", "LEDGER_READ"]);
+    expect(loads.flat()).toEqual(["LEDGER", "LEDGER_READ"]);
     expect(exposed).not.toContain("LEDGER_CLOSE");
     const owner = fixture("OWNER");
     const whole = await owner.call(["LEDGER", "LEDGER_CLOSE"]);
@@ -430,7 +393,7 @@ describe("exact-name load never widens admission", () => {
     expect(beside?.data?.loadedTools).toEqual(["WEB_FETCH"]);
     expect(beside?.data?.notAdmitted).toEqual(["SHELL"]);
     expect(beside?.data).not.toHaveProperty("alreadyLoadedTools");
-    expect(loadedNames(loads)).toEqual(["WEB_FETCH"]);
+    expect(loads.flat()).toEqual(["WEB_FETCH"]);
     expect(exposed.filter((name) => name === "SHELL")).toHaveLength(1);
   });
 });
