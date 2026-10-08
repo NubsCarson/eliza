@@ -273,14 +273,13 @@ describe("coding-tools WEB_FETCH", () => {
 
     expect(result.success, result.text).toBe(true);
     expect(result.text).toMatch(
-      /^\[WEB_FETCH partial body: characters 0-16000 of 262144 \(text\)\. The response body \(300000 bytes\) is larger than the 262144-byte read ceiling for HTML and text: reading stopped at 262144 bytes and only its first 262144 characters were kept for paging; nothing after them was read\. To get the rest, narrow the request: /,
+      /^\[WEB_FETCH partial body: characters 0-16000 of 262144 \(text\)\. The response body \(300000 bytes\) is larger than the 262144-byte read ceiling for HTML and text: only its first 262144 characters were kept for paging; nothing after them was read\. To get the rest, narrow the request: /,
     );
     expect(result.text).not.toContain("x".repeat(16_001));
     expect(result.data).toMatchObject({
       kind: "text",
       truncated: true,
       response_truncated: true,
-      bytes_read: 262_144,
       byte_ceiling: 262_144,
       declared_bytes: 300_000,
     });
@@ -1159,14 +1158,13 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
 
     expect(result.success, result.text).toBe(true);
     expect(result.text).toContain(
-      "The response body (size not declared) is larger than the 8388608-byte read ceiling for JSON: reading stopped at 8388608 bytes and only its first 262144 characters were kept for paging; nothing after them was read. A JSON body is parsed only when read whole, so this one was not parsed and extract did not apply. To get the rest, narrow the request: a more specific URL, a single-item endpoint, or fewer items per page (per_page/limit).",
+      "The response body (size not declared) is larger than the 8388608-byte read ceiling for JSON: only its first 262144 characters were kept for paging; nothing after them was read. A JSON body is parsed only when read whole, so this one was not parsed and extract did not apply. To get the rest, narrow the request: a more specific URL, a single-item endpoint, or fewer items per page (per_page/limit).",
     );
     expect(pageOf(result)).toBe(body.slice(0, PAGE));
     expect(result.data).toMatchObject({
       kind: "text",
       truncated: true,
       response_truncated: true,
-      bytes_read: 8 * 1024 * 1024,
       byte_ceiling: 8 * 1024 * 1024,
       extract_resolved: false,
       extract_note: expect.stringContaining("did not apply"),

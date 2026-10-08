@@ -65,10 +65,6 @@ export interface GuardedTextHttpResult {
   text: string;
   /** True when reading stopped at `maxBytes` before the body ended. */
   truncated: boolean;
-  /** Decoded body bytes received; at most `maxBytes`. */
-  bytesRead: number;
-  /** The byte ceiling applied to this response. */
-  maxBytes: number;
   /** Content-Length of a body sent without content encoding, when declared. */
   declaredBytes?: number;
 }
@@ -107,8 +103,8 @@ function isTextualContentType(contentType: string): boolean {
 async function readTextWithinLimit(
   response: Response,
   maxBytes: number,
-): Promise<{ text: string; bytesRead: number; truncated: boolean }> {
-  if (!response.body) return { text: "", bytesRead: 0, truncated: false };
+): Promise<{ text: string; truncated: boolean }> {
+  if (!response.body) return { text: "", truncated: false };
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   const chunks: Uint8Array[] = [];
@@ -122,7 +118,6 @@ async function readTextWithinLimit(
       if (bytes + value.byteLength > maxBytes) {
         await reader.cancel();
         chunks.push(value.subarray(0, maxBytes - bytes));
-        bytes = maxBytes;
         truncated = true;
         break;
       }
@@ -140,7 +135,7 @@ async function readTextWithinLimit(
   // A cut can split a UTF-8 sequence; its partial bytes are dropped rather
   // than flushed as U+FFFD.
   if (!truncated) text += decoder.decode();
-  return { text, bytesRead: bytes, truncated };
+  return { text, truncated };
 }
 
 /**
@@ -233,8 +228,10 @@ export async function guardedTextHttpRequest(
       void guarded.response.body?.cancel().catch(() => {});
       throw new Error(`Unsupported content type: ${contentType || "unknown"}`);
     }
-    const maxBytes = options.maxBytes(contentType);
-    const read = await readTextWithinLimit(guarded.response, maxBytes);
+    const read = await readTextWithinLimit(
+      guarded.response,
+      options.maxBytes(contentType),
+    );
     const declaredBytes = declaredBodyBytes(guarded.response.headers);
     return {
       ok: guarded.response.ok,
@@ -242,7 +239,6 @@ export async function guardedTextHttpRequest(
       url: guarded.finalUrl,
       contentType,
       ...read,
-      maxBytes,
       ...(declaredBytes !== undefined ? { declaredBytes } : {}),
     };
   } finally {

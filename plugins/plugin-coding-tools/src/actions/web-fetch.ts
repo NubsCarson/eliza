@@ -450,6 +450,11 @@ function readsAsJson(
   );
 }
 
+/** The byte ceiling of a response read as JSON, or as HTML and text. */
+function byteCeiling(json: boolean): number {
+  return json ? WEB_FETCH_MAX_JSON_BYTES : WEB_FETCH_MAX_BYTES;
+}
+
 function extractBody(
   body: string,
   contentType: string,
@@ -555,8 +560,6 @@ interface FetchedBody {
   extractMisses?: Record<string, string>;
   /** Set when reading stopped at the byte ceiling; `text` is its first window. */
   cut?: {
-    bytesRead: number;
-    maxBytes: number;
     declaredBytes?: number;
     /** Read under the JSON ceiling, to be parsed. */
     json: boolean;
@@ -727,7 +730,7 @@ function describeCut(cut: NonNullable<FetchedBody["cut"]>, kept: number) {
   const json = cut.json
     ? " A JSON body is parsed only when read whole, so this one was not parsed and extract did not apply."
     : "";
-  return `The response body (${size}) is larger than the ${cut.maxBytes}-byte read ceiling for ${cut.json ? "JSON" : "HTML and text"}: reading stopped at ${cut.bytesRead} bytes and only its first ${kept} characters were kept for paging; nothing after them was read.${json} To get the rest, narrow the request: a more specific URL, a single-item endpoint, or fewer items per page (per_page/limit).`;
+  return `The response body (${size}) is larger than the ${byteCeiling(cut.json)}-byte read ceiling for ${cut.json ? "JSON" : "HTML and text"}: only its first ${kept} characters were kept for paging; nothing after them was read.${json} To get the rest, narrow the request: a more specific URL, a single-item endpoint, or fewer items per page (per_page/limit).`;
 }
 
 function extractNote(body: FetchedBody): string {
@@ -765,8 +768,7 @@ function bodyResultData(
     ...(body.cut
       ? {
           response_truncated: true,
-          bytes_read: body.cut.bytesRead,
-          byte_ceiling: body.cut.maxBytes,
+          byte_ceiling: byteCeiling(body.cut.json),
           ...(body.cut.declaredBytes !== undefined
             ? { declared_bytes: body.cut.declaredBytes }
             : {}),
@@ -878,7 +880,7 @@ function pagedBodyResult(
       sourceSha256: body.revision,
       ...(body.cut && !hasMore
         ? {
-            reason: `response body cut at the ${body.cut.maxBytes}-byte read ceiling`,
+            reason: `response body cut at the ${byteCeiling(body.cut.json)}-byte read ceiling`,
           }
         : {}),
     },
@@ -1000,9 +1002,7 @@ export const webFetchAction: Action = {
     try {
       const response = await guardedTextHttpRequest(url, {
         maxBytes: (contentType) =>
-          readsAsJson(contentType, extract)
-            ? WEB_FETCH_MAX_JSON_BYTES
-            : WEB_FETCH_MAX_BYTES,
+          byteCeiling(readsAsJson(contentType, extract)),
       });
       const retrievedAt = new Date().toISOString();
       if (!response.ok) {
@@ -1048,8 +1048,6 @@ export const webFetchAction: Action = {
         ...(response.truncated
           ? {
               cut: {
-                bytesRead: response.bytesRead,
-                maxBytes: response.maxBytes,
                 ...(response.declaredBytes !== undefined
                   ? { declaredBytes: response.declaredBytes }
                   : {}),
