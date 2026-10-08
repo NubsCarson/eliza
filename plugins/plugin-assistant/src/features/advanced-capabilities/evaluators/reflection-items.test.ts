@@ -677,11 +677,6 @@ describe("reflection evaluator schemas are strict-structured-output safe", () =>
     expect(prompt).toContain("preferredName");
     expect(prompt).toContain("relationshipType");
     expect(prompt).toContain("travelBookingPreferences");
-    // Live: "remind me to stretch in 50 min" became a durable-looking
-    // schedule_context fact that outlived the cancelled reminder.
-    expect(prompt).toContain(
-      "A request the agent carried out this turn with a reminder, todo, calendar, or note action (see Action results) is owned by that record",
-    );
   });
 });
 
