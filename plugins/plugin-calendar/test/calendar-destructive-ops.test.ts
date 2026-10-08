@@ -208,8 +208,8 @@ function expectInternalHandoff(
   callback: ReturnType<typeof vi.fn>,
 ): void {
   expect(callback).not.toHaveBeenCalled();
-  // Settled internal results omit turnComplete (evaluation delegated); pauses keep false.
-  expect(result.turnComplete).not.toBe(true);
+  // A pause, a miss or a failure demands an evaluation after the step.
+  expect(result.turnComplete).toBe(false);
   expect(result).not.toHaveProperty("text");
   expect(result).not.toHaveProperty("userFacingText");
   expect(result.data?.replyContext).toMatchObject({

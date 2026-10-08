@@ -224,7 +224,8 @@ function expectVerified(result: ActionResult, sentence: string): void {
 
 function expectEvaluatorHandoff(result: ActionResult): void {
   expect(result.success).toBe(true);
-  expect(result.turnComplete).not.toBe(true);
+  // An applied receipt settles the step, so a planned batch advances on it.
+  expect(result.turnComplete).toBeUndefined();
   for (const field of [
     "text",
     "userFacingText",
