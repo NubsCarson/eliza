@@ -48,6 +48,31 @@ const CHARACTER_FAILURE_TEMPLATES: Record<
   reply_generation_error: ["replyUnavailableFailureReply"],
 };
 
+// Voice-neutral lines for a character that defines no template for the cause.
+const GENERIC_FAILURE_REPLY =
+  "Something went wrong on my end. Please try again.";
+const DEFAULT_FAILURE_REPLY: Record<StructuredFailureCause, string> = {
+  missing_capability:
+    "I can't do that here right now - it needs a capability that isn't available in this setup.",
+  planner_exhaustion: "I ran out of attempts before I could finish that.",
+  // Retrying the identical request cannot succeed, so ask for a smaller one.
+  context_overflow:
+    "That needed more context than my model can take in one call - try a smaller range or a narrower request.",
+  handler_error: GENERIC_FAILURE_REPLY,
+  persistence_error: GENERIC_FAILURE_REPLY,
+  transient: GENERIC_FAILURE_REPLY,
+};
+
+/** A character template, authored as a string or as a function of state. */
+function characterTemplate(
+  runtime: IAgentRuntime,
+  state: State,
+  name: string,
+): string | undefined {
+  const tmpl = runtime.character.templates?.[name];
+  return typeof tmpl === "function" ? tmpl({ state }) : tmpl;
+}
+
 /** The character's own line for a failure cause; undefined leaves the caller's built-in default. */
 export function characterFailureTemplate(
   runtime: IAgentRuntime,
@@ -55,8 +80,7 @@ export function characterFailureTemplate(
   cause: keyof typeof CHARACTER_FAILURE_TEMPLATES,
 ): string | undefined {
   for (const name of CHARACTER_FAILURE_TEMPLATES[cause]) {
-    const tmpl = runtime.character.templates?.[name];
-    const text = typeof tmpl === "function" ? tmpl({ state }) : tmpl;
+    const text = characterTemplate(runtime, state, name);
     if (text) return text;
   }
   return undefined;
@@ -303,50 +327,24 @@ export class MessageFailures {
       // rateLimitedReply / insufficientCreditsReply for the specific
       // cases).
       if (attempt.kind === "creditsExhausted") {
-        const tmpl = runtime.character.templates?.insufficientCreditsReply;
         replyText =
-          (typeof tmpl === "function" ? tmpl({ state }) : tmpl) ||
+          characterTemplate(runtime, state, "insufficientCreditsReply") ||
           INSUFFICIENT_CREDITS_REPLY;
       } else if (attempt.kind === "rateLimited") {
-        const tmpl = runtime.character.templates?.rateLimitedReply;
         replyText =
-          (typeof tmpl === "function" ? tmpl({ state }) : tmpl) ||
+          characterTemplate(runtime, state, "rateLimitedReply") ||
           "My model provider is rate-limiting me right now — give it a few seconds and try again.";
       } else if (attempt.kind === "authFailed") {
-        const tmpl = runtime.character.templates?.authFailedReply;
         replyText =
-          (typeof tmpl === "function" ? tmpl({ state }) : tmpl) ||
+          characterTemplate(runtime, state, "authFailedReply") ||
           "The configured AI provider rejected access. Check its API key and account permissions, then try again.";
       } else if (attempt.kind === "schemaRejected") {
         replyText =
           "The AI provider rejected the request format, so I couldn’t finish. This needs a configuration or code fix before retrying.";
-      } else if (cause === "missing_capability") {
-        // Permanent gap: never fall through to transientFailureReply
-        // ("try again in a moment") — that copy invites a retry that
-        // cannot succeed until the capability is enabled (#17027 AC6).
-        // Dedicated template when present; otherwise the built-in
-        // capability-unavailable default.
-        replyText =
-          characterFailureTemplate(runtime, state, cause) ||
-          "I can't do that here right now - it needs a capability that isn't available in this setup.";
-      } else if (cause === "planner_exhaustion") {
-        // Retryable budget exhaustion. Dedicated template first; the
-        // legacy transientFailureReply remains a voice-compatible
-        // fallback only for this recoverable class.
-        replyText =
-          characterFailureTemplate(runtime, state, cause) ||
-          "I ran out of attempts before I could finish that.";
-      } else if (cause === "context_overflow") {
-        // The provider rejected the call at its context limit; retrying the
-        // identical request cannot succeed, so the honest reply asks for a
-        // smaller ask instead of the generic "try again".
-        replyText =
-          characterFailureTemplate(runtime, state, cause) ||
-          "That needed more context than my model can take in one call - try a smaller range or a narrower request.";
       } else {
         replyText =
           characterFailureTemplate(runtime, state, cause) ||
-          "Something went wrong on my end. Please try again.";
+          DEFAULT_FAILURE_REPLY[cause];
       }
     }
 
@@ -418,11 +416,8 @@ export class MessageFailures {
     responseId: UUID,
     stage: string,
   ): StrategyResult {
-    const noProviderTmpl = runtime.character.templates?.noModelProviderReply;
     const replyText =
-      (typeof noProviderTmpl === "function"
-        ? noProviderTmpl({ state })
-        : noProviderTmpl) ||
+      characterTemplate(runtime, state, "noModelProviderReply") ||
       "This agent has no LLM provider configured. Set ANTHROPIC_API_KEY, OPENAI_API_KEY, or OPENROUTER_API_KEY in your environment, or sign in to Eliza Cloud (ELIZAOS_CLOUD_API_KEY).";
 
     runtime.logger.warn(
