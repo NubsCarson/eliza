@@ -57,7 +57,14 @@ async function runFetch(
   return result;
 }
 
-function usePinnedRoutes(routes: Record<string, Response>): void {
+/**
+ * Serves each URL its Response, built per request when given as a factory,
+ * and counts the requests it answered.
+ */
+function usePinnedRoutes(routes: Record<string, Response | (() => Response)>): {
+  dispatched: () => number;
+} {
+  let count = 0;
   __setWebHttpLookupFnForTests(async (hostname) => {
     if (hostname === "private.example.test") {
       return [{ address: "10.0.0.7", family: 4 }];
@@ -66,10 +73,12 @@ function usePinnedRoutes(routes: Record<string, Response>): void {
   });
   __setWebHttpPinnedFetchImplForTests(async ({ url, init }) => {
     init.signal?.throwIfAborted();
-    const response = routes[url.toString()];
-    if (!response) throw new Error(`unhandled URL ${url.toString()}`);
-    return response;
+    const route = routes[url.toString()];
+    if (!route) throw new Error(`unhandled URL ${url.toString()}`);
+    count += 1;
+    return typeof route === "function" ? route() : route;
   });
+  return { dispatched: () => count };
 }
 
 beforeEach(() => {
@@ -574,23 +583,6 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
   const sha256 = (text: string) =>
     createHash("sha256").update(text).digest("hex");
 
-  /** Serves a fresh Response per request and counts dispatches. */
-  function serveBodies(routes: Record<string, () => Response>): {
-    dispatched: () => number;
-  } {
-    let count = 0;
-    __setWebHttpLookupFnForTests(async () => [
-      { address: PUBLIC_IP, family: 4 },
-    ]);
-    __setWebHttpPinnedFetchImplForTests(async ({ url }) => {
-      const route = routes[url.toString()];
-      if (!route) throw new Error(`unhandled URL ${url.toString()}`);
-      count += 1;
-      return route();
-    });
-    return { dispatched: () => count };
-  }
-
   function readViewOf(result: ActionResult): ReadView {
     const view = (result.data as { readView?: unknown } | undefined)?.readView;
     if (!isReadView(view)) {
@@ -607,23 +599,65 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
     );
   }
 
-  // Shaped like a releases payload: the answer fields come first, then
-  // hundreds of asset records with nested uploader objects.
-  const release = [
-    {
-      url: "https://api.github.com/repos/o/r/releases/1",
-      tag_name: "v1.2.3",
-      name: "Release 1.2.3",
-      prerelease: false,
-      published_at: "2026-01-01T00:00:00Z",
-      assets: Array.from({ length: 600 }, (_, id) => ({
+  /** Reads page 0 and follows each page's continuation to the last one. */
+  async function readAllPages(
+    url: string,
+  ): Promise<{ pages: string[]; last: ActionResult }> {
+    const pages: string[] = [];
+    let last = await runFetch({ url });
+    // Bounded so a body that never ends fails the test instead of hanging it.
+    for (let read = 0; read < 30; read++) {
+      expect(last.success, last.text).toBe(true);
+      pages.push(pageOf(last));
+      const { slice, reference } = readViewOf(last);
+      if (!slice.hasMore) break;
+      last = await runFetch({
+        url,
+        offset: slice.nextOffset,
+        expectedRevision: reference.revision,
+      });
+    }
+    return { pages, last };
+  }
+
+  /** Reads the second page at `revision` and counts the requests that took. */
+  async function continueFrom(
+    server: ReturnType<typeof usePinnedRoutes>,
+    url: string,
+    revision: string | undefined,
+  ): Promise<{ result: ActionResult; refetched: number }> {
+    const before = server.dispatched();
+    const result = await runFetch({
+      url,
+      offset: PAGE,
+      expectedRevision: revision,
+    });
+    expect(result.success, result.text).toBe(true);
+    return { result, refetched: server.dispatched() - before };
+  }
+
+  /**
+   * A releases page, newest first: each release's answer fields come first,
+   * then its asset records with nested uploader objects.
+   */
+  function releaseList(count: number, assetsPerRelease: number) {
+    return Array.from({ length: count }, (_, index) => ({
+      tag_name: `v${count - index}.0.0`,
+      name: `Release ${count - index}`,
+      html_url: `https://github.com/o/r/releases/tag/v${count - index}.0.0`,
+      prerelease: index % 2 === 1,
+      draft: false,
+      published_at: `2026-01-${String(26 - index).padStart(2, "0")}T00:00:00Z`,
+      assets: Array.from({ length: assetsPerRelease }, (_, id) => ({
         id,
         name: `asset-${id}.png`,
         uploader: { login: "someone", id: 1, type: "User" },
       })),
       body: "release notes",
-    },
-  ];
+    }));
+  }
+
+  const release = releaseList(1, 600);
   const releaseJson = JSON.stringify(release);
   const releaseUrl = "https://api.example.test/releases?per_page=1";
   const jsonResponse = () =>
@@ -632,7 +666,7 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
     });
 
   it("returns a bounded first page that names the omitted range, the continuation call and an extract outline", async () => {
-    serveBodies({ [releaseUrl]: jsonResponse });
+    usePinnedRoutes({ [releaseUrl]: jsonResponse });
     expect(releaseJson.length).toBeGreaterThan(PAGE * 2);
 
     const result = await runFetch({ url: releaseUrl });
@@ -676,28 +710,16 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
   });
 
   it("continues page by page to the exact original body without refetching", async () => {
-    const server = serveBodies({ [releaseUrl]: jsonResponse });
-    const pages: string[] = [];
-    let result = await runFetch({ url: releaseUrl });
-    for (let guard = 0; guard < 20; guard++) {
-      expect(result.success, result.text).toBe(true);
-      pages.push(pageOf(result));
-      const view = readViewOf(result);
-      if (!view.slice.hasMore) break;
-      result = await runFetch({
-        url: releaseUrl,
-        offset: view.slice.nextOffset,
-        expectedRevision: view.reference.revision,
-      });
-    }
+    const server = usePinnedRoutes({ [releaseUrl]: jsonResponse });
+    const { pages, last } = await readAllPages(releaseUrl);
 
     expect(pages.join("")).toBe(releaseJson);
     expect(pages.length).toBe(Math.ceil(releaseJson.length / PAGE));
     expect(server.dispatched()).toBe(1);
-    expect(readViewOf(result).slice.completeness).toBe("complete");
-    expect(result.data).toMatchObject({ truncated: false });
-    const lastStart = readViewOf(result).slice.range.start;
-    expect(result.text).toMatch(
+    expect(readViewOf(last).slice.completeness).toBe("complete");
+    expect(last.data).toMatchObject({ truncated: false });
+    const lastStart = readViewOf(last).slice.range.start;
+    expect(last.text).toMatch(
       new RegExp(
         `^\\[WEB_FETCH partial body: characters ${lastStart}-${releaseJson.length} of ${releaseJson.length} \\(json\\); final page\\. Characters 0-${lastStart} are on the earlier pages of this revision\\.\\]`,
       ),
@@ -706,7 +728,7 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
 
   it("serves a continuation from a refetch only when the body still hashes to the revision", async () => {
     let body = releaseJson;
-    const server = serveBodies({
+    const server = usePinnedRoutes({
       [releaseUrl]: () =>
         new Response(body, {
           headers: { "content-type": "application/json" },
@@ -739,7 +761,7 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
   });
 
   it("requires the revision for a nonzero offset before sending any request", async () => {
-    const server = serveBodies({ [releaseUrl]: jsonResponse });
+    const server = usePinnedRoutes({ [releaseUrl]: jsonResponse });
     const missing = await runFetch({ url: releaseUrl, offset: PAGE });
     expect(missing.success).toBe(false);
     expect(missing.text).toContain("expectedRevision is required");
@@ -756,7 +778,7 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
   });
 
   it("rejects an offset at or beyond the end of the body", async () => {
-    serveBodies({ [releaseUrl]: jsonResponse });
+    usePinnedRoutes({ [releaseUrl]: jsonResponse });
     const first = await runFetch({ url: releaseUrl });
     const result = await runFetch({
       url: releaseUrl,
@@ -771,7 +793,7 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
 
   it("keeps a body that fits one page complete and unannotated", async () => {
     const text = "x".repeat(PAGE);
-    serveBodies({
+    usePinnedRoutes({
       "https://public.example.test/fits": () =>
         new Response(text, { headers: { "content-type": "text/plain" } }),
     });
@@ -789,7 +811,7 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
       (_, index) => `line ${index} ${"word ".repeat(6)}`,
     ).join("\n");
     const surrogate = `${"a".repeat(PAGE - 1)}🦊${"b".repeat(PAGE)}`;
-    serveBodies({
+    usePinnedRoutes({
       "https://public.example.test/lines": () =>
         new Response(lines, { headers: { "content-type": "text/plain" } }),
       "https://public.example.test/fox": () =>
@@ -803,20 +825,8 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
     expect(prosePage.length).toBeGreaterThan(PAGE * 0.75);
     expect(lines.startsWith(prosePage)).toBe(true);
 
-    const pages: string[] = [];
-    let result = await runFetch({ url: "https://public.example.test/fox" });
-    for (let guard = 0; guard < 5; guard++) {
-      const page = pageOf(result);
-      expect(page.isWellFormed()).toBe(true);
-      pages.push(page);
-      const view = readViewOf(result);
-      if (!view.slice.hasMore) break;
-      result = await runFetch({
-        url: "https://public.example.test/fox",
-        offset: view.slice.nextOffset,
-        expectedRevision: view.reference.revision,
-      });
-    }
+    const { pages } = await readAllPages("https://public.example.test/fox");
+    expect(pages.every((page) => page.isWellFormed())).toBe(true);
     expect(pages[0]).toBe("a".repeat(PAGE - 1));
     expect(pages.join("")).toBe(surrogate);
   });
@@ -849,7 +859,7 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
       { title: "issue", reactions, events: release[0]?.assets },
     ]);
     const issueUrl = "https://api.example.test/issues";
-    serveBodies({
+    usePinnedRoutes({
       [issueUrl]: () =>
         new Response(issue, {
           headers: { "content-type": "application/json" },
@@ -879,7 +889,7 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
   });
 
   it("gives a paged extract's outline full paths from the response root and continues the same extract", async () => {
-    const server = serveBodies({ [releaseUrl]: jsonResponse });
+    const server = usePinnedRoutes({ [releaseUrl]: jsonResponse });
     const assets = JSON.stringify(release[0]?.assets);
     expect(assets.length).toBeGreaterThan(PAGE);
 
@@ -918,7 +928,7 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
 
   it("serves a fresh page 0 at the new revision when offset 0 names a stale revision", async () => {
     let body = releaseJson;
-    const server = serveBodies({
+    const server = usePinnedRoutes({
       [releaseUrl]: () =>
         new Response(body, { headers: { "content-type": "application/json" } }),
     });
@@ -962,7 +972,7 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
       { length: 9 },
       (_, index) => `https://api.example.test/page-${index}`,
     );
-    const server = serveBodies(
+    const server = usePinnedRoutes(
       Object.fromEntries(
         urls.map((url, index) => [
           url,
@@ -973,37 +983,35 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
         ]),
       ),
     );
-    const revisions: string[] = [];
-    const firstPage = async (url: string) => {
-      const view = readViewOf(await runFetch({ url }));
-      revisions[urls.indexOf(url)] = view.reference.revision ?? "";
+    const revisions: (string | undefined)[] = [];
+    const firstPage = async (index: number) => {
+      const view = readViewOf(await runFetch({ url: urls[index] ?? "" }));
+      revisions[index] = view.reference.revision;
     };
-    const continueFrom = async (index: number) => {
-      const before = server.dispatched();
-      const result = await runFetch({
-        url: urls[index] ?? "",
-        offset: PAGE,
-        expectedRevision: revisions[index],
-      });
-      expect(result.success, result.text).toBe(true);
+    const refetchesFor = async (index: number) => {
+      const { result, refetched } = await continueFrom(
+        server,
+        urls[index] ?? "",
+        revisions[index],
+      );
       expect(pageOf(result)).toBe(`${index}`.repeat(PAGE));
-      return server.dispatched() - before;
+      return refetched;
     };
 
-    for (const url of urls.slice(0, 8)) await firstPage(url);
-    expect(await continueFrom(0)).toBe(0);
-    await firstPage(urls[8] ?? "");
+    for (let index = 0; index < 8; index++) await firstPage(index);
+    expect(await refetchesFor(0)).toBe(0);
+    await firstPage(8);
     expect(server.dispatched()).toBe(9);
-    expect(await continueFrom(0)).toBe(0);
-    expect(await continueFrom(8)).toBe(0);
-    expect(await continueFrom(1)).toBe(1);
+    expect(await refetchesFor(0)).toBe(0);
+    expect(await refetchesFor(8)).toBe(0);
+    expect(await refetchesFor(1)).toBe(1);
   });
 
   it("expires a retained body 15 minutes after its last use", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const startedAt = new Date("2026-01-01T12:00:00.000Z").getTime();
     vi.setSystemTime(startedAt);
-    const server = serveBodies({ [releaseUrl]: jsonResponse });
+    const server = usePinnedRoutes({ [releaseUrl]: jsonResponse });
     const revision = readViewOf(await runFetch({ url: releaseUrl })).reference
       .revision;
     const next = () =>
@@ -1024,7 +1032,7 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
   });
 
   it("serves a retained body only to the room that fetched it", async () => {
-    const server = serveBodies({ [releaseUrl]: jsonResponse });
+    const server = usePinnedRoutes({ [releaseUrl]: jsonResponse });
     const revision = readViewOf(await runFetch({ url: releaseUrl }, "room-a"))
       .reference.revision;
     const next = { url: releaseUrl, offset: PAGE, expectedRevision: revision };
@@ -1037,30 +1045,15 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
     expect(server.dispatched()).toBe(2);
   });
 
-  /** A releases page where each release carries 1,000 asset records of
-   * ~1.5 KB, so one release is ~1.5 MB. */
-  function githubReleases(count: number): Record<string, unknown>[] {
-    return Array.from({ length: count }, (_, index) => ({
-      tag_name: `v${count - index}.0.0`,
-      name: `Release ${count - index}`,
-      html_url: `https://github.com/o/r/releases/tag/v${count - index}.0.0`,
-      prerelease: index % 2 === 1,
-      draft: false,
-      published_at: `2026-01-${String(26 - index).padStart(2, "0")}T00:00:00Z`,
-      assets: Array.from({ length: 1_000 }, (_, id) => ({
-        id,
-        name: `evidence-${id}.png`,
-        browser_download_url: `https://github.com/o/r/releases/download/v${index}/${"e".repeat(1_400)}-${id}.png`,
-      })),
-    }));
-  }
+  /** Asset records that make one release about 1.8 MB of JSON. */
+  const MANY_ASSETS = 20_000;
 
   it("parses a JSON body past 256 KB whole and answers a comma list of fields from it", async () => {
-    const [latest] = githubReleases(1);
+    const [latest] = releaseList(1, MANY_ASSETS);
     const latestJson = JSON.stringify(latest);
     expect(latestJson.length).toBeGreaterThan(1_400_000);
     const latestUrl = "https://api.example.test/releases/latest";
-    serveBodies({
+    usePinnedRoutes({
       [latestUrl]: () =>
         new Response(latestJson, {
           headers: { "content-type": "application/json; charset=utf-8" },
@@ -1091,11 +1084,10 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
   });
 
   it("maps * over a multi-megabyte releases page so one small call answers for every item", async () => {
-    const releases = githubReleases(4);
-    const body = JSON.stringify(releases);
+    const body = JSON.stringify(releaseList(4, MANY_ASSETS));
     expect(body.length).toBeGreaterThan(5_000_000);
     const listUrl = "https://api.example.test/releases?per_page=4";
-    serveBodies({
+    usePinnedRoutes({
       [listUrl]: () =>
         new Response(body, {
           headers: { "content-type": "application/json" },
@@ -1116,10 +1108,10 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
   });
 
   it("cuts a JSON body past the 8 MiB ceiling to a first window and says how to narrow the request", async () => {
-    const body = JSON.stringify(githubReleases(6));
+    const body = JSON.stringify(releaseList(6, MANY_ASSETS));
     expect(body.length).toBeGreaterThan(8 * 1024 * 1024);
     const listUrl = "https://api.example.test/releases?per_page=6";
-    serveBodies({
+    usePinnedRoutes({
       [listUrl]: () =>
         new Response(body, {
           headers: { "content-type": "application/json" },
@@ -1148,45 +1140,35 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
   });
 
   it("pages a cut window to its last page and marks that page as source loss, not complete", async () => {
-    const server = serveBodies({
+    const server = usePinnedRoutes({
       "https://public.example.test/cut.txt": () =>
         new Response("z".repeat(400_000), {
           headers: { "content-type": "text/plain" },
         }),
     });
-    const pages: string[] = [];
-    let result = await runFetch({ url: "https://public.example.test/cut.txt" });
-    for (let guard = 0; guard < 30; guard++) {
-      expect(result.success, result.text).toBe(true);
-      pages.push(pageOf(result));
-      const view = readViewOf(result);
-      if (!view.slice.hasMore) break;
-      result = await runFetch({
-        url: "https://public.example.test/cut.txt",
-        offset: view.slice.nextOffset,
-        expectedRevision: view.reference.revision,
-      });
-    }
+    const { pages, last } = await readAllPages(
+      "https://public.example.test/cut.txt",
+    );
 
     expect(pages.join("")).toBe("z".repeat(262_144));
     expect(server.dispatched()).toBe(1);
-    expect(readViewOf(result).slice).toMatchObject({
+    expect(readViewOf(last).slice).toMatchObject({
       completeness: "partial-source-loss",
       hasMore: false,
       reason: "response body cut at the 262144-byte read ceiling",
     });
-    expect(result.text).toMatch(
+    expect(last.text).toMatch(
       /^\[WEB_FETCH partial body: characters \d+-262144 of 262144 \(text\); last page that was read\./,
     );
-    expect(result.text).not.toContain("complete");
-    expect(result.data).toMatchObject({
+    expect(last.text).not.toContain("complete");
+    expect(last.data).toMatchObject({
       truncated: false,
       response_truncated: true,
     });
   });
 
   it("pages a * extract without a root outline and continues the same extract from the kept copy", async () => {
-    const server = serveBodies({ [releaseUrl]: jsonResponse });
+    const server = usePinnedRoutes({ [releaseUrl]: jsonResponse });
     const names = JSON.stringify(
       release.map((item) => item.assets.map((asset) => asset.uploader)),
     );
@@ -1221,7 +1203,7 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
     const urls = ["a", "b", "c"].map(
       (fill) => `https://api.example.test/big-${fill}`,
     );
-    const server = serveBodies(
+    const server = usePinnedRoutes(
       Object.fromEntries(
         urls.map((url, index) => [
           url,
@@ -1232,25 +1214,17 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
         ]),
       ),
     );
-    const revisions: string[] = [];
+    const revisions: (string | undefined)[] = [];
     for (const url of urls) {
-      const view = readViewOf(await runFetch({ url }));
-      revisions.push(view.reference.revision ?? "");
+      revisions.push(readViewOf(await runFetch({ url })).reference.revision);
     }
     expect(server.dispatched()).toBe(3);
-    const continueFrom = async (index: number) => {
-      const before = server.dispatched();
-      const result = await runFetch({
-        url: urls[index] ?? "",
-        offset: PAGE,
-        expectedRevision: revisions[index],
-      });
-      expect(result.success, result.text).toBe(true);
-      return server.dispatched() - before;
-    };
-    expect(await continueFrom(2)).toBe(0);
-    expect(await continueFrom(1)).toBe(0);
-    expect(await continueFrom(0)).toBe(1);
+    const refetchesFor = async (index: number) =>
+      (await continueFrom(server, urls[index] ?? "", revisions[index]))
+        .refetched;
+    expect(await refetchesFor(2)).toBe(0);
+    expect(await refetchesFor(1)).toBe(0);
+    expect(await refetchesFor(0)).toBe(1);
   });
 });
 
