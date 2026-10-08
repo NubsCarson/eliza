@@ -25,21 +25,34 @@ const actions = [
   action("TRIGGER_DELETE", []),
   action("CALENDAR_SEARCH_EVENTS", ["domain:calendar", "capability:read"]),
   action("CALENDAR_CREATE_EVENT", ["domain:calendar", "capability:write"]),
+  action("CALENDAR_DELETE_EVENT", ["domain:calendar", "capability:delete"]),
   action("TODO", ["domain:todos", "capability:read"]),
 ];
-const receipt = (operation: string) => ({
+const receiptBase = (operation: string) => ({
   receiptId: `receipt:${operation}`,
   operation,
   resource: { kind: "lifeops.definition", id: "definition-1" },
   artifacts: [],
   idempotency: { key: null, replayed: false },
   observedAt: "2026-10-07T10:00:00.000Z",
+});
+const receipt = (operation: string) => ({
+  ...receiptBase(operation),
   outcome: "applied" as const,
   commit: {
     kind: "durable" as const,
     id: "commit-1",
     committedAt: "2026-10-07T10:00:00.000Z",
   },
+});
+const failedReceipt = (
+  operation: string,
+  code: string,
+  acceptance: "rejected" | "unknown" = "rejected",
+) => ({
+  ...receiptBase(operation),
+  outcome: "failed" as const,
+  failure: { code, retryable: false, acceptance },
 });
 const triggerMiss: ActionResult = {
   success: false,
@@ -59,10 +72,15 @@ const todoMiss: ActionResult = {
   text: '[Todos] not_found: no todo matching "call the bank" found',
   data: { actionName: "TODO" },
 };
+// The failures below are the shapes the handlers return: live in
+// trajectory_steps (2026-09-05 to 2026-10-07), except the two coded lifeops
+// results, which life.ts builds for a missing and an ambiguous update target.
 const calendarCreateFailure: ActionResult = {
   success: false,
-  text: "Calendar rejected the event: invalid attendee email.",
-  data: { actionName: "CALENDAR_CREATE_EVENT", error: "CALENDAR_WRITE_FAILED" },
+  data: { actionName: "CALENDAR_CREATE_EVENT" },
+  effectReceipts: [
+    failedReceipt("calendar.create_event", "CALENDAR_SERVICE_400", "unknown"),
+  ],
 };
 const reminderMiss: ActionResult = {
   success: false,
@@ -71,6 +89,50 @@ const reminderMiss: ActionResult = {
     actionName: "OWNER_REMINDERS_CANCEL",
     error: "LIFEOPS_TARGET_NOT_FOUND",
   },
+  effectReceipts: [
+    failedReceipt("lifeops.owner.cancel", "LIFEOPS_TARGET_NOT_FOUND"),
+  ],
+};
+// A delete that found no exact target. The handler returns no code for it,
+// whether nothing matched or only similarly named items did.
+const rejectedDelete: ActionResult = {
+  success: false,
+  data: { actionName: "OWNER_REMINDERS_CANCEL" },
+  effectReceipts: [
+    failedReceipt("lifeops.owner.delete", "LIFEOPS_OPERATION_REJECTED"),
+  ],
+};
+const ambiguousCancel: ActionResult = {
+  success: false,
+  text: "Multiple items match — which one?\n  - Take the bins out\n  - Text jordan back",
+  data: {
+    actionName: "OWNER_REMINDERS_CANCEL",
+    error: "LIFEOPS_TARGET_AMBIGUOUS",
+  },
+  effectReceipts: [
+    failedReceipt("lifeops.owner.cancel", "LIFEOPS_TARGET_AMBIGUOUS"),
+  ],
+};
+const createPreview: ActionResult = {
+  success: false,
+  data: { actionName: "OWNER_REMINDERS_CREATE" },
+  effectReceipts: [
+    { ...receiptBase("lifeops.owner.create.preview"), outcome: "preview" },
+  ],
+};
+// The calendar's no-op receipt records only that nothing changed; it is the
+// same for no match, several matches and a request that named no event.
+const calendarSeveralMatch: ActionResult = {
+  success: false,
+  data: { actionName: "CALENDAR_DELETE_EVENT", retryable: false },
+  effectReceipts: [
+    {
+      ...receiptBase("calendar.event.delete"),
+      outcome: "noop",
+      reason:
+        "Multiple events matched the request, so no cancellation approval was created.",
+    },
+  ],
 };
 const reminderCancel: ActionResult = {
   success: true,
@@ -167,18 +229,33 @@ describe("tracked-item state claims at egress", () => {
     ).toEqual({ verdict: "reject", kind: "tracked_item_state" });
   });
 
-  it("lets a failed call of the claimed family ground only an absence claim", () => {
-    // Live reply (memories, 2026-09): an honest report of a failed create.
+  const nothingToCancel =
+    "couldn't find a stretch reminder, so there's nothing to cancel.";
+
+  it("lets a failed call ground only what its not-found code or failed create shows", () => {
+    // Live reply (memories, 2026-09-05, step-1788580970390-l9jjf4): an honest
+    // report of a failed create.
     expect(
       verdict("The calendar hit a snag and didn't save the gym session yet.", [
         calendarCreateFailure,
       ]),
     ).toEqual({ verdict: "allow" });
-    const nothingToCancel =
-      "couldn't find a stretch reminder, so there's nothing to cancel.";
+    // A failed create says nothing about what else is on the calendar.
+    expect(
+      verdict(
+        "the gym session didn't save, so there's nothing to delete on your calendar.",
+        [calendarCreateFailure],
+      ),
+    ).toEqual({ verdict: "reject", kind: "tracked_item_state" });
     expect(verdict(nothingToCancel, [reminderMiss])).toEqual({
       verdict: "allow",
     });
+    // The receipt carries the handler's code when the result data does not.
+    expect(
+      verdict(nothingToCancel, [
+        { ...reminderMiss, data: { actionName: "OWNER_REMINDERS_CANCEL" } },
+      ]),
+    ).toEqual({ verdict: "allow" });
     // A miss does not show that an item will stay quiet.
     expect(
       verdict("couldn't find that reminder, so it won't go off at 6:02.", [
@@ -190,6 +267,24 @@ describe("tracked-item state claims at egress", () => {
       verdict: "reject",
       kind: "tracked_item_state",
     });
+  });
+
+  it("takes no other failure as showing that an item is absent", () => {
+    // Live 2026-10-07 (step-1791354487154-12x6ni): the cancel matched several
+    // reminders and failed; "Text jordan back" stayed active.
+    for (const failure of [rejectedDelete, ambiguousCancel, createPreview]) {
+      for (const reply of [nothingToCancel, "there's no such reminder."]) {
+        expect(verdict(reply, [failure])).toEqual({
+          verdict: "reject",
+          kind: "tracked_item_state",
+        });
+      }
+    }
+    expect(
+      verdict("there's nothing to delete, it's not on your calendar.", [
+        calendarSeveralMatch,
+      ]),
+    ).toEqual({ verdict: "reject", kind: "tracked_item_state" });
   });
 
   it("checks an item-state claim beside a receipt-grounded completion", () => {

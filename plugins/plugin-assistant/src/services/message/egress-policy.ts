@@ -286,7 +286,8 @@ export function appliedEffectReceiptIdsForReply(
  * An action result grounds only the capability it actually proves.
  * Empty tracked-work claims require a `resource:tracked-work` read action.
  * Tracked-item state claims require a read or cancel of every claimed family
- * in this turn; a failed one grounds only an absence claim.
+ * in this turn; a failed call grounds only what its not-found code or failed
+ * create shows.
  * Completion claims require exact action-owned or evaluator-authored text bound to an active
  * committed receipt from this turn — applied, or a replayed no-op proving the
  * desired state was already committed; bare success, previews, non-replayed
@@ -409,12 +410,20 @@ const TRACKED_ITEM_FAMILY_TAGS: Record<TrackedItemFamily, readonly string[]> = {
   notes: ["resource:notes"],
 };
 
+const receiptIsForCreate = (receipt: { operation: string }): boolean =>
+  receipt.operation.toLowerCase().split(/[._]/).includes("create");
+
 /**
  * A call of a tool in the claim's family that read its store or changed an
  * existing item there (a cancel archives through an update). A create proves
- * only the item it made. A failed or not-found call is evidence only that an
- * item is absent or did not save ("the calendar hit a snag and didn't save
- * the gym session yet"); it never shows one will not fire or is still live.
+ * only the item it made. A failed call grounds a claim only through what its
+ * handler reported: a not-found code shows the item is not there, and a failed
+ * create shows only that its own item did not save ("the calendar hit a snag
+ * and didn't save the gym session yet"). Neither shows an item will not fire
+ * or is still live, and any other failure proves nothing: a rejected delete,
+ * an ambiguous target and a preview awaiting confirmation all leave the item
+ * in place (live 2026-10-07, step-1791354487154-12x6ni: a cancel that matched
+ * several reminders failed while the one it named stayed active).
  */
 function resultGroundsTrackedItemClaim(
   result: ActionResult,
@@ -426,16 +435,20 @@ function resultGroundsTrackedItemClaim(
   const tags = actionsByName.get(normalizeActionIdentifier(name))?.tags ?? [];
   if (!TRACKED_ITEM_FAMILY_TAGS[claim.family].some((tag) => tags.includes(tag)))
     return false;
-  if (result.success !== true) return claim.absence;
-  const applied = (result.effectReceipts ?? []).filter(
-    (receipt) => receipt.outcome === "applied",
-  );
-  return !(
-    applied.length > 0 &&
-    applied.every((receipt) =>
-      receipt.operation.toLowerCase().split(/[._]/).includes("create"),
-    )
-  );
+  const receipts = result.effectReceipts ?? [];
+  if (result.success !== true) {
+    if (claim.asserts === "schedule") return false;
+    const failed = receipts.filter((receipt) => receipt.outcome === "failed");
+    // What a failed create could not find is never the item it was creating.
+    if (failed.some(receiptIsForCreate)) return claim.asserts === "unsaved";
+    return [
+      result.data?.error,
+      result.values?.error,
+      ...failed.map((receipt) => receipt.failure.code),
+    ].some((code) => typeof code === "string" && code.endsWith("NOT_FOUND"));
+  }
+  const applied = receipts.filter((receipt) => receipt.outcome === "applied");
+  return !(applied.length > 0 && applied.every(receiptIsForCreate));
 }
 
 /** Egress decision for a planner-composed final reply (see below). */

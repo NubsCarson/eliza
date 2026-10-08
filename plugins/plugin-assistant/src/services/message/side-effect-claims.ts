@@ -864,13 +864,17 @@ export function replyClaimsEmptyTrackedWorkState(reply: string): boolean {
 const TRACKED_ITEM_SUBJECT = String.raw`(?:(?:it|that(?:\s+one)?|this(?:\s+one)?|they)\s+)?`;
 const trackedItemClaimPatterns = (sources: readonly string[]): RegExp[] =>
   sources.map((source) => new RegExp(String.raw`\b${source}\b`, "gi"));
-// The item is not there or never saved. A failed or not-found call of its own
-// family is direct evidence for these.
+// The claim groups, weakest evidence first. The item never saved: a failed
+// create of its own family is direct evidence.
+const TRACKED_ITEM_UNSAVED_CLAIM_PATTERNS = trackedItemClaimPatterns([
+  String.raw`${TRACKED_ITEM_SUBJECT}(?:never\s+(?:actually\s+|really\s+)?(?:got\s+(?:added|saved|set|created|scheduled)|saved|went\s+in|stuck)|(?:didn['’]t|did\s+not)\s+(?:actually\s+)?(?:stick|save|go\s+in|get\s+(?:added|saved|set|created))|(?:may|might|must)\s+not\s+have\s+(?:stuck|saved|gone\s+(?:in|through)))`,
+]);
+// The item is not there. A not-found from its own family's store shows that;
+// a failed create does not.
 const TRACKED_ITEM_ABSENCE_CLAIM_PATTERNS = trackedItemClaimPatterns([
   String.raw`(?:there(?:['’]s|\s+is)\s+)?nothing\s+(?:left\s+|else\s+)?to\s+(?:cancel|delete|remove|flip|turn\s+off|switch\s+off|disable|stop|snooze|skip|move|reschedule|undo|archive|edit|update|change|clear)`,
   String.raw`there(?:['’]s|\s+is|\s+are)\s+no\s+(?:(?:matching|such|existing)\s+)?(?:reminders?|alarms?|events?|meetings?|appointments?|todos?|to[- ]dos?|notes?|entry|entries)`,
   String.raw`(?:it|that(?:\s+one)?)(?:['’]s|\s+is)\s+not\s+(?:on|in)\s+(?:your|the)\s+(?:calendar|todos?|to[- ]dos?|notes|reminders|list)`,
-  String.raw`${TRACKED_ITEM_SUBJECT}(?:never\s+(?:actually\s+|really\s+)?(?:got\s+(?:added|saved|set|created|scheduled)|saved|went\s+in|stuck)|(?:didn['’]t|did\s+not)\s+(?:actually\s+)?(?:stick|save|go\s+in|get\s+(?:added|saved|set|created))|(?:may|might|must)\s+not\s+have\s+(?:stuck|saved|gone\s+(?:in|through)))`,
 ]);
 // The item will not fire or is still live. Only a successful read or cancel
 // shows that.
@@ -881,10 +885,14 @@ const TRACKED_ITEM_SCHEDULE_CLAIM_PATTERNS = trackedItemClaimPatterns([
 ]);
 
 export type TrackedItemFamily = "reminders" | "calendar" | "todos" | "notes";
-/** A family whose item state the reply asserts; `absence` when it says only that the item is not there or never saved. */
+/**
+ * A family whose item state the reply asserts, by the strongest thing it says
+ * of that family: only that an item never saved (`unsaved`), that one is not
+ * there (`absent`), or that one will not fire or is still live (`schedule`).
+ */
 export type TrackedItemStateClaim = {
   family: TrackedItemFamily;
-  absence: boolean;
+  asserts: "unsaved" | "absent" | "schedule";
 };
 
 // The reply's own nouns name the family a claim is about: the ones in the
@@ -919,10 +927,15 @@ export function trackedItemStateClaims(reply: string): TrackedItemStateClaim[] {
       ).map(([family]) => family),
     }),
   );
-  const claimed = new Map<TrackedItemFamily, boolean>();
-  for (const [patterns, absence] of [
-    [TRACKED_ITEM_ABSENCE_CLAIM_PATTERNS, true],
-    [TRACKED_ITEM_SCHEDULE_CLAIM_PATTERNS, false],
+  // Weakest group first, so the last one to name a family is its strongest.
+  const claimed = new Map<
+    TrackedItemFamily,
+    TrackedItemStateClaim["asserts"]
+  >();
+  for (const [patterns, asserts] of [
+    [TRACKED_ITEM_UNSAVED_CLAIM_PATTERNS, "unsaved"],
+    [TRACKED_ITEM_ABSENCE_CLAIM_PATTERNS, "absent"],
+    [TRACKED_ITEM_SCHEDULE_CLAIM_PATTERNS, "schedule"],
   ] as const) {
     for (const pattern of patterns) {
       for (const match of text.matchAll(pattern)) {
@@ -935,13 +948,13 @@ export function trackedItemStateClaims(reply: string): TrackedItemStateClaim[] {
           ...sentences.slice(own + 1),
         ].find((sentence) => sentence.families.length > 0);
         for (const family of named?.families ?? [])
-          claimed.set(family, absence && claimed.get(family) !== false);
+          claimed.set(family, asserts);
       }
     }
   }
   return TRACKED_ITEM_FAMILY_NOUNS.flatMap(([family]) => {
-    const absence = claimed.get(family);
-    return absence === undefined ? [] : [{ family, absence }];
+    const asserts = claimed.get(family);
+    return asserts === undefined ? [] : [{ family, asserts }];
   });
 }
 /** The claimed families alone, for callers that only ask whether the reply makes such a claim. */
