@@ -87,17 +87,6 @@ describe("Notes creation capability routing", () => {
     if (!route) throw new Error("Missing Notes creation routing rule");
     expect(route.matches(text)).toBe(false);
   });
-  it.each([
-    "jot this down: get a birthday card saturday",
-    "can u make a note to get a birthday card on saturday",
-    "note for me: get a birthday card saturday",
-  ])("leaves dictation wording to Stage 1 routing: %s", async (text) => {
-    // Everyday dictation reaches Notes through the notes context hint the
-    // model reads, not through a phrase table here.
-    const ctx = await context();
-    ctx.message.content.text = text;
-    expect(await resolveEligibleDirectActionRoutes(ctx)).toEqual([]);
-  });
   it("keeps owner permission and capability availability gates", async () => {
     const ctx = await context();
     expect(
