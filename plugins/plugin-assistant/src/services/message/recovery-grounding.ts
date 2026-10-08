@@ -5,18 +5,20 @@
  * model recording so their latency, tokens and original requests remain visible.
  */
 
-import type { IAgentRuntime, RecordedStage } from "@elizaos/core";
+import type { IAgentRuntime } from "@elizaos/core";
 import {
   ElizaError,
   getStreamingContext,
-  getTrajectoryContext,
   ModelType,
   runWithSuppressedModelStream,
 } from "@elizaos/core";
 import { parseJSONObjectFromText } from "@elizaos/core/protocol";
 import { z } from "zod";
 import { getV5ModelText } from "./generate-text-result";
-import { extractMessageHandlerUsage } from "./trajectory-stages.ts";
+import {
+  extractMessageHandlerUsage,
+  recordReplyRecoveryStage,
+} from "./trajectory-stages.ts";
 
 const verdictSchema = z.union([
   z
@@ -28,46 +30,6 @@ const verdictSchema = z.union([
     .strict(),
   z.object({ contextRequest: z.literal("full") }).strict(),
 ]);
-
-/**
- * Mirror one reply-recovery model call into the turn's database trajectory
- * step, the way the planner recorder's fan-out mirrors its stages. Rescue,
- * rewrite and grounding-review calls run outside the planner recorder, so
- * only [InferenceTiming] showed them (live 2026-10-07, step-1791393701819-vx66yx:
- * three TEXT_SMALL calls, 7.5 s, no stage). Diagnostic only: without a step or
- * a trajectories service nothing is recorded, and a failure never reaches the
- * turn.
- */
-export function recordReplyRecoveryStage(
-  runtime: IAgentRuntime,
-  stage: Omit<RecordedStage, "kind" | "latencyMs">,
-): void {
-  try {
-    const stepId = getTrajectoryContext()?.trajectoryStepId;
-    if (!stepId) return;
-    const service = runtime.getService("trajectories") as {
-      logSemanticStage?: (params: {
-        stepId: string;
-        stage: RecordedStage;
-      }) => void;
-    } | null;
-    service?.logSemanticStage?.({
-      stepId,
-      stage: {
-        ...stage,
-        kind: "replyRecovery",
-        latencyMs: stage.endedAt - stage.startedAt,
-      },
-    });
-  } catch (error) {
-    // error-policy:J7 trajectory capture is observability; it cannot change
-    // the reply it records.
-    runtime.reportError("MessageService.recordReplyRecoveryStage", error, {
-      stageId: stage.stageId,
-      diagnosticOnly: true,
-    });
-  }
-}
 
 export async function reviewRecoveredReply(args: {
   runtime: IAgentRuntime;

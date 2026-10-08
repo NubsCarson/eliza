@@ -46,8 +46,10 @@ import {
   enforceTrustedDeliveryAudienceAtEgress,
 } from "./egress-policy.ts";
 import { getV5ModelText } from "./generate-text-result.ts";
-import { recordReplyRecoveryStage } from "./recovery-grounding.ts";
-import { extractMessageHandlerUsage } from "./trajectory-stages.ts";
+import {
+  extractMessageHandlerUsage,
+  recordReplyRecoveryStage,
+} from "./trajectory-stages.ts";
 
 export const INTERMEDIATE_CALLBACK_METADATA_KEYS = new Set([
   "actions",
