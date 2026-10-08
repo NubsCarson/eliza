@@ -98,15 +98,13 @@ describe("userAuthorizedCalendarAttendees", () => {
   });
 
   it("treats a bare name in the email field as a named guest without an address", () => {
-    const attendees = [{ email: "theo" }];
-    const userTexts = [
-      "put a 20 min call with theo on my calendar tomorrow at 3pm",
-    ];
+    const attendees = [{ email: "marcus" }];
+    const userTexts = ["add a 30 min call with marcus thursday at 10am"];
     expect(
       userAuthorizedCalendarAttendees(attendees, userTexts, builtIn),
     ).toEqual({
       attendees: undefined,
-      notAdded: [{ email: "theo", reason: "address_unverified" }],
+      notAdded: [{ email: "marcus", reason: "address_unverified" }],
     });
     expect(() =>
       userAuthorizedCalendarAttendees(attendees, userTexts, shared),

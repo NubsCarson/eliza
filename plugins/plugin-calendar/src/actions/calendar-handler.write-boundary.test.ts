@@ -719,16 +719,18 @@ describe("calendar conversational write boundary", () => {
         { title: "Call dad", startAt: start, endAt: end },
         [],
         {
-          text: "put a call to dad with theo on my calendar tomorrow at 4 PM for 30 minutes",
+          text: "add a call with dad and marcus to my calendar",
           createdAt: Date.parse("2027-09-17T12:00:00Z"),
-          details: { attendees: [{ email: "theo" }] },
+          details: { attendees: [{ email: "marcus" }] },
         },
       );
       expect(result).toMatchObject({
         success: true,
         effectReceipts: [{ outcome: "applied" }],
         data: {
-          attendeesNotAdded: [{ email: "theo", reason: "address_unverified" }],
+          attendeesNotAdded: [
+            { email: "marcus", reason: "address_unverified" },
+          ],
         },
       });
       expect(
