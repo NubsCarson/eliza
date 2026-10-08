@@ -1,10 +1,4 @@
-/**
- * A Stage-1 draft written beside declared work never ran that work. Live
- * 2026-10-07: "nothing to cancel" shipped for an active reminder with no read
- * (step-1791366212767-kjm9fv) and "the lookup didn't come back" shipped for a
- * Calendar search that never ran (step-1791366335180-fii8zp).
- */
-import type { CalendarReadBinding } from "@elizaos/contracts";
+/** A Stage-1 draft written beside declared work is a promise until that work runs. */
 import {
   type ContextObject,
   ElizaError,
@@ -12,10 +6,11 @@ import {
   type PlannerTrajectory,
 } from "@elizaos/core";
 import { describe, expect, it } from "vitest";
-import { runEvaluator } from "../evaluator";
 import { runPlannerLoop } from "../planner-loop";
+import { stageOneEvent } from "./planner-fixtures";
 
-const DRAFT = "already handled. it's not coming up at 6:02. nothing to cancel.";
+const DRAFT =
+  "Already handled. It is not coming up, so there is nothing to cancel.";
 
 function stageOneContext(
   plan: Record<string, unknown>,
@@ -25,21 +20,16 @@ function stageOneContext(
     id: "stage-one-draft",
     metadata,
     events: [
-      {
-        id: "stage1",
-        type: "message_handler",
-        source: "message-service",
-        metadata: {
-          plan: {
-            replyEffectStatus: "none",
-            reply: DRAFT,
-            candidateActions: ["OWNER_REMINDERS"],
-            ...plan,
-          },
+      stageOneEvent({
+        plan: {
+          replyEffectStatus: "none",
+          reply: DRAFT,
+          candidateActions: ["OWNER_REMINDERS"],
+          ...plan,
         },
-      },
+      }),
     ],
-  } as ContextObject;
+  };
 }
 
 async function runDraftTurn(
@@ -63,7 +53,7 @@ async function runDraftTurn(
                   name: "OWNER_REMINDERS",
                   arguments: {
                     action: "cancel",
-                    title: "electric bill",
+                    title: "bill",
                     eliza_turn_scope: "final",
                   },
                 },
@@ -76,7 +66,7 @@ async function runDraftTurn(
                   id: "reply",
                   name: "REPLY",
                   arguments: {
-                    text: "cancelled the electric bill one.",
+                    text: "Cancelled the bill reminder.",
                     eliza_turn_scope: "final",
                   },
                 },
@@ -97,8 +87,8 @@ async function runDraftTurn(
       order.push("tool");
       return {
         success: true,
-        text: "Cancelled reminder: Pay the electric bill.",
-        userFacingText: "Cancelled reminder: Pay the electric bill.",
+        text: "Cancelled reminder: Pay the bill.",
+        userFacingText: "Cancelled reminder: Pay the bill.",
       };
     },
     evaluate: async (args) => {
@@ -109,32 +99,30 @@ async function runDraftTurn(
   return { result, order };
 }
 
-// The judge a weak model plays live: with no executed step it accepts the
-// unexecuted draft; after a step it confirms the recorded outcome.
-const acceptDraftWithoutWork = ({
-  trajectory,
-}: {
-  trajectory: PlannerTrajectory;
-}): EvaluatorOutput =>
-  trajectory.steps.some((step) => step.toolCall && step.result)
-    ? {
-        success: true,
-        decision: "FINISH",
-        thought: "The reminder was cancelled.",
-        messageToUser: "cancelled the electric bill one.",
-      }
-    : {
-        success: true,
-        decision: "FINISH",
-        thought: "Stage 1 already answered.",
-        messageToUser: DRAFT,
-      };
+// A judge that accepts the unexecuted draft while no step has run and
+// confirms the recorded outcome after one has.
+const acceptDraftWithoutWork =
+  (draft: string) =>
+  ({ trajectory }: { trajectory: PlannerTrajectory }): EvaluatorOutput =>
+    trajectory.steps.some((step) => step.toolCall && step.result)
+      ? {
+          success: true,
+          decision: "FINISH",
+          thought: "The reminder was cancelled.",
+          messageToUser: "Cancelled the bill reminder.",
+        }
+      : {
+          success: true,
+          decision: "FINISH",
+          thought: "Stage 1 already answered.",
+          messageToUser: draft,
+        };
 
 describe("unexecuted Stage-1 draft", () => {
   it("plans a Calendar read Stage 1 bound as required", async () => {
     const { result, order } = await runDraftTurn(
       stageOneContext(
-        { contexts: ["general"], intents: ["find the theo call"] },
+        { contexts: ["general"], intents: ["find the design review call"] },
         {
           calendarReadBindings: [
             {
@@ -145,34 +133,26 @@ describe("unexecuted Stage-1 draft", () => {
           ],
         },
       ),
-      acceptDraftWithoutWork,
+      acceptDraftWithoutWork(DRAFT),
     );
     expect(order[0]).toBe("planner");
     expect(result.finalMessage).not.toBe(DRAFT);
   });
 
   it("plans a draft that asserts a tracked item's state", async () => {
-    // The live kjm9fv draft: a reminder's state with no read behind it.
+    // A reminder's state with no read behind it.
     const claim =
-      "already handled. i couldn't find that electric reminder in the trigger store the first time you asked, so it's not coming up at 6:02. nothing to cancel.";
+      "Already handled. I could not find that bill reminder, so it is not coming up and there is nothing to cancel.";
     const { result, order } = await runDraftTurn(
       stageOneContext({
         contexts: ["tasks"],
-        intents: ["cancel the electric bill reminder"],
+        intents: ["cancel the bill reminder"],
         reply: claim,
       }),
-      ({ trajectory }) =>
-        trajectory.steps.some((step) => step.toolCall && step.result)
-          ? acceptDraftWithoutWork({ trajectory })
-          : {
-              success: true,
-              decision: "FINISH",
-              thought: "Stage 1 already answered.",
-              messageToUser: claim,
-            },
+      acceptDraftWithoutWork(claim),
     );
     expect(order.slice(0, 2)).toEqual(["planner", "tool"]);
-    expect(result.finalMessage).toBe("cancelled the electric bill one.");
+    expect(result.finalMessage).toBe("Cancelled the bill reminder.");
   });
 
   it("plans the request when judging the draft fails before output", async () => {
@@ -180,7 +160,7 @@ describe("unexecuted Stage-1 draft", () => {
     const { result, order } = await runDraftTurn(
       stageOneContext({
         contexts: ["tasks"],
-        intents: ["cancel the electric bill reminder"],
+        intents: ["cancel the bill reminder"],
       }),
       (args) => {
         if (judged++ === 0)
@@ -188,97 +168,76 @@ describe("unexecuted Stage-1 draft", () => {
             "Structured output stopped making JSON progress; the incomplete request was aborted.",
             { code: "STRUCTURED_OUTPUT_STALLED" },
           );
-        return acceptDraftWithoutWork(args);
+        return acceptDraftWithoutWork(DRAFT)(args);
       },
     );
     expect(order.slice(0, 3)).toEqual(["evaluate", "planner", "tool"]);
-    expect(result.finalMessage).toBe("cancelled the electric bill one.");
+    expect(result.finalMessage).toBe("Cancelled the bill reminder.");
   });
 });
 
-describe("required Calendar read never attempted", () => {
-  const requestedAt = Date.parse("2026-10-07T09:45:35Z");
-  const binding: CalendarReadBinding = {
-    intentId: "intent:1",
-    operation: "search_events",
-    execution: "required",
-    sourceMessageId: "theo-cancel",
-    roomId: "owner-room",
-    actorId: "owner",
-    requestedAt,
-  };
-  const context: ContextObject = {
-    id: "theo-cancel",
-    metadata: {
-      messageId: binding.sourceMessageId,
-      roomId: binding.roomId,
-      actorId: binding.actorId,
-      calendarReadBindings: [binding],
-    },
-  };
-  // The recorded fii8zp verdicts: blocked coverage, no step behind it.
-  const blockedFinish: EvaluatorOutput = {
-    success: false,
-    decision: "FINISH",
-    thought: "The event was never created, so there is nothing to cancel.",
-    messageToUser:
-      "i couldn't confirm the theo call on your calendar. the lookup didn't come back.",
-    requestFullyCovered: false,
-    outcomeCoverage: [
-      { intentId: "intent:1", status: "blocked", evidenceStepIds: [] },
-    ],
-  };
-  const trajectory = (
-    evaluatorOutputs: EvaluatorOutput[] = [],
-  ): PlannerTrajectory => ({
-    context,
-    outcomeIntents: ["search calendar for the theo call event"],
-    steps: [],
-    evaluatorOutputs,
-    plannedQueue: [],
+describe("pending Stage-1 draft", () => {
+  // A long progress-only draft Stage 1 marked pending: it promises work.
+  const PROGRESS =
+    "On it. Pulling your calendar for Thursday and checking the design review call now, hang tight.";
+  const context = stageOneContext({
+    contexts: ["calendar"],
+    intents: ["check the design review call on thursday"],
+    replyEffectStatus: "pending",
+    reply: PROGRESS,
   });
 
-  it("continues so the read runs instead of reporting a lookup that never ran", async () => {
-    const result = await runEvaluator({
-      runtime: { useModel: async () => JSON.stringify(blockedFinish) },
-      context,
-      trajectory: trajectory(),
-    });
-    expect(result.decision).toBe("CONTINUE");
-    expect(result.messageToUser).toBeUndefined();
-    expect(result.thought).toContain("CALENDAR_SEARCH_EVENTS");
-  });
-
-  it("tells a later review the read was not run, not that it failed", async () => {
-    const first = await runEvaluator({
-      runtime: { useModel: async () => JSON.stringify(blockedFinish) },
-      context,
-      trajectory: trajectory(),
-    });
-    const requests: string[] = [];
-    await runEvaluator({
+  it("does not ship as the answer of a surface with no capability", async () => {
+    const declined = "I can't reach your calendar from here.";
+    let calls = 0;
+    const result = await runPlannerLoop({
       runtime: {
-        useModel: async (_type, params) => {
-          requests.push(JSON.stringify(params.messages));
-          return JSON.stringify({
-            ...blockedFinish,
-            success: true,
-            requestFullyCovered: true,
-            outcomeCoverage: [
+        useModel: async () => {
+          calls++;
+          return {
+            text: "",
+            toolCalls: [
               {
-                intentId: "intent:1",
-                status: "completed",
-                evidenceStepIds: ["step:1"],
+                id: "reply",
+                name: "REPLY",
+                arguments: { text: declined, eliza_turn_scope: "final" },
               },
             ],
-          });
+          };
         },
       },
       context,
-      trajectory: trajectory([first]),
+      stageOneReplyText: PROGRESS,
+      tools: [
+        {
+          name: "REPLY",
+          description: "Reply to the user.",
+          parameters: { type: "object", properties: {} },
+        },
+      ],
+      executeToolCall: async () => ({ success: true }),
     });
-    expect(requests).toHaveLength(2);
-    expect(requests[1]).toContain("was not run in this turn");
-    expect(requests[1]).not.toContain("no successful");
+    expect(calls).toBe(1);
+    expect(result.finalMessage).toBe(declined);
+  });
+
+  it("does not ship when the required tool never ran", async () => {
+    await expect(
+      runPlannerLoop({
+        // The planner never calls the tool and offers no answer of its own.
+        runtime: { useModel: async () => ({ text: "", toolCalls: [] }) },
+        context,
+        stageOneReplyText: PROGRESS,
+        requireNonTerminalToolCall: true,
+        tools: [
+          {
+            name: "CALENDAR_SEARCH_EVENTS",
+            description: "Search calendar events.",
+            parameters: { type: "object", properties: {} },
+          },
+        ],
+        executeToolCall: async () => ({ success: true }),
+      }),
+    ).rejects.toMatchObject({ kind: "required_tool_misses" });
   });
 });

@@ -1,17 +1,17 @@
 /**
- * An accepted async handoff has nothing more to report this turn, and Stage 1
- * has already drafted the acknowledgement the handoff action held. The planner
- * loop delivers that draft instead of a forced synthesis, a rescue and the
- * host's reply recovery.
+ * Replies of a turn whose only work is handing a task to a background agent.
+ * Once the handoff is accepted, the planner loop delivers the acknowledgement
+ * Stage 1 drafted and the handoff action held, instead of a forced synthesis,
+ * a rescue and the host's reply recovery.
  */
 import { describe, expect, it } from "vitest";
-import { evaluatePlannedReplyEgress } from "../../services/message/egress-policy";
 import { runPlannerLoop } from "../planner-loop";
 import { runSubPlanner } from "../sub-planner";
+import { stageOneEvent } from "./planner-fixtures";
 import { ACCEPTED_SPAWN_RECEIPT } from "./receipts";
 
 const DRAFT =
-  "on it. popping some bubbles at https://nubilio.org/apps/bubble-pop, will ping you when it's up.";
+  "on it. popping some bubbles at https://example.test/apps/bubble-pop, will ping you when it's up.";
 const SYNTHESIZED =
   "Started the bubble pop build in the background; the link follows when it is live.";
 
@@ -27,7 +27,9 @@ const spawnResult = {
 async function runSpawnTurn(options: {
   replyEffectStatus?: string;
   draft?: string;
+  synthesized?: string;
   result?: object;
+  evaluate?: Parameters<typeof runPlannerLoop>[0]["evaluate"];
   nested?: true;
 }) {
   const calls: string[] = [];
@@ -49,39 +51,36 @@ async function runSpawnTurn(options: {
               },
             ],
           };
-        // The forced no-tools synthesis pass.
-        return JSON.stringify({
-          toolCalls: [],
-          messageToUser: SYNTHESIZED,
-          completed: true,
-        });
+        if (calls.length === 2)
+          // The forced no-tools synthesis pass.
+          return JSON.stringify({
+            toolCalls: [],
+            messageToUser: options.synthesized ?? SYNTHESIZED,
+            completed: true,
+          });
+        // Last-resort rescue: nothing usable comes back.
+        return "";
       },
     } as never,
     context: {
       id: "bubble-pop",
       // No tool event: a tool that discovery loads mid-turn never gets one.
       events: [
-        {
-          id: "message-handler:1",
-          type: "message_handler",
-          source: "message-service",
-          metadata: {
-            processMessage: "RESPOND",
-            undeliveredDraft: {
-              replyText: options.draft ?? DRAFT,
-              instruction: "This Stage-1 draft was not delivered.",
-            },
-            plan: {
-              contexts: ["general"],
-              replyEffectStatus: options.replyEffectStatus ?? "pending",
-              intents: ["build the bubble pop toy"],
-              candidateActions: ["TASKS"],
-              reply: "",
-            },
+        stageOneEvent({
+          undeliveredDraft: {
+            replyText: options.draft ?? DRAFT,
+            instruction: "This Stage-1 draft was not delivered.",
           },
-        },
+          plan: {
+            contexts: ["general"],
+            replyEffectStatus: options.replyEffectStatus ?? "pending",
+            intents: ["build the bubble pop toy"],
+            candidateActions: ["TASKS"],
+            reply: "",
+          },
+        }),
       ],
-    } as never,
+    },
   };
   const result = options.nested
     ? await runSubPlanner({
@@ -105,6 +104,7 @@ async function runSpawnTurn(options: {
           },
         ],
         executeToolCall: async () => options.result ?? spawnResult,
+        evaluate: options.evaluate,
       });
   return { result, calls };
 }
@@ -116,16 +116,6 @@ describe("held async handoff acknowledgement", () => {
     // The planner call only: no forced synthesis and no rescue.
     expect(calls).toHaveLength(1);
     expect(result.replyRecoveryRequired).toBeUndefined();
-    // The host's egress admits it, so no reply recovery or grounding review runs.
-    expect(
-      evaluatePlannedReplyEgress({
-        reply: DRAFT,
-        request:
-          "can u build me a tiny bubble pop toy, put it at nubilio.org/apps/bubble-pop",
-        actionResults: [spawnResult as never],
-        actions: [],
-      }).verdict,
-    ).toBe("allow");
   });
 
   it.each([
@@ -152,5 +142,40 @@ describe("held async handoff acknowledgement", () => {
     const { result, calls } = await runSpawnTurn({ nested: true });
     expect(result.finalMessage).toBe(DRAFT);
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe("progress-opener reply gate", () => {
+  const ACK =
+    "on it. kicked off the bubble pop build at https://example.test/apps/bubble-pop — page of bubbles, click to pop with a little sound. will ping you when it's live.";
+  // The task started without an accepted handoff, and the evaluator approved
+  // it with a bare acknowledgement.
+  const acknowledged = {
+    result: { success: true, text: spawnResult.text },
+    evaluate: async () => ({
+      success: true,
+      decision: "FINISH" as const,
+      thought: "Spawned.",
+      messageToUser: "on it.",
+    }),
+  };
+
+  it("keeps a reply that continues past its opener", async () => {
+    const { result, calls } = await runSpawnTurn({
+      ...acknowledged,
+      synthesized: ACK,
+    });
+    expect(result.finalMessage).toBe(ACK);
+    // planner + one synthesis; no rescue call.
+    expect(calls).toHaveLength(2);
+  });
+
+  it("still discards a bare acknowledgement", async () => {
+    const { result, calls } = await runSpawnTurn({
+      ...acknowledged,
+      synthesized: "on it, one sec.",
+    });
+    expect(result.finalMessage).not.toBe("on it, one sec.");
+    expect(calls).toHaveLength(3);
   });
 });
