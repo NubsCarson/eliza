@@ -124,6 +124,7 @@ import {
   withGuidedDecodeProviderOptions,
   withModelInputBudgetProviderOptions,
 } from "@elizaos/core";
+import type { EvaluatorRestorableContext } from "../prompts/evaluator.ts";
 import {
   buildPlannerTemplate,
   plannerBatchScopeDescription,
@@ -141,6 +142,7 @@ import {
 import { trackedItemStateClaims } from "../services/message/side-effect-claims.ts";
 import {
   declaredIntentsFromContext,
+  evaluatorRestorableContext,
   repairFinishWithProgressPromise,
   runEvaluator,
   validatedOutcomeCoverage,
@@ -754,12 +756,10 @@ async function runPlannerLoopIterations(
   // previews and confirmation questions. A draft written before a required
   // read, or one asserting a tracked item's state, is judged only after the
   // work ran; a planner REPLY proposal is still judged by the same evaluation.
-  const calendarReadBindings = plannerContext.metadata?.calendarReadBindings;
   const stageOneDraftAwaitsExecution =
-    (Array.isArray(calendarReadBindings) &&
-      calendarReadBindings.some(
-        (binding) => isPlainObject(binding) && binding.execution === "required",
-      )) ||
+    calendarReadBindingsRequireExecution(
+      plannerContext.metadata?.calendarReadBindings,
+    ) ||
     (isPlainObject(stageOnePlan) &&
       typeof stageOnePlan.reply === "string" &&
       trackedItemStateClaims(stageOnePlan.reply).length > 0);
@@ -3281,16 +3281,14 @@ const RESTORE_CONTEXT_TOOL: ToolDefinition = {
  * source is restorable (see callPlanner): that restoration is inserted by the
  * runtime, not chosen by the model, so it is not part of the offered enum.
  */
-function restorableContextScopes(original: ContextObject): {
-  history: boolean;
-  providers: boolean;
-} {
+function restorableContextScopes(
+  original: ContextObject,
+): EvaluatorRestorableContext {
+  const restorable = evaluatorRestorableContext(original);
   return {
+    ...restorable,
     history:
-      selectCompletionContext(original).applied ||
-      projectBackgroundHistory(original).applied ||
-      referencePlannerQueryTokens(original).applied,
-    providers: projectDeferredProviders(original).available.length > 0,
+      restorable.history || referencePlannerQueryTokens(original).applied,
   };
 }
 
@@ -3596,7 +3594,7 @@ export function buildInitialPlannerModelInputBudget(params: {
     messages: renderedInput.messages,
     promptSegments: renderedInput.promptSegments,
     tools: renderedInput.sourceSelectionApplied
-      ? [...(params.tools ?? []), RESTORE_CONTEXT_TOOL]
+      ? [...(params.tools ?? []), restoreContextToolFor(context)]
       : params.tools,
     modelName: config.contextWindowModelName,
     ...(config.contextWindowTokens

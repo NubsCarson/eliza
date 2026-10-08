@@ -1185,7 +1185,7 @@ function reportEvaluatorUsage(
 }
 
 /** The deferred sources a restoration decision can actually bring back. */
-function evaluatorRestorableContext(
+export function evaluatorRestorableContext(
   original: ContextObject,
 ): EvaluatorRestorableContext {
   return {
