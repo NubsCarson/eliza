@@ -7,14 +7,12 @@ import { retrieveContextualPlannerActions } from "../../../plugin-assistant/src/
 import { todoAction } from "../../../plugin-todos/src/actions/todo.ts";
 import { personalAssistantPlugin } from "../plugin.ts";
 
-// Live battery 2026-10-07 P5c2 (step-1791354435913-m3dya4): Stage 1 chose
-// contexts ["tasks"] and named no candidate action. Bootstrap retrieval over
-// this catalog exposed TRIGGER, OWNER_ALARMS/ROUTINES/TODOS and others, but no
-// OWNER_REMINDERS operation, so the planner toggled a nonexistent trigger.
+// Stage 1 may choose only ["tasks"] and name no candidate action; bootstrap
+// retrieval over this catalog must still expose the reminder cancel operation.
 it.each([
   [
     "actually scratch that reminder",
-    "cancel the reminder to text jordan back that was just set",
+    "cancel the reminder to call the dentist back that was just set",
   ],
   ["never mind that reminder", "cancel the reminder that was just set"],
 ])("exposes OWNER_REMINDERS_CANCEL for %j", (query, intent) => {

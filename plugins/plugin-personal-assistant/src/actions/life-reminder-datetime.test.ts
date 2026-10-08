@@ -847,9 +847,8 @@ describe("runLifeOperationHandler definition update targeting", () => {
     },
   );
 
-  // Live 2026-10-07 (step-1791376818451-7gr5ad): an API-room reminder was
-  // confirmed as "i'll ping you here" while every in_app delivery landed in
-  // the app DM room 0d4ae72e. Only an app-chat request may call it "here".
+  // in_app delivers to the owner's app chat, so only an app-chat request may
+  // call the destination "here".
   it.each([
     ["agent_message_api", "describe in_app as 'in the app', never 'here'"],
     ["discord", "describe in_app as 'in the app', never 'here'"],
@@ -1054,14 +1053,13 @@ describe("runLifeOperationHandler definition update targeting", () => {
 
 describe("runLifeOperationHandler update against an unsaved preview", () => {
   const FOLLOWUP_CLASSIFIER = "Decide how the assistant should interpret";
-  const BIRTHDAY_TITLE = "get a birthday card";
+  const PREVIEW_TITLE = "return the library book";
 
   beforeEach(() => {
     serviceState.extraDefinitions.length = 0;
     serviceState.updateCalls.length = 0;
     serviceState.createCalls.length = 0;
-    // Tuesday 2026-10-06 23:10 in America/New_York, before the previewed
-    // Saturday (live battery P7a/P7c, 2026-10-07 03:10Z).
+    // Tuesday 23:10 in America/New_York, before the previewed Saturday.
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-10-07T03:10:00.000Z"));
   });
@@ -1070,14 +1068,14 @@ describe("runLifeOperationHandler update against an unsaved preview", () => {
     vi.useRealTimers();
   });
 
-  function birthdayRuntime(followupMode: "edit" | "none") {
+  function previewRuntime(followupMode: "edit" | "none") {
     return makeRuntime((prompt) => {
       if (prompt.includes(FOLLOWUP_CLASSIFIER)) {
         return JSON.stringify({ mode: followupMode });
       }
       if (prompt.includes("create_definition request")) {
         return taskPlanJson({
-          title: BIRTHDAY_TITLE,
+          title: PREVIEW_TITLE,
           cadenceKind: "once",
           dueDate: prompt.includes("one sunday") ? "2026-10-11" : "2026-10-10",
           timeOfDay: "09:00",
@@ -1088,15 +1086,15 @@ describe("runLifeOperationHandler update against an unsaved preview", () => {
     });
   }
 
-  async function previewBirthdayCard(runtime: IAgentRuntime) {
+  async function previewReminder(runtime: IAgentRuntime) {
     const preview = await runLifeOperationHandler(
       runtime,
-      makeMessage("jot this down: get a birthday card saturday"),
+      makeMessage("jot this down: return the library book saturday"),
       undefined,
       {
         parameters: {
           action: "create",
-          intent: "jot this down: get a birthday card saturday",
+          intent: "jot this down: return the library book saturday",
           ownerSurface: "OWNER_REMINDERS",
         },
       } as HandlerOptions,
@@ -1110,7 +1108,7 @@ describe("runLifeOperationHandler update against an unsaved preview", () => {
         lifeDraft: {
           operation: "create_definition",
           request: {
-            title: BIRTHDAY_TITLE,
+            title: PREVIEW_TITLE,
             cadence: { kind: "once", dueAt: "2026-10-10T13:00:00.000Z" },
           },
         },
@@ -1118,7 +1116,7 @@ describe("runLifeOperationHandler update against an unsaved preview", () => {
     });
   }
 
-  function birthdayFollowup(text: string): Memory {
+  function previewFollowup(text: string): Memory {
     return {
       ...makeMessage(text),
       id: "00000000-0000-0000-0000-0000000000c7",
@@ -1126,20 +1124,20 @@ describe("runLifeOperationHandler update against an unsaved preview", () => {
   }
 
   it("edits the previewed draft when an update names it and nothing saved matches", async () => {
-    const runtime = birthdayRuntime("edit");
-    await previewBirthdayCard(runtime);
+    const runtime = previewRuntime("edit");
+    await previewReminder(runtime);
 
     const edit = await runLifeOperationHandler(
       runtime,
-      birthdayFollowup("actually make that birthday card one sunday"),
+      previewFollowup("actually make that library book one sunday"),
       undefined,
       {
         parameters: {
           action: "update",
           subaction: "update",
           kind: "definition",
-          title: BIRTHDAY_TITLE,
-          target: BIRTHDAY_TITLE,
+          title: PREVIEW_TITLE,
+          target: PREVIEW_TITLE,
           details: { date: "2026-10-11" },
           ownerSurface: "OWNER_REMINDERS",
         },
@@ -1156,7 +1154,7 @@ describe("runLifeOperationHandler update against an unsaved preview", () => {
         lifeDraft: {
           operation: "create_definition",
           request: {
-            title: BIRTHDAY_TITLE,
+            title: PREVIEW_TITLE,
             cadence: { kind: "once", dueAt: "2026-10-11T13:00:00.000Z" },
           },
         },
@@ -1168,12 +1166,12 @@ describe("runLifeOperationHandler update against an unsaved preview", () => {
   });
 
   it("keeps the ordinary update path when a saved item answers to the target", async () => {
-    const runtime = birthdayRuntime("edit");
-    await previewBirthdayCard(runtime);
+    const runtime = previewRuntime("edit");
+    await previewReminder(runtime);
 
     const result = await runLifeOperationHandler(
       runtime,
-      birthdayFollowup("move my workout to evenings"),
+      previewFollowup("move my workout to evenings"),
       undefined,
       {
         parameters: {
@@ -1196,8 +1194,8 @@ describe("runLifeOperationHandler update against an unsaved preview", () => {
   });
 
   it("reports an unclassified update on the preview as evidence naming the unsaved draft", async () => {
-    const runtime = birthdayRuntime("none");
-    await previewBirthdayCard(runtime);
+    const runtime = previewRuntime("none");
+    await previewReminder(runtime);
     const renderReply = vi
       .spyOn(assistant, "renderGroundedActionReply")
       .mockResolvedValue({ kind: "deferred", grounding: "complete grounding" });
@@ -1205,14 +1203,14 @@ describe("runLifeOperationHandler update against an unsaved preview", () => {
 
     const result = await runLifeOperationHandler(
       runtime,
-      birthdayFollowup("actually make that birthday card one sunday"),
+      previewFollowup("actually make that library book one sunday"),
       undefined,
       {
         parameters: {
           action: "update",
           subaction: "update",
           kind: "definition",
-          target: BIRTHDAY_TITLE,
+          target: PREVIEW_TITLE,
           details: { date: "2026-10-11" },
           ownerSurface: "OWNER_REMINDERS",
         },
@@ -1229,12 +1227,12 @@ describe("runLifeOperationHandler update against an unsaved preview", () => {
       modelReplyRequired: true,
       data: {
         error: "LIFEOPS_TARGET_NOT_FOUND",
-        target: BIRTHDAY_TITLE,
+        target: PREVIEW_TITLE,
         replyGrounding: "complete grounding",
         pendingPreview: {
           saved: false,
           awaitingConfirmation: true,
-          title: BIRTHDAY_TITLE,
+          title: PREVIEW_TITLE,
           cadence: { kind: "once", dueAt: "2026-10-10T13:00:00.000Z" },
         },
       },
@@ -1255,7 +1253,7 @@ describe("runLifeOperationHandler update against an unsaved preview", () => {
       fallback: expect.stringContaining("isn't saved yet"),
       context: {
         reason: "update_target_not_found",
-        pendingPreview: { title: BIRTHDAY_TITLE },
+        pendingPreview: { title: PREVIEW_TITLE },
       },
     });
     expect(serviceState.updateCalls).toHaveLength(0);
@@ -1300,15 +1298,15 @@ describe("runLifeOperationHandler update against an unsaved preview", () => {
   });
 
   it("keeps an unrelated pending preview out of not-found evidence", async () => {
-    const runtime = birthdayRuntime("none");
-    await previewBirthdayCard(runtime);
+    const runtime = previewRuntime("none");
+    await previewReminder(runtime);
     const renderReply = vi
       .spyOn(assistant, "renderGroundedActionReply")
       .mockResolvedValue({ kind: "deferred", grounding: "complete grounding" });
 
     const result = await runLifeOperationHandler(
       runtime,
-      birthdayFollowup("move my dentist appointment to friday"),
+      previewFollowup("move my dentist appointment to friday"),
       undefined,
       {
         parameters: {
@@ -1322,7 +1320,7 @@ describe("runLifeOperationHandler update against an unsaved preview", () => {
       } as HandlerOptions,
     );
 
-    // The birthday-card preview is live but is not what the update names.
+    // The preview is live but is not what the update names.
     expect(result).toMatchObject({
       success: false,
       data: {
@@ -1340,8 +1338,8 @@ describe("runLifeOperationHandler update against an unsaved preview", () => {
   });
 
   it("renders a failed saved-target lookup as the service_error result", async () => {
-    const runtime = birthdayRuntime("edit");
-    await previewBirthdayCard(runtime);
+    const runtime = previewRuntime("edit");
+    await previewReminder(runtime);
     const { LifeOpsService, LifeOpsServiceError } = await import(
       "../lifeops/service.js"
     );
@@ -1354,14 +1352,14 @@ describe("runLifeOperationHandler update against an unsaved preview", () => {
 
     const result = await runLifeOperationHandler(
       runtime,
-      birthdayFollowup("actually make that birthday card one sunday"),
+      previewFollowup("actually make that library book one sunday"),
       undefined,
       {
         parameters: {
           action: "update",
           subaction: "update",
           kind: "definition",
-          target: BIRTHDAY_TITLE,
+          target: PREVIEW_TITLE,
           details: { date: "2026-10-11" },
           ownerSurface: "OWNER_REMINDERS",
         },
@@ -1402,7 +1400,7 @@ describe("runLifeOperationHandler update against an unsaved preview", () => {
       }
       if (prompt.includes("create_definition request")) {
         return taskPlanJson({
-          title: BIRTHDAY_TITLE,
+          title: PREVIEW_TITLE,
           cadenceKind: "once",
           dueDate: "2026-10-10",
           timeOfDay: "09:00",
@@ -1411,11 +1409,11 @@ describe("runLifeOperationHandler update against an unsaved preview", () => {
       }
       return "";
     });
-    await previewBirthdayCard(runtime);
+    await previewReminder(runtime);
 
     const result = await runLifeOperationHandler(
       runtime,
-      birthdayFollowup("actually move that one to evenings"),
+      previewFollowup("actually move that one to evenings"),
       undefined,
       {
         parameters: {

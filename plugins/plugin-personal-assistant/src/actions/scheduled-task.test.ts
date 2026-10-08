@@ -291,8 +291,7 @@ describe("SCHEDULED_TASKS list — dueWindow filter", () => {
       "overdue-task",
     ]);
     expect(data.dueWindow).toBeUndefined();
-    // Live 2026-10-07 (step-1791366230750-rr2hxh): this list was reported as
-    // the owner's open reminders; the result names the stores it excludes.
+    // Owner reminders, todos and routines are not stored as scheduled tasks.
     expect(data.scope).toContain("OWNER_REMINDERS");
     // Unfiltered list must not pay the per-task next-fire projection cost.
     expect(resolveNextFireAtCalls).toEqual([]);

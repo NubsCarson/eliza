@@ -27,10 +27,7 @@ const contexts = new ContextRegistry(DEFAULT_CONTEXT_DEFINITIONS);
 contexts.tryRegister(BRIEFING_CONTEXT);
 const contextAliases = (context: string) => contexts.get(context)?.aliases;
 
-// Live 2026-10-07 (step-1791354507358-m2hl61): "can i get the morning
-// rundown" had no briefing context to choose, went to [calendar, todos], and
-// the reply said "no calendar events. no todos." while an owner reminder was
-// active. Once the catalog offers briefing, retrieval exposes the composer.
+// Once the catalog offers briefing, retrieval under it exposes the composer.
 it("offers briefing to the owner's Stage 1 and exposes the composer under it", () => {
   const catalog = formatAvailableContextsForPrompt(
     listAvailableContextsForRole(contexts, "OWNER"),
@@ -55,10 +52,7 @@ it("offers briefing to the owner's Stage 1 and exposes the composer under it", (
   ]);
 });
 
-// Live 2026-10-07 (step-1791366230750-rr2hxh): "give me the brief for today"
-// reached Stage 1 as [general] with the intent "compile today's brief from
-// notes, calendar and open reminders"; the planner never saw BRIEF. The
-// briefing alias in that intent now adds the domain to planner exposure.
+// A briefing alias in the Stage-1 intent adds the domain to planner exposure.
 it("exposes BRIEF for a brief intent that Stage 1 left outside briefing", () => {
   const retrieval = retrieveContextualPlannerActions({
     actions,

@@ -54,10 +54,8 @@ function ownerMessage(text: string): Memory {
   } as Memory;
 }
 
-// Live battery 2026-10-07 P5c2 (step-1791366166432-2urc1s): OWNER_REMINDERS
-// saved "Pay the electric bill", then "never mind, cancel the electric one"
-// reached TRIGGER_DELETE, whose miss said "You don't have any reminders set".
-// The reply claimed the reminder would not go off, and it fired later.
+// A cancel routed to TRIGGER_DELETE finds no trigger; the miss must point at
+// the owner reminder instead of reporting that no reminder exists.
 it("names the owner reminder that a TRIGGER_DELETE miss was looking for", async () => {
   await saveOwnerReminder("Pay the electric bill");
   const result = await triggerAction.handler(
@@ -84,10 +82,8 @@ it("names the owner reminder that a TRIGGER_DELETE miss was looking for", async 
   expect(result?.userFacingText).toBeUndefined();
 });
 
-// Live 2026-10-07 (step-1791372682775-lmc2nv): OWNER_REMINDERS saved "call the
-// bank", then "never mind, cancel the bank one" reached TODO delete "call the
-// bank" against the real todos store. Its bare not_found became "it may not
-// have stuck", and the reminder stayed active.
+// A cancel routed to TODO delete finds no todo; its not_found must point at
+// the owner reminder that holds the name.
 it("names the owner reminder that a TODO delete miss was looking for", async () => {
   await saveOwnerReminder("call the bank");
   const result = await todoAction.handler(

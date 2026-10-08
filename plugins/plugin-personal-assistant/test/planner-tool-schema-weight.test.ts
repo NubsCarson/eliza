@@ -1,18 +1,11 @@
 /**
  * Prompt weight of the tools a reminder or calendar turn hands the planner.
- * Battery 20261007T061902Z: a 15-tool planner list was 68.5K chars, with
- * CALENDAR at 20.9K (details 12.6K) and OWNER_ALARMS at 14.8K (createPlan
- * 12.5K). The bulk restated enums and required lists, carried examples, and
- * repeated one description on every accepted alias spelling. Budgets measure
- * the serialized tool core builds for the planner (pre-fix compact chars:
- * CALENDAR 19879, CALENDAR_CREATE_EVENT 5715, OWNER_ALARMS 14010,
- * OWNER_ALARMS_CREATE 13874).
- *
- * The two OWNER_ALARMS budgets were re-measured after merging elizaos develop
- * 8a4bb42f05c: 9820 and 9734 chars, against budgets of 8_950 and 8_850.
- * Upstream made the plan's `description` required and nullable with its
- * alert-body rule, and requires an explicit nativeProjection decision. The
- * handler now enforces both, so they are budgeted rather than trimmed.
+ * Restated enums and required lists, examples, and one description repeated
+ * on every accepted alias spelling add characters the planner pays for each
+ * turn. Budgets measure the serialized tool core builds for the planner. The
+ * plan's required nullable `description` with its alert-body rule and the
+ * explicit nativeProjection decision are handler-enforced, so they are
+ * budgeted rather than trimmed.
  */
 import {
   buildPlannerToolsFromActions,
