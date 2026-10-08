@@ -1,13 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { CUT_OFF_REPLY } from "../../__tests__/stage1/fixtures.js";
 import { replyEndsMidClause } from "./reply-quality.ts";
-
-// Verbatim Stage-1 reply from step-1791366273010-zw1gd6 (live 2026-10-07).
-const ZW1GD6 =
-  "non-custodial lending on top of the fly economy is the natural next step. you've got a token, a compute network, and now people can deploy that cash into ";
 
 describe("replyEndsMidClause", () => {
   it.each([
-    ["recorded cut-off chime-in", ZW1GD6],
+    ["dangling preposition", CUT_OFF_REPLY],
     [
       "dangling article",
       "the launch looks solid and the docs are clear, honestly the part i like most is the",
@@ -21,7 +18,7 @@ describe("replyEndsMidClause", () => {
   });
 
   it.each([
-    ["complete sentence", `${ZW1GD6.trim()} the vault.`],
+    ["complete sentence", `${CUT_OFF_REPLY.trim()} the vault.`],
     ["short casual question", "what are you into"],
     [
       "lowercase reply ending on a content word",

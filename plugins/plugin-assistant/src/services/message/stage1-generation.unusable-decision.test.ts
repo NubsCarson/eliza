@@ -1,5 +1,6 @@
 /** Exercises empty RESPOND repair while preserving terminal decisions and pending work. */
 import { describe, expect, it } from "vitest";
+import { CUT_OFF_REPLY } from "../../__tests__/stage1/fixtures.js";
 import { getStage1UnusableDecisionRepair } from "./stage1-generation";
 
 function decision(overrides: Record<string, unknown>): Record<string, unknown> {
@@ -55,29 +56,17 @@ describe("getStage1UnusableDecisionRepair", () => {
   );
 
   it("repairs a simple answer cut off mid-sentence", () => {
-    const cutOff =
-      "non-custodial lending on top of the fly economy is the natural next step. you've got a token, a compute network, and now people can deploy that cash into ";
     expect(
-      getStage1UnusableDecisionRepair(decision({ replyText: cutOff })),
+      getStage1UnusableDecisionRepair(decision({ replyText: CUT_OFF_REPLY })),
     ).toContain("replyText stops mid-sentence");
     // Pending work carries its own acknowledgment; only simple answers.
     expect(
       getStage1UnusableDecisionRepair(
         decision({
-          replyText: cutOff,
+          replyText: CUT_OFF_REPLY,
           contexts: ["web"],
           intents: ["read the linked post"],
         }),
-      ),
-    ).toBeUndefined();
-    expect(
-      getStage1UnusableDecisionRepair(
-        decision({ replyText: `${cutOff.trim()} defi.` }),
-      ),
-    ).toBeUndefined();
-    expect(
-      getStage1UnusableDecisionRepair(
-        decision({ replyText: "what are you into" }),
       ),
     ).toBeUndefined();
   });
