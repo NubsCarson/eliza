@@ -56,26 +56,39 @@ describe("planner output-limit stop", () => {
     expect(calls).toBe(2);
   });
 
-  it.each([
-    { codingMode: false, finishReason: "content_filter" },
-    { codingMode: true, finishReason: "length" },
-  ])(
-    "does not replan other incomplete outputs or coding turns (%j)",
-    async ({ codingMode, finishReason }) => {
-      let calls = 0;
-      await runPlannerLoop({
-        codingMode,
+  it("propagates another incomplete output without a replan", async () => {
+    let calls = 0;
+    await expect(
+      runPlannerLoop({
         context: { id: "output-limit-excluded", events: [] },
         runtime: {
           useModel: async () => {
             calls++;
-            if (calls > 1) return answer;
-            throw outputStopped(finishReason);
+            throw outputStopped("content_filter");
           },
         },
         executeToolCall: async () => ({ success: true }),
-      }).catch(() => undefined);
-      expect(calls).toBe(1);
-    },
-  );
+      }),
+    ).rejects.toMatchObject({ code: "MODEL_OUTPUT_INCOMPLETE" });
+    expect(calls).toBe(1);
+  });
+
+  it("ends a coding turn on the stop without a replan", async () => {
+    let calls = 0;
+    const result = await runPlannerLoop({
+      codingMode: true,
+      context: { id: "output-limit-coding", events: [] },
+      runtime: {
+        useModel: async () => {
+          calls++;
+          throw outputStopped();
+        },
+      },
+      executeToolCall: async () => ({ success: true }),
+    });
+    expect(result.terminalFailure).toMatchObject({
+      code: "MODEL_OUTPUT_INCOMPLETE",
+    });
+    expect(calls).toBe(1);
+  });
 });
