@@ -629,17 +629,24 @@ describe("host view navigation", () => {
     ).toMatchObject({ success: false });
     expect(f.requests()).toBe(0);
   });
-  it("registers a plugin without views without resolving its package directory", async () => {
+  it("resolves a package directory only for a plugin that declares views", async () => {
     const f = await fixture();
     const warn = vi.spyOn(logger, "warn");
-    await registerPluginViews(f.runtime, {
-      name: "view-less-plugin",
-      description: "Declares no views",
-    });
-    expect(warn).not.toHaveBeenCalledWith(
-      expect.objectContaining({ src: "ViewRegistry" }),
+    const plugin = {
+      name: "unresolvable-view-owner",
+      description: "Has no package directory",
+    };
+    const unresolved = [
+      expect.objectContaining({ src: "ViewRegistry", pluginName: plugin.name }),
       expect.anything(),
-    );
+    ];
+    await registerPluginViews(f.runtime, plugin);
+    expect(warn).not.toHaveBeenCalledWith(...unresolved);
+    await registerPluginViews(f.runtime, {
+      ...plugin,
+      views: [{ id: "orphan", label: "Orphan", path: "/orphan" }],
+    });
+    expect(warn).toHaveBeenCalledWith(...unresolved);
   });
   it("recommends only the active view's related actions that the runtime registers", async () => {
     const f = await fixture();
