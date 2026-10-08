@@ -11,10 +11,7 @@ import type {
   Memory,
 } from "@elizaos/core";
 import { logger } from "@elizaos/core";
-import {
-  asObjectRecord as asRecord,
-  readViewInteractionClientId,
-} from "@elizaos/core/protocol";
+import { readViewInteractionClientId } from "@elizaos/core/protocol";
 import LinkifyIt from "linkify-it";
 import {
   BROWSER_SERVICE_TYPE,
@@ -24,6 +21,7 @@ import {
   type BrowserDispatchFailure,
   isBrowserDispatchFailure,
 } from "../dispatch-types.js";
+import { isNativeBrowserRequest } from "../providers/workspace.js";
 import {
   type BrowserWorkspaceCommand,
   type BrowserWorkspaceCommandResult,
@@ -849,9 +847,7 @@ export const browserAction: Action = {
   // unconnected device Chromium ranked BROWSER above WEB_FETCH for "check
   // github"). Without the service the handler drives the workspace directly.
   validate: async (runtime, message) => {
-    if (asRecord(message?.content?.metadata)?.uiBrowserSurface === "native") {
-      return true;
-    }
+    if (isNativeBrowserRequest(message)) return true;
     const browserService =
       runtime.getService<BrowserService>(BROWSER_SERVICE_TYPE);
     return browserService ? browserService.hasNavigationTarget() : true;
@@ -868,8 +864,7 @@ export const browserAction: Action = {
       | undefined;
     const messageText = getMessageText(message);
     const subaction = inferBrowserSubaction(params, messageText);
-    const nativePage =
-      asRecord(message.content.metadata)?.uiBrowserSurface === "native";
+    const nativePage = isNativeBrowserRequest(message);
 
     if (
       nativePage &&

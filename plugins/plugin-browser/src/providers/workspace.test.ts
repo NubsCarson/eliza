@@ -34,7 +34,7 @@ describe("browser workspace context", () => {
     ]);
     const result = await browserWorkspaceProvider.get(
       { getService: () => ({ resolveTargets }) } as never,
-      {} as never,
+      { content: {} } as never,
     );
     expect(resolveTargets).toHaveBeenCalledWith();
     expect(JSON.parse(result.text ?? "").browser_workspace).toMatchObject({
