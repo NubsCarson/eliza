@@ -4801,21 +4801,16 @@ export class OrchestratorTaskService extends Service {
           // Host commands or writes outside the workdir are the owner's to
           // review, not the worker's to fix: a correction would send it back
           // to the same host. Park without a corrective attempt.
-          await this.store.addEvent({
-            id: randomUUID(),
+          await this.parkForOwner(
             taskId,
             sessionId,
-            eventType: "out_of_bounds_actions_found",
-            summary: summarizeResiduals(residuals),
-            data: {
+            "out_of_bounds_actions_found",
+            summarizeResiduals(residuals),
+            {
               verifier: COMPLETION_RESIDUALS_VERIFIER_NAME,
               actions: outOfBounds.items ?? [],
             },
-            timestamp: Date.now(),
-            createdAt: nowIso(),
-          });
-          await this.advanceTaskStatus(taskId, "awaiting_user");
-          this.emitChange(taskId);
+          );
           return;
         }
         if (residuals.status === "unverifiable") {
@@ -5238,22 +5233,17 @@ export class OrchestratorTaskService extends Service {
         // judge retry nor a worker re-report (which is asked for the same
         // evidence) can pass it. Park it for a human with the classified
         // reason instead of resending it.
-        await this.store.addEvent({
-          id: randomUUID(),
+        await this.parkForOwner(
           taskId,
           sessionId,
-          eventType: "goal_verify_context_overflow",
-          summary: verdict.summary,
-          data: {
+          "goal_verify_context_overflow",
+          verdict.summary,
+          {
             verifier: LLM_GOAL_VERIFIER_NAME,
             retryable: false,
             promptChars: verdict.contextOverflow.promptChars,
           },
-          timestamp: Date.now(),
-          createdAt: nowIso(),
-        });
-        await this.advanceTaskStatus(taskId, "awaiting_user");
-        this.emitChange(taskId);
+        );
         return;
       }
 
@@ -5289,22 +5279,17 @@ export class OrchestratorTaskService extends Service {
         // Re-prompting it to meet the criterion anyway pushes it to act
         // outside the workdir; park for the owner instead, with no corrective
         // attempt charged.
-        await this.store.addEvent({
-          id: randomUUID(),
+        await this.parkForOwner(
           taskId,
           sessionId,
-          eventType: "auto_verify_blocked",
-          summary: verdict.summary,
-          data: {
+          "auto_verify_blocked",
+          verdict.summary,
+          {
             verifier: LLM_GOAL_VERIFIER_NAME,
             blocker: verdict.blocker,
             missing: verdict.missing,
           },
-          timestamp: Date.now(),
-          createdAt: nowIso(),
-        });
-        await this.advanceTaskStatus(taskId, "awaiting_user");
-        this.emitChange(taskId);
+        );
         return;
       }
 
@@ -5391,6 +5376,28 @@ export class OrchestratorTaskService extends Service {
     this.emitChange(taskId);
   }
 
+  /** Record why automatic handling stopped and hand the task to a person. */
+  private async parkForOwner(
+    taskId: string,
+    sessionId: string,
+    eventType: string,
+    summary: string,
+    data: Record<string, unknown>,
+  ): Promise<void> {
+    await this.store.addEvent({
+      id: randomUUID(),
+      taskId,
+      sessionId,
+      eventType,
+      summary,
+      data,
+      timestamp: Date.now(),
+      createdAt: nowIso(),
+    });
+    await this.advanceTaskStatus(taskId, "awaiting_user");
+    this.emitChange(taskId);
+  }
+
   /**
    * Shared re-prompt / escalation path for every failed completion verdict — the
    * remote-ground-truth gate, malformed-envelope gate (#8895), independent-verify
@@ -5426,18 +5433,13 @@ export class OrchestratorTaskService extends Service {
     } = args;
     if (attempt >= MAX_AUTO_VERIFY_ATTEMPTS) {
       // Stop the loop: park for a human rather than re-prompting forever.
-      await this.store.addEvent({
-        id: randomUUID(),
+      await this.parkForOwner(
         taskId,
         sessionId,
-        eventType: "auto_verify_exhausted",
-        summary: `Automatic verification failed ${attempt} time(s); escalating to a human.`,
-        data: { verifier, missing, attempts: attempt },
-        timestamp: Date.now(),
-        createdAt: nowIso(),
-      });
-      await this.advanceTaskStatus(taskId, "awaiting_user");
-      this.emitChange(taskId);
+        "auto_verify_exhausted",
+        `Automatic verification failed ${attempt} time(s); escalating to a human.`,
+        { verifier, missing, attempts: attempt },
+      );
       return;
     }
     // Persist the bumped attempt counter + a reflexion post-mortem first, so a
