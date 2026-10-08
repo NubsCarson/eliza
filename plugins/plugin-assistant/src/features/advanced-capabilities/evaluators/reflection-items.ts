@@ -1387,9 +1387,8 @@ function normalizeTaskCompletion(
 
 /** The stored row keeps the verdict and its sources, not the model's reason
  * prose: that prose restates what the user said, and MEMORY_DELETE removes
- * only the fact itself (live: a recall turn's reason kept the tea the owner
- * then asked to forget, citing no source of the deleted fact). The reason
- * remains in this message's completion cache and the evaluator trajectory. */
+ * only the fact itself. The reason remains in this message's completion cache
+ * and the evaluator trajectory. */
 async function storeTaskCompletionReflection(
   runtime: IAgentRuntime,
   message: Memory,
@@ -1670,8 +1669,7 @@ export const relationshipEvaluator: Evaluator<
   incremental: true,
   background: true,
   // Edges join two room participants and agent edges come from addressing,
-  // so a room whose only person is the sender has nothing to ask the model
-  // (live: empty output on every DM and API-room turn).
+  // so a room whose only person is the sender has nothing to ask the model.
   resolveOutputWhen: ({ runtime, prepared }) =>
     prepared.entities.filter((entity) => entity.id !== runtime.agentId).length <
     2,
@@ -1875,8 +1873,7 @@ export const successEvaluator: Evaluator<SuccessOutput, SuccessPrepared> = {
   name: "success",
   incremental: true,
   background: true,
-  // History pages hold no verdict for this turn (live: five pages stored two
-  // 'completed' and three 'incomplete' reflections for one turn).
+  // History pages hold no verdict for this turn.
   resolveOutputWhen: triggerOutsideEvidence,
   resolveOutput: () => ({ completed: false, reason: "" }),
   reconcileEvidence: reconcileSuccessEvidence,

@@ -2,7 +2,7 @@
  * Lossless model-facing receipt citations. Receipt IDs are runtime-issued, but
  * the shared credential-shape pass can still match inside one: a
  * `<request uuid>:<resource uuid>` pair whose request tail is all digits reads
- * as a `<bot id>:<token>` credential and is masked to `412195…9e05`. A masked
+ * as a `<bot id>:<token>` credential and is masked to `abcdef…1234`. A masked
  * ID cannot be cited back, so such a receipt is shown under a stable digest
  * alias carrying none of the matched text, and every citation check resolves
  * that alias (or a masked display copied from a diagnostic surface) to its one

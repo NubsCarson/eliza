@@ -170,8 +170,7 @@ export function validateHistoryRetention(
     return structuredClone(raw as HistoryRetentionCheckpoint);
   if (rejection !== "absent") {
     // A rejected checkpoint renders the room's complete transcript on every
-    // turn until a new review binds. Warn once per room and gate: default
-    // host log filters drop debug/info, which hid this state in production.
+    // turn until a new review binds. Warn once per room and gate.
     const key = `${scope.roomId}:${rejection}`;
     const fields = {
       src: "history-retention",

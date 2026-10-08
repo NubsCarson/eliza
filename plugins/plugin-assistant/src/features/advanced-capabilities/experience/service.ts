@@ -888,8 +888,7 @@ export class ExperienceService extends Service {
 
     // Include related experiences if requested. They pass the same filters
     // and share the caller's limit: a link is not evidence that a
-    // below-floor lesson applies (live: 24 lessons at confidence 0.4 rode
-    // in through links past minConfidence 0.6 into every planner call).
+    // below-floor lesson applies.
     if (query.includeRelated) {
       const relatedIds = new Set<UUID>();
       for (const exp of results) {

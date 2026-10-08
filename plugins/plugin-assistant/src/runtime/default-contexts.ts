@@ -161,9 +161,8 @@ export const DEFAULT_CONTEXT_DEFINITIONS: readonly ContextDefinition[] =
         "Timed reminders and alarms, todos, habits, routines and tracked progress.",
       sensitivity: "personal",
       cacheScope: "agent",
-      // Domain words for intent inference only; the Stage-1 catalog does not
-      // render aliases, and an action's own context id (SCHEDULED_TASKS and
-      // REMINDERS declare `reminders`) still outranks an alias match.
+      // Domain words for intent inference; an action's own context id
+      // outranks an alias.
       aliases: ["reminder", "reminders", "alarm", "alarms"],
       subcontexts: ["goals", "todos", "productivity"],
       roleGate: { minRole: "ADMIN" },

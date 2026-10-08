@@ -268,10 +268,8 @@ export async function renderGroundedActionReply(
       // source-restoration protocol, the current message, the character's
       // system, bio and chat style, and its own reply rules. Preserve every
       // action-specific fact/rule here, without rebuilding all room memories
-      // for a second reply model or repeating what the planner already holds:
-      // a second persona copy plus generic rules made each OWNER_REMINDERS_*
-      // result ~9K chars, replayed to the evaluator, planner and post-turn
-      // review. Other domains and callers retain the standalone renderer.
+      // for a second reply model or repeating what the planner already holds.
+      // Other domains and callers retain the existing standalone renderer.
       return {
         kind: "deferred",
         grounding: stringifyPromptValue({

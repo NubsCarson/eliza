@@ -711,9 +711,7 @@ export function retrieveActions(
       right.rrfScore - left.rrfScore ||
       // Fusion ranks equal stage scores by name, so two results can fuse to
       // the same value although one scored higher in a stage. Compare that
-      // evidence before the name: "... and call my phone now" tied
-      // PAGE_DELEGATE (keyword 1, bm25 0.88) with VOICE_CALL (keyword 1,
-      // bm25 1) and the name gave the one free slot to PAGE_DELEGATE.
+      // evidence before the name.
       stageEvidence(right) - stageEvidence(left) ||
       left.normalizedName.localeCompare(right.normalizedName)
     );
