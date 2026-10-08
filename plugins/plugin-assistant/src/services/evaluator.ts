@@ -107,12 +107,12 @@ const EMPTY_STATE: State = {
   data: {},
   text: "",
 };
-const BACKGROUND_JOB_INTERVAL_MS = 1000;
+export const BACKGROUND_JOB_INTERVAL_MS = 1000;
 /** Spacing between evidence pages after a page that called the model, so
  * background work does not consume the foreground budget. */
 export const EVIDENCE_PAGE_INTERVAL_MS = 15_000;
 /** Poll cadence while the provider rejects credits or credentials. */
-const PROVIDER_UNAVAILABLE_INTERVAL_MS = 900_000;
+export const PROVIDER_UNAVAILABLE_INTERVAL_MS = 900_000;
 /** Spacing between context-index continuation rounds. Each round may be one
  * bounded review call; pacing keeps a backlog catch-up from issuing reviews
  * back to back against the provider budget that foreground turns share. */

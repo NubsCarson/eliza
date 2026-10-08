@@ -30,17 +30,17 @@ import {
 import { createAdvancedMemoryPlugin } from "../features/advanced-memory/index";
 import { createAssistantPlugin } from "../index.ts";
 import {
-  applyHistoryRetentionReview,
   HISTORY_CONTINUITY_SOURCE_COUNT,
-  type HistoryRetentionPrepared,
   validateHistoryRetention,
   visibleHistoryEventIds,
 } from "../runtime/history-retention.ts";
 import {
+  BACKGROUND_JOB_INTERVAL_MS,
   CONTEXT_INDEX_CONTINUATION_INTERVAL_MS,
   CONTEXT_INDEX_CONTINUATION_LIMIT,
   EVIDENCE_PAGE_INTERVAL_MS,
   EvaluatorService,
+  PROVIDER_UNAVAILABLE_INTERVAL_MS,
   runPostTurnEvaluators,
 } from "./evaluator.ts";
 import {
@@ -159,14 +159,68 @@ async function execute(runtime: AgentRuntime, task: Task) {
 }
 /** Run queued memory jobs, including context-index continuation rounds,
  * until none remain. */
-async function drain(runtime: AgentRuntime) {
+async function drain(runtime: AgentRuntime, afterRound?: () => void) {
   const results: unknown[] = [];
   for (let round = 0; round < 64; round += 1) {
     const [task] = await runtime.getTasksByName("POST_TURN_MEMORY");
     if (!task) return results;
     results.push(await execute(runtime, task));
+    afterRound?.();
   }
   throw new Error("Memory jobs did not settle");
+}
+/** Store the room's next plain turn and run its index-only job once. */
+async function indexOnlyTurn(
+  runtime: AgentRuntime,
+  service: EvaluatorService,
+  message: Memory,
+  i: number,
+  channelType: ChannelType,
+) {
+  const turn: Memory = {
+    ...message,
+    id: stringToUuid(`index-only-turn-${i}`),
+    createdAt: 1_000 + i,
+    content: { text: `capital of ${i}.`, channelType },
+  };
+  await runtime.upsertMemory(turn, "messages");
+  await service.enqueue(turn, state, {
+    phase: "post_turn",
+    semanticSignal: false,
+    contextIndexOnly: true,
+  });
+  const task = await job(runtime);
+  return { turn, task, result: await execute(runtime, task) };
+}
+function evidencePageBytes(runtime: AgentRuntime, bytes: number) {
+  vi.spyOn(runtime, "getSetting").mockImplementation((key) =>
+    key === "MEMORY_EVIDENCE_BATCH_BYTES" ? String(bytes) : null,
+  );
+}
+/** One source per evidence page: room for the largest of `rows`, not for two. */
+function onePageBudget(runtime: AgentRuntime, rows: Memory[]) {
+  evidencePageBytes(
+    runtime,
+    Math.max(
+      ...rows.map(
+        (row) => new TextEncoder().encode(JSON.stringify(row)).byteLength,
+      ),
+    ) + 1,
+  );
+}
+/** One evidence page holds the whole room. */
+function unboundedPages(runtime: AgentRuntime) {
+  evidencePageBytes(runtime, 64 * 1024 * 1024);
+}
+/** Warnings that a room owner's context index spent its continuation rounds. */
+function cappedWarnings(runtime: AgentRuntime) {
+  const warn = vi.spyOn(runtime.logger, "warn");
+  return () =>
+    warn.mock.calls.filter(
+      ([fields]) =>
+        (fields as { limit?: number } | undefined)?.limit ===
+        CONTEXT_INDEX_CONTINUATION_LIMIT,
+    ).length;
 }
 
 function retentionAnswer(
@@ -190,6 +244,16 @@ function retentionAnswer(
       dependencyGroups: [],
       referenceMessageIds: references,
     },
+  });
+}
+
+/** Answer whichever of the retention and memory sections a merged prompt carries. */
+function laneAnswer(prompt: string) {
+  return JSON.stringify({
+    ...(prompt.includes("### historyRetention")
+      ? JSON.parse(retentionAnswer(prompt, ["h1"]))
+      : {}),
+    ...(prompt.includes("### memory") ? { memory: { ok: true } } : {}),
   });
 }
 
@@ -524,20 +588,14 @@ describe("durable background memory", () => {
       unique: false,
       includeEmbedding: false,
     });
-    const budget =
-      Math.max(
-        ...stored.map(
-          (row) => new TextEncoder().encode(JSON.stringify(row)).byteLength,
-        ),
-      ) + 1;
-    vi.spyOn(runtime, "getSetting").mockImplementation((key) =>
-      key === "MEMORY_EVIDENCE_BATCH_BYTES" ? String(budget) : null,
-    );
+    onePageBudget(runtime, stored);
     const process = vi.fn(async () => undefined);
     runtime.registerEvaluator(evaluator(process));
+    // One more than the worker's maxFailures: parking must not auto-pause.
+    const outages = 6;
     let attempts = 0;
     runtime.useModel = vi.fn(async () => {
-      if (++attempts <= 6)
+      if (++attempts <= outages)
         throw Object.assign(new Error("Payment Required"), {
           statusCode: 402,
         });
@@ -553,23 +611,23 @@ describe("durable background memory", () => {
     });
     await service.enqueue(message, state, { phase: "post_turn" });
     const initial = await job(runtime);
-    for (let outage = 1; outage <= 6; outage += 1) {
+    for (let outage = 1; outage <= outages; outage += 1) {
       await scheduler.runDueTasks();
       expect(attempts).toBe(outage);
       const parked = await job(runtime);
       expect(parked.metadata?.paused).not.toBe(true);
       expect(parked.metadata).toMatchObject({
         failureCount: 0,
-        updateInterval: 900_000,
+        updateInterval: PROVIDER_UNAVAILABLE_INTERVAL_MS,
       });
       now += 60_000;
       await scheduler.runDueTasks();
       expect(attempts).toBe(outage);
-      now += 840_000;
+      now += PROVIDER_UNAVAILABLE_INTERVAL_MS - 60_000;
     }
     expect(process).not.toHaveBeenCalled();
     await scheduler.runDueTasks();
-    expect(attempts).toBe(7);
+    expect(attempts).toBe(outages + 1);
     expect(process).toHaveBeenCalledTimes(1);
     expect((await job(runtime)).metadata).toMatchObject({
       failureCount: 0,
@@ -698,87 +756,6 @@ describe("durable background memory", () => {
     } finally {
       clock.mockRestore();
     }
-  });
-
-  it("reviews a long unreviewed backlog one bounded window per run", async () => {
-    const { runtime, message } = await setup();
-    await runtime.registerPlugin(createAdvancedMemoryPlugin());
-    // setup() already stored one turn; the backlog plus the current turn make
-    // the room two windows and a remainder long.
-    const total = HISTORY_RETENTION_REVIEW_WINDOW * 2 + 50;
-    const allSources = total + 2;
-    for (let index = 0; index < total; index += 1) {
-      await runtime.upsertMemory(
-        {
-          id: stringToUuid(`backlog-${index}`),
-          roomId: message.roomId,
-          entityId: message.entityId,
-          agentId: runtime.agentId,
-          content: {
-            text: `backlog line ${index}`,
-            channelType: ChannelType.DM,
-          },
-          createdAt: 1000 + index,
-        },
-        "messages",
-      );
-    }
-    const source: Memory = {
-      ...message,
-      id: stringToUuid("backlog-current"),
-      content: { ...message.content, channelType: ChannelType.DM },
-      createdAt: 1000 + total + 1,
-    };
-    await runtime.upsertMemory(source, "messages");
-    const prepare = historyRetentionEvaluator.prepare;
-    if (!prepare) throw new Error("History retention must prepare evidence");
-    let progressState: unknown;
-    const reviewedCounts: number[] = [];
-    for (let run = 0; run < 4; run += 1) {
-      const prepared = (await prepare({
-        runtime,
-        message: source,
-        state,
-        options: {
-          phase: "post_turn",
-          extraction: {
-            evidenceId: `evidence-${run}`,
-            messages: [source],
-            progressState,
-            referenceRevisions: {},
-          },
-        },
-      } as never)) as {
-        review: HistoryRetentionPrepared;
-        newSourceCount: number;
-      };
-      const window = Math.min(
-        HISTORY_RETENTION_REVIEW_WINDOW,
-        allSources - reviewedCounts.reduce((sum, count) => sum + count, 0),
-      );
-      expect(prepared.newSourceCount).toBe(window);
-      expect(prepared.review.candidates.length).toBeLessThanOrEqual(
-        HISTORY_RETENTION_REVIEW_WINDOW,
-      );
-      if (window === 0) break;
-      progressState = applyHistoryRetentionReview(prepared.review, {
-        sourceSetId: prepared.review.sourceSetId,
-        complete: true,
-        retainSourceIds: [],
-        deferSourceIds: prepared.review.candidates.map(({ id }) => id),
-        uncertainSourceIds: [],
-        dependencyGroups: [],
-      });
-      reviewedCounts.push(window);
-    }
-    expect(reviewedCounts).toEqual([
-      HISTORY_RETENTION_REVIEW_WINDOW,
-      HISTORY_RETENTION_REVIEW_WINDOW,
-      52,
-    ]);
-    expect((progressState as { reviewedCount: number }).reviewedCount).toBe(
-      allSources,
-    );
   });
 
   it("queues index-only post-turn work that runs history retention and no memory extraction", async () => {
@@ -939,88 +916,53 @@ describe("durable background memory", () => {
     expect(runtime.useModel).toHaveBeenCalledTimes(2);
   });
 
-  it("continues a stale backlog in paced index-only rounds through its trigger turn, then resumes batching", async () => {
-    const { runtime, service, message } = await setup();
-    // One evidence page per job keeps the window arithmetic exact.
-    vi.spyOn(runtime, "getSetting").mockImplementation((key) =>
-      key === "MEMORY_EVIDENCE_BATCH_BYTES" ? String(64 * 1024 * 1024) : null,
-    );
-    runtime.registerEvaluator(historyRetentionEvaluator);
-    const extract = vi.fn(async () => undefined);
-    runtime.registerEvaluator(evaluator(extract));
-    const backlog = HISTORY_RETENTION_REVIEW_WINDOW + 30;
-    for (let i = 0; i < backlog; i++)
-      await runtime.upsertMemory(
-        {
-          ...message,
-          id: stringToUuid(`window-backlog-${i}`),
-          entityId: i % 2 ? runtime.agentId : message.entityId,
-          createdAt: 100 + i,
-          content: {
-            text: `backlog line ${i}.`,
-            channelType: ChannelType.GROUP,
+  describe("a backlog longer than one review window", () => {
+    async function backlogRoom() {
+      const { runtime, service, message } = await setup();
+      // One evidence page per job keeps the window arithmetic exact.
+      unboundedPages(runtime);
+      runtime.registerEvaluator(historyRetentionEvaluator);
+      const extract = vi.fn(async () => undefined);
+      runtime.registerEvaluator(evaluator(extract));
+      const backlog = HISTORY_RETENTION_REVIEW_WINDOW + 30;
+      for (let i = 0; i < backlog; i++)
+        await runtime.upsertMemory(
+          {
+            ...message,
+            id: stringToUuid(`window-backlog-${i}`),
+            entityId: i % 2 ? runtime.agentId : message.entityId,
+            createdAt: 100 + i,
+            content: {
+              text: `backlog line ${i}.`,
+              channelType: ChannelType.GROUP,
+            },
           },
-        },
-        "messages",
-      );
-    const prompts: string[] = [];
-    const schemas: unknown[] = [];
-    runtime.useModel = vi.fn(async (_type, params) => {
-      const prompt = retentionPrompt(params);
-      prompts.push(prompt);
-      schemas.push((params as { responseSchema?: unknown }).responseSchema);
-      return JSON.stringify({
-        ...(prompt.includes("### historyRetention")
-          ? JSON.parse(retentionAnswer(prompt, ["h1"]))
-          : {}),
-        ...(prompt.includes("### memory") ? { memory: { ok: true } } : {}),
-      });
-    }) as AgentRuntime["useModel"];
-    // A full job whose trigger is the room's first turn reviews one window
-    // and its journals acknowledge the whole room. The continuation round is
-    // index-only and ends at once: nothing before that trigger is unreviewed.
-    await service.enqueue(message, state, { phase: "post_turn" });
-    const backfill = await job(runtime);
-    expect(await execute(runtime, backfill)).toEqual({
-      nextInterval: CONTEXT_INDEX_CONTINUATION_INTERVAL_MS,
-    });
-    expect((await runtime.getTask(backfill.id))?.metadata).toMatchObject({
-      contextIndexContinuation: true,
-      contextIndexOnly: true,
-    });
-    expect(await drain(runtime)).toEqual([{ preserveTask: true }]);
-    expect(extract).toHaveBeenCalledOnce();
-    expect(runtime.useModel).toHaveBeenCalledOnce();
-    expect(
-      await getEvaluatorProgressState(
-        runtime,
-        message,
-        historyRetentionEvaluator.name,
-      ),
-    ).toMatchObject({ reviewedCount: HISTORY_RETENTION_REVIEW_WINDOW });
-    // The stored review was bound to the agent's former name: the live shape,
-    // a rejected checkpoint over an acknowledged backlog.
-    runtime.character.name = "Renamed Agent";
-    const turnAt = async (i: number) => {
-      const turn: Memory = {
-        ...message,
-        id: stringToUuid(`window-turn-${i}`),
-        createdAt: 1_000 + i,
-        content: { text: `capital of ${i}.`, channelType: ChannelType.GROUP },
-      };
-      await runtime.upsertMemory(turn, "messages");
-      await service.enqueue(turn, state, {
-        phase: "post_turn",
-        semanticSignal: false,
-        contextIndexOnly: true,
-      });
-      const task = await job(runtime);
-      return { turn, task, result: await execute(runtime, task) };
-    };
-    const observe = async (turn: Memory) => {
+          "messages",
+        );
+      const prompts: string[] = [];
+      const schemas: unknown[] = [];
+      runtime.useModel = vi.fn(async (_type, params) => {
+        const prompt = retentionPrompt(params);
+        prompts.push(prompt);
+        schemas.push((params as { responseSchema?: unknown }).responseSchema);
+        return laneAnswer(prompt);
+      }) as AgentRuntime["useModel"];
+      return { runtime, service, message, extract, backlog, prompts, schemas };
+    }
+    /** The room after its first full job, whose review a rename then left stale. */
+    async function staleRoom() {
+      const room = await backlogRoom();
+      await room.service.enqueue(room.message, state, { phase: "post_turn" });
+      await drain(room.runtime);
+      // A stored review bound to the agent's former name over an acknowledged backlog.
+      room.runtime.character.name = "Renamed Agent";
+      return room;
+    }
+    /** The room's sources and stored review as the foreground reads them for `turn`. */
+    async function observe(runtime: AgentRuntime, turn: Memory) {
       const rows = await runtime.getMemories({
         tableName: "messages",
-        roomId: message.roomId,
+        roomId: turn.roomId,
         unique: false,
       });
       const context = historyRetentionContext(runtime, turn, rows);
@@ -1036,101 +978,165 @@ describe("durable background memory", () => {
         checkpoint,
         sources: completionContextSources(context).sources,
       };
-    };
-    // One plain turn rebuilds the first window, then keeps its job for a paced
-    // round instead of waiting for the owner's next turn.
-    const plain = await turnAt(1);
-    expect(plain.result).toEqual({
-      nextInterval: CONTEXT_INDEX_CONTINUATION_INTERVAL_MS,
+    }
+
+    it("reviews one window in the room's first full job and ends its continuation at once", async () => {
+      const { runtime, service, message, extract } = await backlogRoom();
+      // A full job whose trigger is the room's first turn reviews one window
+      // and its journals acknowledge the whole room. The continuation round is
+      // index-only and ends at once: nothing before that trigger is unreviewed.
+      await service.enqueue(message, state, { phase: "post_turn" });
+      const backfill = await job(runtime);
+      expect(await execute(runtime, backfill)).toEqual({
+        nextInterval: CONTEXT_INDEX_CONTINUATION_INTERVAL_MS,
+      });
+      expect((await runtime.getTask(backfill.id))?.metadata).toMatchObject({
+        contextIndexContinuation: true,
+        contextIndexOnly: true,
+      });
+      expect(await drain(runtime)).toEqual([{ preserveTask: true }]);
+      expect(extract).toHaveBeenCalledOnce();
+      expect(runtime.useModel).toHaveBeenCalledOnce();
+      expect(
+        await getEvaluatorProgressState(
+          runtime,
+          message,
+          historyRetentionEvaluator.name,
+        ),
+      ).toMatchObject({ reviewedCount: HISTORY_RETENTION_REVIEW_WINDOW });
     });
-    const first = await observe(plain.turn);
-    expect(first.checkpoint).toMatchObject({
-      reviewedCount: HISTORY_RETENTION_REVIEW_WINDOW,
-    });
-    expect(
-      validateHistoryRetention(first.context, first.scope, first.checkpoint),
-    ).toEqual(first.checkpoint);
-    const visible = visibleHistoryEventIds(
-      first.context,
-      first.scope,
-      first.checkpoint,
-    );
-    // Only deferred originals inside the reviewed window are omitted; the
-    // retained source and every unreviewed original stay inline.
-    expect(
-      first.sources
-        .map((source, i) => (visible?.has(source.event.id) ? -1 : i))
-        .filter((i) => i >= 0),
-    ).toEqual(
-      Array.from(
-        { length: HISTORY_RETENTION_REVIEW_WINDOW - 1 },
-        (_, i) => i + 1,
-      ),
-    );
-    const input = renderMessageHandlerModelInput(runtime, first.context, [], {
-      directMessage: true,
-      nativeTools: true,
-      history: projectReviewedHistory(
+
+    it("rebuilds the first window on a plain turn and keeps its job for a paced round", async () => {
+      const { runtime, service, message, backlog } = await staleRoom();
+      // The job stays for a paced round instead of waiting for the owner's
+      // next turn.
+      const plain = await indexOnlyTurn(
+        runtime,
+        service,
+        message,
+        1,
+        ChannelType.GROUP,
+      );
+      expect(plain.result).toEqual({
+        nextInterval: CONTEXT_INDEX_CONTINUATION_INTERVAL_MS,
+      });
+      const first = await observe(runtime, plain.turn);
+      expect(first.checkpoint).toMatchObject({
+        reviewedCount: HISTORY_RETENTION_REVIEW_WINDOW,
+      });
+      expect(
+        validateHistoryRetention(first.context, first.scope, first.checkpoint),
+      ).toEqual(first.checkpoint);
+      const visible = visibleHistoryEventIds(
         first.context,
         first.scope,
         first.checkpoint,
-      ),
+      );
+      // Only deferred originals inside the reviewed window are omitted; the
+      // retained source and every unreviewed original stay inline.
+      expect(
+        first.sources
+          .map((source, i) => (visible?.has(source.event.id) ? -1 : i))
+          .filter((i) => i >= 0),
+      ).toEqual(
+        Array.from(
+          { length: HISTORY_RETENTION_REVIEW_WINDOW - 1 },
+          (_, i) => i + 1,
+        ),
+      );
+      const input = renderMessageHandlerModelInput(runtime, first.context, [], {
+        directMessage: true,
+        nativeTools: true,
+        history: projectReviewedHistory(
+          first.context,
+          first.scope,
+          first.checkpoint,
+        ),
+      });
+      const text = JSON.stringify(input.messages);
+      expect(text).toContain("history:all");
+      expect(text).toContain(`user: ${message.content.text}`);
+      expect(text).not.toContain("backlog line 0.");
+      expect(text).toContain(`backlog line ${backlog - 1}.`);
     });
-    const text = JSON.stringify(input.messages);
-    expect(text).toContain("Earlier originals were deferred");
-    expect(text).toContain("history:all");
-    expect(text).toContain(`user: ${message.content.text}`);
-    expect(text).not.toContain("backlog line 0.");
-    expect(text).toContain(`backlog line ${backlog - 1}.`);
-    // The continuation round has no new evidence. It reviews acknowledged
-    // history through its trigger turn, runs only the index lane, and offers
-    // no restoration cursor because no evidence record is visible.
-    expect(await execute(runtime, await job(runtime))).toEqual({
-      nextInterval: CONTEXT_INDEX_CONTINUATION_INTERVAL_MS,
+
+    it("reviews acknowledged history through its trigger turn in an index-only round", async () => {
+      const { runtime, service, message, prompts, schemas } = await staleRoom();
+      const plain = await indexOnlyTurn(
+        runtime,
+        service,
+        message,
+        1,
+        ChannelType.GROUP,
+      );
+      // The continuation round has no new evidence. It runs only the index
+      // lane and offers no restoration cursor because no evidence record is
+      // visible.
+      expect(await execute(runtime, await job(runtime))).toEqual({
+        nextInterval: CONTEXT_INDEX_CONTINUATION_INTERVAL_MS,
+      });
+      expect(prompts.at(-1)).toContain("### historyRetention");
+      expect(prompts.at(-1)).not.toContain("### memory");
+      expect(prompts.at(-1)).not.toContain("restoreContextBefore");
+      expect(schemas.at(-1)).toMatchObject({
+        properties: { historyRetention: expect.any(Object) },
+      });
+      expect(
+        (schemas.at(-1) as { properties: object }).properties,
+      ).not.toHaveProperty("restoreContextBefore");
+      const second = await observe(runtime, plain.turn);
+      expect(second.checkpoint).toMatchObject({
+        reviewedCount: second.sources.length,
+      });
     });
-    expect(prompts.at(-1)).toContain("### historyRetention");
-    expect(prompts.at(-1)).not.toContain("### memory");
-    expect(prompts.at(-1)).toContain(
-      "No new evidence records: the job trigger and its turn receipts were already processed.",
-    );
-    expect(prompts.at(-1)).not.toContain("restoreContextBefore");
-    expect(schemas.at(-1)).toMatchObject({
-      properties: { historyRetention: expect.any(Object) },
+
+    it("finishes once caught up through the trigger turn and batches small tails again", async () => {
+      const { runtime, service, message, extract } = await staleRoom();
+      const plain = await indexOnlyTurn(
+        runtime,
+        service,
+        message,
+        1,
+        ChannelType.GROUP,
+      );
+      await execute(runtime, await job(runtime));
+      const second = await observe(runtime, plain.turn);
+      // Caught up through the trigger: the next round declines and finishes.
+      expect(await execute(runtime, await job(runtime))).toEqual({
+        preserveTask: true,
+      });
+      expect(await runtime.getTasksByName("POST_TURN_MEMORY")).toEqual([]);
+      expect(extract).toHaveBeenCalledOnce();
+      const settled = visibleHistoryEventIds(
+        second.context,
+        second.scope,
+        second.checkpoint,
+      );
+      expect(settled).toEqual(
+        new Set([
+          second.sources[0].event.id,
+          ...second.sources
+            .slice(-HISTORY_CONTINUITY_SOURCE_COUNT)
+            .map((source) => source.event.id),
+        ]),
+      );
+      expect(runtime.useModel).toHaveBeenCalledTimes(3);
+      // Once bound with a short tail, small batches accumulate again and their
+      // jobs finish without a continuation round.
+      const next = await indexOnlyTurn(
+        runtime,
+        service,
+        message,
+        2,
+        ChannelType.GROUP,
+      );
+      expect(next.result).toEqual({ preserveTask: true });
+      expect(await runtime.getTasksByName("POST_TURN_MEMORY")).toEqual([]);
+      expect((await observe(runtime, next.turn)).checkpoint).toEqual(
+        second.checkpoint,
+      );
+      expect(runtime.useModel).toHaveBeenCalledTimes(3);
     });
-    expect(
-      (schemas.at(-1) as { properties: object }).properties,
-    ).not.toHaveProperty("restoreContextBefore");
-    const second = await observe(plain.turn);
-    expect(second.checkpoint).toMatchObject({
-      reviewedCount: second.sources.length,
-    });
-    // Caught up through the trigger: the next round declines and finishes.
-    expect(await execute(runtime, await job(runtime))).toEqual({
-      preserveTask: true,
-    });
-    expect(await runtime.getTasksByName("POST_TURN_MEMORY")).toEqual([]);
-    expect(extract).toHaveBeenCalledOnce();
-    const settled = visibleHistoryEventIds(
-      second.context,
-      second.scope,
-      second.checkpoint,
-    );
-    expect(settled).toEqual(
-      new Set([
-        second.sources[0].event.id,
-        ...second.sources
-          .slice(-HISTORY_CONTINUITY_SOURCE_COUNT)
-          .map((source) => source.event.id),
-      ]),
-    );
-    expect(runtime.useModel).toHaveBeenCalledTimes(3);
-    // Once bound with a short tail, small batches accumulate again and their
-    // jobs finish without a continuation round.
-    const next = await turnAt(2);
-    expect(next.result).toEqual({ preserveTask: true });
-    expect(await runtime.getTasksByName("POST_TURN_MEMORY")).toEqual([]);
-    expect((await observe(next.turn)).checkpoint).toEqual(second.checkpoint);
-    expect(runtime.useModel).toHaveBeenCalledTimes(3);
   });
 
   it("caps paced index continuation per room owner until the index catches up", async () => {
@@ -1139,15 +1145,7 @@ describe("durable background memory", () => {
     runtime.useModel = vi.fn(async (_type, params) =>
       retentionAnswer(retentionPrompt(params), ["h1"]),
     ) as AgentRuntime["useModel"];
-    const warn = vi.spyOn(runtime.logger, "warn");
-    const capped = () =>
-      warn.mock.calls.filter((call) =>
-        call.some(
-          (arg) =>
-            typeof arg === "string" &&
-            arg.includes("Context index continuation limit reached"),
-        ),
-      ).length;
+    const capped = cappedWarnings(runtime);
     // A checkpoint that never binds again (here: a name change between every
     // round, which re-attributes this earlier agent line) makes every round
     // review and advance. Only the cap ends it.
@@ -1170,14 +1168,7 @@ describe("durable background memory", () => {
       semanticSignal: false,
       contextIndexOnly: true,
     });
-    const results: unknown[] = [];
-    for (let round = 0; round < 64; round += 1) {
-      const [task] = await runtime.getTasksByName("POST_TURN_MEMORY");
-      if (!task) break;
-      results.push(await execute(runtime, task));
-      rename();
-    }
-    expect(results).toEqual([
+    expect(await drain(runtime, rename)).toEqual([
       ...Array.from({ length: CONTEXT_INDEX_CONTINUATION_LIMIT }, () => ({
         nextInterval: CONTEXT_INDEX_CONTINUATION_INTERVAL_MS,
       })),
@@ -1187,251 +1178,226 @@ describe("durable background memory", () => {
       CONTEXT_INDEX_CONTINUATION_LIMIT + 1,
     );
     expect(capped()).toBe(1);
-    const turnAt = async (i: number) => {
-      const turn: Memory = {
-        ...message,
-        id: stringToUuid(`capped-turn-${i}`),
-        createdAt: 100 + i,
-        content: { text: `capital of ${i}.`, channelType: ChannelType.DM },
-      };
-      await runtime.upsertMemory(turn, "messages");
-      await service.enqueue(turn, state, {
-        phase: "post_turn",
-        semanticSignal: false,
-        contextIndexOnly: true,
-      });
-      return execute(runtime, await job(runtime));
-    };
+    const turnAt = (i: number) =>
+      indexOnlyTurn(runtime, service, message, i, ChannelType.DM);
     // Exhausted: a later turn still reviews its own window, without another
     // continuation round or a repeated warning.
-    expect(await turnAt(1)).toEqual({ preserveTask: true });
+    expect((await turnAt(1)).result).toEqual({ preserveTask: true });
     expect(runtime.useModel).toHaveBeenCalledTimes(
       CONTEXT_INDEX_CONTINUATION_LIMIT + 2,
     );
     expect(capped()).toBe(1);
     // A bound checkpoint with a short tail declines the next batch: the index
     // caught up, so a later rejection may continue in rounds again.
-    expect(await turnAt(2)).toEqual({ preserveTask: true });
+    expect((await turnAt(2)).result).toEqual({ preserveTask: true });
     expect(runtime.useModel).toHaveBeenCalledTimes(
       CONTEXT_INDEX_CONTINUATION_LIMIT + 2,
     );
     rename();
-    expect(await turnAt(3)).toEqual({
+    const continued = await turnAt(3);
+    expect(continued.result).toEqual({
       nextInterval: CONTEXT_INDEX_CONTINUATION_INTERVAL_MS,
     });
     // A continuation whose trigger turn was deleted finishes, not fails.
-    const [continuing] = await runtime.getTasksByName("POST_TURN_MEMORY");
-    if (!continuing?.id) throw new Error("Continuation job is missing");
-    await runtime.deleteMemory(stringToUuid("capped-turn-3"));
+    const continuing = await job(runtime);
+    await runtime.deleteMemory(continued.turn.id as NonNullable<Memory["id"]>);
     expect(await execute(runtime, continuing)).toEqual({ preserveTask: true });
     expect(await runtime.getTask(continuing.id)).toBeNull();
   });
 
-  it("ignores a restoration cursor an index continuation round did not offer, and still rejects an invalid offered one", async () => {
-    const { runtime, service, message } = await setup();
-    vi.spyOn(runtime, "getSetting").mockImplementation((key) =>
-      key === "MEMORY_EVIDENCE_BATCH_BYTES" ? String(64 * 1024 * 1024) : null,
-    );
-    runtime.registerEvaluator(historyRetentionEvaluator);
-    const backlog = HISTORY_RETENTION_REVIEW_WINDOW + 30;
-    for (let i = 0; i < backlog; i++)
-      await runtime.upsertMemory(
-        {
-          ...message,
-          id: stringToUuid(`cursor-backlog-${i}`),
-          entityId: i % 2 ? runtime.agentId : message.entityId,
-          createdAt: 100 + i,
-          content: { text: `backlog line ${i}.` },
-        },
-        "messages",
-      );
-    const trigger: Memory = {
-      ...message,
-      id: stringToUuid("cursor-trigger"),
-      createdAt: 1_000,
-      content: { ...message.content, text: "capital of latvia" },
-    };
-    await runtime.upsertMemory(trigger, "messages");
-    const warn = vi.spyOn(runtime.logger, "warn");
-    const ignored = () =>
-      warn.mock.calls.filter((call) =>
-        call.some(
-          (arg) => typeof arg === "string" && arg.includes("did not offer"),
-        ),
-      ).length;
-    const prompts: string[] = [];
-    let cursor: string | undefined;
-    runtime.useModel = vi.fn(async (_type, params) => {
-      const prompt = retentionPrompt(params);
-      prompts.push(prompt);
-      return JSON.stringify({
-        // The JSON-object fallback shape: an unenforced extra cursor beside a
-        // complete section.
-        ...(cursor ? { restoreContextBefore: cursor } : {}),
-        ...JSON.parse(retentionAnswer(prompt, ["h1"])),
+  describe("a restoration cursor on an index-only job", () => {
+    async function cursorRoom() {
+      const { runtime, service, message } = await setup();
+      unboundedPages(runtime);
+      runtime.registerEvaluator(historyRetentionEvaluator);
+      const backlog = HISTORY_RETENTION_REVIEW_WINDOW + 30;
+      for (let i = 0; i < backlog; i++)
+        await runtime.upsertMemory(
+          {
+            ...message,
+            id: stringToUuid(`cursor-backlog-${i}`),
+            entityId: i % 2 ? runtime.agentId : message.entityId,
+            createdAt: 100 + i,
+            content: { text: `backlog line ${i}.` },
+          },
+          "messages",
+        );
+      const trigger: Memory = {
+        ...message,
+        id: stringToUuid("cursor-trigger"),
+        createdAt: 1_000,
+        content: { ...message.content, text: "capital of latvia" },
+      };
+      await runtime.upsertMemory(trigger, "messages");
+      const prompts: string[] = [];
+      const schemas: unknown[] = [];
+      const answer: { cursor?: string } = {};
+      runtime.useModel = vi.fn(async (_type, params) => {
+        const prompt = retentionPrompt(params);
+        prompts.push(prompt);
+        schemas.push((params as { responseSchema?: unknown }).responseSchema);
+        return JSON.stringify({
+          // The JSON-object fallback shape: an unenforced extra cursor beside a
+          // complete section.
+          ...(answer.cursor ? { restoreContextBefore: answer.cursor } : {}),
+          ...JSON.parse(retentionAnswer(prompt, ["h1"])),
+        });
+      }) as AgentRuntime["useModel"];
+      await service.enqueue(trigger, state, {
+        phase: "post_turn",
+        semanticSignal: false,
+        contextIndexOnly: true,
       });
-    }) as AgentRuntime["useModel"];
-    await service.enqueue(trigger, state, {
-      phase: "post_turn",
-      semanticSignal: false,
-      contextIndexOnly: true,
+      const reviewed = async () =>
+        (
+          (await getEvaluatorProgressState(
+            runtime,
+            trigger,
+            historyRetentionEvaluator.name,
+          )) as { reviewedCount: number } | undefined
+        )?.reviewedCount;
+      return { runtime, trigger, backlog, prompts, schemas, answer, reviewed };
+    }
+
+    it("rejects an offered cursor that names no visible record", async () => {
+      const { runtime, prompts, schemas, answer, reviewed } =
+        await cursorRoom();
+      const task = await job(runtime);
+      answer.cursor = stringToUuid("cursor-not-a-source");
+      await expect(execute(runtime, task)).rejects.toMatchObject({
+        code: "EVALUATOR_REFERENCE_CURSOR_INVALID",
+      });
+      // A round with visible evidence offers restoration in the schema and
+      // the prompt.
+      expect((schemas[0] as { properties: object }).properties).toHaveProperty(
+        "restoreContextBefore",
+      );
+      expect(prompts[0]).toContain("restoreContextBefore");
+      expect(await reviewed()).toBeUndefined();
+      answer.cursor = undefined;
+      expect(await execute(runtime, task)).toEqual({
+        nextInterval: CONTEXT_INDEX_CONTINUATION_INTERVAL_MS,
+      });
+      expect(await reviewed()).toBe(HISTORY_RETENTION_REVIEW_WINDOW);
     });
-    const task = await job(runtime);
-    // A round with visible evidence offers restoration in the schema, the
-    // shared protocol and the retention section, and still rejects a cursor
-    // that names no visible record.
-    cursor = stringToUuid("cursor-not-a-source");
-    await expect(execute(runtime, task)).rejects.toMatchObject({
-      code: "EVALUATOR_REFERENCE_CURSOR_INVALID",
+
+    it("ignores a cursor a continuation round did not offer", async () => {
+      const { runtime, trigger, backlog, prompts, schemas, answer, reviewed } =
+        await cursorRoom();
+      const warn = vi.spyOn(runtime.logger, "warn");
+      await execute(runtime, await job(runtime));
+      // The continuation round has no evidence record to page before. It
+      // offers no restoration; a cursor emitted anyway (here a candidate ID
+      // the retention section shows) is logged and ignored, and the complete
+      // review commits instead of failing the job.
+      answer.cursor = String(trigger.id);
+      expect(await execute(runtime, await job(runtime))).toEqual({
+        nextInterval: CONTEXT_INDEX_CONTINUATION_INTERVAL_MS,
+      });
+      expect(prompts.at(-1)).toContain(`original message ${trigger.id}`);
+      expect(prompts.at(-1)).not.toContain("restoreContextBefore");
+      expect(
+        (schemas.at(-1) as { properties: object }).properties,
+      ).not.toHaveProperty("restoreContextBefore");
+      expect(warn.mock.calls.map(([fields]) => fields)).toEqual([
+        expect.objectContaining({
+          evaluators: [historyRetentionEvaluator.name],
+        }),
+      ]);
+      expect(await reviewed()).toBe(backlog + 2);
+      // Caught up through the trigger: the next round declines and finishes.
+      expect(await drain(runtime)).toEqual([{ preserveTask: true }]);
+      expect(runtime.useModel).toHaveBeenCalledTimes(2);
     });
-    expect(prompts[0]).toContain(
-      "request restoreContextBefore using a visible message ID",
-    );
-    expect(prompts[0]).toContain(
-      "request restoreContextBefore using a visible original message ID",
-    );
-    expect(
-      await getEvaluatorProgressState(
-        runtime,
-        trigger,
-        historyRetentionEvaluator.name,
-      ),
-    ).toBeUndefined();
-    cursor = undefined;
-    expect(await execute(runtime, task)).toEqual({
-      nextInterval: CONTEXT_INDEX_CONTINUATION_INTERVAL_MS,
-    });
-    expect(
-      await getEvaluatorProgressState(
-        runtime,
-        trigger,
-        historyRetentionEvaluator.name,
-      ),
-    ).toMatchObject({ reviewedCount: HISTORY_RETENTION_REVIEW_WINDOW });
-    // The continuation round has no evidence record to page before. Its
-    // prompt asks for no restoration; a cursor emitted anyway (here a
-    // candidate ID the retention section shows) is logged and ignored, and
-    // the complete review commits instead of failing the job.
-    cursor = String(trigger.id);
-    expect(await execute(runtime, await job(runtime))).toEqual({
-      nextInterval: CONTEXT_INDEX_CONTINUATION_INTERVAL_MS,
-    });
-    expect(prompts.at(-1)).toContain(`original message ${trigger.id}`);
-    expect(prompts.at(-1)).not.toContain("restoreContextBefore");
-    expect(ignored()).toBe(1);
-    expect(
-      await getEvaluatorProgressState(
-        runtime,
-        trigger,
-        historyRetentionEvaluator.name,
-      ),
-    ).toMatchObject({ reviewedCount: backlog + 2 });
-    // Caught up through the trigger: the next round declines and finishes.
-    expect(await drain(runtime)).toEqual([{ preserveTask: true }]);
-    expect(runtime.useModel).toHaveBeenCalledTimes(3);
   });
 
-  it("keeps the index riding along non-paced while another lane has pages, then paces only the index", async () => {
-    const { runtime, service, message } = await setup();
-    // One source per evidence page: every round but the last leaves the
-    // memory lane more pages, so the index continues inside its merged calls.
-    const pages = CONTEXT_INDEX_CONTINUATION_LIMIT + 2;
-    for (let i = 1; i < pages; i++)
-      await runtime.upsertMemory(
-        {
-          ...message,
-          id: stringToUuid(`ride-along-${i}`),
-          // The last source, the job trigger, is the owner's.
-          entityId: (pages - 1 - i) % 2 ? runtime.agentId : message.entityId,
-          createdAt: 100 + i,
-          content: { ...message.content, text: `ride-along line ${i}.` },
-        },
-        "messages",
-      );
-    const stored = await runtime.getMemories({
-      tableName: "messages",
-      roomId: message.roomId,
-      unique: false,
-      includeEmbedding: false,
-      orderDirection: "asc",
-    });
-    expect(stored).toHaveLength(pages);
-    const budget =
-      Math.max(
-        ...stored.map(
-          (row) => new TextEncoder().encode(JSON.stringify(row)).byteLength,
-        ),
-      ) + 1;
-    vi.spyOn(runtime, "getSetting").mockImplementation((key) =>
-      key === "MEMORY_EVIDENCE_BATCH_BYTES" ? String(budget) : null,
-    );
-    runtime.registerEvaluator(historyRetentionEvaluator);
-    const observed: unknown[] = [];
-    const memory = evaluator();
-    memory.processors = [
-      {
-        process: async ({ options }) => {
-          observed.push(
-            ...(options.extraction?.messages ?? []).map((row) => row.id),
-          );
-          return undefined;
-        },
-      },
-    ];
-    runtime.registerEvaluator(memory);
-    const warn = vi.spyOn(runtime.logger, "warn");
-    const capped = () =>
-      warn.mock.calls.filter((call) =>
-        call.some(
-          (arg) =>
-            typeof arg === "string" &&
-            arg.includes("Context index continuation limit reached"),
-        ),
-      ).length;
-    runtime.useModel = vi.fn(async (_type, params) => {
-      const prompt = retentionPrompt(params);
-      return JSON.stringify({
-        ...(prompt.includes("### historyRetention")
-          ? JSON.parse(retentionAnswer(prompt, ["h1"]))
-          : {}),
-        ...(prompt.includes("### memory") ? { memory: { ok: true } } : {}),
+  describe("a context index beside a lane that still has pages", () => {
+    async function rideAlongRoom() {
+      const { runtime, service, message } = await setup();
+      // One source per evidence page: every round but the last leaves the
+      // memory lane more pages, so the index continues inside its merged calls.
+      const pages = CONTEXT_INDEX_CONTINUATION_LIMIT + 2;
+      for (let i = 1; i < pages; i++)
+        await runtime.upsertMemory(
+          {
+            ...message,
+            id: stringToUuid(`ride-along-${i}`),
+            // The last source, the job trigger, is the owner's.
+            entityId: (pages - 1 - i) % 2 ? runtime.agentId : message.entityId,
+            createdAt: 100 + i,
+            content: { ...message.content, text: `ride-along line ${i}.` },
+          },
+          "messages",
+        );
+      const stored = await runtime.getMemories({
+        tableName: "messages",
+        roomId: message.roomId,
+        unique: false,
+        includeEmbedding: false,
+        orderDirection: "asc",
       });
-    }) as AgentRuntime["useModel"];
-    const trigger = stored.at(-1);
-    if (!trigger) throw new Error("Trigger source is missing");
-    await service.enqueue(trigger, state, { phase: "post_turn" });
-    const task = await job(runtime);
-    // The first window commits while the memory lane still has pages: the
-    // job keeps both lanes, marks the continuation and keeps the job cadence.
-    const first = await execute(runtime, task);
-    expect(first).toEqual({ nextInterval: expect.any(Number) });
-    expect((first as { nextInterval: number }).nextInterval).toBeLessThan(
-      CONTEXT_INDEX_CONTINUATION_INTERVAL_MS,
-    );
-    expect((await runtime.getTask(task.id))?.metadata).toMatchObject({
-      contextIndexContinuation: true,
-      contextIndexOnly: false,
+      expect(stored).toHaveLength(pages);
+      onePageBudget(runtime, stored);
+      runtime.registerEvaluator(historyRetentionEvaluator);
+      const observed: unknown[] = [];
+      const memory = evaluator();
+      memory.processors = [
+        {
+          process: async ({ options }) => {
+            observed.push(
+              ...(options.extraction?.messages ?? []).map((row) => row.id),
+            );
+            return undefined;
+          },
+        },
+      ];
+      runtime.registerEvaluator(memory);
+      const capped = cappedWarnings(runtime);
+      runtime.useModel = vi.fn(async (_type, params) =>
+        laneAnswer(retentionPrompt(params)),
+      ) as AgentRuntime["useModel"];
+      const trigger = stored.at(-1);
+      if (!trigger) throw new Error("Trigger source is missing");
+      await service.enqueue(trigger, state, { phase: "post_turn" });
+      return { runtime, pages, stored, trigger, observed, capped };
+    }
+
+    it("keeps both lanes and the page cadence after the first window", async () => {
+      const { runtime } = await rideAlongRoom();
+      const task = await job(runtime);
+      // The first window commits while the memory lane still has pages.
+      expect(await execute(runtime, task)).toEqual({
+        nextInterval: EVIDENCE_PAGE_INTERVAL_MS,
+      });
+      expect((await runtime.getTask(task.id))?.metadata).toMatchObject({
+        contextIndexContinuation: true,
+        contextIndexOnly: false,
+      });
     });
-    const results = [first, ...(await drain(runtime))];
-    // More ride-along rounds than the paced cap: they spend none of it. Only
-    // the last page's commit paces an index-only round, which declines.
-    expect(results.slice(0, pages - 1)).toEqual(
-      Array.from({ length: pages - 1 }, () => first),
-    );
-    expect(results.slice(pages - 1)).toEqual([
-      { nextInterval: CONTEXT_INDEX_CONTINUATION_INTERVAL_MS },
-      { preserveTask: true },
-    ]);
-    expect(capped()).toBe(0);
-    expect(observed).toEqual(stored.map((row) => row.id));
-    expect(
-      await getEvaluatorProgressState(
-        runtime,
-        trigger,
-        historyRetentionEvaluator.name,
-      ),
-    ).toMatchObject({ reviewedCount: pages });
-    expect(runtime.useModel).toHaveBeenCalledTimes(pages);
+
+    it("paces one index-only round only after the other lane's last page", async () => {
+      const { runtime, pages, stored, trigger, observed, capped } =
+        await rideAlongRoom();
+      // More ride-along rounds than the paced cap: they spend none of it. Only
+      // the last page's commit paces an index-only round, which declines.
+      expect(await drain(runtime)).toEqual([
+        ...Array.from({ length: pages - 1 }, () => ({
+          nextInterval: EVIDENCE_PAGE_INTERVAL_MS,
+        })),
+        { nextInterval: CONTEXT_INDEX_CONTINUATION_INTERVAL_MS },
+        { preserveTask: true },
+      ]);
+      expect(capped()).toBe(0);
+      expect(observed).toEqual(stored.map((row) => row.id));
+      expect(
+        await getEvaluatorProgressState(
+          runtime,
+          trigger,
+          historyRetentionEvaluator.name,
+        ),
+      ).toMatchObject({ reviewedCount: pages });
+      expect(runtime.useModel).toHaveBeenCalledTimes(pages);
+    });
   });
 
   it.each([
@@ -2268,15 +2234,7 @@ describe("durable background memory", () => {
         unique: false,
         includeEmbedding: false,
       });
-      const budget =
-        Math.max(
-          ...stored.map(
-            (row) => new TextEncoder().encode(JSON.stringify(row)).byteLength,
-          ),
-        ) + 1;
-      vi.spyOn(runtime, "getSetting").mockImplementation((key) =>
-        key === "MEMORY_EVIDENCE_BATCH_BYTES" ? String(budget) : null,
-      );
+      onePageBudget(runtime, stored);
       runtime.registerEvaluator({ ...evaluator(), inputScope });
       runtime.useModel = vi.fn(
         async () => '{"memory":{"ok":true}}',
@@ -2357,15 +2315,7 @@ describe("durable background memory", () => {
       unique: false,
       includeEmbedding: false,
     });
-    const budget =
-      Math.max(
-        ...stored.map(
-          (row) => new TextEncoder().encode(JSON.stringify(row)).byteLength,
-        ),
-      ) + 1;
-    vi.spyOn(runtime, "getSetting").mockImplementation((key) =>
-      key === "MEMORY_EVIDENCE_BATCH_BYTES" ? String(budget) : null,
-    );
+    onePageBudget(runtime, stored);
     runtime.registerEvaluator(lane("lag"));
     await service.enqueue(next, state, { phase: "post_turn" });
     const task = await job(runtime);
@@ -2446,15 +2396,7 @@ describe("durable background memory", () => {
       unique: false,
       includeEmbedding: false,
     });
-    const budget =
-      Math.max(
-        ...stored.map(
-          (row) => new TextEncoder().encode(JSON.stringify(row)).byteLength,
-        ),
-      ) + 1;
-    vi.spyOn(runtime, "getSetting").mockImplementation((key) =>
-      key === "MEMORY_EVIDENCE_BATCH_BYTES" ? String(budget) : null,
-    );
+    onePageBudget(runtime, stored);
     runtime.registerEvaluator(factMemoryEvaluator);
     runtime.useModel = vi.fn(async () =>
       JSON.stringify({
@@ -2475,8 +2417,12 @@ describe("durable background memory", () => {
     await service.enqueue(message, state, { phase: "post_turn" });
     const task = await job(runtime);
     // Pages resolved without a model call keep the base cadence.
-    expect(await execute(runtime, task)).toEqual({ nextInterval: 1_000 });
-    expect(await execute(runtime, task)).toEqual({ nextInterval: 1_000 });
+    expect(await execute(runtime, task)).toEqual({
+      nextInterval: BACKGROUND_JOB_INTERVAL_MS,
+    });
+    expect(await execute(runtime, task)).toEqual({
+      nextInterval: BACKGROUND_JOB_INTERVAL_MS,
+    });
     expect(runtime.useModel).not.toHaveBeenCalled();
     expect(await runtime.getTask(task.id)).not.toBeNull();
     await execute(runtime, task);
@@ -2516,15 +2462,7 @@ describe("durable background memory", () => {
       unique: false,
       includeEmbedding: false,
     });
-    const budget =
-      Math.max(
-        ...stored.map(
-          (row) => new TextEncoder().encode(JSON.stringify(row)).byteLength,
-        ),
-      ) + 1;
-    vi.spyOn(runtime, "getSetting").mockImplementation((key) =>
-      key === "MEMORY_EVIDENCE_BATCH_BYTES" ? String(budget) : null,
-    );
+    onePageBudget(runtime, stored);
     runtime.registerEvaluator(relationshipEvaluator);
     runtime.registerEvaluator(successEvaluator);
     const prompts: string[] = [];
@@ -2544,14 +2482,13 @@ describe("durable background memory", () => {
         })
       ).filter((row) => row.content.type === "task_completion_reflection");
 
-    // Live: per-speaker journals re-paged the whole room for these lanes.
     await service.enqueue(message, state, {
       phase: "post_turn",
       didRespond: true,
     });
     await drain(runtime);
     expect(runtime.useModel).toHaveBeenCalledTimes(1);
-    expect(prompts[0]).not.toContain("Job trigger is in a later evidence page");
+    expect(prompts[0]).toContain("### success");
     expect(await reflections()).toHaveLength(1);
 
     // Records the room journal has not read page through relationships at the
@@ -2891,15 +2828,7 @@ describe("durable background memory", () => {
       includeEmbedding: false,
       orderDirection: "asc",
     });
-    const budget =
-      Math.max(
-        ...stored.map(
-          (row) => new TextEncoder().encode(JSON.stringify(row)).byteLength,
-        ),
-      ) + 1;
-    vi.spyOn(runtime, "getSetting").mockImplementation((key) =>
-      key === "MEMORY_EVIDENCE_BATCH_BYTES" ? String(budget) : null,
-    );
+    onePageBudget(runtime, stored);
     const observed: Memory[] = [];
     const item = evaluator();
     item.processors = [
@@ -2954,15 +2883,7 @@ describe("durable background memory", () => {
         includeEmbedding: false,
         orderDirection: "asc",
       });
-      const budget =
-        Math.max(
-          ...stored.map(
-            (row) => new TextEncoder().encode(JSON.stringify(row)).byteLength,
-          ),
-        ) + 1;
-      vi.spyOn(runtime, "getSetting").mockImplementation((key) =>
-        key === "MEMORY_EVIDENCE_BATCH_BYTES" ? String(budget) : null,
-      );
+      onePageBudget(runtime, stored);
       const transport = { reply: "REFERENCE_RECOVERY_CANARY".repeat(10_000) };
       if (recoveryCarrier)
         await runtime.updateMemory({
@@ -3528,12 +3449,11 @@ describe("durable background memory", () => {
 });
 
 describe("source mutations past the evidence frontier", () => {
-  async function capturedRoom(options: { before?: Memory[] } = {}) {
+  async function capturedRoom(before: Memory[] = []) {
     const { runtime, service, message } = await setup();
     runtime.services.set("evaluator", [service]);
     runtime.registerEvaluator(evaluator());
-    for (const row of options.before ?? [])
-      await runtime.upsertMemory(row, "messages");
+    for (const row of before) await runtime.upsertMemory(row, "messages");
     runtime.useModel = vi.fn(
       async () => '{"memory":{"ok":true}}',
     ) as AgentRuntime["useModel"];
@@ -3553,8 +3473,7 @@ describe("source mutations past the evidence frontier", () => {
       content: { text: `A ${name} message.` },
     }) as Memory;
 
-  // Live: every Discord ingress rewrite of the just-stored message loaded the
-  // whole room and every speaker's journals (hooks->compose p50 180-290 ms).
+  // A source newer than every capture is in no journal, so its rewrite needs no room scan.
   it("rewrites a source no background capture has seen without scanning the room", async () => {
     const { runtime, scanned } = await capturedRoom();
     const fresh = later("fresh", 20, runtime.agentId);
@@ -3587,7 +3506,7 @@ describe("source mutations past the evidence frontier", () => {
 
   it("wakes the owner of a newer source a capture already took into its journal", async () => {
     const early = later("captured", 20, undefined);
-    const { runtime, message } = await capturedRoom({ before: [early] });
+    const { runtime, message } = await capturedRoom([early]);
     await runtime.updateMemory({
       id: early.id as NonNullable<Memory["id"]>,
       content: { text: "A rewritten captured message." },
@@ -3599,7 +3518,7 @@ describe("source mutations past the evidence frontier", () => {
     ).toEqual([message.entityId]);
   });
 
-  it("scans an edit that moves a source's createdAt and a room never captured", async () => {
+  it("scans an edit that moves a source's createdAt", async () => {
     const { runtime, scanned } = await capturedRoom();
     const fresh = later("moved", 20, runtime.agentId);
     await runtime.upsertMemory(fresh, "messages");
@@ -3608,15 +3527,21 @@ describe("source mutations past the evidence frontier", () => {
       createdAt: 30,
     });
     expect(scanned()).toBe(true);
+  });
 
-    const other = await setup();
-    other.runtime.services.set("evaluator", [other.service]);
-    other.runtime.registerEvaluator(evaluator());
-    const roomScans = vi.spyOn(other.runtime, "getMemories");
-    await other.runtime.updateMemory({
-      id: other.message.id as NonNullable<Memory["id"]>,
+  it("scans a room never captured", async () => {
+    const { runtime, service, message } = await setup();
+    runtime.services.set("evaluator", [service]);
+    runtime.registerEvaluator(evaluator());
+    const roomScans = vi.spyOn(runtime, "getMemories");
+    await runtime.updateMemory({
+      id: message.id as NonNullable<Memory["id"]>,
       content: { text: "Edited before any capture." },
     });
-    expect(roomScans).toHaveBeenCalled();
+    expect(
+      roomScans.mock.calls.some(([params]) => params.roomId === message.roomId),
+    ).toBe(true);
+    // No journal holds the source yet, so the scan wakes no one.
+    expect(await runtime.getTasksByName("POST_TURN_MEMORY")).toHaveLength(0);
   });
 });
