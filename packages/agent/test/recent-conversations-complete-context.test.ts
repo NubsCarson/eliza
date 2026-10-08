@@ -215,23 +215,25 @@ it("renders nothing for a non-owner-private destination even when the history is
 }, 60_000);
 
 it("uses the default limit when a reachable planner model declares no window", async () => {
-  const result = await withSmallPlannerWindow(async () => {
-    fixture.runtime.registerModel(
-      ModelType.TEXT_LARGE,
-      async () => "",
-      "unknown-window",
-    );
-    try {
-      return await recentConversationsProvider.get(
-        fixture.runtime,
-        await currentTurn(),
-        emptyState,
+  const result = await withMemoryAction(() =>
+    withSmallPlannerWindow(async () => {
+      fixture.runtime.registerModel(
+        ModelType.TEXT_LARGE,
+        async () => "",
+        "unknown-window",
       );
-    } finally {
-      fixture.runtime.models.delete(ModelType.TEXT_LARGE);
-    }
-  });
-  // The small declared window alone gives a manifest; an undeclared one
-  // beside it must not derive a limit from the declared window.
+      try {
+        return await recentConversationsProvider.get(
+          fixture.runtime,
+          await currentTurn(),
+          emptyState,
+        );
+      } finally {
+        fixture.runtime.models.delete(ModelType.TEXT_LARGE);
+      }
+    }),
+  );
+  // With a reader, the small declared window alone gives a manifest; an
+  // undeclared one beside it must not derive a limit from the declared window.
   for (const body of BODIES) expect(result.text).toContain(body);
 }, 60_000);
