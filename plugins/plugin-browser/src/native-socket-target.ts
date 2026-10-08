@@ -1,8 +1,7 @@
 /** Connects a user-owned native messaging socket to one exact Chromium profile without browser replay. */
 
 import { randomUUID } from "node:crypto";
-import { lstatSync } from "node:fs";
-import { chmod, mkdir, rm, stat } from "node:fs/promises";
+import { chmod, lstat, mkdir, rm, stat } from "node:fs/promises";
 import {
   createConnection,
   createServer,
@@ -97,7 +96,11 @@ export function androidNativeBrowserSocketPath(
  * listener owns it. A live socket or a non-socket file stays for listen() to reject.
  */
 async function removeStaleSocket(path: string): Promise<void> {
-  if (!lstatSync(path, { throwIfNoEntry: false })?.isSocket()) return;
+  const entry = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  if (!entry?.isSocket()) return;
   const stale = await new Promise<boolean>((resolve, reject) => {
     const probe = createConnection({ path });
     probe.once("connect", () => {
