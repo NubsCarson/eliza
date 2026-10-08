@@ -66,20 +66,21 @@ export const GIT_ALLOWED_PROTOCOLS = "http:https:ssh";
 
 // Highest-precedence config that a helper-writable repository cannot override.
 // Only `-c` outranks repo-local config, so these neutralise a hostile
-// core.fsmonitor (status/diff), core.hooksPath (commit), core.sshCommand (ssh
-// transport), commit signing, and the auto-gc hook.
+// core.fsmonitor (status/diff), core.hooksPath (commit and push hooks),
+// core.sshCommand (a push over ssh still needs ssh itself), commit signing, and
+// the auto-gc hook.
 const HARDENED_GIT_CONFIG = [
   "core.fsmonitor=false",
   "core.hooksPath=/dev/null",
-  "core.sshCommand=/bin/false",
+  "core.sshCommand=ssh",
   "commit.gpgSign=false",
   "gc.auto=0",
 ].flatMap((override) => ["-c", override]);
 
 /**
  * The single hardened way to run git in a helper-writable work tree: the
- * unsandboxed runtime inspects and commits trees a sandboxed coding agent
- * controls, and git runs attacker-chosen commands from repository-local
+ * unsandboxed runtime inspects, commits and pushes trees a sandboxed coding
+ * agent controls, and git runs attacker-chosen commands from repository-local
  * config, attributes and hooks there. This returns the argv and environment
  * that close those vectors, for both async spawn and sync spawnSync/execFileSync
  * call sites, so the policy lives in one place.

@@ -10,7 +10,13 @@
  * surface as typed failures instead of being swallowed.
  */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -146,6 +152,69 @@ describe("push (real git, local bare remote)", () => {
     expect(git(work, "rev-parse", "--abbrev-ref", "@{upstream}")).toBe(
       "origin/feat/push-test",
     );
+  });
+
+  it("does not run the work tree's pre-push hook", async () => {
+    const { bare, work } = makeRepoPair();
+    const marker = join(tempDir("git-ops-markers-"), "pre-push");
+    git(work, "config", "core.hooksPath", join(work, ".git", "hooks"));
+    writeFileSync(
+      join(work, ".git", "hooks", "pre-push"),
+      `#!/bin/sh\ntouch ${marker}\n`,
+      { mode: 0o755 },
+    );
+    writeFileSync(join(work, "pushed.txt"), "pushed\n");
+    const hash = await commit(
+      work,
+      { message: "feat: pushed change", all: true },
+      noopLog,
+    );
+
+    // Plain git runs the hook, so the work tree really is armed.
+    git(work, "push", "-q", "--dry-run", "origin", "main");
+    expect(existsSync(marker)).toBe(true);
+    rmSync(marker);
+
+    await push(work, "main", { setUpstream: true }, noopLog);
+
+    expect(git(bare, "rev-parse", "refs/heads/main")).toBe(hash);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("reaches an ssh remote through ssh, not the work tree's ssh command", async () => {
+    const { work } = makeRepoPair();
+    const markers = tempDir("git-ops-markers-");
+    // Stands in for ssh on PATH, so no connection is attempted.
+    const bin = tempDir("git-ops-bin-");
+    writeFileSync(
+      join(bin, "ssh"),
+      `#!/bin/sh\ntouch ${join(markers, "ssh")}\nexit 1\n`,
+      { mode: 0o755 },
+    );
+    const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
+    git(
+      work,
+      "config",
+      "core.sshCommand",
+      `touch ${join(markers, "work-tree-command")}; false`,
+    );
+    git(work, "remote", "set-url", "origin", "ssh://host.invalid/repo.git");
+
+    // Plain git runs the work tree's command instead of ssh.
+    expect(() =>
+      execFileSync("git", ["push", "origin", "main"], {
+        cwd: work,
+        env,
+        stdio: "ignore",
+      }),
+    ).toThrow();
+    expect(readdirSync(markers)).toEqual(["work-tree-command"]);
+    rmSync(join(markers, "work-tree-command"));
+
+    await expect(
+      push(work, "main", { setUpstream: true }, noopLog, env),
+    ).rejects.toThrow();
+    expect(readdirSync(markers)).toEqual(["ssh"]);
   });
 
   it("surfaces a non-fast-forward push rejection instead of swallowing it", async () => {
