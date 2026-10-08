@@ -2319,6 +2319,9 @@ export class AcpService extends Service {
               monetized: opts.monetized,
             })
           : opts.initialTask;
+      const keepAliveAfterComplete =
+        (opts.metadata as Record<string, unknown> | undefined)
+          ?.keepAliveAfterComplete === true;
 
       if (this.transportMode === "native") {
         const result = await this.spawnNativeSession(id, session, {
@@ -2328,9 +2331,6 @@ export class AcpService extends Service {
           customCredentials,
         });
         if (opts.initialTask?.trim()) {
-          const keepAliveAfterComplete =
-            (opts.metadata as Record<string, unknown> | undefined)
-              ?.keepAliveAfterComplete === true;
           const initialTaskRun = this.sendPrompt(id, initialTask ?? "", {
             timeoutMs: resolveInitialTaskPromptTimeoutMs(opts.timeoutMs),
             model: spawnModel,
@@ -2409,9 +2409,6 @@ export class AcpService extends Service {
       });
 
       if (opts.initialTask?.trim()) {
-        const keepAliveAfterComplete =
-          (opts.metadata as Record<string, unknown> | undefined)
-            ?.keepAliveAfterComplete === true;
         const initialTaskRun = this.sendPrompt(id, initialTask ?? "", {
           timeoutMs: resolveInitialTaskPromptTimeoutMs(opts.timeoutMs),
           model: spawnModel,
