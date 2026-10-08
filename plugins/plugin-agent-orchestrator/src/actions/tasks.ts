@@ -64,6 +64,7 @@ import {
   spawnOriginKey,
 } from "../services/orchestrator-task-types.js";
 import { resolveTaskSpawnWorkdir } from "../services/project-binding.js";
+import { recordedPromptDurationMs } from "../services/prompt-duration.js";
 import {
   extractRepositoryUrlFromText,
   normalizeRepositoryInput,
@@ -910,7 +911,10 @@ async function runPromptAndClose(
     if (service.emitsPromptTerminalEvents !== true) {
       emitSessionEvent(service, session.sessionId, "task_complete", {
         response: result.finalText || result.response,
-        durationMs: result.durationMs || Date.now() - startedAt,
+        durationMs: recordedPromptDurationMs(
+          result.durationMs,
+          Date.now() - startedAt,
+        ),
         stopReason: result.stopReason,
       });
     }
