@@ -701,29 +701,27 @@ export function evaluatePlannedReplyEgress(args: {
       (args.evaluator.success === true && args.evaluator.decision === "FINISH"))
       ? withoutObservedTimestampLabels(reply, args.actionResults)
       : reply;
+  const claimsCompletion = replyClaimsCompletedSideEffect(assertionText, {
+    pendingWork: args.pendingWork,
+  });
   if (
-    replyClaimsCompletedSideEffect(assertionText, {
-      pendingWork: args.pendingWork,
+    claimsCompletion &&
+    !plannedReplyHasClaimGroundingReceipt({
+      kind: "completed_side_effect",
+      reply,
+      results: args.actionResults,
+      actions: args.actions,
+      evaluator: args.evaluator,
     })
   ) {
-    if (
-      plannedReplyHasClaimGroundingReceipt({
-        kind: "completed_side_effect",
-        reply,
-        results: args.actionResults,
-        actions: args.actions,
-        evaluator: args.evaluator,
-      })
-    ) {
-      return { verdict: "allow" };
-    }
     return {
       verdict: "reject",
       kind: "completed_side_effect",
     };
   }
-  // Grounding this claim allows only itself; an empty-collection claim in the
-  // same reply is still checked below.
+  // Grounding this claim allows only itself: a receipt for the completed
+  // change beside it proves nothing about another item's state, and an
+  // empty-collection claim in the same reply is still checked below.
   if (
     trackedItemStateClaimFamilies(reply).length > 0 &&
     !plannedReplyHasClaimGroundingReceipt({
@@ -735,6 +733,7 @@ export function evaluatePlannedReplyEgress(args: {
   ) {
     return { verdict: "reject", kind: "tracked_item_state" };
   }
+  if (claimsCompletion) return { verdict: "allow" };
   if (replyClaimsEmptyTrackedWorkState(reply)) {
     if (
       plannedReplyHasClaimGroundingReceipt({

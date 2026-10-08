@@ -192,6 +192,33 @@ describe("tracked-item state claims at egress", () => {
     });
   });
 
+  it("checks an item-state claim beside a receipt-grounded completion", () => {
+    // The evaluator's own sentence, bound to the create receipt it reports.
+    const bound = (reply: string) =>
+      evaluatePlannedReplyEgress({
+        reply,
+        actionResults: [triggerMiss, reminderCreate],
+        actions,
+        evaluator: {
+          success: true,
+          decision: "FINISH",
+          thought: "",
+          messageToUser: reply,
+          raw: { messageToUser: reply },
+          effectReceiptIds: ["receipt:lifeops.definition.create"],
+        },
+      });
+    expect(bound("i set the reminder to call mom at 5.")).toEqual({
+      verdict: "allow",
+    });
+    // The create receipt says nothing about the reminder the trigger store missed.
+    expect(
+      bound(
+        "i set the reminder to call mom at 5. the electric bill one wasn't in the trigger store, so it won't go off.",
+      ),
+    ).toEqual({ verdict: "reject", kind: "tracked_item_state" });
+  });
+
   it("allows the claim once the claimed family was read or cancelled", () => {
     expect(
       verdict("the electric bill reminder won't go off.", [reminderCancel]),
