@@ -67,13 +67,14 @@ export const GIT_ALLOWED_PROTOCOLS = "http:https:ssh";
 // Highest-precedence config that a helper-writable repository cannot override.
 // Only `-c` outranks repo-local config, so these neutralise a hostile
 // core.fsmonitor (status/diff), core.hooksPath (commit and push hooks),
-// core.sshCommand (a push over ssh still needs ssh itself), commit signing, and
-// the auto-gc hook.
+// core.sshCommand (a push over ssh still needs ssh itself), commit and push
+// signing, and the auto-gc hook.
 const HARDENED_GIT_CONFIG = [
   "core.fsmonitor=false",
   "core.hooksPath=/dev/null",
   "core.sshCommand=ssh",
   "commit.gpgSign=false",
+  "push.gpgSign=false",
   "gc.auto=0",
 ].flatMap((override) => ["-c", override]);
 
@@ -100,8 +101,7 @@ const HARDENED_GIT_CONFIG = [
  * still runs on status, diff and add; no flag reaches it. On push, a repo-local
  * `credential.helper` or `core.askPass` runs whenever the remote asks for
  * credentials, which holds until push takes its credentials from outside the
- * repository, and `push.gpgSign` runs `gpg.program` when the remote accepts
- * signed pushes.
+ * repository.
  */
 export function hardenedGitSpawn(args: readonly string[]): {
   args: string[];

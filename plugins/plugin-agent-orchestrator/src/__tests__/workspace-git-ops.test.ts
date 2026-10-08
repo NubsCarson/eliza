@@ -181,6 +181,40 @@ describe("push (real git, local bare remote)", () => {
     expect(existsSync(marker)).toBe(false);
   });
 
+  it("does not run the work tree's signing program", async () => {
+    const { bare, work } = makeRepoPair();
+    const marker = join(tempDir("git-ops-markers-"), "gpg");
+    const program = join(tempDir("git-ops-bin-"), "gpg");
+    writeFileSync(program, `#!/bin/sh\ntouch ${marker}\nexit 1\n`, {
+      mode: 0o755,
+    });
+    // The remote accepts signed pushes, so `if-asked` signs.
+    git(bare, "config", "receive.certNonceSeed", "seed");
+    git(work, "config", "push.gpgSign", "if-asked");
+    git(work, "config", "gpg.program", program);
+    writeFileSync(join(work, "pushed.txt"), "pushed\n");
+    const hash = await commit(
+      work,
+      { message: "feat: pushed change", all: true },
+      noopLog,
+    );
+
+    // Plain git runs the program, so the work tree really is armed.
+    expect(() =>
+      execFileSync("git", ["push", "origin", "main"], {
+        cwd: work,
+        stdio: "ignore",
+      }),
+    ).toThrow();
+    expect(existsSync(marker)).toBe(true);
+    rmSync(marker);
+
+    await push(work, "main", { setUpstream: true }, noopLog);
+
+    expect(git(bare, "rev-parse", "refs/heads/main")).toBe(hash);
+    expect(existsSync(marker)).toBe(false);
+  });
+
   it("reaches an ssh remote through ssh, not the work tree's ssh command", async () => {
     const { work } = makeRepoPair();
     const markers = tempDir("git-ops-markers-");
