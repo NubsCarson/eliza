@@ -89,25 +89,12 @@ function stringIds(value: unknown): value is string[] {
     new Set(value).size === value.length
   );
 }
-/** The validation gate that rejected a stored checkpoint. */
-export type HistoryRetentionRejection =
-  | "absent"
-  | "shape"
-  | "version"
-  | "scope"
-  | "room"
-  | "ambiguous-sources"
-  | "source-count"
-  | "prefix-hash"
-  | "retained-ids"
-  | "dependency-groups";
-
 /** Names the first gate a stored checkpoint fails, or null when it binds. */
 export function historyRetentionRejection(
   context: ContextObject,
   scope: HistoryRetentionScope,
   raw: unknown,
-): HistoryRetentionRejection | null {
+) {
   if (!raw) return "absent";
   if (typeof raw !== "object" || Array.isArray(raw)) return "shape";
   const cp = raw as HistoryRetentionCheckpoint;
