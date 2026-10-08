@@ -120,16 +120,6 @@ export function promotedSubactionDescription(action: Action):
 		: undefined;
 }
 
-/**
- * The umbrella a promoted virtual delegates to. Operator role policy on the
- * umbrella also gates its virtuals: `TASKS_SPAWN_AGENT` runs the TASKS handler.
- */
-export function promotedSubactionParentName(
-	action: object,
-): string | undefined {
-	return (action as PromotedAction)[PROMOTED_MARKER]?.parent;
-}
-
 /** The pre-split composed text `${parentDescription} — ${blurb}` for a virtual. */
 export function composedPromotedSubactionDescription(
 	action: Action,
@@ -159,7 +149,7 @@ export function promotedParentRoutingHint(
 }
 
 /** Returns the registered umbrella identity for a generated dispatch alias. */
-export function promotedSubactionParent(action: Action): string | undefined {
+export function promotedSubactionParent(action: object): string | undefined {
 	return (action as PromotedAction)[PROMOTED_MARKER]?.parent;
 }
 
