@@ -610,15 +610,15 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
     );
   }
 
-  // Shaped like the live GitHub releases payload: the answer fields come
-  // first, then hundreds of asset records with nested uploader objects.
+  // Shaped like a releases payload: the answer fields come first, then
+  // hundreds of asset records with nested uploader objects.
   const release = [
     {
       url: "https://api.github.com/repos/o/r/releases/1",
       tag_name: "v1.2.3",
       name: "Release 1.2.3",
       prerelease: false,
-      published_at: "2026-09-26T00:11:52Z",
+      published_at: "2026-01-01T00:00:00Z",
       assets: Array.from({ length: 600 }, (_, id) => ({
         id,
         name: `asset-${id}.png`,
@@ -1027,7 +1027,7 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
 
   it("expires a retained body 15 minutes after its last use", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
-    const startedAt = new Date("2026-10-07T12:00:00.000Z").getTime();
+    const startedAt = new Date("2026-01-01T12:00:00.000Z").getTime();
     vi.setSystemTime(startedAt);
     const server = serveBodies({ [releaseUrl]: jsonResponse });
     const revision = readViewOf(await runFetch({ url: releaseUrl })).reference
@@ -1063,8 +1063,8 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
     expect(server.dispatched()).toBe(2);
   });
 
-  /** A releases page shaped like api.github.com's: each release carries up
-   * to 1,000 asset records of ~1.5 KB, so one release is ~1.5 MB. */
+  /** A releases page where each release carries 1,000 asset records of
+   * ~1.5 KB, so one release is ~1.5 MB. */
   function githubReleases(count: number): Record<string, unknown>[] {
     return Array.from({ length: count }, (_, index) => ({
       tag_name: `v${count - index}.0.0`,
@@ -1072,7 +1072,7 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
       html_url: `https://github.com/o/r/releases/tag/v${count - index}.0.0`,
       prerelease: index % 2 === 1,
       draft: false,
-      published_at: `2026-09-${String(26 - index).padStart(2, "0")}T00:00:00Z`,
+      published_at: `2026-01-${String(26 - index).padStart(2, "0")}T00:00:00Z`,
       assets: Array.from({ length: 1_000 }, (_, id) => ({
         id,
         name: `evidence-${id}.png`,
@@ -1082,8 +1082,6 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
   }
 
   it("parses a JSON body past 256 KB whole and answers a comma list of fields from it", async () => {
-    // Live: /releases/latest is 1,499,694 bytes and failed as an io_error at
-    // the old 262,144-byte ceiling for every content type.
     const [latest] = githubReleases(1);
     const latestJson = JSON.stringify(latest);
     expect(latestJson.length).toBeGreaterThan(1_400_000);
@@ -1104,7 +1102,7 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
     expect(JSON.parse(result.text ?? "")).toEqual({
       tag_name: "v1.0.0",
       name: "Release 1",
-      published_at: "2026-09-26T00:00:00Z",
+      published_at: "2026-01-26T00:00:00Z",
       html_url: "https://github.com/o/r/releases/tag/v1.0.0",
       prerelease: false,
       draft: false,
@@ -1286,7 +1284,7 @@ describe("coding-tools WEB_FETCH progressive pages", () => {
 describe("coding-tools WEB_FETCH extract addressing", () => {
   const weather = JSON.stringify({
     current_condition: [{ temp_C: "5", weatherDesc: [{ value: "Sunny" }] }],
-    weather: [{ date: "2026-10-07" }],
+    weather: [{ date: "2026-01-01" }],
   });
 
   it.each([

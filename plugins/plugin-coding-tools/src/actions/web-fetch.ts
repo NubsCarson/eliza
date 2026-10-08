@@ -6,12 +6,9 @@
  *
  * A body longer than one page is returned as a progressive read: a bounded
  * page, a header that names the omitted range and the exact continuation call,
- * and a `tool-result` ReadView. Continuations are served byte-exact from a
- * short-lived in-process copy keyed by the body's SHA-256 revision, or from a
- * fresh fetch whose body must hash to that same revision. Tool results are
- * pasted into every later planner and evaluator call of the turn, so an
- * unbounded body (a 251K-character GitHub release JSON) turned one evaluator
- * call into ~93K prompt tokens.
+ * and a `tool-result` ReadView. A continuation is served from an in-process
+ * copy keyed by the body's SHA-256 revision, or from a fresh fetch whose body
+ * must hash to that same revision.
  */
 import { createHash } from "node:crypto";
 import type {
@@ -122,22 +119,16 @@ const MAX_JSON_EXTRACT_SEGMENT_LENGTH = 256;
  */
 const WEB_FETCH_MAX_BYTES = 256 * 1024;
 /**
- * Bytes read from a JSON response (or any non-HTML one when extract is given),
- * which has to be read whole to be parsed. GitHub caps a release at 1,000
- * assets, and such a release object measures about 1.5 MB, so 8 MiB holds
- * /releases/latest and a releases page of up to five full releases. Reading,
- * parsing and re-serializing a real 7.7 MB releases page measured ~42 MB of
- * transient heap. A larger body is cut like text, and the result says how to
- * narrow the request.
+ * Bytes read from a JSON response (or any non-HTML one when extract is given).
+ * JSON must be read whole to be parsed, so it gets a larger ceiling; a larger
+ * body is cut like text and the result says how to narrow the request.
  */
 const WEB_FETCH_MAX_JSON_BYTES = 8 * 1024 * 1024;
 /** Characters an extract built from several paths may hold. */
 const MAX_JSON_EXTRACT_RESULT_CHARS = WEB_FETCH_MAX_JSON_BYTES;
 /**
- * Paths one extract list is read for. Each miss is reported in the result
- * data, which is pasted into every later model call of the turn, so a list
- * that enumerates indexes one by one (the live runaway) must not become
- * thousands of miss reports; `*` reads a field from every item in one path.
+ * Paths one extract list is read for. Each miss is reported in the result, so
+ * the list is bounded.
  */
 const MAX_JSON_EXTRACT_PATHS = 32;
 
