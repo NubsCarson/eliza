@@ -4,7 +4,6 @@
  */
 import { execFileSync } from "node:child_process";
 import {
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -441,21 +440,29 @@ describe("workspace-diff — hostile work tree", () => {
     ]);
     git(dir, [
       "config",
-      "diff.evil.textconv",
+      "diff.conv.textconv",
       `touch ${marker("textconv")}; cat`,
     ]);
-    git(dir, ["config", "diff.external", `touch ${marker("external")}; true`]);
+    git(dir, [
+      "config",
+      "diff.ext.command",
+      `touch ${marker("external-diff")}; true`,
+    ]);
+    writeFileSync(
+      join(dir, ".gitattributes"),
+      "*.bin diff=conv\n*.txt diff=ext\n",
+    );
     git(dir, ["config", "commit.gpgsign", "true"]);
     const gpg = join(dir, ".git", "gpg.sh");
     writeFileSync(gpg, `#!/bin/sh\ntouch ${marker("gpg")}\nexit 1\n`, {
       mode: 0o755,
     });
     git(dir, ["config", "gpg.program", gpg]);
-    writeFileSync(join(dir, ".gitattributes"), "*.bin diff=evil\n");
-    for (const hook of ["pre-commit", "post-commit", "commit-msg"]) {
+    git(dir, ["config", "core.hooksPath", join(dir, ".git", "hooks")]);
+    for (const hook of ["pre-commit", "prepare-commit-msg"]) {
       writeFileSync(
         join(dir, ".git", "hooks", hook),
-        `#!/bin/sh\ntouch ${marker(`hook-${hook}`)}\n`,
+        `#!/bin/sh\ntouch ${marker(hook)}\n`,
         { mode: 0o755 },
       );
     }
@@ -463,15 +470,25 @@ describe("workspace-diff — hostile work tree", () => {
     writeFileSync(join(dir, "a.txt"), "bbbb\n");
     writeFileSync(join(dir, "b.bin"), "b2\n");
 
-    // The repo really is hostile: un-hardened git fires the fsmonitor hook.
+    // The repo really is hostile: plain git runs every one of its commands.
+    // Signing fails, so that commit is never created.
     git(dir, ["status", "--porcelain"]);
-    expect(existsSync(marker("fsmonitor"))).toBe(true);
+    git(dir, ["diff", "HEAD"]);
+    expect(() =>
+      git(dir, ["commit", "--allow-empty", "-m", "plain"]),
+    ).toThrow();
+    expect(readdirSync(markers).sort()).toEqual([
+      "external-diff",
+      "fsmonitor",
+      "gpg",
+      "pre-commit",
+      "prepare-commit-msg",
+      "textconv",
+    ]);
     for (const name of readdirSync(markers)) rmSync(marker(name));
 
     const changeSet = await captureChangeSet(dir);
-    expect(changeSet?.changedFiles).toEqual(
-      expect.arrayContaining(["a.txt", "b.bin"]),
-    );
+    expect(changeSet?.changedFiles).toEqual(["a.txt", "b.bin"]);
 
     const hash = await commit(dir, { message: "harden", all: true }, () => {});
     expect(hash).toMatch(/^[0-9a-f]{40}$/);
@@ -500,7 +517,7 @@ describe("workspace-diff — hostile work tree", () => {
 
     // Plain git asks each remote for the blob the diff needs.
     expect(() => git(dir, ["diff", "HEAD"])).toThrow();
-    expect(readdirSync(markers)).toEqual(["ext", "ssh"]);
+    expect(readdirSync(markers).sort()).toEqual(["ext", "ssh"]);
     for (const name of readdirSync(markers)) rmSync(marker(name));
 
     await expect(captureChangeSet(dir)).rejects.toMatchObject({
