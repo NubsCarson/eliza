@@ -6984,21 +6984,6 @@ export class OrchestratorTaskService extends Service {
     if (!TERMINAL_TASK_SESSION_STATUSES.has(input.status)) {
       await this.advanceTaskLiveness(taskId);
     }
-    // A session that carries no task id reaches its task only from here on,
-    // so an error it raised earlier found no task. The failure the ACP layer
-    // stored is delivered now, or the task would stay active for a session
-    // that is already gone.
-    if (typeof input.metadata?.taskId !== "string") {
-      const live = await this.acp()?.getSession(input.sessionId);
-      if (
-        live?.status === "errored" &&
-        !SESSION_ERROR_STATUSES.has(input.status)
-      ) {
-        await this.onSessionEvent(input.sessionId, "error", {
-          message: live.lastError ?? "",
-        });
-      }
-    }
     return true;
   }
 
