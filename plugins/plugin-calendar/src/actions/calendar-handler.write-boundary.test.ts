@@ -909,6 +909,49 @@ describe("calendar conversational write boundary", () => {
       );
     });
 
+    it("creates on the built-in calendar for a guest given by name only, on the owner's local day", async () => {
+      // Sent after midnight UTC while it is still the previous evening for the
+      // owner: both model dates count "tomorrow" from the UTC day.
+      const { result, service } = await live({
+        observedAt: "2026-10-08T03:18:02.508Z",
+        text: "put a 20 min call with theo on my calendar tomorrow at 3pm",
+        parameters: {
+          action: "create_event",
+          title: "Call with Theo",
+          details: {
+            start: "2026-10-09T15:00:00",
+            durationMinutes: 20,
+            attendees: [{ email: "theo" }],
+          },
+        },
+        extracted: {
+          requiresInput: false,
+          clarification: null,
+          grantId: "eliza-calendar",
+          calendarId: "primary",
+          title: "Call with Theo",
+          startAt: "2026-10-09T15:00:00",
+          endAt: "2026-10-09T15:20:00",
+          timeZone: "America/New_York",
+          durationMinutes: 20,
+        },
+      });
+      expect(result).toMatchObject({
+        success: true,
+        effectReceipts: [{ outcome: "applied" }],
+        data: {
+          attendeesNotAdded: [{ email: "theo", reason: "address_unverified" }],
+        },
+      });
+      const written = service.createCalendarEvent.mock.calls[0]?.[1];
+      expect(written).toMatchObject({
+        title: "Call with Theo",
+        startAt: "2026-10-08T19:00:00.000Z",
+        endAt: "2026-10-08T19:20:00.000Z",
+      });
+      expect(written?.attendees).toBeUndefined();
+    });
+
     const google = {
       ...key,
       provider: "google",

@@ -98,6 +98,48 @@ describe("userAuthorizedCalendarAttendees", () => {
     });
   });
 
+  it("treats a bare name in the email field as a named guest without an address", () => {
+    const attendees = [{ email: "theo" }];
+    const userTexts = [
+      "put a 20 min call with theo on my calendar tomorrow at 3pm",
+    ];
+    expect(
+      userAuthorizedCalendarAttendees(attendees, userTexts, builtIn),
+    ).toEqual({
+      attendees: undefined,
+      notAdded: [{ email: "theo", reason: "address_unverified" }],
+    });
+    expect(() =>
+      userAuthorizedCalendarAttendees(attendees, userTexts, shared),
+    ).toThrow("gave no email address");
+  });
+
+  it("never keeps an entry that is not an address", () => {
+    expect(
+      userAuthorizedCalendarAttendees(
+        [{ email: "bob@acme" }],
+        ["invite bob@acme to the standup at 10"],
+        builtIn,
+      ),
+    ).toEqual({
+      attendees: undefined,
+      notAdded: [{ email: "bob@acme", reason: "address_unverified" }],
+    });
+    expect(
+      userAuthorizedCalendarAttendees(
+        [{ email: "11:15:00" }, { email: "America/Los_Angeles" }],
+        ["latency comparison september 18 at 3 pm new york time"],
+        shared,
+      ),
+    ).toEqual({
+      attendees: undefined,
+      notAdded: [
+        { email: "11:15:00", reason: "not_requested" },
+        { email: "America/Los_Angeles", reason: "not_requested" },
+      ],
+    });
+  });
+
   it("never requires the calendar's own account as a guest", () => {
     expect(
       userAuthorizedCalendarAttendees(

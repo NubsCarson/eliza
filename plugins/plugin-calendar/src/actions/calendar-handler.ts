@@ -4701,11 +4701,6 @@ export function formatCalendarSearchResults(
   return lines.join("\n");
 }
 
-/** Validate address syntax without inferring whether a supplied recipient is intentional. */
-export function attendeeEmailAccepted(email: string): boolean {
-  return basicEmailValid(email);
-}
-
 /** RFC 2606 / RFC 6761 reserved names: documentation examples, never a mailbox. */
 const RESERVED_EXAMPLE_DOMAIN_PATTERN =
   /(?:^|\.)(?:example\.(?:com|net|org)|example|invalid|test|localhost)$/i;
@@ -4723,7 +4718,7 @@ function calendarAttendeeIdentityRequired(): CalendarServiceError {
 function calendarAttendeeArgumentInvalid(): CalendarServiceError {
   return new CalendarServiceError(
     400,
-    "No event was created. The generated details.attendees arguments are malformed: each attendee needs a valid email address. Correct the arguments using the original user request. Do not invent guests or put dates, times, or time zones into email fields. If the user requested a guest whose address is missing, ask for that address; if no guest was requested, use no attendees. Never silently drop a user-requested guest.",
+    "No event was created. The generated details.attendees arguments are malformed: each entry needs a non-empty email string. Correct the arguments using the original user request; if no guest was requested, use no attendees.",
     "CALENDAR_ATTENDEE_ARGUMENT_INVALID",
   );
 }
@@ -4796,7 +4791,7 @@ export function userAuthorizedCalendarAttendees(
       continue;
     }
     if (
-      at > 0 &&
+      basicEmailValid(email) &&
       words.has(email) &&
       !RESERVED_EXAMPLE_DOMAIN_PATTERN.test(email.slice(at + 1))
     ) {
@@ -4851,8 +4846,7 @@ export function normalizeCalendarAttendees(
     (attendee): CreateLifeOpsCalendarEventAttendee => {
       if (typeof attendee === "string") {
         const email = attendee.trim();
-        if (!attendeeEmailAccepted(email))
-          throw calendarAttendeeArgumentInvalid();
+        if (!email) throw calendarAttendeeArgumentInvalid();
         return { email };
       }
       if (
@@ -4863,10 +4857,7 @@ export function normalizeCalendarAttendees(
         throw calendarAttendeeArgumentInvalid();
       }
       const record = attendee as Record<string, unknown>;
-      if (
-        typeof record.email !== "string" ||
-        !attendeeEmailAccepted(record.email.trim())
-      ) {
+      if (typeof record.email !== "string" || !record.email.trim()) {
         throw calendarAttendeeArgumentInvalid();
       }
       return {

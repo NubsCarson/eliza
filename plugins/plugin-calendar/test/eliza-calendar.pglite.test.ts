@@ -495,7 +495,7 @@ describe("built-in Eliza calendar (real PGlite)", { timeout: 30_000 }, () => {
         start: "2050-09-18T15:00:00",
         end: "2050-09-18T15:15:00",
         durationMinutes: 15,
-        attendees: [{ email: "11:15:00" }, { email: "America/Los_Angeles" }],
+        attendees: [{ displayName: "Sam" }],
       },
     };
     const rejected = await action.handler(runtime, message, undefined, {
