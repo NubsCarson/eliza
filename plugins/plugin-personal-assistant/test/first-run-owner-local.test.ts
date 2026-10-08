@@ -1,13 +1,9 @@
 /**
  * First-run owner pokes follow the owner's wall clock: the pack anchors gm, gn
- * and check-in to `owner_local`, a boot re-anchors rows seeded with a baked
- * zone, and the scheduler's owner facts resolve that anchor (and the
- * model_moment_check clock) through the configured zone when no owner
+ * and check-in to `owner_local`, a one-time migration re-anchors rows seeded
+ * with a fixed zone, and the scheduler's owner facts resolve that anchor (and
+ * the model_moment_check clock) through the configured zone when no owner
  * timezone fact exists.
- *
- * Live 2026-10-07: st_mtauwxwy_bs129dij was seeded {cron "0 6 * * *", tz
- * "UTC"} while TIMEZONE was America/New_York, so "good morning" fired at
- * 06:31Z = 02:31 EDT and its next fire stayed 06:00Z.
  */
 
 import type { UUID } from "@elizaos/core";
@@ -22,12 +18,7 @@ import {
   DEFAULT_PACK_IDEMPOTENCY_KEYS,
 } from "../src/lifeops/first-run/defaults.ts";
 import { FirstRunService } from "../src/lifeops/first-run/service.ts";
-import {
-  createFirstRunStateStore,
-  createOwnerFactStore,
-  createSeededDefaultsStore,
-} from "../src/lifeops/first-run/state.ts";
-import { defaultOwnerFactsProvider } from "../src/lifeops/scheduled-task/runtime-wiring.ts";
+import { createRuntimeScheduledTaskRunner } from "../src/lifeops/scheduled-task/runtime-wiring.ts";
 import { createMinimalRuntimeStub } from "./first-run-helpers.ts";
 
 function seededTask(
@@ -81,14 +72,8 @@ describe("first-run owner pokes follow the owner's local time", () => {
     });
   });
 
-  // The live pack (seeded 2026-08-27) predates the completed-setup gate on
-  // boot seeding: its first-run record is still pending.
-  it("re-anchors an already-seeded gm baked in UTC on the next boot", async () => {
+  it("re-anchors an already-seeded gm fixed in UTC once, and keeps a later edit", async () => {
     const runtime = createMinimalRuntimeStub();
-    const stateStore = createFirstRunStateStore(runtime);
-    const seededStore = createSeededDefaultsStore(runtime);
-    for (const key of Object.values(DEFAULT_PACK_IDEMPOTENCY_KEYS))
-      await seededStore.markSeeded(key, "2026-08-27T01:41:25.494Z");
     const legacy = [
       seededTask("st_gm", DEFAULT_PACK_IDEMPOTENCY_KEYS.gm, {
         kind: "cron",
@@ -107,7 +92,6 @@ describe("first-run owner pokes follow the owner's local time", () => {
       }),
     ];
     const runner = {
-      schedule: vi.fn(),
       list: vi.fn(async () => legacy),
       apply: vi.fn(async (taskId: string) => {
         const task = legacy.find((candidate) => candidate.taskId === taskId);
@@ -116,15 +100,8 @@ describe("first-run owner pokes follow the owner's local time", () => {
       }),
     };
 
-    const boot = await new FirstRunService(runtime, {
-      stateStore,
-      factStore: createOwnerFactStore(runtime),
-      seededStore,
-      runner,
-    }).seedDefaultPackOnBoot();
+    await new FirstRunService(runtime).reanchorOwnerLocalDefaults(runner);
 
-    expect(boot.seeded).toEqual([]);
-    expect(runner.schedule).not.toHaveBeenCalled();
     expect(runner.list).toHaveBeenCalledWith({ source: "first_run" });
     expect(runner.apply.mock.calls).toEqual([
       [
@@ -139,17 +116,25 @@ describe("first-run owner pokes follow the owner's local time", () => {
         },
       ],
     ]);
+
+    // The row still carries a fixed zone, as it would after the owner set one
+    // again; the next boot leaves it alone.
+    await new FirstRunService(runtime).reanchorOwnerLocalDefaults(runner);
+    expect(runner.apply).toHaveBeenCalledTimes(1);
   });
 
   it("resolves owner_local and the moment-check clock through the configured zone", async () => {
     const runtime = createMinimalRuntimeStub({
       agentId: "00000000-0000-4000-8000-0000000000a1" as UUID,
       getSetting: (key: string) =>
-        key === "TIMEZONE" ? "America/New_York" : undefined,
+        key === "TIMEZONE" ? "Europe/Berlin" : undefined,
     });
 
-    const facts = await defaultOwnerFactsProvider(runtime)();
+    const facts = await createRuntimeScheduledTaskRunner({
+      runtime,
+      agentId: runtime.agentId,
+    }).resolveOwnerFacts();
 
-    expect(facts.timezone).toBe("America/New_York");
+    expect(facts.timezone).toBe("Europe/Berlin");
   });
 });

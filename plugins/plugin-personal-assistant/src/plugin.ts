@@ -1274,6 +1274,7 @@ const rawPersonalAssistantPlugin: Plugin = {
             agentId: runtime.agentId,
           });
           const firstRun = new FirstRunService(runtime, { runner });
+          await firstRun.reanchorOwnerLocalDefaults(runner);
           await firstRun.seedDefaultPackOnBoot();
         },
       });
