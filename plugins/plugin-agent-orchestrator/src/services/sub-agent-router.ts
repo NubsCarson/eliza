@@ -1389,13 +1389,9 @@ export class SubAgentRouter extends Service {
       }
     }
 
-    // One relay per user input. After a session's result reached the user, a
-    // completion or failure of a turn the orchestrator started itself (a
-    // verifier re-engage, the restart resume of one) answers the
-    // orchestrator, not the user (live 2026-10-07: cat-dice was relayed again
-    // at 08:26 from the goal verifier's inconclusive-retry turn, resumed after
-    // a restart). The stamps live in session metadata, so this holds across a
-    // runtime restart; a user's follow-up re-arms it.
+    // One relay per user input; orchestrator-started turns answer the
+    // orchestrator. The stamps live in session metadata, so this holds across
+    // a runtime restart; a user's follow-up re-arms it.
     const relayMeta = (await acp.getSession(sessionId))?.metadata;
     const isStatusRelay =
       (event === "task_complete" || event === "error" || event === "stopped") &&
@@ -2081,10 +2077,9 @@ export class SubAgentRouter extends Service {
     if (!source) return undefined;
     // A nested swarm child's origin is the parent's TASK ROOM with source
     // `sub_agent` — a synthetic room no connector owns, so a connector send
-    // can only fail ("no conversation available to deliver message", live
-    // 2026-08-17) and the planner's reply to the child's completion was
-    // dropped. Deliver it internally instead: persist the reply into the task
-    // room, where the parent session already reads its swarm traffic.
+    // can only fail and drop the planner's reply to the child's completion.
+    // Deliver it internally instead: persist the reply into the task room,
+    // where the parent session already reads its swarm traffic.
     if (source === MESSAGE_SOURCE_SUB_AGENT) {
       return async (response: Content): Promise<Memory[]> => {
         const text =
@@ -2536,25 +2531,6 @@ export class SubAgentRouter extends Service {
   }
 
   /**
-   * Re-dispatch a sub-agent when its claimed URLs verify as unreachable —
-   * an incomplete build (missing or empty files). Returns true if a retry
-   * was spawned (the session is marked handed off and the caller suppresses
-   * the parent post; the retry's own task_complete reports the outcome), or
-   * if another report from the same session already claimed the successor
-   * (this report posts nothing; the claimant settles the outcome). Returns
-   * false when retries are disabled, a budget is exhausted, the original
-   * task is unavailable, no spawn service is registered, or the spawn
-   * failed — in which case the caller posts the honest "build incomplete"
-   * report instead.
-   *
-   * Bounded by ELIZA_BUILD_VERIFY_MAX_RETRIES (default 2; 0 disables).
-   * The retry count rides on the spawned session's metadata so a whole
-   * lineage of retries shares one budget. Each session spawns at most one
-   * successor, and every retry spends the per-root-origin spawn budget
-   * (ELIZA_MAX_SPAWNS_PER_ORIGIN). Mirrors the APP-create verification-retry
-   * pattern.
-   */
-  /**
    * Stamp `handedOffToSuccessorSessionId` on a session the router is about to
    * tear down after handing its work to a fresh successor (#11711), so
    * swarm-synthesis skips the teardown `stopped` — the successor posts the real
@@ -2636,6 +2612,25 @@ export class SubAgentRouter extends Service {
     }
   }
 
+  /**
+   * Re-dispatch a sub-agent when its claimed URLs verify as unreachable —
+   * an incomplete build (missing or empty files). Returns true if a retry
+   * was spawned (the session is marked handed off and the caller suppresses
+   * the parent post; the retry's own task_complete reports the outcome), or
+   * if another report from the same session already claimed the successor
+   * (this report posts nothing; the claimant settles the outcome). Returns
+   * false when retries are disabled, a budget is exhausted, the original
+   * task is unavailable, no spawn service is registered, or the spawn
+   * failed — in which case the caller posts the honest "build incomplete"
+   * report instead.
+   *
+   * Bounded by ELIZA_BUILD_VERIFY_MAX_RETRIES (default 2; 0 disables).
+   * The retry count rides on the spawned session's metadata so a whole
+   * lineage of retries shares one budget. Each session spawns at most one
+   * successor, and every retry spends the per-root-origin spawn budget
+   * (ELIZA_MAX_SPAWNS_PER_ORIGIN). Mirrors the APP-create verification-retry
+   * pattern.
+   */
   private async retryIncompleteBuild(
     session: SessionInfo,
     dead: DeadUrl[],
@@ -3039,10 +3034,9 @@ function isUnsupportedAcpMethodError(data: unknown): boolean {
 /**
  * Guarantee the verified deliverable URLs survive the completion relay. The
  * sub-agent's own narration routinely describes its LAST STEP instead of the
- * deliverable ("updated app/layout.tsx metadata … verified on disk") — live
- * 2026-08-16 website-build receipt: the user asked "tell me where it lives"
- * and never got the URL even though the router held it in `verifiedUrls`.
- * Model compliance with the "lead with the URL" spawn-brief line is not
+ * deliverable ("updated app/layout.tsx metadata … verified on disk"), so the
+ * user never gets the URL the router holds in `verifiedUrls`. Model
+ * compliance with the "lead with the URL" spawn-brief line is not
  * enforceable; this projection is. Exported for unit coverage.
  */
 export function verifiedUrlCompletionFallback(
@@ -3205,9 +3199,8 @@ export function readOrigin(session: SessionInfo): OriginInfo | null {
  * swarm synthesis, coordinator enrichment) sees the task-room UUID. On a fresh
  * spawn that's tolerable because those paths compensate; but when the router
  * FORWARDS `{...meta}` wholesale to a successor, the successor inherits a
- * top-level `roomId` that maps to no live connector channel (live evidence:
- * task room 8d413ae5 failing while synthesis resolved working room 7b0ef393),
- * and every downstream site has to individually re-derive the working room.
+ * top-level `roomId` that maps to no live connector channel, and every
+ * downstream site has to individually re-derive the working room.
  *
  * Fix at the source: re-point the forwarded top-level `roomId` to the SAME
  * room the origin router actually routes to (origin.roomId), and stamp
