@@ -9,11 +9,9 @@
  * that otherwise had no response handler.
  */
 import {
-  type AgentContext,
   MESSAGE_SOURCE_SUB_AGENT,
   type Memory,
   type ResponseHandlerEvaluator,
-  toWellFormedUnicode,
 } from "@elizaos/core";
 import { SIMPLE_CONTEXT_ID } from "@elizaos/plugin-assistant";
 import {
@@ -30,8 +28,7 @@ const SUB_AGENT_SOURCE = MESSAGE_SOURCE_SUB_AGENT;
 // planner saw the error synthetic and frequently produced no reply — the user
 // was left staring at the spawn ack with no outcome ("working on it" → silence).
 // `stopped` is a stop the swarm coordinator judged genuine (nothing delivered
-// since the user's last input) and handed to the router as facts, so the model
-// phrases it instead of the fixed "<label> — stopped before completion." line.
+// since the user's last input) and handed to the router as facts.
 const TERMINAL_FAILURE_EVENTS = new Set([
   "error",
   "stopped",
@@ -108,30 +105,10 @@ function isTerminalSubAgentFailure(message: Memory): boolean {
   );
 }
 
-// Trim the router's error narration to a single short, user-readable clause:
-// drop leading label/emoji/quote annotations and skip bare internal codes.
-export function extractFailureReason(errorOutput: string): string {
-  const lines = errorOutput.replace(/\r\n/g, "\n").split("\n");
-  const firstLine = lines
-    .map((line) =>
-      line
-        .replace(/^[\s>*•-]+/, "")
-        .replace(/^\[[^\]]*\]\s*/, "")
-        .trim(),
-    )
-    .find((line) => line.length > 0 && /\s/.test(line));
-  if (!firstLine) return "";
-  return toWellFormedUnicode(firstLine);
-}
-
-/** The planner's general context: a reply composed from the turn's own facts,
- *  without the orchestration tools a failure turn must not re-run. */
-const GENERAL_CONTEXT_ID = "general" as AgentContext;
-
 /**
  * Response-handler evaluator that guarantees a sub-agent terminal FAILURE never
  * lands as silence. The completion evaluator (`sub-agent-completion`) routes
- * `task_complete`; this is its failure-side twin for the `error` /
+ * `task_complete`; this is its failure-side twin for the `error` / `stopped` /
  * `state_lost_exhausted` / `round_trip_cap_exceeded` synthetics the router
  * emits but nothing handled. When the planner is taking a concrete follow-up of
  * its own (feeding the still-running session input, or a real next step) we
@@ -142,7 +119,7 @@ const GENERAL_CONTEXT_ID = "general" as AgentContext;
 export const subAgentFailureResponseEvaluator: ResponseHandlerEvaluator = {
   name: "agent-orchestrator.sub-agent-failure",
   description:
-    "Routes terminal sub-agent failure synthetics (error / state-lost / round-trip-cap) to one model-phrased user-facing message instead of silence.",
+    "Routes terminal sub-agent failure synthetics (error / stopped / state-lost / round-trip-cap) to one model-phrased user-facing message instead of silence.",
   priority: 10,
   shouldRun: ({ message, messageHandler }) => {
     if (!isTerminalSubAgentFailure(message)) return false;
@@ -162,18 +139,14 @@ export const subAgentFailureResponseEvaluator: ResponseHandlerEvaluator = {
   },
   evaluate: ({ message, messageHandler }) => {
     const event = textOf(metadataRecord(message)?.subAgentEvent);
-    // The model phrases the failure from the router's narration (the reason,
-    // and for an auth failure the owner's re-login step). A canned "Couldn't
-    // finish the ... task — <reason>. Want me to retry?" used to replace its
-    // reply (live 2026-10-07: offered a retry that an expired codex login
-    // could never pass). Stage 1's own reply ships as the answer; without
-    // one, the planner composes it, so the failure still never lands as
-    // silence.
+    // The model phrases the failure: Stage 1's reply ships when present,
+    // otherwise the planner composes it from the turn's own facts, without the
+    // orchestration tools a failure turn must not re-run.
     const hasStageOneReply = textOf(messageHandler.plan.reply).length > 0;
     return {
       processMessage: "RESPOND",
       requiresTool: false,
-      setContexts: [hasStageOneReply ? SIMPLE_CONTEXT_ID : GENERAL_CONTEXT_ID],
+      setContexts: [hasStageOneReply ? SIMPLE_CONTEXT_ID : "general"],
       clearCandidateActions: true,
       clearParentActionHints: true,
       debug: [

@@ -1,12 +1,11 @@
 /**
  * Verifies that complete strings across agent-orchestrator components
- * (spawn acks, completion summaries, failure reasons, activity summaries,
+ * (spawn acks, completion summaries, activity summaries,
  * tool outputs, and evidence strings) never splits UTF-16 surrogate pairs
  * and sanitizes lone surrogates before output.
  */
 
 import { describe, expect, it } from "vitest";
-import { extractFailureReason } from "../../src/evaluators/sub-agent-failure.js";
 import {
   buildSpawnAckUserPrompt,
   extractCompletionSummary,
@@ -64,15 +63,6 @@ describe("agent-orchestrator surrogate safety", () => {
       const summary = extractCompletionSummary(raw);
       expect(summary.isWellFormed()).toBe(true);
       expect(summary).toContain("\uFFFD");
-    });
-  });
-
-  describe("extractFailureReason", () => {
-    it("preserves the complete first readable failure line", () => {
-      const errorOutput = `Error occurred: ${"a".repeat(156)}🦊${"b".repeat(30)}`;
-      const reason = extractFailureReason(errorOutput);
-      expect(reason.isWellFormed()).toBe(true);
-      expect(reason).toBe(errorOutput);
     });
   });
 
