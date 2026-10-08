@@ -1,12 +1,7 @@
 /**
- * Renaming an agent with a pinned id must not cut it off from its web
- * conversations, and an owner-addressed delivery must reach chat even when no
- * conversation is registered.
- *
- * Live 2026-10-07: renaming the agent from "Eliza" to "remilio nubilio" moved
- * the name-keyed web-chat world, so the boot restore found none of the agent's
- * 39 conversations and an in-app reminder took the notification-only branch of
- * routeAutonomyTextToUser instead of landing in chat.
+ * Renaming an agent with a pinned id must keep its web conversations readable
+ * and an owner-addressed delivery must reach chat when no conversation is
+ * registered.
  */
 
 import fs from "node:fs";
@@ -43,7 +38,7 @@ import type { ServerState } from "../src/api/server-types.ts";
 const AGENT_ID = "00000000-0000-0000-0000-00000000b850" as UUID;
 const OWNER_ID = stringToUuid("web-chat-world-rename-owner");
 const FORMER_NAME = "Eliza";
-const CURRENT_NAME = "remilio nubilio";
+const CURRENT_NAME = "Renamed Agent";
 
 async function createFixture(agentEntityNames: string[]) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "web-chat-world-"));
@@ -135,7 +130,7 @@ async function seedNameKeyedConversation(
 }
 
 function reminder(ownerId: string, text: string) {
-  const at = "2026-10-07T03:14:54.155Z";
+  const at = "2030-01-01T00:00:00.000Z";
   return {
     presentation: createReminderPresentation(text, text, "Reminder"),
     reference: {
