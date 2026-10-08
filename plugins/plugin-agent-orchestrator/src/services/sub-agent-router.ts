@@ -54,6 +54,7 @@ import {
   resolveMaxSpawnsPerOrigin,
   resolveStateLostRespawnCap,
   SESSION_RETRY_METADATA_KEY,
+  spawnOriginKey,
 } from "./orchestrator-task-types.js";
 import {
   dispatchParentAgentDirective,
@@ -3231,15 +3232,14 @@ export function sanitizeSuccessorMetadata(
   };
 }
 
-/** The per-root-origin spawn-cap / best-result key, matching tasks.ts's
- * `spawnOriginKeyFor` (root user message id + agent type). Undefined when the
- * origin carries no message id. */
+/** The per-root-origin spawn-cap / best-result key of a session's origin.
+ * Undefined when the origin carries no message id. */
 function originSpawnKey(
   origin: OriginInfo,
   agentType: string,
 ): string | undefined {
   const root = origin.parentConnectorMessageId ?? origin.spawnRootMessageId;
-  return root ? `${root}\0${agentType}` : undefined;
+  return root ? spawnOriginKey(root, agentType) : undefined;
 }
 
 // Stable across respawns: a new session is spawned each cascade iteration

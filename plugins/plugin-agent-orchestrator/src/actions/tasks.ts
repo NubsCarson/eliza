@@ -61,6 +61,7 @@ import {
   type OrchestratorTaskHeader,
   type OrchestratorTaskStatus,
   resolveMaxSpawnsPerOrigin,
+  spawnOriginKey,
 } from "../services/orchestrator-task-types.js";
 import { resolveTaskSpawnWorkdir } from "../services/project-binding.js";
 import {
@@ -490,7 +491,7 @@ export function spawnOriginKeyFor(
   agentType: string,
 ): string | undefined {
   const root = spawnRootIdFor(message, content);
-  return root ? `${root}\0${agentType}` : undefined;
+  return root ? spawnOriginKey(root, agentType) : undefined;
 }
 
 export function subscriptionAuthorizationForMessage(
