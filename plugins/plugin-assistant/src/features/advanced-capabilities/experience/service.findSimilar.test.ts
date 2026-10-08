@@ -84,11 +84,11 @@ function makeRuntime(): {
   return { runtime, useModel };
 }
 
-describe("ExperienceService.findSimilarExperiences — shared recall embed fail-open", () => {
-  afterEach(() => {
-    embedRecallQuery.mockReset();
-  });
+afterEach(() => {
+  embedRecallQuery.mockReset();
+});
 
+describe("ExperienceService.findSimilarExperiences — shared recall embed fail-open", () => {
   test("stronger similarity precedes quality while all candidates remain retrievable", async () => {
     embedRecallQuery.mockResolvedValue([1, 0, 0]);
     const memories = [
@@ -120,7 +120,41 @@ describe("ExperienceService.findSimilarExperiences — shared recall embed fail-
     await service.stop();
   });
 
-  test("related experiences obey the query floors and share its limit", async () => {
+  test("a null recall embed (timeout/error) falls open to the recency/quality sort, never calling useModel directly", async () => {
+    embedRecallQuery.mockResolvedValue(null);
+    const { runtime, useModel } = makeRuntime();
+
+    const service = await ExperienceService.start(runtime);
+
+    const results = await service.findSimilarExperiences("any query", 5);
+
+    // Fail-open returns the fallback set (both loaded experiences), not [].
+    expect(results.map((e) => e.id).sort()).toEqual([EXP_OLD, EXP_NEW].sort());
+    // The provider must route through the shared embedder, not embed directly.
+    expect(embedRecallQuery).toHaveBeenCalledWith(runtime, "any query");
+    expect(useModel).not.toHaveBeenCalled();
+
+    await service.stop();
+  });
+
+  test("a resolved recall embed is used for vector ranking (shared embedder, not a direct useModel call)", async () => {
+    embedRecallQuery.mockResolvedValue([0.1, 0.2, 0.3]);
+    const { runtime, useModel } = makeRuntime();
+
+    const service = await ExperienceService.start(runtime);
+
+    const results = await service.findSimilarExperiences("any query", 5);
+
+    expect(embedRecallQuery).toHaveBeenCalledWith(runtime, "any query");
+    expect(useModel).not.toHaveBeenCalled();
+    expect(results.length).toBeGreaterThan(0);
+
+    await service.stop();
+  });
+});
+
+describe("ExperienceService.queryExperiences related experiences", () => {
+  test("obey the query floors and share its limit", async () => {
     embedRecallQuery.mockResolvedValue([1, 0, 0]);
     const linked = Array.from(
       { length: 6 },
@@ -154,38 +188,6 @@ describe("ExperienceService.findSimilarExperiences — shared recall embed fail-
     expect(unbounded.every((e) => e.confidence >= 0.6)).toBe(true);
     const bounded = await service.queryExperiences({ ...floor, limit: 3 });
     expect(bounded.map((e) => e.id)).toEqual([EXP_OLD, ...linked.slice(2, 4)]);
-    await service.stop();
-  });
-
-  test("a null recall embed (timeout/error) falls open to the recency/quality sort, never calling useModel directly", async () => {
-    embedRecallQuery.mockResolvedValue(null);
-    const { runtime, useModel } = makeRuntime();
-
-    const service = await ExperienceService.start(runtime);
-
-    const results = await service.findSimilarExperiences("any query", 5);
-
-    // Fail-open returns the fallback set (both loaded experiences), not [].
-    expect(results.map((e) => e.id).sort()).toEqual([EXP_OLD, EXP_NEW].sort());
-    // The provider must route through the shared embedder, not embed directly.
-    expect(embedRecallQuery).toHaveBeenCalledWith(runtime, "any query");
-    expect(useModel).not.toHaveBeenCalled();
-
-    await service.stop();
-  });
-
-  test("a resolved recall embed is used for vector ranking (shared embedder, not a direct useModel call)", async () => {
-    embedRecallQuery.mockResolvedValue([0.1, 0.2, 0.3]);
-    const { runtime, useModel } = makeRuntime();
-
-    const service = await ExperienceService.start(runtime);
-
-    const results = await service.findSimilarExperiences("any query", 5);
-
-    expect(embedRecallQuery).toHaveBeenCalledWith(runtime, "any query");
-    expect(useModel).not.toHaveBeenCalled();
-    expect(results.length).toBeGreaterThan(0);
-
     await service.stop();
   });
 });
