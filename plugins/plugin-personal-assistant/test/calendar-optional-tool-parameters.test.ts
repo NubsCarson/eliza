@@ -65,6 +65,17 @@ it("keeps create arguments canonical while preserving the legacy umbrella and ev
     valid: true,
     args: input,
   });
+  // A sourceNote is checked for shape only; the create handler grounds it.
+  const ungrounded = {
+    title: "Workshop",
+    details: {
+      sourceNote: { agentId: "other-agent", noteId: "", contentHash: "" },
+    },
+  };
+  expect(validateToolArgs(create, ungrounded)).toMatchObject({
+    valid: true,
+    args: ungrounded,
+  });
   for (const details of [
     { oldTitle: "Coffee" },
     { end_time: "2026-09-21T11:00:00" },
@@ -511,10 +522,31 @@ describe.each(["CALENDAR_UPDATE_EVENT", "CALENDAR_DELETE_EVENT"])(
             details: {
               date: "2026-09-18",
               timeZone: "UTC",
-              side: "owner",
+              recurrenceScope: "instance",
+              notifyAttendees: true,
+              calendarId: "primary",
               grantId: "eliza-calendar",
+              mode: "local",
+              side: "owner",
             },
           },
+          ...(actionName === "CALENDAR_UPDATE_EVENT"
+            ? [
+                {
+                  targetKind: "query",
+                  target: "QA routing check",
+                  details: {
+                    start: "2026-09-18T18:00:00",
+                    end: "2026-09-18T19:00:00",
+                    durationMinutes: 45,
+                    newTitle: "QA routing check (moved)",
+                    location: "4 Pine St",
+                    clearFields: ["description"],
+                    recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=TH"],
+                  },
+                },
+              ]
+            : []),
         ]) {
           const errors: string[] = [];
           validateSchema(tool.inputSchema.jsonSchema, args, "", errors);
