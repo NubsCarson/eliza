@@ -20,7 +20,7 @@ const directReply = () =>
     contexts: ["simple"],
   });
 
-async function createHarness(stage1: () => unknown, source?: string) {
+async function createHarness(stage1: () => object, source?: string) {
   const h = await createRealRuntimeHarness(stage1, source);
   await h.runtime.createMemory(
     { ...h.makeMessage(EARLIER), createdAt: Date.now() - 60_000 },
@@ -60,7 +60,7 @@ describe("message ingress latency", () => {
     h.runtime.registerModel(
       ModelType.TEXT_LARGE,
       async (_runtime, params) => {
-        prompts.push(params.prompt);
+        prompts.push(String(params.prompt));
         return "All right, I have scheduled the check-in.";
       },
       "deterministic-test",

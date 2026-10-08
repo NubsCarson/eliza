@@ -26,7 +26,7 @@ afterEach(async () => {
 });
 
 export async function createRealRuntimeHarness(
-  stage1: () => unknown,
+  stage1: () => object,
   source = "test",
 ) {
   const runtime = createSQLiteTestRuntime({
