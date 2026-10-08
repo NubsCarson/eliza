@@ -128,10 +128,10 @@ function evidenceFrontierKey(agentId: UUID, roomId: UUID): string {
 }
 /** Service-internal run facts that drive bounded context-index continuation. */
 type ServiceRunResult = EvaluatorRunResult & {
-  /** Context-index lanes offered evidence or a continuation round. */
-  contextIndexOffered?: string[];
-  /** Context-index lanes that committed a model review in this run. */
-  contextIndexAdvanced?: string[];
+  /** A context-index lane was offered evidence or a continuation round. */
+  contextIndexOffered?: boolean;
+  /** A context-index lane committed a model review in this run. */
+  contextIndexAdvanced?: boolean;
   /** This run sent an evaluator model request. */
   inferred?: boolean;
 };
@@ -1306,10 +1306,9 @@ export class EvaluatorService extends BaseService {
     result: ServiceRunResult,
   ): Promise<boolean> {
     const key = `${task.roomId}:${task.entityId}`;
-    if (!result.contextIndexAdvanced?.length) {
+    if (!result.contextIndexAdvanced) {
       // Offered work and declined or resolved it: this owner's index caught up.
-      if (result.contextIndexOffered?.length)
-        this.indexContinuations.delete(key);
+      if (result.contextIndexOffered) this.indexContinuations.delete(key);
       return false;
     }
     // Rounds kept alive by other lanes' pages cost no continuation budget.
@@ -2095,11 +2094,9 @@ export class EvaluatorService extends BaseService {
     return {
       skipped: results.every((result) => result.skipped),
       inferred: results.some((result) => result.inferred),
-      contextIndexOffered: pending
-        .filter((entry) => entry.contextIndex === true)
-        .map((entry) => entry.name),
-      contextIndexAdvanced: results.flatMap(
-        (result) => result.contextIndexAdvanced ?? [],
+      contextIndexOffered: pending.some((entry) => entry.contextIndex === true),
+      contextIndexAdvanced: results.some(
+        (result) => result.contextIndexAdvanced,
       ),
       hasMoreEvidence: results.some(
         (result) =>
@@ -2568,14 +2565,12 @@ ${JSON.stringify(references.map(evaluatorEvidenceRecord))}`
       inferred: freshEntries.length > 0,
       // A committed model review (fresh or staged) advanced a context index.
       // A runtime-resolved section reviewed nothing new.
-      contextIndexAdvanced: preparedEntries
-        .filter(
-          ({ evaluator, resolvedOutput }) =>
-            evaluator.contextIndex === true &&
-            resolvedOutput === undefined &&
-            processedEvaluators.includes(evaluator.name),
-        )
-        .map(({ evaluator }) => evaluator.name),
+      contextIndexAdvanced: preparedEntries.some(
+        ({ evaluator, resolvedOutput }) =>
+          evaluator.contextIndex === true &&
+          resolvedOutput === undefined &&
+          processedEvaluators.includes(evaluator.name),
+      ),
       activeEvaluators: preparedEntries.map(({ evaluator }) => evaluator.name),
       processedEvaluators,
       results,
