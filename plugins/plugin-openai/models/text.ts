@@ -2561,41 +2561,47 @@ function selectRequestModelName(
 }
 
 /**
- * Whether a failed call should be re-sent once to the configured fallback
- * model: its first attempt went to the primary, failed with a temporary 429,
- * and the primary is now held while the fallback is free — the state in which
- * every later call already goes to the fallback. Undefined when the first
- * attempt cannot qualify (no fallback, or the primary was already held).
+ * The models one call may use at an endpoint, the holds that choose between
+ * them, and the model chosen now. An alternate endpoint serves its own model
+ * and has no fallback.
  */
-function fallbackModelRetry(
+function resolveModelRoute(
   runtime: IAgentRuntime,
   params: GenerateTextParams,
-  getModelFn: ModelNameGetter
-): ((error: unknown) => boolean) | undefined {
-  const primaryModelName = resolveRequestedModelName(
-    params as GenerateTextParamsWithOpenAIOptions,
-    runtime,
-    getModelFn
-  );
-  const fallbackModelName = resolveFallbackModelName(runtime, primaryModelName);
-  const models = runtimeRateLimitCooldowns(runtime);
-  if (
-    !fallbackModelName ||
-    selectRequestModelName(models, primaryModelName, fallbackModelName) !== primaryModelName
-  ) {
-    return undefined;
-  }
-  return (error) => {
-    const failure = RetryError.isInstance(error) ? error.lastError : error;
-    const status =
-      (failure as { statusCode?: number; status?: number } | undefined)?.statusCode ??
-      (failure as { status?: number } | undefined)?.status;
-    return (
-      status === 429 &&
-      !isPermanentQuotaError(failure) &&
-      selectRequestModelName(models, primaryModelName, fallbackModelName) === fallbackModelName
-    );
+  getModelFn: ModelNameGetter,
+  endpoint?: { baseURL: string; apiKey: string; modelName: string }
+) {
+  // Keep retries and their failures bound to this call's endpoint/credential,
+  // even if runtime settings change while the HTTP request is in flight.
+  const modelCooldowns = runtimeRateLimitCooldowns(runtime, endpoint?.baseURL, endpoint?.apiKey);
+  const primaryModelName =
+    endpoint?.modelName ??
+    resolveRequestedModelName(params as GenerateTextParamsWithOpenAIOptions, runtime, getModelFn);
+  const fallbackModelName = endpoint
+    ? undefined
+    : resolveFallbackModelName(runtime, primaryModelName);
+  return {
+    modelCooldowns,
+    primaryModelName,
+    fallbackModelName,
+    modelName: selectRequestModelName(modelCooldowns, primaryModelName, fallbackModelName),
   };
+}
+
+/**
+ * Whether a call sent to the primary now belongs to the configured fallback:
+ * the primary is held while the fallback is free, the state in which every
+ * later call already goes to the fallback.
+ */
+function fallbackTakesOver(route: ReturnType<typeof resolveModelRoute>): boolean {
+  return (
+    route.modelName === route.primaryModelName &&
+    selectRequestModelName(
+      route.modelCooldowns,
+      route.primaryModelName,
+      route.fallbackModelName
+    ) !== route.primaryModelName
+  );
 }
 
 /** HTTP status of a provider failure, read through an exhausted SDK retry envelope. */
@@ -3185,10 +3191,10 @@ async function generateTextByModelType(
   // The 429 that starts the primary's hold is answered in this call by the
   // configured fallback model, which serves every later call during the hold,
   // instead of failing the call up to the runtime's model-tier hop.
-  const retryOnFallbackModel = fallbackModelRetry(runtime, params, getModelFn);
+  const route = resolveModelRoute(runtime, params, getModelFn);
   let delivered = false;
   const observedParams =
-    (canFallback || retryOnFallbackModel) && params.onStreamChunk
+    (canFallback || route.fallbackModelName) && params.onStreamChunk
       ? {
           ...params,
           [MODEL_PROVIDER_ATTEMPTS]: params[MODEL_PROVIDER_ATTEMPTS],
@@ -3213,7 +3219,13 @@ async function generateTextByModelType(
     );
   } catch (primaryError) {
     let error = primaryError;
-    if (retryOnFallbackModel?.(error) && !delivered && !params.signal?.aborted) {
+    if (
+      fallbackTakesOver(route) &&
+      providerErrorStatus(error) === 429 &&
+      !isPermanentQuotaError(RetryError.isInstance(error) ? error.lastError : error) &&
+      !delivered &&
+      !params.signal?.aborted
+    ) {
       try {
         return await generateTextAtEndpoint(
           runtime,
@@ -3255,15 +3267,8 @@ async function generateTextAtEndpoint(
   yieldRateLimit?: (error: unknown) => boolean
 ): Promise<string | TextStreamResult> {
   const paramsWithAttachments = params as GenerateTextParamsWithOpenAIOptions;
-  // Keep retries and their failures bound to this call's endpoint/credential,
-  // even if runtime settings change while the HTTP request is in flight.
-  const modelCooldowns = runtimeRateLimitCooldowns(runtime, endpoint?.baseURL, endpoint?.apiKey);
-  const primaryModelName =
-    endpoint?.modelName ?? resolveRequestedModelName(paramsWithAttachments, runtime, getModelFn);
-  const fallbackModelName = endpoint
-    ? undefined
-    : resolveFallbackModelName(runtime, primaryModelName);
-  const modelName = selectRequestModelName(modelCooldowns, primaryModelName, fallbackModelName);
+  const route = resolveModelRoute(runtime, params, getModelFn, endpoint);
+  const { modelCooldowns, primaryModelName, modelName } = route;
   const usageProvider = endpoint?.provider ?? getUsageProvider(runtime);
   const onExhausted = endpointRetryBudget(params, modelCooldowns, modelName);
 
@@ -3797,9 +3802,7 @@ async function generateTextAtEndpoint(
       capturedStreamError &&
       (firstItem === undefined || firstItem.done) &&
       !endpoint &&
-      ((modelName === primaryModelName &&
-        selectRequestModelName(modelCooldowns, primaryModelName, fallbackModelName) !==
-          modelName) ||
+      (fallbackTakesOver(route) ||
         (getSetting(runtime, "OPENROUTER_FALLBACK_MODEL") &&
           getSetting(runtime, "OPENROUTER_API_KEY")))
     ) {
