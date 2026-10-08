@@ -263,6 +263,23 @@ class FakeSqlAdapter {
   }
 }
 
+/** The adapter's two statement methods, reporting each statement first. */
+function capturingAdapter(
+  adapter: FakeSqlAdapter,
+  onSql: (sql: string) => void,
+) {
+  return {
+    execute: (sql: string, params?: unknown[]) => {
+      onSql(sql);
+      return adapter.execute(sql, params);
+    },
+    all: (sql: string, params?: unknown[]) => {
+      onSql(sql);
+      return adapter.all(sql, params);
+    },
+  };
+}
+
 describe("OrchestratorTaskStore backend selection", () => {
   it("defaults to the file backend when no adapter is present", () => {
     expect(new OrchestratorTaskStore().backend).toBe("file");
@@ -1116,68 +1133,61 @@ describe("RuntimeDbTaskStore", () => {
 
   it("lists in-flight headers from the indexed columns, re-reading a document only after another writer changed it", async () => {
     const adapter = new FakeSqlAdapter();
-    const documentReads: string[] = [];
-    const capturing = {
-      execute: (sql: string, params?: unknown[]) =>
-        adapter.execute(sql, params),
-      all: (sql: string, params?: unknown[]) => {
-        if (sql.includes("SELECT document")) documentReads.push(sql);
-        return adapter.all(sql, params);
-      },
-    };
-    const store = new RuntimeDbTaskStore(capturing);
+    let documentReads = 0;
+    const store = new RuntimeDbTaskStore(
+      capturingAdapter(adapter, (sql) => {
+        if (sql.includes("SELECT document")) documentReads += 1;
+      }),
+    );
     // Every write lands in the same millisecond, so updated_at alone cannot
     // tell this store's last write from another writer's.
     vi.useFakeTimers({
-      now: new Date("2026-10-07T12:00:00Z"),
+      now: new Date("2026-05-20T12:00:00Z"),
       toFake: ["Date"],
     });
-    const active = await store.createTask(createInput({ title: "building" }));
-    const done = await store.createTask(createInput({ title: "shipped" }));
-    await store.updateTask(active.task.id, { status: "active" });
-    await store.updateTask(done.task.id, { status: "done" });
-    await store.addSession(sessionFor(active.task.id));
+    try {
+      const active = await store.createTask(createInput({ title: "building" }));
+      const done = await store.createTask(createInput({ title: "shipped" }));
+      await store.updateTask(active.task.id, { status: "active" });
+      await store.updateTask(done.task.id, { status: "done" });
+      await store.addSession(sessionFor(active.task.id));
 
-    documentReads.length = 0;
-    const headers = await store.listTaskHeaders({
-      statuses: ["open", "active", "validating"],
-    });
-    expect(headers).toEqual([
-      expect.objectContaining({
-        id: active.task.id,
-        title: "building",
-        status: "active",
-        activeSessionCount: 1,
-      }),
-    ]);
-    // Every header was remembered by this store's own writes.
-    expect(documentReads).toEqual([]);
+      documentReads = 0;
+      const headers = await store.listTaskHeaders({
+        statuses: ["open", "active", "validating"],
+      });
+      expect(headers).toEqual([
+        expect.objectContaining({
+          id: active.task.id,
+          title: "building",
+          status: "active",
+          activeSessionCount: 1,
+        }),
+      ]);
+      // Every header was remembered by this store's own writes.
+      expect(documentReads).toBe(0);
 
-    // Another process changes the row: its header is re-read once.
-    const otherWriter = new RuntimeDbTaskStore(adapter);
-    await otherWriter.updateTask(active.task.id, { title: "building v2" });
-    const changed = await store.listTaskHeaders({ statuses: ["active"] });
-    expect(changed[0]?.title).toBe("building v2");
-    expect(documentReads).toHaveLength(1);
-    await store.listTaskHeaders({ statuses: ["active"] });
-    expect(documentReads).toHaveLength(1);
-    vi.useRealTimers();
+      // Another process changes the row: its header is re-read once.
+      const otherWriter = new RuntimeDbTaskStore(adapter);
+      await otherWriter.updateTask(active.task.id, { title: "building v2" });
+      const changed = await store.listTaskHeaders({ statuses: ["active"] });
+      expect(changed[0]?.title).toBe("building v2");
+      expect(documentReads).toBe(1);
+      await store.listTaskHeaders({ statuses: ["active"] });
+      expect(documentReads).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("records an event with its session status and liveness promotion in one read and one write", async () => {
     const adapter = new FakeSqlAdapter();
     const statements: string[] = [];
-    const capturing = {
-      execute: (sql: string, params?: unknown[]) => {
-        statements.push(sql.trim().slice(0, 6));
-        return adapter.execute(sql, params);
-      },
-      all: (sql: string, params?: unknown[]) => {
-        statements.push(sql.trim().split(" FROM")[0] ?? sql);
-        return adapter.all(sql, params);
-      },
-    };
-    const store = new RuntimeDbTaskStore(capturing);
+    const store = new RuntimeDbTaskStore(
+      capturingAdapter(adapter, (sql) =>
+        statements.push(sql.trim().split(/\s+/, 2).join(" ")),
+      ),
+    );
     const { task } = await store.createTask(createInput());
     await store.addSession(sessionFor(task.id, { status: "ready" }));
     const event: OrchestratorTaskEvent = {
@@ -1202,7 +1212,7 @@ describe("RuntimeDbTaskStore", () => {
       statusTrigger: "session_active",
     });
 
-    expect(statements).toEqual(["SELECT document", "INSERT"]);
+    expect(statements).toEqual(["SELECT document", "INSERT INTO"]);
     const stored = must(await store.getTask(task.id), "task");
     expect(stored.task.status).toBe("active");
     expect(stored.events.map((row) => row.id)).toEqual(["event-1"]);
@@ -1225,15 +1235,11 @@ describe("RuntimeDbTaskStore", () => {
   it("updates a session of a known task with one document read", async () => {
     const adapter = new FakeSqlAdapter();
     let documentReads = 0;
-    const capturing = {
-      execute: (sql: string, params?: unknown[]) =>
-        adapter.execute(sql, params),
-      all: (sql: string, params?: unknown[]) => {
+    const store = new RuntimeDbTaskStore(
+      capturingAdapter(adapter, (sql) => {
         if (sql.includes("SELECT document")) documentReads += 1;
-        return adapter.all(sql, params);
-      },
-    };
-    const store = new RuntimeDbTaskStore(capturing);
+      }),
+    );
     const { task } = await store.createTask(createInput());
     await store.addSession(sessionFor(task.id));
 
