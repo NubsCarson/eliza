@@ -357,9 +357,7 @@ function finalizeEvaluatorOutput(
   // Calendar read coverage is judged by the evaluator run after this, so an
   // unverified claim goes back to the model as facts instead of fixed copy.
   if (output.replyEffectStatus !== "applied") return output;
-  const available = new Set(
-    activeCommittedEffectReceipts(receipts).map((receipt) => receipt.receiptId),
-  );
+  const available = activeReceiptIds(trajectory);
   const selected =
     output.effectReceiptIds ??
     (output.messageToUser === output.plannerReply?.text
@@ -543,12 +541,7 @@ async function runEvaluatorWithSelectedModel(
     model,
   );
   const redactDiagnosticText = composeToolDiagnosticRedactor(params.runtime);
-  const availableReceiptIds = activeCommittedEffectReceipts(
-    [
-      ...(params.trajectory.archivedSteps ?? []),
-      ...params.trajectory.steps,
-    ].flatMap((step) => step.result?.effectReceipts ?? []),
-  ).map((receipt) => receipt.receiptId);
+  const availableReceiptIds = [...activeReceiptIds(params.trajectory)];
   const queuedCallIds = evaluatorQueuedCallIds(
     params.trajectory,
     redactDiagnosticText,
@@ -1858,6 +1851,17 @@ function evaluatorEvidenceSteps(trajectory: PlannerTrajectory) {
   );
 }
 
+/** IDs of the turn's committed effect receipts that no later step reverted. */
+function activeReceiptIds(trajectory: PlannerTrajectory): Set<string> {
+  return new Set(
+    activeCommittedEffectReceipts(
+      evaluatorEvidenceSteps(trajectory).flatMap(
+        ({ step }) => step.result?.effectReceipts ?? [],
+      ),
+    ).map((receipt) => receipt.receiptId),
+  );
+}
+
 /**
  * The decision state renders each intent as `intent:N: <text>`. A model that
  * cites the rendered text instead of its ID names exactly one intent, so
@@ -1959,31 +1963,9 @@ export function calendarReadCoverage(
 ): { verified: boolean; unverifiedIntentIds: string[] } {
   if (output.decision !== "FINISH" || !output.success)
     return { verified: true, unverifiedIntentIds: [] };
-  const original = trajectory.modelBaseContext ?? context;
-  const bindings = original.metadata?.calendarReadBindings;
-  if (
-    bindings === undefined ||
-    (Array.isArray(bindings) && bindings.length === 0)
-  )
-    return { verified: true, unverifiedIntentIds: [] };
-  if (!Array.isArray(bindings))
-    return { verified: false, unverifiedIntentIds: [] };
-  const verdicts = calendarReadBindingVerdicts(
-    output,
-    bindings,
-    original,
-    trajectory,
+  return calendarCoverageOf(
+    unprovenCalendarReadBindings(output, context, trajectory),
   );
-  return {
-    verified: verdicts.every(Boolean),
-    unverifiedIntentIds: bindings.flatMap((binding, index) =>
-      !verdicts[index] &&
-      isObjectRecord(binding) &&
-      typeof binding.intentId === "string"
-        ? [binding.intentId]
-        : [],
-    ),
-  };
 }
 
 /**
@@ -2000,42 +1982,56 @@ function calendarReviewAnswerCoverage(
 ): { verified: boolean; unverifiedIntentIds: string[] } {
   if (output.decision !== "FINISH" || output.success)
     return calendarReadCoverage(output, context, trajectory);
+  return calendarCoverageOf(
+    unprovenCalendarReadBindings(output, context, trajectory)?.filter(
+      (binding) => {
+        const entries =
+          isObjectRecord(binding) && typeof binding.intentId === "string"
+            ? (output.outcomeCoverage?.filter(
+                (entry) => entry.intentId === binding.intentId,
+              ) ?? [])
+            : [];
+        return (
+          entries.length === 0 ||
+          entries.some((entry) => entry.status !== "blocked")
+        );
+      },
+    ),
+  );
+}
+
+/** The request's bound reads the output does not prove; undefined when the bindings are malformed. */
+function unprovenCalendarReadBindings(
+  output: EvaluatorOutput,
+  context: ContextObject,
+  trajectory: PlannerTrajectory,
+): unknown[] | undefined {
   const original = trajectory.modelBaseContext ?? context;
   const bindings = original.metadata?.calendarReadBindings;
-  if (
-    bindings === undefined ||
-    (Array.isArray(bindings) && bindings.length === 0)
-  )
-    return { verified: true, unverifiedIntentIds: [] };
-  if (!Array.isArray(bindings))
-    return { verified: false, unverifiedIntentIds: [] };
+  if (bindings === undefined) return [];
+  if (!Array.isArray(bindings)) return undefined;
   const verdicts = calendarReadBindingVerdicts(
     output,
     bindings,
     original,
     trajectory,
   );
-  const unverifiedIntentIds: string[] = [];
-  let verified = true;
-  bindings.forEach((raw, index) => {
-    if (verdicts[index]) return;
-    const intentId =
-      isObjectRecord(raw) && typeof raw.intentId === "string"
-        ? raw.intentId
-        : undefined;
-    const entries =
-      output.outcomeCoverage?.filter((entry) => entry.intentId === intentId) ??
-      [];
-    if (
-      intentId !== undefined &&
-      entries.length > 0 &&
-      entries.every((entry) => entry.status === "blocked")
-    )
-      return;
-    verified = false;
-    if (intentId !== undefined) unverifiedIntentIds.push(intentId);
-  });
-  return { verified, unverifiedIntentIds };
+  return bindings.filter((_, index) => !verdicts[index]);
+}
+
+/** Read coverage is verified only when no well-formed binding stays unproven. */
+function calendarCoverageOf(unproven: readonly unknown[] | undefined): {
+  verified: boolean;
+  unverifiedIntentIds: string[];
+} {
+  return {
+    verified: unproven?.length === 0,
+    unverifiedIntentIds: (unproven ?? []).flatMap((binding) =>
+      isObjectRecord(binding) && typeof binding.intentId === "string"
+        ? [binding.intentId]
+        : [],
+    ),
+  };
 }
 
 /** One verdict per binding, in binding order. */
@@ -2292,11 +2288,7 @@ function calendarReadLocatedAppliedChange(
 ): boolean {
   const steps = evaluatorEvidenceSteps(trajectory);
   const cited = new Set(citedStepIds);
-  const active = new Set(
-    activeCommittedEffectReceipts(
-      steps.flatMap(({ step }) => step.result?.effectReceipts ?? []),
-    ).map((receipt) => receipt.receiptId),
-  );
+  const active = activeReceiptIds(trajectory);
   return steps.some(({ id: readId, step: read }, index) => {
     if (!calendarReadProducerConfirms(read, binding)) return false;
     const located = calendarReadReturnedEventIds(read);
@@ -2306,24 +2298,25 @@ function calendarReadLocatedAppliedChange(
       .some(
         ({ id: changeId, step: change }) =>
           (cited.has(readId) || cited.has(changeId)) &&
-          appliedCalendarEventChanges(change, active).some((receipt) =>
+          appliedChanges(change, active, "calendar.event").some((receipt) =>
             located.has(receipt.resource.id),
           ),
       );
   });
 }
 
-/** Active applied Calendar event changes (create/update/delete) one step committed. */
-function appliedCalendarEventChanges(
+/** Active applied changes one successful work step committed, of one resource kind when given. */
+function appliedChanges(
   step: PlannerStep,
   active: ReadonlySet<string>,
+  kind?: string,
 ) {
   if (!step.toolCall || step.terminalOnly || step.result?.success !== true)
     return [];
   return (step.result.effectReceipts ?? []).filter(
     (receipt) =>
       receipt.outcome === "applied" &&
-      receipt.resource.kind === "calendar.event" &&
+      (kind === undefined || receipt.resource.kind === kind) &&
       active.has(receipt.receiptId),
   );
 }
@@ -2337,21 +2330,9 @@ const UNCONFIRMED_CALENDAR_READ_REPLY =
 
 /** True when a successful step of this turn holds an active applied receipt. */
 function turnCommittedAppliedChange(trajectory: PlannerTrajectory): boolean {
-  const steps = evaluatorEvidenceSteps(trajectory);
-  const active = new Set(
-    activeCommittedEffectReceipts(
-      steps.flatMap(({ step }) => step.result?.effectReceipts ?? []),
-    ).map((receipt) => receipt.receiptId),
-  );
-  return steps.some(
-    ({ step }) =>
-      step.toolCall &&
-      !step.terminalOnly &&
-      step.result?.success === true &&
-      (step.result.effectReceipts ?? []).some(
-        (receipt) =>
-          receipt.outcome === "applied" && active.has(receipt.receiptId),
-      ),
+  const active = activeReceiptIds(trajectory);
+  return evaluatorEvidenceSteps(trajectory).some(
+    ({ step }) => appliedChanges(step, active).length > 0,
   );
 }
 
@@ -2452,11 +2433,7 @@ function calendarCoverageReview(
       );
     });
   }
-  const active = new Set(
-    activeCommittedEffectReceipts(
-      evidence.flatMap(({ step }) => step.result?.effectReceipts ?? []),
-    ).map((receipt) => receipt.receiptId),
-  );
+  const active = activeReceiptIds(trajectory);
   const confirmed = evidence.flatMap(({ id, step }) =>
     step.toolCall && !step.terminalOnly && step.result?.success === true
       ? (step.result.effectReceipts ?? [])
