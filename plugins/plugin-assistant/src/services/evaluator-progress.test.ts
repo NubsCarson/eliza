@@ -10,6 +10,7 @@ import {
   prepareEvaluatorProgressForTranscript,
   prepareEvaluatorProgress as prepareProgress,
   stageEvaluatorOutput,
+  triggerOutsideEvidence,
 } from "./evaluator-progress.ts";
 
 const AGENT = "00000000-0000-0000-0000-000000000001" as UUID;
@@ -903,6 +904,26 @@ describe("incremental evaluator progress", () => {
       });
       expect(JSON.stringify(error)).not.toContain("private-id");
     }
+  });
+
+  it("triggerOutsideEvidence is true only when the page lacks the trigger id", () => {
+    const trigger = memory("trigger", "Failed again.");
+    const history = memory("history", "An earlier record.");
+    const page = (messages: Memory[]) => ({
+      message: trigger,
+      options: {
+        extraction: {
+          isBackfill: false,
+          messages,
+          sourceRevisions: {},
+          changedMessageIds: [],
+          removedMessageIds: [],
+          evidenceId: "page",
+        },
+      },
+    });
+    expect(triggerOutsideEvidence(page([history]))).toBe(true);
+    expect(triggerOutsideEvidence(page([history, trigger]))).toBe(false);
   });
 
   it("persists only source IDs/revisions, then reconstructs full pending evidence from authoritative history", async () => {

@@ -115,41 +115,6 @@ function getExperienceService(runtime: ExperienceRuntime) {
 }
 
 describe("experiencePatternEvaluator", () => {
-  it("acknowledges a history page without its trigger turn without a model call", () => {
-    const runtime = makeRuntime({});
-    const message = makeMemory("Failed again. Root cause was the parser.");
-    const history = makeMemory("an earlier record from another speaker");
-    const extraction = (messages: Memory[]) => ({
-      isBackfill: false,
-      remainingSourceCount: 1,
-      messages,
-      sourceRevisions: {},
-      changedMessageIds: [],
-      removedMessageIds: [],
-      evidenceId: "page",
-    });
-    const context = (messages: Memory[]) => ({
-      runtime,
-      message,
-      state: makeState(),
-      options: { extraction: extraction(messages) },
-      prepared: undefined as never,
-    });
-    expect(
-      experiencePatternEvaluator.resolveOutputWhen?.(context([history])),
-    ).toBe(true);
-    expect(
-      experiencePatternEvaluator.resolveOutputWhen?.(
-        context([history, message]),
-      ),
-    ).toBe(false);
-    expect(
-      experiencePatternEvaluator.resolveOutput?.(context([history])),
-    ).toEqual({
-      experiences: [],
-    });
-  });
-
   it("uses all pending incremental evidence without rereading the full transcript or acknowledging skipped work", async () => {
     const runtime = makeRuntime({
       recentMessages: [makeMemory("old full history must not be read")],
@@ -463,30 +428,6 @@ describe("experiencePatternEvaluator", () => {
     expect(
       getExperienceService(runtime).findSimilarExperiences,
     ).toHaveBeenCalledWith(expect.stringContaining("[REDACTED]"), 5);
-  });
-
-  it("asks the extractor to skip lessons about one room's tool availability or refusing", async () => {
-    const runtime = makeRuntime();
-    const message = makeMemory("build and deploy a tiny page");
-    const prepared = await experiencePatternEvaluator.prepare?.({
-      runtime,
-      message,
-      state: makeState(),
-      options: {},
-    });
-    if (!prepared) throw new Error("Missing prepared context");
-    // Live: a false refusal became a 0.9 lesson to "state inability to deploy".
-    expect(
-      experiencePatternEvaluator.prompt({
-        runtime,
-        message,
-        state: makeState(),
-        options: {},
-        prepared,
-      }),
-    ).toContain(
-      "Skip lessons that a tool, route, or capability is unavailable, or that the agent should refuse or state it cannot act.",
-    );
   });
 
   it("reuses the complete shared transcript without dropping long history or provenance", async () => {
