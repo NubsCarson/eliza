@@ -14,6 +14,7 @@
 import {
   _resetActionRolePolicyCacheForTests,
   type Action,
+  ActionMode,
   AgentRuntime,
   type Memory,
   promoteSubactionsToActions,
@@ -61,7 +62,14 @@ const tasksParent: Action = {
   handler: async () => ({ success: true }),
 };
 
-function fixture(role: RoleGateRole, startingTools: string[] = []) {
+function fixture(
+  role: RoleGateRole,
+  startingTools: string[] = [],
+  /** The turn's scoped actions, as pipeline.ts derives them from the registry. */
+  turnScope: (registered: readonly Action[]) => readonly Action[] = (
+    registered,
+  ) => registered,
+) {
   const runtime = new AgentRuntime({
     character: { name: "Partial names", bio: "Test" },
     logLevel: "fatal",
@@ -125,8 +133,12 @@ function fixture(role: RoleGateRole, startingTools: string[] = []) {
     entityId: "00000000-0000-0000-0000-000000000001",
     content: { text: "make one explaining the repo", channelType: "DM" },
   } as Memory;
+  // pipeline.ts passes one per-turn action list to the catalog and to every
+  // fresh admission; an exact-name load must admit from that list.
+  const scopedTurnActions = turnScope(runtime.actions);
   const admission = {
     runtime,
+    actions: scopedTurnActions,
     message,
     state: { text: "", values: {}, data: {} },
     selectedContexts: ["general" as const],
@@ -138,7 +150,7 @@ function fixture(role: RoleGateRole, startingTools: string[] = []) {
   const loads: string[][] = [];
   const discovery = createPlannerToolDiscoveryAction(
     collectDiscoveryCatalogActions({
-      actions: runtime.actions,
+      actions: scopedTurnActions,
       message,
       selectedContexts: admission.selectedContexts,
       userRoles: admission.userRoles,
@@ -339,6 +351,53 @@ describe("exact-name load never widens admission", () => {
       }
     },
   );
+
+  it("admits only from the turn's scoped actions and refuses the rest like an unknown name", async () => {
+    // SHELL is registered and this caller is its owner, but the turn's scope
+    // leaves it out, as a device turn's capability scope does.
+    const withoutShell = (registered: readonly Action[]) =>
+      registered.filter((action) => action.name !== "SHELL");
+    const unknown = "NOT_A_REGISTERED_TOOL";
+    const scoped = fixture("OWNER", [], withoutShell);
+    const invented = fixture("OWNER", [], withoutShell);
+    const refused = await scoped.call(["TASKS_CREATE", "SHELL"]);
+    const missing = await invented.call(["TASKS_CREATE", unknown]);
+    expect(refused?.success).toBe(true);
+    expect(refused?.data?.loadedTools).toEqual(["TASKS_CREATE"]);
+    expect(refused?.data?.notAdmitted).toEqual(["SHELL"]);
+    expect(masked(refused, "SHELL")).toBe(masked(missing, unknown));
+    expect(loadedNames(scoped.loads)).toEqual(["TASKS_CREATE"]);
+    expect(scoped.exposed).not.toContain("SHELL");
+    const alone = await fixture("OWNER", [], withoutShell).call(["SHELL"]);
+    expect(alone?.success).toBe(false);
+    expect(alone?.data).toMatchObject({ notAdmitted: ["SHELL"] });
+  });
+
+  it("refuses a lifecycle hook exactly like a name that does not exist", async () => {
+    // A non-PLANNER action runs from its lifecycle hook and is never a model
+    // tool, so naming one must not load it or reveal that it is registered.
+    const hook: Action = {
+      name: "DELIVERY_RECORD",
+      description: "Record delivered items after the reply",
+      similes: [],
+      examples: [],
+      contexts: ["general"],
+      mode: ActionMode.ALWAYS_AFTER,
+      validate: async () => true,
+      handler: async () => ({ success: true }),
+    };
+    const withHook = (registered: readonly Action[]) => [...registered, hook];
+    const unknown = "NOT_A_REGISTERED_TOOL";
+    for (const beside of [[], ["WEB_FETCH"]]) {
+      const real = fixture("OWNER", [], withHook);
+      const invented = fixture("OWNER", [], withHook);
+      const refused = await real.call([hook.name, ...beside]);
+      const missing = await invented.call([unknown, ...beside]);
+      expect(masked(refused, hook.name)).toBe(masked(missing, unknown));
+      expect(loadedNames(real.loads)).toEqual(beside);
+      expect(real.exposed).not.toContain(hook.name);
+    }
+  });
 
   it("does not load a family child the caller is not admitted for", async () => {
     const { call, loads, exposed } = fixture("ADMIN");
