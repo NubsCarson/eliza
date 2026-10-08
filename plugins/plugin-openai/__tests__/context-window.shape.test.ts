@@ -8,16 +8,6 @@ import { createSQLiteTestRuntime } from "@elizaos/testing/runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openaiPlugin } from "../index";
 
-const TEXT_SLOTS = [
-  ModelType.TEXT_NANO,
-  ModelType.TEXT_SMALL,
-  ModelType.TEXT_MEDIUM,
-  ModelType.TEXT_LARGE,
-  ModelType.TEXT_MEGA,
-  ModelType.RESPONSE_HANDLER,
-  ModelType.ACTION_PLANNER,
-] as string[];
-
 afterEach(() => {
   vi.unstubAllEnvs();
 });
@@ -25,7 +15,11 @@ afterEach(() => {
 describe("OpenAI text model context window", () => {
   it("declares the configured window on every text registration", () => {
     vi.stubEnv("OPENAI_CONTEXT_WINDOW_TOKENS", "131072");
-    for (const slot of TEXT_SLOTS) {
+    const textSlots = Object.keys(openaiPlugin.modelMetadata ?? {}).filter(
+      (slot) => slot !== ModelType.TEXT_EMBEDDING
+    );
+    expect(textSlots).not.toHaveLength(0);
+    for (const slot of textSlots) {
       expect(openaiPlugin.modelMetadata?.[slot]?.contextWindowTokens, slot).toBe(131072);
     }
     expect(
@@ -43,10 +37,7 @@ describe("OpenAI text model context window", () => {
     }
   });
 
-  it("budgets a dispatched request against the declared window", async () => {
-    // Live: a 297K-token planner request reached the 131,072-token Cerebras
-    // model while the runtime budgeted it at its 128K default.
-    vi.stubEnv("OPENAI_CONTEXT_WINDOW_TOKENS", "131072");
+  it("budgets a dispatched request against the window configured after registration", async () => {
     const runtime = createSQLiteTestRuntime({
       character: { name: "Ada", bio: "test runtime", settings: {} } as Character,
       logLevel: "fatal",
@@ -63,6 +54,9 @@ describe("OpenAI text model context window", () => {
       100,
       openaiPlugin.modelMetadata?.[ModelType.TEXT_SMALL]
     );
+    // Registration metadata carries no runtime: the window is read when a
+    // request is budgeted, so a value set after registration still applies.
+    vi.stubEnv("OPENAI_CONTEXT_WINDOW_TOKENS", "131072");
 
     await runtime.useModel(ModelType.TEXT_SMALL, { prompt: "hello" });
 
