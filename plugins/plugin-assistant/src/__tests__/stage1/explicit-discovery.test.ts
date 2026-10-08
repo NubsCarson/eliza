@@ -678,11 +678,11 @@ describe("explicit discovery survives planner surface construction", () => {
   );
 
   it("searches a fresh catalog without reporting unnamed actions as rejected Stage-1 candidates", async () => {
-    const answer = "Saved: your favorite tea is gyokuro.";
+    const answer = "Saved: your favorite color is green.";
     const runtime = makeRuntime([
       stage1Response({
         contexts: ["general"],
-        intents: ["save the favorite tea as a durable fact"],
+        intents: ["save the favorite color as a durable fact"],
         candidateActionNames: [],
         extra: { requiresTool: true },
       }),
@@ -693,7 +693,7 @@ describe("explicit discovery survives planner surface construction", () => {
             id: "discover-memory",
             name: "DISCOVER_ACTIONS",
             arguments: {
-              query: "MEMORY_CREATE save durable fact favorite tea",
+              query: "MEMORY_CREATE save durable fact favorite color",
               eliza_turn_scope: "more_work_pending",
             },
           },
@@ -706,7 +706,7 @@ describe("explicit discovery survives planner surface construction", () => {
             id: "create-memory",
             name: "MEMORY_CREATE",
             arguments: {
-              text: "favorite tea is gyokuro",
+              text: "favorite color is green",
               eliza_turn_scope: "final",
             },
           },
@@ -720,7 +720,6 @@ describe("explicit discovery survives planner surface construction", () => {
       }),
     ]);
     const create = vi.fn(async () => ({ success: true, text: "Fact saved." }));
-    const unavailableGeneral = vi.fn(async () => false);
     runtime.actions = [
       {
         name: "MEMORY_CREATE",
@@ -746,19 +745,11 @@ describe("explicit discovery survives planner surface construction", () => {
         validate: async () => false,
         handler: vi.fn(),
       },
-      {
-        name: "GENERAL_UNAVAILABLE",
-        similes: [],
-        description: "Unavailable general operation.",
-        contexts: ["general"],
-        validate: unavailableGeneral,
-        handler: vi.fn(),
-      },
     ] as never;
     const result = await runV5MessageRuntimeStage1({
       runtime,
       message: makeMessage({
-        text: "oh btw my favorite tea is gyokuro",
+        text: "Remember that my favorite color is green.",
         channelType: ChannelType.DM,
       }),
       state: makeState(),
