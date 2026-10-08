@@ -3,7 +3,8 @@
  * message becomes a durable message memory and then a model turn. The harness
  * keeps Discord network objects stubbed while preserving the real manager
  * ordering: memory build, connection setup, inbound persistence, model dispatch,
- * and outbound callback persistence.
+ * and outbound callback persistence. The typing cases use the same harness: the
+ * indicator starts at the respond decision and never lingers past the turn.
  */
 import { randomUUID } from "node:crypto";
 import {
@@ -12,11 +13,12 @@ import {
 	createUniqueUuid,
 	getTrustedDeliveryAudience,
 	type Memory,
+	type MessageProcessingOptions,
 	type UUID,
 } from "@elizaos/core";
 import type { Message as DiscordMessage } from "discord.js";
 import { ChannelType as DiscordChannelType } from "discord.js";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { MessageManager } from "../messages.ts";
 import type { ICompatRuntime, IDiscordService } from "../types.ts";
 
@@ -39,7 +41,17 @@ interface RuntimeHarness {
 
 function makeRuntime(options?: {
 	failFirstHandleBeforePersistence?: boolean;
+	/** What the message service does with the turn; replies once by default. */
+	turn?: (
+		callback: (content: Content) => Promise<unknown>,
+		processing: MessageProcessingOptions | undefined,
+	) => Promise<void>;
 }): RuntimeHarness {
+	const turn =
+		options?.turn ??
+		(async (callback) => {
+			await callback({ text: "one durable reply", source: "discord" });
+		});
 	const memories = new Map<string, Memory>();
 	const sends: Sent[] = [];
 	let handleCalls = 0;
@@ -85,6 +97,7 @@ function makeRuntime(options?: {
 				_runtime: unknown,
 				message: Memory,
 				callback: (content: Content) => Promise<unknown>,
+				processing?: MessageProcessingOptions,
 			) => {
 				handleCalls += 1;
 				if (options?.failFirstHandleBeforePersistence && handleCalls === 1) {
@@ -93,7 +106,7 @@ function makeRuntime(options?: {
 				if (message.id && !memories.has(message.id)) {
 					await runtime.createMemory(message, "messages");
 				}
-				await callback({ text: "one durable reply", source: "discord" });
+				await turn(callback, processing);
 			},
 		},
 		emitEvent: vi.fn(),
@@ -116,7 +129,7 @@ function makeDmChannel(sends: Sent[]) {
 				attachments: { size: 0 },
 			};
 		},
-		sendTyping: async () => {},
+		sendTyping: vi.fn(async () => {}),
 	};
 }
 
@@ -319,5 +332,72 @@ describe("Discord inbound durable idempotency", () => {
 		expect(
 			harness.memories.has(makeInboundMemory(messageId).id as string),
 		).toBe(true);
+	});
+});
+
+describe("Discord typing at the respond decision", () => {
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it("starts typing at the decision, before the reply, and does not restart it on send", async () => {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+		let typingAtDecision = -1;
+		let typingBeforeReply = -1;
+		const harness = makeRuntime({
+			turn: async (callback, processing) => {
+				processing?.onResponseDecision?.();
+				typingAtDecision = channel.sendTyping.mock.calls.length;
+				await new Promise((resolve) => setTimeout(resolve, 5));
+				typingBeforeReply = channel.sendTyping.mock.calls.length;
+				await callback({ text: "a planned reply", source: "discord" });
+			},
+		});
+		const channel = makeDmChannel(harness.sends);
+		const service = makeDiscordService({ user: { id: CLIENT_ID } });
+		const manager = new MessageManager(service, harness.runtime);
+
+		await manager.handleMessage(makeInbound(channel, "666000000000000005"));
+
+		expect(typingAtDecision).toBe(1);
+		expect(typingBeforeReply).toBe(1);
+		expect(harness.sends.map((send) => send.content)).toEqual([
+			"a planned reply",
+		]);
+		expect(channel.sendTyping).toHaveBeenCalledTimes(1);
+		// Delivery stopped the heartbeat: no typing after the reply landed.
+		vi.advanceTimersByTime(60_000);
+		expect(channel.sendTyping).toHaveBeenCalledTimes(1);
+	});
+
+	it("never types for a turn that ignores the message", async () => {
+		const harness = makeRuntime({ turn: async () => {} });
+		const channel = makeDmChannel(harness.sends);
+		const service = makeDiscordService({ user: { id: CLIENT_ID } });
+		const manager = new MessageManager(service, harness.runtime);
+
+		await manager.handleMessage(makeInbound(channel, "666000000000000006"));
+
+		expect(channel.sendTyping).not.toHaveBeenCalled();
+		expect(harness.sends).toEqual([]);
+	});
+
+	it("stops a decision-started indicator when the turn ends without a reply", async () => {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+		const harness = makeRuntime({
+			turn: async (_callback, processing) => {
+				processing?.onResponseDecision?.();
+			},
+		});
+		const channel = makeDmChannel(harness.sends);
+		const service = makeDiscordService({ user: { id: CLIENT_ID } });
+		const manager = new MessageManager(service, harness.runtime);
+
+		await manager.handleMessage(makeInbound(channel, "666000000000000007"));
+
+		expect(channel.sendTyping).toHaveBeenCalledTimes(1);
+		vi.advanceTimersByTime(60_000);
+		expect(channel.sendTyping).toHaveBeenCalledTimes(1);
+		expect(harness.sends).toEqual([]);
 	});
 });
