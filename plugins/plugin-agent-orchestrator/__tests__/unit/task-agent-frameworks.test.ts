@@ -274,15 +274,15 @@ describe("getTaskAgentFrameworkState", () => {
   });
 
   it.each([
-    ["a ChatGPT login", { access_token: "at", refresh_token: "rt" }, true],
+    ["a ChatGPT login", true, { access_token: "at", refresh_token: "rt" }],
     [
       "a ChatGPT login without tokens",
-      { access_token: "", refresh_token: "" },
       false,
+      { access_token: "", refresh_token: "" },
     ],
   ])(
     "reads %s in ~/.codex/auth.json as Codex auth: %s",
-    async (_label, tokens, ready) => {
+    async (_label, ready, tokens) => {
       fs.mkdirSync(path.join(tempHome, ".codex"));
       fs.writeFileSync(
         path.join(tempHome, ".codex", "auth.json"),
