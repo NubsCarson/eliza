@@ -421,8 +421,7 @@ function renderEvaluatorDecisionState(state: EvaluatorDecisionState): string {
     ...state.evidenceSteps.map(
       (step) => `${step.id}: ${step.tool}; success=${step.success}`,
     ),
-    // Live 2026-10-07 (step-1791366166432-2urc1s) a trigger-store miss became
-    // "it won't go off at 6:02" for an active owner reminder that fired.
+    // A failed lookup proves absence only in that tool's own store.
     ...(state.evidenceSteps.some((step) => !step.success)
       ? [
           "A failed or not-found result proves absence only in that tool's own store. It never shows that an item another tool owns (a reminder, event, todo or note) is missing, cancelled or will not happen; when another planner tool owns such an item, CONTINUE so it is checked, otherwise say it could not be confirmed.",
@@ -564,9 +563,8 @@ async function runEvaluatorWithSelectedModel(
     latestStep?.result?.transcriptVisibility === "internal" &&
     latestStep.result.modelReplyRequired === true &&
     !latestStep.result.userFacingText?.trim();
-  // Live 2026-10-07 (step-1791393701819-vx66yx) the evaluator finished an
-  // owner's build request with "no shell, no repo clone, no deploy action"
-  // while TERMINAL_SHELL was offered to the planner: it saw only the steps.
+  // The evaluator judges capability against the planner's tool list, not
+  // only the steps that ran.
   const plannerToolNames = params.context.metadata?.plannerToolNames;
   // Dynamic eligibility belongs after the evidence, not inside the reusable
   // schema or system instructions. The same checks are enforced after decoding.
@@ -992,13 +990,12 @@ async function runEvaluatorWithSelectedModel(
     // as success=true or as success=false with the read not marked blocked.
     // Deliver only producer-supplied user-facing facts. With none, a turn that
     // committed a change keeps the empty reply, so the loop reports that
-    // change from its own result text; a fixed sentence there contradicted an
-    // applied delete (live 2026-10-07).
+    // change from its own result text; a fixed sentence there would contradict
+    // the applied change.
     // With no fact and no committed change nothing confirmed can be reported,
-    // and the loop would fill an empty reply with the latest tool's text: a
-    // composite brief saying "your calendar is clear" then answered for an
-    // explicit Calendar read that never ran. Say that the read was not
-    // confirmed instead.
+    // and the loop would fill an empty reply with the latest tool's text,
+    // which would then answer for a Calendar read that never ran. Say that the
+    // read was not confirmed instead.
     const facts = calendarCoverageSourceFacts(
       output,
       params.context,
@@ -1863,10 +1860,9 @@ function evaluatorEvidenceSteps(trajectory: PlannerTrajectory) {
 
 /**
  * The decision state renders each intent as `intent:N: <text>`. A model that
- * cites the rendered text instead of its ID (live 2026-10-07, qwen evaluator:
- * "find the car inspection event on friday oct 9") names exactly one intent,
- * so resolve it to that ID. Ambiguous or unknown values stay as written and
- * keep failing every exact-ID check.
+ * cites the rendered text instead of its ID names exactly one intent, so
+ * resolve it to that ID. Ambiguous or unknown values stay as written and keep
+ * failing every exact-ID check.
  */
 function canonicalOutcomeCoverageIntentIds(
   output: EvaluatorOutput,
@@ -2282,15 +2278,12 @@ function calendarReadReturnedEventIds(step: PlannerStep): Set<string> {
 }
 
 /**
- * Live 2026-10-07 ("nvm take the car inspection off my calendar"): Stage 1
- * bound the "find" intent to search_events; the search returned the event and
- * a later CALENDAR_DELETE_EVENT applied a durable delete of that same event.
- * That read served the change, and the change's active applied receipt on the
- * event the read returned is ground truth that it ran this turn. The read
- * itself must still be the bound operation's own current producer result, and
- * the intent's own coverage must cite the read or the change: the pair is
- * evidence for the intent the evaluator attributed it to, never for any intent
- * that merely shares the read operation.
+ * A read that located the event a later applied change targeted is proven by
+ * that change's receipt. The read itself must still be the bound operation's
+ * own current producer result, and the intent's own coverage must cite the
+ * read or the change: the pair is evidence for the intent the evaluator
+ * attributed it to, never for any intent that merely shares the read
+ * operation.
  */
 function calendarReadLocatedAppliedChange(
   binding: CalendarReadBinding,
@@ -2441,8 +2434,8 @@ function calendarCoverageReview(
       const peers = calendarReadOperationPeers(binding, claimable);
       const steps = (entries: typeof ran) =>
         entries.map(({ id }) => id).join(", ");
-      // "No successful result" read as "the lookup didn't come back" for a
-      // read that never ran (live fii8zp). Say which of the two it was.
+      // A read that never ran is not a read that failed. Say which of the
+      // two it was.
       const attempted = evidence.some(({ step }) =>
         calendarReadOperationAttempted(step, binding),
       );
@@ -2651,12 +2644,9 @@ const UNATTEMPTED_CALENDAR_READ_THOUGHT_MARKER =
   "required Calendar read not yet run";
 
 /**
- * Live 2026-10-07 (step-1791366335180-fii8zp): Stage 1 bound "cancel the theo
- * call" to a required search_events read, no step ran at all, and the
- * evaluator finished with "the lookup didn't come back". Before any work, a
- * required read is outstanding work, not a blocker or a failed lookup.
- * Continue once so the planner runs it. Once work ran, the existing coverage
- * review judges what that work did and did not confirm.
+ * A required read that no step attempted is outstanding work, not a failed
+ * lookup. Continue once so the planner runs it. Once work ran, the existing
+ * coverage review judges what that work did and did not confirm.
  */
 function repairFinishWithUnattemptedRequiredCalendarRead(
   output: EvaluatorOutput,
