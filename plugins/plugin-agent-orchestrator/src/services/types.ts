@@ -3,6 +3,8 @@
  * approval presets, session status and lifecycle events, spawn options, and the
  * `SessionStore` contract the persistence tiers implement.
  */
+import { asObjectRecordOrUndefined as asRecord } from "@elizaos/core";
+
 export type AgentType = "elizaos" | "pi-agent" | "claude" | "codex" | string;
 
 /** Declares whether a subscription coding-agent session has an active user. */
@@ -384,26 +386,16 @@ export interface AcpTerminalFailure {
   message: string;
 }
 
-function plainRecord(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
 /**
- * The JetBrains AIR `sessionFailure` the native client advertises. codex-acp
- * ends a failed turn with `stopReason: "end_turn"` and the failure under
- * `_meta.jetbrains.air.sessionFailure`; read as success, a turn that died on
- * an expired login reached the router as an empty completion and was
- * verify-retried on the same dead login (live 2026-10-07, "haiku wall": three
- * codex sessions). An error-severity failure is the turn's terminal failure;
- * its `access` category is an auth failure.
+ * codex-acp ends a failed turn with `stopReason: "end_turn"` and the failure
+ * under `_meta.jetbrains.air.sessionFailure`; an error-severity entry is the
+ * turn's terminal failure, and its `access` category is an auth failure.
  */
 function readAirSessionFailure(
   metadata: Record<string, unknown>,
 ): AcpTerminalFailure | undefined {
-  const failure = plainRecord(
-    plainRecord(plainRecord(metadata.jetbrains)?.air)?.sessionFailure,
+  const failure = asRecord(
+    asRecord(asRecord(metadata.jetbrains)?.air)?.sessionFailure,
   );
   if (
     failure?.severity !== "error" ||
