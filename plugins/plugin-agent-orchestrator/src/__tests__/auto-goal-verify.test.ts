@@ -2423,8 +2423,7 @@ describe("verification boundary", () => {
           kind: "execute",
           status: "completed",
           rawInput: {
-            command:
-              "sudo -n kubectl apply -f k8s/demo-app.yaml 2>&1",
+            command: "sudo -n kubectl apply -f k8s/demo-app.yaml 2>&1",
           },
         },
       },
