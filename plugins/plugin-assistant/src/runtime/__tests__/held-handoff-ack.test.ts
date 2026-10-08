@@ -7,6 +7,7 @@
 import { describe, expect, it } from "vitest";
 import { evaluatePlannedReplyEgress } from "../../services/message/egress-policy";
 import { runPlannerLoop } from "../planner-loop";
+import { runSubPlanner } from "../sub-planner";
 
 const DRAFT =
   "on it. popping some bubbles at https://nubilio.org/apps/bubble-pop, will ping you when it's up.";
@@ -41,10 +42,10 @@ async function runSpawnTurn(options: {
   replyEffectStatus?: string;
   draft?: string;
   result?: object;
+  nested?: true;
 }) {
   const calls: string[] = [];
-  const result = await runPlannerLoop({
-    deferInternalReplyRecoveryToCaller: true,
+  const loop = {
     runtime: {
       useModel: async (modelType: unknown) => {
         calls.push(String(modelType));
@@ -69,7 +70,7 @@ async function runSpawnTurn(options: {
           completed: true,
         });
       },
-    },
+    } as never,
     context: {
       id: "bubble-pop",
       // No tool event: a tool that discovery loads mid-turn never gets one.
@@ -95,15 +96,30 @@ async function runSpawnTurn(options: {
         },
       ],
     } as never,
-    tools: [
-      {
-        name: "TASKS_SPAWN_AGENT",
-        description: "Spawn a coding sub-agent.",
-        parameters: { type: "object", properties: {} },
-      },
-    ],
-    executeToolCall: async () => options.result ?? spawnResult,
-  });
+  };
+  const result = options.nested
+    ? await runSubPlanner({
+        ...loop,
+        action: {
+          name: "TASKS",
+          subActions: [{ name: "TASKS_SPAWN_AGENT", asyncHandoff: true }],
+        } as never,
+        ctx: { message: {}, userRoles: ["OWNER"] } as never,
+        // The child's own result is unmarked: the sub-planner knows the action.
+        execute: async () => ({ ...spawnResult, asyncHandoff: undefined }),
+      })
+    : await runPlannerLoop({
+        deferInternalReplyRecoveryToCaller: true,
+        ...loop,
+        tools: [
+          {
+            name: "TASKS_SPAWN_AGENT",
+            description: "Spawn a coding sub-agent.",
+            parameters: { type: "object", properties: {} },
+          },
+        ],
+        executeToolCall: async () => options.result ?? spawnResult,
+      });
   return { result, calls };
 }
 
@@ -144,5 +160,11 @@ describe("held async handoff acknowledgement", () => {
     const { result, calls } = await runSpawnTurn(options);
     expect(calls.length).toBeGreaterThan(1);
     expect(result.finalMessage).toBe(SYNTHESIZED);
+  });
+
+  it("delivers the held ack for a handoff a nested sub-planner ran", async () => {
+    const { result, calls } = await runSpawnTurn({ nested: true });
+    expect(result.finalMessage).toBe(DRAFT);
+    expect(calls).toHaveLength(1);
   });
 });
