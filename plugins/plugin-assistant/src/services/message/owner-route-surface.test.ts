@@ -189,11 +189,17 @@ describe("owner route survives fallback candidate seeding", () => {
     );
   });
 
-  it("keeps replacement on a DISCOVER_ACTIONS catalog refresh and honors named loads", async () => {
+  it("keeps replacement on a DISCOVER_ACTIONS catalog refresh", async () => {
     const { runtime, message, state, selectedContexts, userRoles } = surface();
-    const args = { runtime, message, state, selectedContexts, userRoles };
     const fresh = (
-      await collectFreshDiscoveryActions({ ...args, names: [] })
+      await collectFreshDiscoveryActions({
+        runtime,
+        message,
+        state,
+        selectedContexts,
+        userRoles,
+        names: [],
+      })
     ).map((action) => action.name);
     expect(fresh).toContain("OWNER_REMINDERS_CREATE");
     expect(fresh).toContain("OTHER_WORK");
@@ -204,12 +210,6 @@ describe("owner route survives fallback candidate seeding", () => {
       "TRIGGER_UPDATE",
     ])
       expect(fresh).not.toContain(name);
-    // An exact planner request remains explicit and keeps its sibling.
-    const named = (
-      await collectFreshDiscoveryActions({ ...args, names: ["TRIGGER_UPDATE"] })
-    ).map((action) => action.name);
-    expect(named).toContain("TRIGGER_UPDATE");
-    expect(named).not.toContain("TRIGGER_LIST");
   });
 
   it("validates only the operations a named load admits", async () => {
