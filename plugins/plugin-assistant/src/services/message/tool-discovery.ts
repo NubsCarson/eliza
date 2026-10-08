@@ -255,7 +255,7 @@ export function createPlannerToolDiscoveryAction(
         } else if (!(catalogIndex && Array.isArray(names))) {
           // Argument coaching is deterministic: the identical call fails the
           // same way, so the loop skips a repeat instead of re-running it
-          // into the repeated-failure limit (live 2026-10-07, 2lciqv).
+          // into the repeated-failure limit.
           return {
             success: false,
             error:
@@ -328,14 +328,10 @@ export function createPlannerToolDiscoveryAction(
               options?.taskIntents?.join("\n") ||
               ""
             : "";
-        // `general`/`simple` are routing tiers, not domains: initial retrieval
-        // and query inference never scope by them. As an explicit scope they
-        // hid every domain-owned operation: "remember my favorite tea" searched
-        // contexts=['general'], loaded six reminder/goal/note create tools and
-        // no MEMORY_CREATE, and paid a second discovery round (live 2026-10-07,
-        // step-1791342489824-0iu4xo). A ranked search drops them; with no
-        // domain left it searches as if contexts were omitted. A query-less
-        // describe still lists the members of the contexts it names.
+        // Routing tiers are not domains: as an explicit scope they hide every
+        // domain-owned operation. A ranked search drops them; with no domain
+        // left it searches as if contexts were omitted. A query-less describe
+        // still lists the members of the contexts it names.
         const domainContexts =
           mode === "describe" && query === undefined
             ? explicitContexts
@@ -350,9 +346,8 @@ export function createPlannerToolDiscoveryAction(
         // Match whole registered domain phrases, not arbitrary description words;
         // unknown domains keep global search and exact catalog loads stay available.
         // The planner did not author a current-task search's text: a domain
-        // word in the request ("build a web app ... and deploy it") must not
-        // scope out the owner of the requested outcome; intent domains only
-        // add members.
+        // word in the request must not scope out the owner of the requested
+        // outcome; intent domains only add members.
         const inferredContexts =
           scopedContexts === undefined && !searchesCurrentTask
             ? inferActionSearchContexts(
@@ -388,13 +383,9 @@ export function createPlannerToolDiscoveryAction(
           contexts: searchContexts,
         });
         // A domain the query names scopes the search, as an explicit `contexts`
-        // argument does. The planner searches for tools it lacks, so a scope
-        // inferred from a word that yields only tools it already holds answered
-        // nothing: "build deploy publish static web app page to nubilio.org
-        // apps path" returned ATTACHMENT, WEB_FETCH and WEB_SEARCH, all held,
-        // while TASKS was authorized, and the page was never built (live
-        // 2026-10-08, step-1791429033817-826yz3). Only then search the whole
-        // catalog, with the domain's members added to the ranking. An explicit
+        // argument does. The planner searches for tools it lacks, so when that
+        // inferred scope yields only tools it already holds, search the whole
+        // catalog with the domain's members added to the ranking. An explicit
         // `contexts` argument is never widened.
         const heldTools = options?.exposedToolNames?.();
         if (
@@ -417,13 +408,9 @@ export function createPlannerToolDiscoveryAction(
           );
         const exposedAfter = options?.exposedToolNames?.();
         // The planner runs a task search for tools it lacks. When every match
-        // is already exposed the call adds nothing, yet "Selected matching
-        // tools enabled" with completeMatches read as "nothing else exists":
-        // after a web-app build request, "yeah do it" reloaded WEB_FETCH,
-        // WEB_SEARCH and ATTACHMENT (the intent's "web" scoped the search) and
-        // the reply said no deploy action existed while TASKS was authorized
-        // (live 2026-10-07, step-1791393701819-vx66yx). Report that nothing
-        // was added and return the authorized index to pick a family by name.
+        // is already exposed the call adds nothing, and a plain success would
+        // read as "nothing else exists". Report that nothing was added and
+        // return the authorized index to pick a family by name.
         if (
           searchesCurrentTask &&
           selected.length > 0 &&
@@ -588,16 +575,10 @@ export function createPlannerToolDiscoveryAction(
           : authorizedActions
         ).map((action) => [action.name, action]),
       );
-      // Load the names that pass admission and report the rest. Refusing the
-      // whole call for one unknown name kept valid tools from loading: the
-      // planner asked for TASKS_CREATE and TASKS_SPAWN_AGENT together with
-      // invented names (WEBSITE_PUBLISH, STATIC_DEPLOY) and protocol names
-      // (REPLY, STOP, RESTORE_CONTEXT), was told six times that the "family
-      // was not admitted by the current capability and permission checks",
-      // and never built the page (live 2026-10-08,
-      // step-1791429033817-826yz3). Everything loaded still comes from the
-      // fresh admission above, and a refused name reads the same whether it
-      // is unknown or unavailable to this caller.
+      // Load the names that pass admission and report the rest, so one unknown
+      // name does not keep valid tools from loading. Everything loaded still
+      // comes from the fresh admission above, and a refused name reads the
+      // same whether it is unknown or unavailable to this caller.
       const requested = [...new Set(names)];
       const loadable = requested.filter((name) => admitted.has(name));
       const unadmitted = requested.filter((name) => !admitted.has(name));
@@ -654,12 +635,9 @@ export function createPlannerToolDiscoveryAction(
       const exposedBefore = options?.exposedToolNames?.();
       onDiscover(selected, loadable);
       const exposedAfter = options?.exposedToolNames?.();
-      // Loading tools the planner already holds leaves its surface unchanged,
-      // yet the result read "Named tools enabled" as if something new had
-      // arrived (live 2026-10-07: OWNER_REMINDERS, NOTES_LIST and
-      // OWNER_REMINDERS_UPDATE each cost a planner round with identical tool
-      // arrays before and after). Admission still ran above; say plainly that
-      // the requested tools were already callable.
+      // Loading tools the planner already holds leaves its surface unchanged.
+      // Admission still ran above; say plainly that the requested tools were
+      // already callable.
       if (
         exposedBefore !== undefined &&
         exposedAfter !== undefined &&
