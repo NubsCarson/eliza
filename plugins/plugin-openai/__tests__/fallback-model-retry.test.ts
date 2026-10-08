@@ -1,8 +1,8 @@
 /**
  * OPENAI_FALLBACK_MODEL answers the call whose 429 starts the primary's hold
- * (one same-call retry) and every later call during the hold. Each call the
- * fallback serves leaves one warn-level record, the level the dev supervisor
- * keeps in bot.log. Stubbed fetch through the real AI SDK client; no network.
+ * (one same-call retry) and every later call during the hold. Each request
+ * sent to the fallback leaves one warn-level record. Stubbed fetch through
+ * the real AI SDK client; no network.
  */
 import {
   type GenerateTextParams,
@@ -17,7 +17,7 @@ import type { TextStreamResult } from "../types";
 const PRIMARY = "qwen-3.8-27b";
 const FALLBACK = "gpt-oss-120b";
 const SERVED =
-  "[OpenAI] configured fallback model served this call while the primary model is rate limited";
+  "[OpenAI] primary model is rate limited; serving this request with the configured fallback model";
 const TOOL_ARGUMENTS = JSON.stringify({ operation: "show", viewId: "chat" });
 
 let requestedModels: string[];
@@ -201,8 +201,6 @@ describe("same-call retry on the configured fallback model", () => {
           modelType: "TEXT_SMALL",
           primaryModel: PRIMARY,
           fallbackModel: FALLBACK,
-          sameCallRetry: true,
-          primaryHoldSeconds: expect.any(Number),
         }),
       ]);
     }
@@ -220,14 +218,9 @@ describe("same-call retry on the configured fallback model", () => {
       "served by fallback"
     );
     expect(requestedModels).toEqual([PRIMARY, FALLBACK]);
-    const [record] = servedRecords(warn) as Record<string, unknown>[];
-    expect(servedRecords(warn)).toHaveLength(1);
-    expect(record).toMatchObject({
-      primaryModel: PRIMARY,
-      fallbackModel: FALLBACK,
-      sameCallRetry: false,
-    });
-    expect(record.primaryHoldSeconds).toBeGreaterThan(55);
+    expect(servedRecords(warn)).toEqual([
+      expect.objectContaining({ primaryModel: PRIMARY, fallbackModel: FALLBACK }),
+    ]);
   });
 
   it("sends the fallback once when it is rate limited too, then holds both", async () => {
@@ -244,7 +237,7 @@ describe("same-call retry on the configured fallback model", () => {
       }
     );
     expect(requestedModels).toEqual([PRIMARY, FALLBACK]);
-    expect(servedRecords(warn)).toEqual([]);
+    expect(servedRecords(warn)).toHaveLength(1);
   });
 
   it.each([

@@ -3221,8 +3221,7 @@ async function generateTextByModelType(
           modelType,
           getModelFn,
           undefined,
-          yieldRateLimit,
-          true
+          yieldRateLimit
         );
       } catch (fallbackError) {
         // error-policy:J4 the fallback's failure is the call's outcome; a 429
@@ -3253,8 +3252,7 @@ async function generateTextAtEndpoint(
   modelType: ModelTypeName,
   getModelFn: ModelNameGetter,
   endpoint?: { baseURL: string; apiKey: string; modelName: string; provider: "openrouter" },
-  yieldRateLimit?: (error: unknown) => boolean,
-  sameCallRetry = false
+  yieldRateLimit?: (error: unknown) => boolean
 ): Promise<string | TextStreamResult> {
   const paramsWithAttachments = params as GenerateTextParamsWithOpenAIOptions;
   // Keep retries and their failures bound to this call's endpoint/credential,
@@ -3270,28 +3268,11 @@ async function generateTextAtEndpoint(
   const onExhausted = endpointRetryBudget(params, modelCooldowns, modelName);
 
   if (modelName !== primaryModelName) {
-    logger.info(
+    logger.warn(
       { src: "plugin:openai", modelType, primaryModel: primaryModelName, fallbackModel: modelName },
       "[OpenAI] primary model is rate limited; serving this request with the configured fallback model"
     );
   }
-  // One record per call the fallback answers, at warn: the dev supervisor
-  // keeps only Warn/Error lines from the API child in bot.log.
-  const noteFallbackServed = (): void => {
-    if (modelName === primaryModelName) return;
-    const holdMs = (modelCooldowns.get(primaryModelName) ?? 0) - Date.now();
-    logger.warn(
-      {
-        src: "plugin:openai",
-        modelType,
-        primaryModel: primaryModelName,
-        fallbackModel: modelName,
-        sameCallRetry,
-        primaryHoldSeconds: Math.max(0, Math.ceil(holdMs / 1000)),
-      },
-      "[OpenAI] configured fallback model served this call while the primary model is rate limited"
-    );
-  };
   logger.debug(`[OpenAI] Using ${modelType} model: ${modelName}`);
   const providerOptions = resolveProviderOptions(
     params,
@@ -3625,7 +3606,6 @@ async function generateTextAtEndpoint(
         provider: usageProvider,
         model: modelName,
       });
-      noteFallbackServed();
       if (buffered.usage) {
         emitModelUsageEvent(
           runtime,
@@ -4008,7 +3988,6 @@ async function generateTextAtEndpoint(
         }
         settleStructuredText(streamError);
         if (streamError) throw streamError;
-        noteFallbackServed();
       })(),
       text: textPromise,
       ...(shouldReturnNativeResult ? { toolCalls: restoredToolCallsPromise } : {}),
@@ -4086,7 +4065,6 @@ async function generateTextAtEndpoint(
     provider: usageProvider,
     model: modelName,
   });
-  noteFallbackServed();
 
   if (result.usage) {
     emitModelUsageEvent(
