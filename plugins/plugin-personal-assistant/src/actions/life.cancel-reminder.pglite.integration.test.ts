@@ -120,6 +120,9 @@ async function invoke(
 
 it("archives the selected reminder and preserves its plan, occurrence history, and unrelated edit fields", async () => {
   const original = await seedOwnerReminder(service, "Sapphire goal reminder");
+  const render = vi
+    .spyOn(assistant, "renderGroundedActionReply")
+    .mockResolvedValue({ kind: "deferred", grounding: "grounding" });
   const occurrences = await service.repository.listOccurrencesForDefinition(
     fixture.runtime.agentId,
     original.definition.id,
@@ -173,70 +176,28 @@ it("archives the selected reminder and preserves its plan, occurrence history, a
       commit: expect.objectContaining({ kind: "durable" }),
     }),
   ]);
-});
-
-/**
- * The suite setup renders every grounded reply as its fallback text. These
- * cases restore the planner-owned contract (deferred grounding the final reply
- * voices) and record exactly what the action hands that reply.
- */
-function captureReplyGrounding() {
-  return vi
-    .spyOn(assistant, "renderGroundedActionReply")
-    .mockImplementation(async (args) => ({
-      kind: "deferred" as const,
-      grounding: JSON.stringify({
-        scenario: args.scenario,
-        intent: args.intent,
-        fallback: args.fallback,
-        context: args.context ?? {},
-      }),
-    }));
-}
-
-it("hands the cancellation to the planner's in-voice reply instead of a fixed line", async () => {
-  const original = await seedOwnerReminder(service, "Garnet voice reminder");
-  const render = captureReplyGrounding();
-  const result = await invoke(
-    {
-      action: "cancel",
-      target: original.definition.id,
-      title: "Unrequested replacement",
-      intent: "Reactivate and reschedule",
-    },
-    "Cancel my Garnet voice reminder.",
-  );
-  expect(result.success, JSON.stringify(result)).toBe(true);
-  expect(
-    (await service.getDefinition(original.definition.id)).definition.status,
-  ).toBe("archived");
-  expect(render).toHaveBeenCalledOnce();
-  // No sentence-case 'Cancelled "..."' ships verbatim: the turn's final reply
-  // voices the cancellation from this grounding.
+  // With the reply left to the planner, the turn's final reply voices the
+  // cancellation from this grounding: the owner's words, not the planner's
+  // edit fields.
   expect(result.transcriptVisibility).toBe("internal");
   expect(result.userFacingText).toBeUndefined();
-  expect(result.verifiedUserFacing).not.toBe(true);
-  expect(result.effectReceipts).toEqual([
-    expect.objectContaining({
-      outcome: "applied",
-      operation: "lifeops.definition.update",
-    }),
+  expect(render.mock.calls).toEqual([
+    [
+      expect.objectContaining({
+        scenario: "cancelled_definition",
+        intent: "Cancel my Sapphire goal reminder.",
+        context: {
+          cancelled: { title: "Sapphire goal reminder", status: "archived" },
+        },
+      }),
+    ],
   ]);
-  const grounding = JSON.parse(String(result.data?.replyGrounding));
-  expect(grounding).toEqual({
-    scenario: "cancelled_definition",
-    // Canonical cancel strips planner edit fields; its reply grounding
-    // carries the owner's words, not the planner's intent.
-    intent: "Cancel my Garnet voice reminder.",
-    fallback: 'Cancelled "Garnet voice reminder".',
-    context: {
-      cancelled: { title: "Garnet voice reminder", status: "archived" },
-    },
-  });
 });
 
 it("hands a missing cancellation target to the reply as evidence, not a fixed line", async () => {
-  captureReplyGrounding();
+  const render = vi
+    .spyOn(assistant, "renderGroundedActionReply")
+    .mockResolvedValue({ kind: "deferred", grounding: "grounding" });
   const result = await invoke(
     { action: "cancel", target: "Zebra marimba lesson" },
     "Cancel zebra marimba lesson.",
@@ -246,7 +207,7 @@ it("hands a missing cancellation target to the reply as evidence, not a fixed li
   expect(result.userFacingText).toBeUndefined();
   expect(result.verifiedUserFacing).not.toBe(true);
   expect(result.data).toMatchObject({ error: "LIFEOPS_TARGET_NOT_FOUND" });
-  expect(JSON.parse(String(result.data?.replyGrounding))).toMatchObject({
+  expect(render.mock.calls[0]?.[0]).toMatchObject({
     scenario: "reply_only",
     context: {
       reason: "update_target_not_found",
@@ -360,7 +321,9 @@ it("does not offer a reminder with nothing left to fire as a cancel candidate un
   }));
 
 it("hands an ambiguous cancellation to the reply as candidates, not a fixed question", async () => {
-  const render = captureReplyGrounding();
+  const render = vi
+    .spyOn(assistant, "renderGroundedActionReply")
+    .mockResolvedValue({ kind: "deferred", grounding: "grounding" });
   const before = await seedOwnerReminder(
     service,
     "Call Elena before the flight",
@@ -388,7 +351,7 @@ it("hands an ambiguous cancellation to the reply as candidates, not a fixed ques
       target: "elena call",
       ambiguousCandidates: candidates,
     });
-    expect(JSON.parse(String(result.data?.replyGrounding))).toMatchObject({
+    expect(render.mock.calls[0]?.[0]).toMatchObject({
       scenario: "reply_only",
       context: { reason: "ambiguous_target", target: "elena call", candidates },
     });
