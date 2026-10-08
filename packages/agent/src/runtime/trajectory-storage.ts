@@ -823,6 +823,8 @@ const pendingCaptureBatches = new WeakMap<
  * than a transaction per record. A batch waits at its owner's queue tail
  * (ELIZA_TRAJECTORY_WRITE_DELAY_MS, default 5 s); any other write on that
  * owner, a flush, a detail read, terminalization or shutdown starts it at once.
+ * List, statistics, export and step-page reads do not start it, so they can
+ * trail an active trajectory by that delay.
  */
 function enqueueTrajectoryCapture(
   runtime: IAgentRuntime,
@@ -2123,15 +2125,10 @@ async function getDatabaseTrajectoryDetail(
   }
 
   // A live view reads this runtime's queued captures, not a batch-old row.
-  const ownerId = resolveBridgeTrajectoryId(runtime, trajectoryId);
-  releaseDeferredStepWrites(runtime, ownerId);
-  await stepWriteQueues
-    .get(runtime as object)
-    ?.get(ownerId)
-    ?.catch(() => {
-      // error-policy:J7 a failed capture write is reported by its queue; the
-      // read still returns the durable row.
-    });
+  await flushTrajectoryWrites(runtime, trajectoryId).catch(() => {
+    // error-policy:J7 a failed capture write is reported by its queue; the
+    // read still returns the durable row.
+  });
   const persisted = await loadTrajectoryById(runtime, trajectoryId);
   if (!persisted) return null;
 
