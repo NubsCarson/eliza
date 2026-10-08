@@ -1471,15 +1471,22 @@ async function runCreateLegacy(
           );
         });
       }
-      return { session, label, agentType };
+      return {
+        session,
+        label,
+        agentType,
+        ownerOnlyDenied: parsed.ownerOnlyDenied,
+      };
     }),
   );
 
   const results: Array<Record<string, unknown>> = [];
   const sessions: SpawnResult[] = [];
+  let partOwnerOnlyDenied: string | undefined;
   for (const [index, outcome] of settled.entries()) {
     if (outcome.status === "fulfilled") {
-      const { session, label } = outcome.value;
+      const { session, label, ownerOnlyDenied } = outcome.value;
+      partOwnerOnlyDenied ??= ownerOnlyDenied;
       sessions.push(session);
       results.push({
         id: session.sessionId,
@@ -1528,16 +1535,7 @@ async function runCreateLegacy(
   }
 
   const createdText = `Created task agent${results.length > 1 ? "s" : ""}.`;
-  const ownerOnlyDenied =
-    routedBase?.ownerOnlyDenied ??
-    tasks.map(parsePart).find((part) => part.ownerOnlyDenied)?.ownerOnlyDenied;
-  const ownerOnlyFallback = ownerOnlyDenied
-    ? {
-        requested: ownerOnlyDenied,
-        agentType: String(results[0]?.agentType ?? baseAgentType),
-        ...(model ? { droppedModel: model } : {}),
-      }
-    : undefined;
+  const ownerOnlyDenied = routedBase?.ownerOnlyDenied ?? partOwnerOnlyDenied;
 
   // No callback and no user-facing text: the model phrases the turn's ack
   // from this result (or keeps its Stage-1 draft). The canned "Created task
@@ -1555,11 +1553,11 @@ async function runCreateLegacy(
     // the finished session, then the repeated-failure limit replaced the
     // reply with a generic error).
     text: `${createdText} The delegated work continues asynchronously — its verified result is not available yet and will arrive as a follow-up message.${
-      ownerOnlyFallback
+      ownerOnlyDenied
         ? ownerOnlyFallbackNote(
-            ownerOnlyFallback.requested,
-            ownerOnlyFallback.agentType,
-            ownerOnlyFallback.droppedModel,
+            ownerOnlyDenied,
+            String(results[0]?.agentType ?? baseAgentType),
+            model,
           )
         : ""
     }`,
@@ -1572,7 +1570,6 @@ async function runCreateLegacy(
     data: {
       agents: results,
       taskId: threadId,
-      ...(ownerOnlyFallback ? { ownerOnlyFallback } : {}),
       suppressActionResultClipboard: true,
     },
   };
@@ -2449,15 +2446,6 @@ async function runSpawnAgent(
         status: session.status,
         label,
         ...(durableTaskId ? { durableTaskId } : {}),
-        ...(routed?.ownerOnlyDenied
-          ? {
-              ownerOnlyFallback: {
-                requested: routed.ownerOnlyDenied,
-                agentType: session.agentType,
-                ...(droppedModel ? { droppedModel } : {}),
-              },
-            }
-          : {}),
         deferredUserReply: deferUserReply,
         suppressActionResultClipboard: true,
       },

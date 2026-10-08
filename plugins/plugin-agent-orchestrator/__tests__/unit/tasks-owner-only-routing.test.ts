@@ -113,7 +113,9 @@ describe("TASKS create: owner-only backends", () => {
       model: "gpt-5.6-sol",
       metadata: expect.objectContaining({ originSenderRole: "OWNER" }),
     });
-    expect(asked.result?.data).not.toHaveProperty("ownerOnlyFallback");
+    expect(asked.result?.text).not.toContain(
+      "runs only tasks the owner asks for",
+    );
 
     const unasked = await create(OWNER, {});
     expect(spawnedWith(unasked.svc).agentType).toBe("claude");
@@ -137,10 +139,6 @@ describe("TASKS create: owner-only backends", () => {
       expect(result?.text).toContain(
         "The requested claude backend runs only tasks the owner asks for, so this one runs on elizaos.",
       );
-      expect(result?.data?.ownerOnlyFallback).toEqual({
-        requested: "claude",
-        agentType: "elizaos",
-      });
     },
   );
 
@@ -159,11 +157,6 @@ describe("TASKS create: owner-only backends", () => {
     expect(result?.text).toContain(
       "The requested claude backend runs only tasks the owner asks for, so this one runs on elizaos with its default model instead of the requested claude-opus-5-5.",
     );
-    expect(result?.data?.ownerOnlyFallback).toEqual({
-      requested: "claude",
-      agentType: "elizaos",
-      droppedModel: "claude-opus-5-5",
-    });
   });
 
   it("holds a per-part `claude:` prefix to the same rule", async () => {
@@ -172,10 +165,9 @@ describe("TASKS create: owner-only backends", () => {
       agents: "claude: build a dice roller",
     });
     expect(spawnedWith(svc).agentType).toBe("elizaos");
-    expect(result?.data?.ownerOnlyFallback).toEqual({
-      requested: "claude",
-      agentType: "elizaos",
-    });
+    expect(result?.text).toContain(
+      "The requested claude backend runs only tasks the owner asks for, so this one runs on elizaos.",
+    );
   });
 
   it("stamps the resolved role over planner-supplied metadata", async () => {
@@ -226,10 +218,6 @@ describe("TASKS spawn_agent: owner-only backends", () => {
     expect(result?.text).toContain(
       "The requested claude backend runs only tasks the owner asks for, so this one runs on elizaos.",
     );
-    expect(result?.data?.ownerOnlyFallback).toEqual({
-      requested: "claude",
-      agentType: "elizaos",
-    });
   });
 
   it("drops a guest's model along with the refused backend", async () => {
@@ -245,11 +233,6 @@ describe("TASKS spawn_agent: owner-only backends", () => {
     expect(result?.text).toContain(
       "so this one runs on elizaos with its default model instead of the requested claude-fable-5-1.",
     );
-    expect(result?.data?.ownerOnlyFallback).toEqual({
-      requested: "claude",
-      agentType: "elizaos",
-      droppedModel: "claude-fable-5-1",
-    });
   });
 
   function reinjection(entityId: string, predecessorId: string): Memory {
