@@ -391,7 +391,7 @@ type EvaluatorDecisionState = {
   intents: { id: string; text: string }[];
   evidenceSteps: { id: string; tool: string; success: boolean }[];
   /** Tools the planner can call this turn, as the planner loop supplied them. */
-  plannerTools: string[];
+  plannerTools: readonly string[];
   /** Runtime-checked Calendar facts after a draft claimed an unproven read. */
   calendarReview?: readonly string[];
 };
@@ -556,9 +556,6 @@ async function runEvaluatorWithSelectedModel(
     latestStep?.result?.transcriptVisibility === "internal" &&
     latestStep.result.modelReplyRequired === true &&
     !latestStep.result.userFacingText?.trim();
-  // The evaluator judges capability against the planner's tool list, not
-  // only the steps that ran.
-  const plannerToolNames = params.context.metadata?.plannerToolNames;
   // Dynamic eligibility belongs after the evidence, not inside the reusable
   // schema or system instructions. The same checks are enforced after decoding.
   const decisionState: EvaluatorDecisionState = {
@@ -584,11 +581,9 @@ async function runEvaluatorWithSelectedModel(
         success: step.result?.success === true,
       }),
     ),
-    plannerTools: Array.isArray(plannerToolNames)
-      ? plannerToolNames.filter(
-          (name): name is string => typeof name === "string" && name !== "",
-        )
-      : [],
+    // The evaluator judges capability against the planner's tool list, not
+    // only the steps that ran.
+    plannerTools: params.plannerToolNames ?? [],
     ...(calendarReview ? { calendarReview } : {}),
   };
   const responseSchema = structuredClone(evaluatorSchema);

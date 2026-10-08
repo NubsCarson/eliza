@@ -411,6 +411,8 @@ export interface PlannerLoopParams {
 		trajectory: PlannerTrajectory;
 		/** Loop-computed failure authority; forward it as RunEvaluatorParams.hasUnresolvedToolFailure. */
 		hasUnresolvedToolFailure?: boolean;
+		/** The planner's non-terminal tools; forward it as RunEvaluatorParams.plannerToolNames. */
+		plannerToolNames?: readonly string[];
 	}) => Promise<EvaluatorOutput> | EvaluatorOutput;
 	onToolCallEnqueued?: (
 		toolCall: PlannerToolCall,
@@ -487,6 +489,8 @@ export interface PlannerLoopParams {
 export interface RunEvaluatorParams {
 	/** Runtime failure authority; does not prevent continuation or recovery. */
 	hasUnresolvedToolFailure?: boolean;
+	/** Tools the planner can call this turn, for capability judgments. */
+	plannerToolNames?: readonly string[];
 	runtime: EvaluatorRuntime;
 	context: ContextObject;
 	trajectory: PlannerTrajectory;

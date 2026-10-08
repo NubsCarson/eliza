@@ -11,12 +11,7 @@ const CROSS_FAMILY_RULE =
   "A failed or not-found result proves absence only in that tool's own store.";
 
 function evaluate(success: boolean) {
-  const context: ContextObject = {
-    id: "electric-cancel",
-    metadata: {
-      plannerToolNames: ["TRIGGER_DELETE", "OWNER_REMINDERS_DELETE"],
-    },
-  };
+  const context: ContextObject = { id: "electric-cancel" };
   const trajectory: PlannerTrajectory = {
     context,
     outcomeIntents: ["cancel the 6:02 am pay the electric bill reminder"],
@@ -54,6 +49,7 @@ function evaluate(success: boolean) {
     },
     context,
     trajectory,
+    plannerToolNames: ["TRIGGER_DELETE", "OWNER_REMINDERS_DELETE"],
   }).then(() => requests);
 }
 

@@ -5374,38 +5374,27 @@ async function evaluateTrajectory(
   const hasUnresolvedToolFailure =
     latestUnresolvedFailedNonTerminalToolStep(trajectory) !== undefined;
   // Capability judgments need the planner's live tool list, including tools
-  // discovery loaded this turn; terminal and restoration protocol are not
-  // capabilities.
+  // discovery loaded this turn; terminals are not capabilities.
   const plannerToolNames = (params.tools ?? [])
     .map((tool) => tool.name)
-    .filter(
-      (name) =>
-        !isTerminalToolCall({ name }) && name !== RESTORE_CONTEXT_TOOL.name,
-    );
-  const context = plannerToolNames.length
-    ? {
-        ...trajectory.context,
-        metadata: { ...trajectory.context.metadata, plannerToolNames },
-      }
-    : trajectory.context;
+    .filter((name) => !isTerminalPlannerToolName(name));
   if (params.evaluate) {
-    // Host evaluators get the same failure authority. Without it the message
-    // pipeline told every evaluator hasUnresolvedToolFailure=false, so a
-    // FINISH success=true over a failed step lost the evaluator's report to
-    // the generic failed-step fallback and paid a forced synthesis call
-    // (live 2026-10-07, step-1791343259518-rcbqik: 19K tokens).
+    // Host evaluators get the same failure authority and tool list as the
+    // built-in evaluator.
     return params.evaluate({
       runtime: params.runtime,
-      context,
+      context: trajectory.context,
       trajectory,
       hasUnresolvedToolFailure,
+      plannerToolNames,
     });
   }
 
   return runEvaluator({
     hasUnresolvedToolFailure,
+    plannerToolNames,
     runtime: params.runtime,
-    context,
+    context: trajectory.context,
     trajectory,
     effects: params.evaluatorEffects,
     recorder: params.recorder,
