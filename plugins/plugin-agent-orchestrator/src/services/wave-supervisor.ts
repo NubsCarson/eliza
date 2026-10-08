@@ -514,9 +514,9 @@ function readWaveBudget(metadata: Record<string, unknown> | undefined): {
 
 function captureUncommittedFiles(workdir: string | null): string[] {
   if (!workdir) return [];
-  const hardened = hardenedGitSpawn(workdir, ["status", "--porcelain=v1"]);
+  const hardened = hardenedGitSpawn(["status", "--porcelain=v1"]);
   const result = spawnSync("git", hardened.args, {
-    cwd: hardened.cwd,
+    cwd: workdir,
     env: hardened.env,
     encoding: "utf8",
     timeout: 5_000,

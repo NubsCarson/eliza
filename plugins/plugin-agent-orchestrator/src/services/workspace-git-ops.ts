@@ -29,16 +29,16 @@ export async function getStatus(
 ): Promise<WorkspaceStatusResult> {
   const { execFileSync } = await import("node:child_process");
 
-  const status = hardenedGitSpawn(workspacePath, ["status", "--porcelain"]);
+  const status = hardenedGitSpawn(["status", "--porcelain"]);
   const statusOutput = execFileSync("git", status.args, {
-    cwd: status.cwd,
+    cwd: workspacePath,
     env: status.env,
     encoding: "utf-8",
   });
 
-  const branch = hardenedGitSpawn(workspacePath, ["branch", "--show-current"]);
+  const branch = hardenedGitSpawn(["branch", "--show-current"]);
   const branchOutput = execFileSync("git", branch.args, {
-    cwd: branch.cwd,
+    cwd: workspacePath,
     env: branch.env,
     encoding: "utf-8",
   }).trim();
@@ -83,26 +83,26 @@ export async function commit(
   const { execFileSync } = await import("node:child_process");
 
   if (options.all) {
-    const add = hardenedGitSpawn(workspacePath, ["add", "-A"]);
-    execFileSync("git", add.args, { cwd: add.cwd, env: add.env });
+    const add = hardenedGitSpawn(["add", "-A"]);
+    execFileSync("git", add.args, { cwd: workspacePath, env: add.env });
   }
 
   // --no-verify is the belt beside core.hooksPath=/dev/null: a helper-written
   // pre-commit/commit-msg hook never runs when the runtime makes this commit.
-  const commitSpawn = hardenedGitSpawn(workspacePath, [
+  const commitSpawn = hardenedGitSpawn([
     "commit",
     "--no-verify",
     "-m",
     options.message,
   ]);
   execFileSync("git", commitSpawn.args, {
-    cwd: commitSpawn.cwd,
+    cwd: workspacePath,
     env: commitSpawn.env,
   });
 
-  const revParse = hardenedGitSpawn(workspacePath, ["rev-parse", "HEAD"]);
+  const revParse = hardenedGitSpawn(["rev-parse", "HEAD"]);
   const hash = execFileSync("git", revParse.args, {
-    cwd: revParse.cwd,
+    cwd: workspacePath,
     env: revParse.env,
     encoding: "utf-8",
   }).trim();

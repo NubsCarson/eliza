@@ -506,9 +506,9 @@ async function runGitForAcp(
   workdir: string,
   args: string[],
 ): Promise<string | undefined> {
-  const hardened = hardenedGitSpawn(workdir, args);
+  const hardened = hardenedGitSpawn(args);
   const result = spawnSync("git", hardened.args, {
-    cwd: hardened.cwd,
+    cwd: workdir,
     env: hardened.env,
     timeout: 5_000,
     maxBuffer: 1024 * 1024,

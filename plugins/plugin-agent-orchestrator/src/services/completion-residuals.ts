@@ -322,9 +322,9 @@ interface GitProbe {
 }
 
 function runGit(workdir: string, args: string[]): GitProbe {
-  const hardened = hardenedGitSpawn(workdir, args);
+  const hardened = hardenedGitSpawn(args);
   const result = spawnSync("git", hardened.args, {
-    cwd: hardened.cwd,
+    cwd: workdir,
     env: hardened.env,
     timeout: GIT_TIMEOUT_MS,
     maxBuffer: GIT_MAX_BUFFER,

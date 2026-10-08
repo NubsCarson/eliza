@@ -77,8 +77,6 @@ const HARDENED_GIT_CONFIG = [
   "gc.auto=0",
 ].flatMap((override) => ["-c", override]);
 
-const DIFF_SUBCOMMANDS = new Set(["diff", "log", "show", "whatchanged"]);
-
 /**
  * The single hardened way to run git in a helper-writable work tree: the
  * unsandboxed runtime inspects and commits trees a sandboxed coding agent
@@ -90,15 +88,15 @@ const DIFF_SUBCOMMANDS = new Set(["diff", "log", "show", "whatchanged"]);
  * `-c` overrides outrank repo-local config; GIT_ATTR_SOURCE resolves attributes
  * from the empty tree so an in-tree `.gitattributes` cannot select a filter or
  * diff driver; GIT_ALLOW_PROTOCOL and GIT_TERMINAL_PROMPT close the lazy-fetch
- * and credential-prompt surfaces. diff-family subcommands also get
- * --no-ext-diff/--no-textconv, which disable the external-diff and textconv
- * drivers that attributes do not gate. A `.git/info/attributes` filter is the
- * one residual flags cannot reach and needs the sandbox launcher instead.
+ * and credential-prompt surfaces. `diff` also gets --no-ext-diff/--no-textconv,
+ * which disable the external-diff and textconv drivers that attributes do not
+ * gate. A `.git/info/attributes` filter is the one residual flags cannot reach
+ * and needs the sandbox launcher instead.
  */
-export function hardenedGitSpawn(
-  workdir: string,
-  args: readonly string[],
-): { cwd: string; args: string[]; env: NodeJS.ProcessEnv } {
+export function hardenedGitSpawn(args: readonly string[]): {
+  args: string[];
+  env: NodeJS.ProcessEnv;
+} {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     LC_ALL: "C",
@@ -114,22 +112,24 @@ export function hardenedGitSpawn(
   delete env.GIT_NOGLOB_PATHSPECS;
   delete env.GIT_ICASE_PATHSPECS;
   const [subcommand, ...rest] = args;
-  const diffFlags =
-    subcommand !== undefined && DIFF_SUBCOMMANDS.has(subcommand)
-      ? ["--no-ext-diff", "--no-textconv"]
-      : [];
-  const subArgs =
-    subcommand === undefined ? [] : [subcommand, ...diffFlags, ...rest];
-  return { cwd: workdir, args: [...HARDENED_GIT_CONFIG, ...subArgs], env };
+  return {
+    args: [
+      ...HARDENED_GIT_CONFIG,
+      subcommand,
+      ...(subcommand === "diff" ? ["--no-ext-diff", "--no-textconv"] : []),
+      ...rest,
+    ],
+    env,
+  };
 }
 
 async function gitResult(workdir: string, args: string[]): Promise<GitResult> {
-  const hardened = hardenedGitSpawn(workdir, args);
+  const hardened = hardenedGitSpawn(args);
   return new Promise((resolveResult, reject) => {
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     const child = spawn("git", hardened.args, {
-      cwd: hardened.cwd,
+      cwd: workdir,
       env: hardened.env,
       timeout: GIT_TIMEOUT_MS,
       stdio: ["ignore", "pipe", "pipe"],

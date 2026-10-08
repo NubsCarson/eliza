@@ -364,10 +364,9 @@ export function createGitHubPatProvider(
   };
 }
 
-// Restrict which transports the clone/ls-remote spawns may use.
+// Restrict which transports git may use for the spawns that reach a remote.
 // Defense-in-depth alongside assertSafeGitRemote — this also covers transports
-// reached indirectly (HTTP redirects, submodules). Shares the allowlist with
-// the hardened read/commit runner (GIT_ALLOWED_PROTOCOLS in workspace-diff).
+// reached indirectly (HTTP redirects, submodules).
 function gitHubTokenEnv(repo: string, token?: string): NodeJS.ProcessEnv {
   if (!token || !isGitHubRepository(repo)) {
     return { ...process.env, GIT_ALLOW_PROTOCOL: GIT_ALLOWED_PROTOCOLS };
