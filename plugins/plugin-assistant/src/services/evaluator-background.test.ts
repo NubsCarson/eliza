@@ -33,7 +33,6 @@ import {
   applyHistoryRetentionReview,
   HISTORY_CONTINUITY_SOURCE_COUNT,
   type HistoryRetentionPrepared,
-  historyRetentionRejection,
   validateHistoryRetention,
   visibleHistoryEventIds,
 } from "../runtime/history-retention.ts";
@@ -921,9 +920,6 @@ describe("durable background memory", () => {
     runtime.character.name = "Renamed Agent";
     const scope = await retentionScope(runtime, next);
     const renamed = historyRetentionContext(runtime, next, rows);
-    expect(historyRetentionRejection(renamed, scope, before)).toBe(
-      "prefix-hash",
-    );
     // No silent omission meanwhile: the foreground keeps every original.
     expect(visibleHistoryEventIds(renamed, scope, before)).toBeNull();
     expect(await historyRetentionEvaluator.shouldRun(context)).toBe(true);

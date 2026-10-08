@@ -90,7 +90,7 @@ function stringIds(value: unknown): value is string[] {
   );
 }
 /** Names the first gate a stored checkpoint fails, or null when it binds. */
-export function historyRetentionRejection(
+function historyRetentionRejection(
   context: ContextObject,
   scope: HistoryRetentionScope,
   raw: unknown,

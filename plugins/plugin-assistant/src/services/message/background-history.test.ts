@@ -10,7 +10,6 @@ import { CalendarService } from "../../../../plugin-calendar/src/service/Calenda
 import { runEvaluator } from "../../runtime/evaluator.ts";
 import {
   applyHistoryRetentionReview,
-  historyRetentionRejection,
   prepareHistoryRetention,
   validateHistoryRetention,
   visibleHistoryEventIds,
@@ -185,30 +184,28 @@ it("keeps explicit foreground full/failure semantics and stale views fail open t
   expect(projectBackgroundHistory(changed).applied).toBe(false);
 });
 
-it("names the gate that rejects a stored background checkpoint", () => {
+it("rejects a stored background checkpoint that no longer binds", () => {
   const { context, checkpoint, scope } = fixture();
-  expect(historyRetentionRejection(context, scope, checkpoint)).toBeNull();
-  expect(historyRetentionRejection(context, scope, undefined)).toBe("absent");
+  expect(validateHistoryRetention(context, scope, checkpoint)).toEqual(
+    checkpoint,
+  );
+  expect(validateHistoryRetention(context, scope, undefined)).toBeNull();
   expect(
-    historyRetentionRejection(context, scope, { ...checkpoint, version: 2 }),
-  ).toBe("version");
+    validateHistoryRetention(context, scope, { ...checkpoint, version: 2 }),
+  ).toBeNull();
   expect(
-    historyRetentionRejection(
+    validateHistoryRetention(
       context,
       { ...scope, roles: ["USER"] },
       checkpoint,
     ),
-  ).toBe("scope");
+  ).toBeNull();
   const shorter = structuredClone(context);
   shorter.events.pop();
-  expect(historyRetentionRejection(shorter, scope, checkpoint)).toBe(
-    "source-count",
-  );
+  expect(validateHistoryRetention(shorter, scope, checkpoint)).toBeNull();
   const edited = structuredClone(context);
   edited.events[0].segment.content += " edited";
-  expect(historyRetentionRejection(edited, scope, checkpoint)).toBe(
-    "prefix-hash",
-  );
+  expect(validateHistoryRetention(edited, scope, checkpoint)).toBeNull();
 });
 
 it("warns once per room and gate when a stored checkpoint stops binding", () => {
@@ -278,15 +275,15 @@ it("keeps every original inline when the checkpoint was bound to an older serial
     uncertainSourceIds: [],
     dependencyGroups: [],
   });
-  expect(historyRetentionRejection(legacy, scope, checkpoint)).toBeNull();
+  expect(validateHistoryRetention(legacy, scope, checkpoint)).toEqual(
+    checkpoint,
+  );
   // Either difference alone already breaks the source binding.
   const serializedOnly = historyRetentionContext(named("Eliza"), turn, rows);
   const renamedOnly = oldSerialization("remilio nubilio");
   const current = historyRetentionContext(named("remilio nubilio"), turn, rows);
   for (const context of [serializedOnly, renamedOnly, current])
-    expect(historyRetentionRejection(context, scope, checkpoint)).toBe(
-      "prefix-hash",
-    );
+    expect(validateHistoryRetention(context, scope, checkpoint)).toBeNull();
   expect(visibleHistoryEventIds(current, scope, checkpoint)).toBeNull();
   const history = projectReviewedHistory(current, scope, checkpoint);
   expect(history).toBeUndefined();
