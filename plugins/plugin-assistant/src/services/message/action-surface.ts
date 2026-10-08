@@ -266,15 +266,8 @@ function positiveIntentText(intent: string): string {
     : unquoted.trim();
 }
 
-/**
- * Without sub-actions, an action's search entry depends only on the fields it
- * indexes. Rebuilding every entry per retrieval re-walked each schema and
- * example set and reset retrieval's token caches, which are keyed by entry
- * identity: about 0.3 s of untimed planner preparation per turn (live
- * 2026-10-07, p50 372 ms between actions:discovery and actions:catalog).
- * Reuse an entry until an indexed field changes; MESSAGE and POST reassign
- * their descriptions in validate().
- */
+/** Without sub-actions an entry depends only on the fields it indexes; reuse
+ * it until one changes (MESSAGE and POST reassign descriptions in validate()). */
 const searchEntries = new WeakMap<
   Action,
   { fields: readonly unknown[]; entry: ActionCatalogParent }
@@ -809,18 +802,8 @@ export function retrieveContextualPlannerActions(args: {
         if (wanted.has(action.name)) selected.add(action);
       continue;
     }
-    // In explicit discovery, a domain word inferred from the intent wording,
-    // with no Stage-1 domain declared and none of its operations requested,
-    // adds that domain's members; it does not replace the ranked intent.
-    // "Build a web app page ... and deploy it as a live page" inferred `web`,
-    // DISCOVER_ACTIONS {} loaded only WEB_FETCH, WEB_SEARCH and ATTACHMENT,
-    // and TASKS, whose routing hint covers pages hosted at a live link, was
-    // never eligible (live 2026-10-07, step-1791393701819-vx66yx). The global
-    // ranking competes for the slots the domain members leave. A domain the
-    // planner's own query names gets the same treatment in `queryContexts`:
-    // "build deploy publish static web app page to nubilio.org apps path"
-    // requests no web operation, loaded the same three web reads and left
-    // TASKS out (live 2026-10-08, step-1791429033817-826yz3).
+    // In explicit discovery a domain inferred from wording adds its members to
+    // the global ranking; it does not replace it.
     if (
       args.explicitDiscovery &&
       domain !== undefined &&
@@ -1399,19 +1382,9 @@ export async function collectV5PlannerCandidateActions(args: {
   );
 }
 
-/**
- * Refresh planner-discovery admission for DISCOVER_ACTIONS. An empty name list
- * requests the complete authorized catalog: admit it like context discovery
- * (each action under its own discovery contexts, same role, disclosure,
- * private, connector and validate gates) instead of labelling every registered
- * action an explicit Stage-1 candidate. That label logged one rejection warning
- * per unavailable action on every search, validated those actions twice, and
- * exempted every sibling from direct-route replacement. Named planner requests
- * stay explicit, so their rejections keep their diagnostics, and admit only the
- * named operations and their families: checking a few names re-ran gates and
- * validate() for the whole catalog (about 225 actions live, 2026-10-07). Each
- * named action still passes every gate, so a revoked tool is still refused.
- */
+/** An empty name list admits the complete authorized catalog under each
+ * action's own discovery contexts; named requests stay explicit and admit only
+ * the named operations and their families, still passing every gate. */
 export function collectFreshDiscoveryActions(args: {
   runtime: IAgentRuntime;
   /** Per-turn schema scope, as on collectV5PlannerCandidateActions: a fresh

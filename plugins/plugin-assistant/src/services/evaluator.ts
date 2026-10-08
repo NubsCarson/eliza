@@ -108,10 +108,8 @@ const EMPTY_STATE: State = {
   text: "",
 };
 const BACKGROUND_JOB_INTERVAL_MS = 1000;
-/** Spacing between evidence pages after a page that called the model. Back to
- * back pages shared the per-minute token budget with foreground turns (live:
- * five 50-70K-char pages 4 s apart, then a 429 that held the model 60 s).
- * Pages resolved without a model call still continue at the base cadence. */
+/** Spacing between evidence pages after a page that called the model, so
+ * background work does not consume the foreground budget. */
 export const EVIDENCE_PAGE_INTERVAL_MS = 15_000;
 /** Poll cadence while the provider rejects credits or credentials. */
 const PROVIDER_UNAVAILABLE_INTERVAL_MS = 900_000;
@@ -970,10 +968,9 @@ export class EvaluatorService extends BaseService {
         const intents: Task[] = [];
         for (const roomId of new Set(changed.map((row) => row.roomId))) {
           const roomChanged = changed.filter((row) => row.roomId === roomId);
-          // A source created after the room's newest background capture is in
-          // no journal, so no owner has derived effects to reconcile. Skips the
-          // whole-room scan for ingress rewrites (live Discord hooks->compose
-          // p50 180-290 ms). An edit that moves createdAt is always scanned.
+          // A source newer than the room's newest background capture is in no
+          // journal, so it has no derived effects to reconcile. An edit that
+          // moves createdAt is always scanned.
           const frontier = await this.runtime.getCache<unknown>(
             evidenceFrontierKey(this.runtime.agentId, roomId),
           );

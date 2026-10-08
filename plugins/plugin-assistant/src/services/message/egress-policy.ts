@@ -401,9 +401,7 @@ export function plannedReplyHasClaimGroundingReceipt(args: {
   });
 }
 
-// Tags that place an action's store in a tracked-item family. TRIGGER carries
-// none: its store is not where owner reminders live (live 2026-10-07,
-// step-1791366166432-2urc1s), so its misses ground no reminder claim.
+// Tags that place an action's store in a tracked-item family.
 const TRACKED_ITEM_FAMILY_TAGS: Record<TrackedItemFamily, readonly string[]> = {
   reminders: ["domain:reminders", "resource:scheduled-item"],
   calendar: ["domain:calendar"],
@@ -414,18 +412,11 @@ const TRACKED_ITEM_FAMILY_TAGS: Record<TrackedItemFamily, readonly string[]> = {
 const receiptIsForCreate = (receipt: { operation: string }): boolean =>
   receipt.operation.toLowerCase().split(/[._]/).includes("create");
 
-/**
- * A call of a tool in the claim's family that read its store or changed an
- * existing item there (a cancel archives through an update). A create proves
- * only the item it made. A failed call grounds a claim only through what its
- * handler reported: a not-found code shows the item is not there, and a failed
- * create shows only that its own item did not save ("the calendar hit a snag
- * and didn't save the gym session yet"). Neither shows an item will not fire
- * or is still live, and any other failure proves nothing: a rejected delete,
- * an ambiguous target and a preview awaiting confirmation all leave the item
- * in place (live 2026-10-07, step-1791354487154-12x6ni: a cancel that matched
- * several reminders failed while the one it named stayed active).
- */
+/** A call in the claim's family that read its store or changed an existing
+ * item grounds the claim; a create proves only its own item. A failed call
+ * grounds a claim only through what its handler reported: a not-found code
+ * shows the item is absent, a failed create shows only that its item did not
+ * save. Any other failure proves nothing. */
 function resultGroundsTrackedItemClaim(
   result: ActionResult,
   claim: TrackedItemStateClaim,

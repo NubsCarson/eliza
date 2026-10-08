@@ -84,13 +84,7 @@ interface ProgressScope {
   version: number;
 }
 
-/** Lanes whose evidence is every speaker's records, not the trigger sender's
- * own. One (agent, room) journal serves the room, and a missing journal starts
- * at its trigger turn instead of re-reading history: per-speaker journals made
- * a new speaker's first turn re-page a whole group room through these lanes
- * (live: 140 records in five back-to-back calls, a provider 429, and
- * conflicting task-completion verdicts for one turn). Personal lanes keep
- * speaker journals and their own-message backfill. */
+/** Lanes that read every speaker's records: one journal per room serves them. */
 const ROOM_EVIDENCE_LANES = new Set([
   "relationships",
   "identities",
