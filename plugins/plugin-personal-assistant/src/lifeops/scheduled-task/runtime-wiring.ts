@@ -351,7 +351,7 @@ function makeRepositoryBackedStores(
   return createFamilySchedulingStores(runtime, agentId);
 }
 
-export function defaultOwnerFactsProvider(
+function defaultOwnerFactsProvider(
   runtime: IAgentRuntime,
 ): () => Promise<OwnerFactsView> {
   return async () => {
