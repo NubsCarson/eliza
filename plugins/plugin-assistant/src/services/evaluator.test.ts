@@ -31,6 +31,7 @@ import {
 import { createAssistantPlugin } from "../index.ts";
 import { renderActionResultsForModel } from "../runtime/planner-rendering";
 import { EvaluatorService, runPostTurnEvaluators } from "./evaluator.ts";
+import { evaluatorActionResultReference } from "./evaluator-action-results.ts";
 import { getRoomTranscript } from "./evaluator-transcript";
 
 const LARGE_PROMPT_SECTION_CHARS = 130_000;
@@ -1377,8 +1378,8 @@ describe("EvaluatorService", () => {
       ],
     });
     runtime.registerEvaluator({ ...successEvaluator, processors: [] });
-    // Live: a WEB_FETCH body of ~275K chars made one call 80K tokens.
-    const body = `BODY_HEAD${"x".repeat(300_000)}BODY_TAIL`;
+    // Both excerpt cuts land inside a surrogate pair.
+    const body = `BODY_HEAD${"😀".repeat(150_000)}BODY_TAIL`;
     const message = makeMessage();
     const actionResult = {
       success: true,
@@ -1415,9 +1416,9 @@ describe("EvaluatorService", () => {
     expect(prompt).toContain("fetch-receipt-1");
     expect(prompt).toContain("BODY_HEAD");
     expect(prompt).toContain("BODY_TAIL");
-    expect(prompt).toContain(
-      `characters omitted from this excerpt; the complete value stays in the stored action results of message ${message.id}`,
-    );
+    expect(prompt).toContain(evaluatorActionResultReference(message.id));
+    // The JSON rendering writes half of a split pair as a surrogate escape.
+    expect(prompt).not.toMatch(/\\ud[89a-f][0-9a-f]{2}/i);
     // The success section refers to the one shared excerpt.
     expect(prompt).toContain('Action results: see "Action results"');
     expect(prompt.length).toBeLessThan(30_000);

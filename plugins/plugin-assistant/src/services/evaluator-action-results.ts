@@ -10,7 +10,7 @@ import {
 } from "@elizaos/core";
 
 /** Longest string field an evaluator prompt carries verbatim. */
-export const EVALUATOR_ACTION_RESULT_FIELD_CHARS = 3_000;
+const EVALUATOR_ACTION_RESULT_FIELD_CHARS = 3_000;
 const TAIL_CHARS = 1_000;
 
 function excerpt(text: string, reference: string): string {
@@ -46,12 +46,16 @@ function bound(
   return copy;
 }
 
+/** Where an excerpt's marker says the complete value lives. */
+export const evaluatorActionResultReference = (messageId: string | undefined) =>
+  `the complete value stays in the stored action results of message ${messageId ?? "(unknown)"}`;
+
 /** Excerpt long string fields of the turn's action results for an evaluator. */
 export function boundEvaluatorActionResults(
   results: readonly ActionResult[],
   messageId: string | undefined,
 ): ActionResult[] {
-  const reference = `the complete value stays in the stored action results of message ${messageId ?? "(unknown)"}`;
+  const reference = evaluatorActionResultReference(messageId);
   const copies = new WeakMap<object, unknown>();
   return results.map(
     (result) => bound(result, reference, copies) as ActionResult,
