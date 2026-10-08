@@ -171,6 +171,7 @@ import {
   type OrchestratorTaskDocument,
   type OrchestratorTaskEvent,
   type OrchestratorTaskHeader,
+  type OrchestratorTaskMessage,
   type OrchestratorTaskPriority,
   type OrchestratorTaskRecord,
   type OrchestratorTaskSession,
@@ -1097,6 +1098,27 @@ function liveSessionWrite(
       },
     },
     statusTrigger: "session_active",
+  };
+}
+
+/** The stored row of one task message. */
+function messageRow(
+  taskId: string,
+  input: AddMessageInput,
+  timestamp: number,
+  createdAt: string,
+): OrchestratorTaskMessage {
+  return {
+    id: randomUUID(),
+    taskId,
+    sessionId: input.sessionId,
+    senderKind: input.senderKind,
+    direction: input.direction ?? "system",
+    content: input.content,
+    searchableText: input.content.toLowerCase(),
+    timestamp,
+    metadata: input.metadata ?? {},
+    createdAt,
   };
 }
 
@@ -2156,18 +2178,17 @@ export class OrchestratorTaskService extends Service {
         ...(eventType === "message"
           ? {
               messages: [
-                {
-                  id: randomUUID(),
+                messageRow(
                   taskId,
-                  sessionId,
-                  senderKind: "sub_agent" as const,
-                  direction: "stdout" as const,
-                  content: text,
-                  searchableText: text.toLowerCase(),
+                  {
+                    content: text,
+                    senderKind: "sub_agent",
+                    sessionId,
+                    direction: "stdout",
+                  },
                   timestamp,
-                  metadata: {},
                   createdAt,
-                },
+                ),
               ],
             }
           : {}),
@@ -3882,18 +3903,9 @@ export class OrchestratorTaskService extends Service {
     taskId: string,
     input: AddMessageInput,
   ): Promise<void> {
-    await this.store.addMessage({
-      id: randomUUID(),
-      taskId,
-      sessionId: input.sessionId,
-      senderKind: input.senderKind,
-      direction: input.direction ?? "system",
-      content: input.content,
-      searchableText: input.content.toLowerCase(),
-      timestamp: Date.now(),
-      metadata: input.metadata ?? {},
-      createdAt: nowIso(),
-    });
+    await this.store.addMessage(
+      messageRow(taskId, input, Date.now(), nowIso()),
+    );
     this.emitChange(taskId);
   }
 
