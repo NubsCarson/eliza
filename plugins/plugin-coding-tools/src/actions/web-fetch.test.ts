@@ -45,11 +45,11 @@ const PUBLIC_IP = "93.184.216.34";
 
 async function runFetch(
   parameters: ActionParameters,
-  roomId?: string,
+  roomId = "web-fetch-room",
 ): Promise<ActionResult> {
   const result = await webFetchAction.handler(
     { agentId: "web-fetch-agent" } as IAgentRuntime,
-    (roomId === undefined ? {} : { roomId }) as Memory,
+    { roomId } as Memory,
     {} as State,
     { parameters },
   );

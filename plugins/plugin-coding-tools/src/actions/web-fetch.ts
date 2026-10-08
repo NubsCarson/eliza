@@ -566,10 +566,6 @@ function continuationKey(
   return `${scope}\u0000${revision}\u0000${url}\u0000${extract ?? ""}`;
 }
 
-function continuationScope(runtime: IAgentRuntime, message: Memory): string {
-  return `${runtime.agentId ?? ""}\u0000${message.roomId ?? ""}`;
-}
-
 function rememberBody(scope: string, body: FetchedBody): void {
   const key = continuationKey(scope, body.revision, body.url, body.extract);
   continuationBodies.delete(key);
@@ -933,7 +929,7 @@ export const webFetchAction: Action = {
           "expectedRevision must be the 64-character revision named by a previous WEB_FETCH page",
       });
     }
-    const scope = continuationScope(runtime, message);
+    const scope = `${runtime.agentId}\u0000${message.roomId}`;
     if (expectedRevision) {
       const retained = recallBody(scope, expectedRevision, url, extract);
       if (retained) return pagedBodyResult(retained, offset);
