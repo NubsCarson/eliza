@@ -13,7 +13,6 @@ import { describe, expect, it } from "vitest";
 import {
   boundedExcerpt,
   boundedTranscriptExcerpt,
-  excerptToolTranscript,
   sanitizeCompletionRelay,
   stripToolTranscript,
 } from "../../src/services/transcript-sanitizer.ts";
@@ -188,37 +187,6 @@ describe("boundedExcerpt", () => {
   });
 });
 
-describe("excerptToolTranscript", () => {
-  const bound = { maxBodyChars: 10, reference: "the task_complete event" };
-
-  it("bounds an oversized tool body and keeps prose, title and markers", () => {
-    const body = `HEAD-${"A".repeat(500_000)}-TAIL`;
-    const input = `Rendering the gallery.\n[tool output: Read gallery.png]\n${body}\n[/tool output]\nThe app is live.`;
-    const out = excerptToolTranscript(input, bound);
-    expect(out).toBe(
-      "Rendering the gallery.\n[tool output: Read gallery.png]\nHEAD\n" +
-        "[omitted 500002 of 500012 chars here; complete text: the task_complete event]\n" +
-        "TAIL\n[/tool output]\nThe app is live.",
-    );
-  });
-
-  it("leaves bodies within the bound and envelope-free text unchanged", () => {
-    const input = "[tool output: curl]\n200\n[/tool output]\nshort report";
-    expect(excerptToolTranscript(input, bound)).toBe(input);
-    expect(excerptToolTranscript("plain prose", bound)).toBe("plain prose");
-  });
-
-  it("bounds an unterminated trailing block to end of string", () => {
-    const out = excerptToolTranscript(
-      `done\n[tool output: log]\n${"z".repeat(100)}`,
-      bound,
-    );
-    expect(out).toBe(
-      "done\n[tool output: log]\nzzzz\n[omitted 91 of 101 chars here; complete text: the task_complete event]\nzzzzz",
-    );
-  });
-});
-
 describe("boundedTranscriptExcerpt", () => {
   const bound = {
     maxBodyChars: 10,
@@ -226,6 +194,27 @@ describe("boundedTranscriptExcerpt", () => {
     tailChars: 30,
     reference: "session s1 output",
   };
+  // Wide enough that only tool-output bodies are cut.
+  const bodyBound = { ...bound, headChars: 1_000, tailChars: 1_000 };
+  const header = (input: string) =>
+    `[excerpt of a ${input.length}-char transcript; each cut states what it omitted; complete text: session s1 output]\n`;
+
+  it("bounds an oversized tool body and keeps prose, title and markers", () => {
+    const body = `HEAD-${"A".repeat(500_000)}-TAIL`;
+    const input = `Rendering the gallery.\n[tool output: Read gallery.png]\n${body}\n[/tool output]\nThe app is live.`;
+    expect(boundedTranscriptExcerpt(input, bodyBound)).toBe(
+      `${header(input)}Rendering the gallery.\n[tool output: Read gallery.png]\nHEAD\n` +
+        "[omitted 500002 of 500012 chars here; complete text: session s1 output]\n" +
+        "TAIL\n[/tool output]\nThe app is live.",
+    );
+  });
+
+  it("bounds an unterminated trailing block to end of string", () => {
+    const input = `done\n[tool output: log]\n${"z".repeat(100)}`;
+    expect(boundedTranscriptExcerpt(input, bodyBound)).toBe(
+      `${header(input)}done\n[tool output: log]\nzzzz\n[omitted 91 of 101 chars here; complete text: session s1 output]\nzzzzz`,
+    );
+  });
 
   it("returns a transcript within every bound unchanged, with no header", () => {
     const input = "[tool output: ls]\na.txt\n[/tool output]\nok";
@@ -236,9 +225,7 @@ describe("boundedTranscriptExcerpt", () => {
     const input = `${"n".repeat(100)}\n[tool output: cat]\n${"b".repeat(1_000)}\n[/tool output]\nlast line`;
     const out = boundedTranscriptExcerpt(input, bound);
     expect(
-      out.startsWith(
-        `[excerpt of a ${input.length}-char transcript; each cut states what it omitted; complete text: session s1 output]\n${"n".repeat(20)}\n[omitted `,
-      ),
+      out.startsWith(`${header(input)}${"n".repeat(20)}\n[omitted `),
     ).toBe(true);
     expect(out.endsWith("\n[/tool output]\nlast line")).toBe(true);
     expect(out.length).toBeLessThan(400);
