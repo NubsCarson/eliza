@@ -124,11 +124,22 @@ describe("formatRecentMessages", () => {
           source: "discord",
         },
       }),
+      row("03", USER, "", 3000, {
+        content: {
+          text: wrapExternalContent("ship it", {
+            source: "api",
+            purpose: "incoming_message",
+          }),
+          senderName: "nubs",
+          source: "discord",
+        },
+      }),
     ]);
     expect(rendered).toBe(
       [
         "- nubs: hey",
         `- CI Bot: ${wrapExternalContent(payload, { ...options, includeWarning: false })}`,
+        `- nubs: ${wrapExternalContent("ship it", { source: "api", includeWarning: false })}`,
       ].join("\n"),
     );
     expect(rendered).not.toContain("SECURITY NOTICE");
