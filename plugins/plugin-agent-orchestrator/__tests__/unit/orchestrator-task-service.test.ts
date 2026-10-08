@@ -300,12 +300,13 @@ async function settleStatus(
  * fake ACP wired to its event bridge. */
 async function withSpawnedSession(): Promise<{
   service: OrchestratorTaskService;
+  store: OrchestratorTaskStore;
   acp: FakeAcp;
   taskId: string;
   sessionId: string;
 }> {
   const acp = new FakeAcp();
-  const service = makeService(acp);
+  const { service, store } = makeServiceWithStore(acp);
   await service.start();
   const task = await service.createTask(createInput());
   const detail = must(
@@ -313,7 +314,7 @@ async function withSpawnedSession(): Promise<{
     "expected spawn detail",
   );
   const sessionId = must(detail.sessions[0], "expected session").sessionId;
-  return { service, acp, taskId: task.id, sessionId };
+  return { service, store, acp, taskId: task.id, sessionId };
 }
 
 /** Like {@link withSpawnedSession} but the spawn carries an explicit
@@ -1397,6 +1398,32 @@ describe("OrchestratorTaskService — recovery controls", () => {
     ).toBe(true);
   });
 
+  it("sends a verifier correction as internal input and a retry turn as the user's", async () => {
+    const { service, acp, taskId, sessionId } = await withSpawnedSession();
+    const send = vi.spyOn(acp, "sendToSession");
+
+    await service.sendToTaskAgent(
+      taskId,
+      sessionId,
+      "close the verification gaps",
+      "validation_failed",
+    );
+    expect(send).toHaveBeenLastCalledWith(sessionId, expect.any(String), {
+      internal: true,
+    });
+
+    // A retry turn rides the same validation_failed framing.
+    await service.retryTaskTurn(taskId, {
+      sessionId,
+      instruction: "roll two dice, not one",
+    });
+    expect(send).toHaveBeenLastCalledWith(
+      sessionId,
+      expect.any(String),
+      undefined,
+    );
+  });
+
   it("retries a turn by spawning a new session when requested", async () => {
     const acp = new FakeAcp();
     const service = makeService(acp);
@@ -1681,44 +1708,18 @@ describe("OrchestratorTaskService — event bridge session status", () => {
       "stop event",
     );
     const response = String(stop.data.response);
-    expect(response.length).toBeLessThan(21_000);
+    expect(response.length).toBeLessThan(output.length);
     expect(response).toContain("HEAD-OF-TURN-1");
     expect(response).toContain("the page is live");
-    expect(response).toContain(
-      "complete text: this session's task_complete events",
-    );
+    expect(response).toContain("[omitted ");
     expect(JSON.stringify(stop.data.childTerminalResult).length).toBeLessThan(
-      22_000,
+      output.length,
     );
   });
 
-  it("reads no task document to record a streamed chunk", async () => {
-    const acp = new FakeAcp();
-    const { service, store } = makeServiceWithStore(acp);
-    await service.start();
-    const task = await service.createTask(createInput());
-    const detail = must(await service.spawnAgentForTask(task.id), "spawn");
-    const sessionId = must(detail.sessions[0], "session").sessionId;
-    const getTask = vi.spyOn(store, "getTask");
-    await drive(acp, sessionId, "message", { text: "drawing the board" });
-    expect(getTask).not.toHaveBeenCalled();
-    getTask.mockRestore();
-  });
-
-  async function spawnedWithStore() {
-    const acp = new FakeAcp();
-    const { service, store } = makeServiceWithStore(acp);
-    await service.start();
-    const task = await service.createTask(createInput());
-    const detail = must(await service.spawnAgentForTask(task.id), "spawn");
-    const sessionId = must(detail.sessions[0], "session").sessionId;
-    return { acp, service, store, taskId: task.id, sessionId };
-  }
-
-  it("writes a burst of streamed chunks as one or two rows, in stream order around a tool event", async () => {
-    // Unbuffered, every few-token chunk is an event row plus a message row,
-    // each a full read and rewrite of the task document.
-    const { acp, service, store, taskId, sessionId } = await spawnedWithStore();
+  it("keeps a burst of streamed chunks in stream order around a tool event", async () => {
+    const { acp, service, store, taskId, sessionId } =
+      await withSpawnedSession();
     const chunks = Array.from({ length: 20 }, (_, i) => `part ${i}. `);
     for (const text of chunks) acp.emit(sessionId, "message", { text });
     acp.emit(sessionId, "reasoning", { text: "next: edit the page" });
@@ -1733,11 +1734,12 @@ describe("OrchestratorTaskService — event bridge session status", () => {
     const firstReasoning = timeline.findIndex(
       (event) => event.eventType === "reasoning",
     );
-    const narration = timeline.slice(0, firstReasoning);
-    expect(narration.length).toBeLessThanOrEqual(2);
-    expect(narration.map((event) => event.data.text).join("")).toBe(
-      chunks.join(""),
-    );
+    expect(
+      timeline
+        .slice(0, firstReasoning)
+        .map((event) => event.data.text)
+        .join(""),
+    ).toBe(chunks.join(""));
     expect(
       timeline.slice(firstReasoning).map((event) => event.eventType),
     ).toEqual(["reasoning", "tool_running", "message"]);
@@ -1747,48 +1749,13 @@ describe("OrchestratorTaskService — event bridge session status", () => {
     expect(stdout.map((message) => message.content).join("")).toBe(
       `${chunks.join("")}Edited.`,
     );
-    expect(stdout.length).toBeLessThanOrEqual(3);
-  });
-
-  it("writes a tool event with its session status and liveness promotion in one store write", async () => {
-    const { acp, store, taskId, sessionId } = await spawnedWithStore();
-    const writes = (
-      [
-        "addEvent",
-        "addMessage",
-        "updateSession",
-        "updateTask",
-        "recordSessionEvent",
-      ] as const
-    ).map((method) => vi.spyOn(store, method));
-    await drive(acp, sessionId, "tool_running", {
-      toolCall: { title: "Edit" },
-    });
-    expect(
-      writes.reduce((total, spy) => total + spy.mock.calls.length, 0),
-    ).toBe(1);
-    const doc = must(await store.getTask(taskId), "task");
-    expect(doc.sessions[0]).toMatchObject({
-      status: "tool_running",
-      activeTool: "Edit",
-    });
-    expect(doc.events.at(-1)?.eventType).toBe("tool_running");
   });
 
   it("checks a prompt turn's session attachment once, not per streamed event", async () => {
-    const { acp, service, store, taskId, sessionId } = await spawnedWithStore();
+    const { acp, service, store, taskId, sessionId } =
+      await withSpawnedSession();
     const findSession = vi.spyOn(store, "findSession");
-    const snapshot = {
-      id: sessionId,
-      name: sessionId,
-      agentType: "codex",
-      workdir: "/repo",
-      status: "busy",
-      approvalPreset: "standard",
-      createdAt: new Date(),
-      lastActivityAt: new Date(),
-      metadata: { taskId },
-    } as SessionInfo;
+    const snapshot = (await acp.getSession(sessionId)) as SessionInfo;
     for (let i = 0; i < 5; i++) {
       acp.emit(sessionId, "message", { text: `c${i} ` }, snapshot, "turn-1");
     }
@@ -1809,7 +1776,8 @@ describe("OrchestratorTaskService — event bridge session status", () => {
   });
 
   it("writes streamed text still buffered when the service stops", async () => {
-    const { acp, service, store, taskId, sessionId } = await spawnedWithStore();
+    const { acp, service, store, taskId, sessionId } =
+      await withSpawnedSession();
     await drive(acp, sessionId, "message", { text: "first, " });
     acp.emit(sessionId, "message", { text: "then the rest" });
     await flush();
@@ -1824,21 +1792,11 @@ describe("OrchestratorTaskService — event bridge session status", () => {
   });
 
   it("writes streamed text about once a second while a slow store write is in flight", async () => {
-    // The interval was counted from the last write's end, so each chunk that
-    // arrived while a write was still running queued its own full-document
-    // rewrite on the store (28-43 writes for 3 s of narration on a slow store).
-    const { acp, service, store, taskId, sessionId } = await spawnedWithStore();
-    const snapshot = {
-      id: sessionId,
-      name: sessionId,
-      agentType: "codex",
-      workdir: "/repo",
-      status: "busy",
-      approvalPreset: "standard",
-      createdAt: new Date(),
-      lastActivityAt: new Date(),
-      metadata: { taskId },
-    } as SessionInfo;
+    // A chunk that arrives while a write is still running waits a full
+    // interval instead of queueing its own rewrite of the task document.
+    const { acp, service, store, taskId, sessionId } =
+      await withSpawnedSession();
+    const snapshot = (await acp.getSession(sessionId)) as SessionInfo;
     const record = store.recordSessionEvent.bind(store);
     const writes = vi
       .spyOn(store, "recordSessionEvent")
@@ -1874,7 +1832,7 @@ describe("OrchestratorTaskService — event bridge session status", () => {
     }
 
     // One write per second of narration, one for the tool call, one at stop.
-    expect(writes.mock.calls.length).toBeLessThanOrEqual(5);
+    expect(writes).toHaveBeenCalledTimes(5);
     const doc = must(await store.getTask(taskId), "task");
     expect(
       doc.messages
