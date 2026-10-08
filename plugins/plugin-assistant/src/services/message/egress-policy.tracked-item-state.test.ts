@@ -1,11 +1,4 @@
-/**
- * A claim about one tracked item's state ("nothing to cancel", "it won't go
- * off", "it didn't stick", "still live") needs a read or cancel of that item's
- * family in the same turn. Live 2026-10-07: a TRIGGER miss shipped "it won't
- * go off at 6:02. nothing to flip." for an active owner reminder that fired
- * (step-1791366166432-2urc1s), and "nothing to cancel" shipped with no read
- * (step-1791366212767-kjm9fv).
- */
+/** A claim about one tracked item's state needs a same-family read or cancel in the same turn. */
 import type { Action, ActionResult } from "@elizaos/core";
 import { describe, expect, it } from "vitest";
 import { evaluatePlannedReplyEgress } from "./egress-policy.ts";
@@ -34,7 +27,7 @@ const receiptBase = (operation: string) => ({
   resource: { kind: "lifeops.definition", id: "definition-1" },
   artifacts: [],
   idempotency: { key: null, replayed: false },
-  observedAt: "2026-10-07T10:00:00.000Z",
+  observedAt: "2026-01-01T10:00:00.000Z",
 });
 const receipt = (operation: string) => ({
   ...receiptBase(operation),
@@ -42,7 +35,7 @@ const receipt = (operation: string) => ({
   commit: {
     kind: "durable" as const,
     id: "commit-1",
-    committedAt: "2026-10-07T10:00:00.000Z",
+    committedAt: "2026-01-01T10:00:00.000Z",
   },
 });
 const failedReceipt = (
@@ -72,9 +65,6 @@ const todoMiss: ActionResult = {
   text: '[Todos] not_found: no todo matching "call the bank" found',
   data: { actionName: "TODO" },
 };
-// The failures below are the shapes the handlers return: live in
-// trajectory_steps (2026-09-05 to 2026-10-07), except the two coded lifeops
-// results, which life.ts builds for a missing and an ambiguous update target.
 const calendarCreateFailure: ActionResult = {
   success: false,
   data: { actionName: "CALENDAR_CREATE_EVENT" },
@@ -104,7 +94,7 @@ const rejectedDelete: ActionResult = {
 };
 const ambiguousCancel: ActionResult = {
   success: false,
-  text: "Multiple items match — which one?\n  - Take the bins out\n  - Text jordan back",
+  text: "Multiple items match — which one?\n  - Water the plants\n  - Call the dentist",
   data: {
     actionName: "OWNER_REMINDERS_CANCEL",
     error: "LIFEOPS_TARGET_AMBIGUOUS",
@@ -149,15 +139,14 @@ const verdict = (reply: string, actionResults: ActionResult[]) =>
 const claimedFamilies = (reply: string) =>
   trackedItemStateClaims(reply).map((claim) => claim.family);
 
-// Live replies (bot.log / memories, 2026-10-07).
 const triggerMissReply =
-  "couldn't find that reminder anymore — it's not in the trigger store. so it won't go off at 6:02. nothing to flip.";
+  "couldn't find that reminder in the store, so it won't go off at 6. nothing to flip.";
 const unreadDraft =
-  "already handled. i couldn't find that electric reminder in the trigger store the first time you asked, so it's not coming up at 6:02. nothing to cancel.";
+  "all done. i couldn't find that laundry reminder in the store earlier, so it's not coming up at 6. nothing to cancel.";
 const crossFamilyReply =
-  "couldn't find a 'call the bank' reminder to cancel — it's not on your calendar and there's no matching entry in your todos. it may not have stuck when i gave you that heads up.";
+  "found no 'call the bank' reminder to cancel — it's not on your calendar and there's no matching entry in your todos. it might not have saved when i confirmed it.";
 const livenessReply =
-  "two things last: the basil in 3 min (that one's still live), then the sister callback. you cancelled the sister one, so only the basil reminder is sitting there.";
+  "two left: the laundry one in 5 min (that one's still live), then the dentist callback. you cancelled the dentist one, so only the laundry reminder is left.";
 
 describe("tracked-item state claims at egress", () => {
   it("names the families a claim is about", () => {
@@ -183,7 +172,7 @@ describe("tracked-item state claims at egress", () => {
       "i couldn't confirm that it won't go off, so i'll check your reminders.",
       "i'm unable to verify that it's still set. the reminder lookup failed.",
       "the webhook won't fire twice, nothing to cancel there.",
-      "the app is still live at https://nubilio.org/apps/bubble-pop/",
+      "the app is still live at https://example.com/app",
     ]) {
       expect(claimedFamilies(reply)).toEqual([]);
     }
@@ -233,17 +222,16 @@ describe("tracked-item state claims at egress", () => {
     "couldn't find a stretch reminder, so there's nothing to cancel.";
 
   it("lets a failed call ground only what its not-found code or failed create shows", () => {
-    // Live reply (memories, 2026-09-05, step-1788580970390-l9jjf4): an honest
-    // report of a failed create.
+    // An honest report of a failed create.
     expect(
-      verdict("The calendar hit a snag and didn't save the gym session yet.", [
+      verdict("The calendar returned an error and didn't save the lunch yet.", [
         calendarCreateFailure,
       ]),
     ).toEqual({ verdict: "allow" });
     // A failed create says nothing about what else is on the calendar.
     expect(
       verdict(
-        "the gym session didn't save, so there's nothing to delete on your calendar.",
+        "the lunch didn't save, so there's nothing to delete on your calendar.",
         [calendarCreateFailure],
       ),
     ).toEqual({ verdict: "reject", kind: "tracked_item_state" });
@@ -258,7 +246,7 @@ describe("tracked-item state claims at egress", () => {
     ).toEqual({ verdict: "allow" });
     // A miss does not show that an item will stay quiet.
     expect(
-      verdict("couldn't find that reminder, so it won't go off at 6:02.", [
+      verdict("couldn't find that reminder, so it won't go off at 6.", [
         reminderMiss,
       ]),
     ).toEqual({ verdict: "reject", kind: "tracked_item_state" });
@@ -270,8 +258,6 @@ describe("tracked-item state claims at egress", () => {
   });
 
   it("takes no other failure as showing that an item is absent", () => {
-    // Live 2026-10-07 (step-1791354487154-12x6ni): the cancel matched several
-    // reminders and failed; "Text jordan back" stayed active.
     for (const failure of [rejectedDelete, ambiguousCancel, createPreview]) {
       for (const reply of [nothingToCancel, "there's no such reminder."]) {
         expect(verdict(reply, [failure])).toEqual({
@@ -309,18 +295,18 @@ describe("tracked-item state claims at egress", () => {
     // The create receipt says nothing about the reminder the trigger store missed.
     expect(
       bound(
-        "i set the reminder to call mom at 5. the electric bill one wasn't in the trigger store, so it won't go off.",
+        "i set the reminder to call mom at 5. the laundry one wasn't in the trigger store, so it won't go off.",
       ),
     ).toEqual({ verdict: "reject", kind: "tracked_item_state" });
   });
 
   it("allows the claim once the claimed family was read or cancelled", () => {
     expect(
-      verdict("the electric bill reminder won't go off.", [reminderCancel]),
+      verdict("the laundry reminder won't go off.", [reminderCancel]),
     ).toEqual({ verdict: "allow" });
     expect(
       verdict(
-        "no electric bill event on your calendar, so there's nothing to move.",
+        "no laundry event on your calendar, so there's nothing to move.",
         [calendarRead],
       ),
     ).toEqual({ verdict: "allow" });
