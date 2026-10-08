@@ -119,7 +119,7 @@ export function detectTaskType(goal: string): OrchestratorTaskType {
  * naming the slash-less form cannot be met inside the workdir. A path whose
  * last segment has a file extension is a file URL and stays as written.
  */
-export function canonicalizeServedUrls(
+function canonicalizeServedUrls(
   criterion: string,
   urlMappings: readonly WorkdirRouteUrlMapping[],
 ): string {

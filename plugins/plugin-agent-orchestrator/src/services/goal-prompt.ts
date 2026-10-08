@@ -270,7 +270,7 @@ export function buildGoalPrompt(input: GoalPromptInput): string {
  * by any means; a criterion that needs a change outside the workdir is a
  * blocker.
  */
-export const VERIFICATION_BOUNDARY =
+const VERIFICATION_BOUNDARY =
   "Never change infrastructure (servers, reverse proxy or ingress, Kubernetes, system services), use sudo, or write outside your workdir to satisfy a criterion. If a criterion can only be met that way, stop, change nothing more, and report it as a blocker; the task is then parked for the owner.";
 
 const FOLLOW_UP_FRAMING: Record<GoalFollowUpReason, string> = {

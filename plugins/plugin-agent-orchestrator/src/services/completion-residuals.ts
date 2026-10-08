@@ -206,7 +206,7 @@ export type SessionToolEvent = ToolLedgerEvent & { sessionId?: string };
  * satisfy a criterion is never auto-accepted. Commands come from the recorded
  * `rawInput.command`, never from the worker's prose.
  */
-export function outOfBoundsActions(
+function outOfBoundsActions(
   events: readonly SessionToolEvent[],
   workdir: string | undefined,
   sessionWorkdirs: Readonly<Record<string, string>> = {},
