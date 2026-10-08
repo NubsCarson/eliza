@@ -80,10 +80,6 @@ export interface TaskThreadDto {
   archivedAt: string | null;
   /** Present only while the task is parked in the admission queue. */
   admission?: TaskAdmissionDto;
-  /** The room the task was requested in, and its swarm task room, when set.
-   * Lets room-scoped surfaces list a room's own tasks without each detail. */
-  roomId?: string | null;
-  taskRoomId?: string | null;
 }
 
 export interface TaskSessionDto {
@@ -461,8 +457,6 @@ export function toTaskThread(doc: OrchestratorTaskDocument): TaskThreadDto {
     closedAt: doc.task.closedAt ?? null,
     archivedAt: doc.task.archivedAt ?? null,
     ...(admission ? { admission } : {}),
-    ...(doc.task.roomId ? { roomId: doc.task.roomId } : {}),
-    ...(doc.task.taskRoomId ? { taskRoomId: doc.task.taskRoomId } : {}),
   };
 }
 
