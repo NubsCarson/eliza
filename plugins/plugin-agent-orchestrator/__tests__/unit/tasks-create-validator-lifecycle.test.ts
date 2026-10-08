@@ -238,9 +238,16 @@ describe("TASKS create validator lifecycle", () => {
       expect(result?.data).toMatchObject({
         agents: [expect.objectContaining({ status: "running" })],
       });
+      // The close is reported as stopped work, without the marker that
+      // follows a reported turn.
       await vi.waitFor(() =>
-        expect(harness.stopSession).toHaveBeenCalledOnce(),
+        expect(
+          harness.emitSessionEvent.mock.calls.filter(
+            ([, event]) => event === "stopped",
+          ),
+        ).toEqual([["session-1", "stopped", { sessionId: "session-1" }]]),
       );
+      expect(harness.stopSession).toHaveBeenCalledOnce();
       expect(
         harness.emitSessionEvent.mock.calls.filter(
           ([, event]) => event === "task_complete",
