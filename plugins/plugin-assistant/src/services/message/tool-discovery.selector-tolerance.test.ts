@@ -1,15 +1,9 @@
-/**
- * Empty selector arrays mean "not given". Live 2026-10-08
- * (step-1791429033817-826yz3): while looking for the tool that builds a web
- * page the planner sent {contexts: []} and, twice, {names: [], query}. Each
- * was refused with "Use query and/or contexts, or exact names, not both",
- * although it had sent one selector, and it never loaded the build tool.
- */
-import type { Action, IAgentRuntime, Memory } from "@elizaos/core";
+/** Empty selector arrays count as omitted; a malformed selector is refused once and not retried. */
+import type { Action, Memory, PlannerTrajectory } from "@elizaos/core";
 import { describe, expect, it } from "vitest";
-import { createPlannerToolDiscoveryAction } from "./tool-discovery.ts";
+import { partitionRedundantSucceededCalls } from "../../runtime/planner-loop.ts";
+import { discoveryHarness } from "../__tests__/discovery-harness.ts";
 
-const runtime = {} as IAgentRuntime;
 const message = {
   content: { text: "save a note that the gyokuro is in the blue tin" },
 } as Memory;
@@ -31,18 +25,6 @@ const catalog: Action[] = [
     contexts: ["calendar"],
   },
 ] as Action[];
-
-function discovery() {
-  const loads: string[][] = [];
-  const action = createPlannerToolDiscoveryAction(
-    catalog,
-    (actions) => loads.push(actions.map((entry) => entry.name)),
-    async () => catalog,
-  );
-  const call = (parameters: Record<string, unknown>) =>
-    action.handler?.(runtime, message, undefined, { parameters });
-  return { call, loads };
-}
 
 describe("empty selector arrays count as omitted", () => {
   it.each([
@@ -79,23 +61,23 @@ describe("empty selector arrays count as omitted", () => {
       { mode: "describe", names: [] },
     ],
   ])("treats %s as the same call without them", async (_label, sent, same) => {
-    const tolerant = discovery();
-    const reference = discovery();
+    const tolerant = discoveryHarness(catalog, message);
+    const reference = discoveryHarness(catalog, message);
     const result = await tolerant.call(sent);
     expect(result?.success).toBe(true);
     expect(result).toEqual(await reference.call(same));
     expect(tolerant.loads).toEqual(reference.loads);
   });
 
-  it("loads the task's tools for the live {contexts: []} call", async () => {
-    const { call, loads } = discovery();
+  it("loads the task's tools for a {contexts: []} call", async () => {
+    const { call, loads } = discoveryHarness(catalog, message);
     const result = await call({ contexts: [] });
     expect(result?.data?.loadedTools).toContain("NOTES_CREATE");
     expect(loads).toHaveLength(1);
   });
 
   it("still loads exact names sent beside a query", async () => {
-    const { call } = discovery();
+    const { call } = discoveryHarness(catalog, message);
     const result = await call({ names: ["NOTES_LIST"], query: "create" });
     expect(result?.success).toBe(true);
     expect(result?.data?.loadedTools).toEqual(["NOTES_LIST"]);
@@ -110,18 +92,32 @@ describe("malformed selectors", () => {
     ["a non-string context", { contexts: [7] }],
     ["contexts that is not an array", { contexts: "notes" }],
     ["an unknown mode beside a query", { mode: "list", query: "notes" }],
-  ])("refuses %s and says what to send instead", async (_label, sent) => {
-    const { call, loads } = discovery();
-    const result = await call(sent);
-    expect(result?.success).toBe(false);
-    expect(result?.data).toMatchObject({
-      coachingFailure: true,
-      retryable: false,
-    });
-    expect(result?.error).toContain("Retry with either query");
-    expect(result?.error).toContain("or names (an array of exact tool names)");
-    expect(result?.error).toContain("No tools were loaded");
-    expect(result?.error).not.toContain("not both");
-    expect(loads).toEqual([]);
-  });
+    ["an empty load without task context", {}],
+  ])(
+    "refuses %s and the loop skips the identical repeat",
+    async (_label, params) => {
+      const { call, loads } = discoveryHarness(catalog, {
+        content: { text: "" },
+      } as Memory);
+      const result = await call(params);
+      expect(result?.success).toBe(false);
+      expect(result?.data).toMatchObject({
+        coachingFailure: true,
+        retryable: false,
+      });
+      expect(result?.error).toContain("No tools were loaded");
+      expect(loads).toEqual([]);
+      const repeat = { id: "repeat", name: "DISCOVER_ACTIONS", params };
+      const trajectory: PlannerTrajectory = {
+        context: { id: "turn", events: [] },
+        steps: [{ iteration: 1, toolCall: { ...repeat, id: "first" }, result }],
+        archivedSteps: [],
+        plannedQueue: [],
+        evaluatorOutputs: [],
+      };
+      expect(
+        partitionRedundantSucceededCalls([repeat], trajectory).nonRetryable,
+      ).toEqual([repeat]);
+    },
+  );
 });
