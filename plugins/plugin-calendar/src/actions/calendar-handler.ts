@@ -70,6 +70,7 @@ import {
   sanitizeCalendarId,
   sanitizeWindowPreset,
   toActionData,
+  userTextTokens,
 } from "../internal/detail.js";
 import {
   ELIZA_CALENDAR_GRANT_ID,
@@ -4751,16 +4752,7 @@ export function userAuthorizedCalendarAttendees(
 } {
   const notAdded: CalendarAttendeeNotAdded[] = [];
   if (!attendees?.length) return { attendees: undefined, notAdded };
-  const spoken = userTexts
-    .filter((text): text is string => typeof text === "string")
-    .join("\n")
-    .toLowerCase();
-  const words = new Set(
-    spoken
-      .split(/[^\p{L}\p{N}@._+-]+/u)
-      .map((token) => token.replace(/^[._+-]+|[._+-]+$/g, ""))
-      .filter((token) => token.length > 0),
-  );
+  const words = userTextTokens(userTexts);
   const accountEmails = new Set(
     (destination.accountEmails ?? []).map((email) =>
       email.trim().toLowerCase(),
@@ -5683,7 +5675,7 @@ const calendarAction: CalendarHandlerAction = {
         );
         // Note provenance is copied from a Notes read, never authored by the
         // planner.
-        const sourceNote = admitPlannerCalendarNoteSource({
+        const sourceNoteAdmission = admitPlannerCalendarNoteSource({
           value: details?.sourceNote,
           notesReadReferences: notesReadSourceReferences(
             (options as HandlerOptions | undefined)?.actionContext
@@ -5691,14 +5683,14 @@ const calendarAction: CalendarHandlerAction = {
           ),
           authorizingUserTexts,
         });
-        if (sourceNote.kind === "ungrounded") {
+        if (sourceNoteAdmission === "ungrounded") {
           throw new CalendarServiceError(
             400,
             "details.sourceNote does not match a sourceNote returned by this turn's Notes read. Copy the complete sourceNote object from the Notes result for the note being scheduled, or omit sourceNote when the event is not created from a saved note. No calendar read or change occurred.",
             "CALENDAR_NOTE_SOURCE_UNGROUNDED",
           );
         }
-        if (sourceNote.kind === "invented") {
+        if (sourceNoteAdmission === "omitted" && details?.sourceNote != null) {
           // Nothing read or named a note, so this is not the user's
           // provenance; omit it exactly as the update path omits planner fields.
           runtime.logger.warn(
@@ -5772,7 +5764,9 @@ const calendarAction: CalendarHandlerAction = {
           details: {
             ...details,
             sourceNote:
-              sourceNote.kind === "admitted" ? sourceNote.value : undefined,
+              sourceNoteAdmission === "admitted"
+                ? details?.sourceNote
+                : undefined,
             grantId: destination.key.grantId,
             calendarId: destination.key.calendarId,
             side: destination.key.side,
