@@ -3,6 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import {
   type Action,
   AgentRuntime,
+  CORE_PLANNER_TERMINALS,
   type ContextObject,
   ContextRegistry,
   type Memory,
@@ -132,11 +133,8 @@ describe("promoted direct-route family coverage", () => {
         2,
       ),
     );
-    // Protocol tools lead so turns share the cached tool-list prefix.
     expect(tools.map((tool) => tool.name)).toEqual([
-      "REPLY",
-      "IGNORE",
-      "STOP",
+      ...CORE_PLANNER_TERMINALS.map((tool) => tool.name),
       "DISCOVER_ACTIONS",
       "BRIEF",
     ]);

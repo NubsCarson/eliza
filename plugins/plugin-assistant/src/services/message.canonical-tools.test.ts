@@ -8,6 +8,7 @@ import type { Action } from "@elizaos/core";
 import {
   AgentRuntime,
   actionToJsonSchema,
+  CORE_PLANNER_TERMINALS,
   composedPromotedSubactionDescription,
   createContextObject,
   type JsonSchema,
@@ -85,9 +86,7 @@ describe("canonical promoted-family planner surface", () => {
       canonicalFamilies: true,
     });
     expect(tools.map((tool) => tool.name)).toEqual([
-      "REPLY",
-      "IGNORE",
-      "STOP",
+      ...CORE_PLANNER_TERMINALS.map((tool) => tool.name),
       "RECORDS",
     ]);
     const wire = JSON.parse(
@@ -133,9 +132,7 @@ describe("canonical promoted-family planner surface", () => {
       canonicalFamilies: true,
     });
     expect(tools.map((tool) => tool.name)).toEqual([
-      "REPLY",
-      "IGNORE",
-      "STOP",
+      ...CORE_PLANNER_TERMINALS.map((tool) => tool.name),
       "RECORDS",
     ]);
     expect(

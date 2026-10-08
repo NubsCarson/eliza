@@ -19,6 +19,7 @@ import type {
 } from "@elizaos/core";
 import {
   actionToJsonSchema,
+  CORE_PLANNER_TERMINALS,
   composedPromotedSubactionDescription,
   createContextObject,
   dispatchSubaction,
@@ -274,9 +275,7 @@ describe("umbrella children consolidation on the planner wire", () => {
       canonicalFamilies: true,
     });
     expect(tools.map((tool) => tool.name)).toEqual([
-      "REPLY",
-      "IGNORE",
-      "STOP",
+      ...CORE_PLANNER_TERMINALS.map((tool) => tool.name),
       "TASKS",
     ]);
     expect(collectCanonicalPlannerActions(actions)).toEqual([actions[0]]);
@@ -356,9 +355,7 @@ describe("umbrella children consolidation on the planner wire", () => {
       canonicalFamilies: true,
     });
     expect(tools.map((tool) => tool.name)).toEqual([
-      "REPLY",
-      "IGNORE",
-      "STOP",
+      ...CORE_PLANNER_TERMINALS.map((tool) => tool.name),
       "CONTACT",
       "DATABASE",
     ]);
@@ -403,9 +400,7 @@ describe("umbrella children consolidation on the planner wire", () => {
       canonicalFamilies: true,
     });
     expect(tools.map((tool) => tool.name)).toEqual([
-      "REPLY",
-      "IGNORE",
-      "STOP",
+      ...CORE_PLANNER_TERMINALS.map((tool) => tool.name),
       ...["TASKS", ...direct].sort(),
     ]);
     expect(

@@ -10,6 +10,7 @@
 import type { Action } from "@elizaos/core";
 import {
   buildPlannerToolsFromTieredActions,
+  CORE_PLANNER_TERMINALS,
   composedPromotedSubactionDescription,
   createContextObject,
   promoteSubactionsToActions,
@@ -106,9 +107,7 @@ describe("umbrella alias consolidation on the planner wire", () => {
       canonicalFamilies: true,
     });
     expect(tools.map((tool) => tool.name)).toEqual([
-      "REPLY",
-      "IGNORE",
-      "STOP",
+      ...CORE_PLANNER_TERMINALS.map((tool) => tool.name),
       "LEDGER",
     ]);
     expect(collectCanonicalPlannerActions(actions)).toEqual([actions[0]]);
@@ -160,9 +159,7 @@ describe("umbrella alias consolidation on the planner wire", () => {
       canonicalFamilies: true,
     });
     expect(tools.map((tool) => tool.name)).toEqual([
-      "REPLY",
-      "IGNORE",
-      "STOP",
+      ...CORE_PLANNER_TERMINALS.map((tool) => tool.name),
       "LEDGER_CREATE",
     ]);
     expect(
@@ -178,9 +175,7 @@ describe("umbrella alias consolidation on the planner wire", () => {
       canonicalFamilies: true,
     });
     expect(tools.map((tool) => tool.name)).toEqual([
-      "REPLY",
-      "IGNORE",
-      "STOP",
+      ...CORE_PLANNER_TERMINALS.map((tool) => tool.name),
       "LEDGER",
     ]);
     expect(
@@ -206,9 +201,7 @@ describe("umbrella alias consolidation on the planner wire", () => {
       canonicalFamilies: true,
     });
     expect(tools.map((tool) => tool.name)).toEqual([
-      "REPLY",
-      "IGNORE",
-      "STOP",
+      ...CORE_PLANNER_TERMINALS.map((tool) => tool.name),
       "LEDGER",
       "LEDGER_CREATE",
     ]);
