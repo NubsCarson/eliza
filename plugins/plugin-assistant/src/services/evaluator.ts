@@ -121,6 +121,7 @@ export const CONTEXT_INDEX_CONTINUATION_INTERVAL_MS = 30_000;
  * finds it caught up. Past this, later turns advance the index as before. */
 export const CONTEXT_INDEX_CONTINUATION_LIMIT = 16;
 const CONTEXT_INDEX_CONTINUATION_KEYS = 1024;
+const EVIDENCE_FRONTIER_CAS_ATTEMPTS = 8;
 /** Newest source createdAt any background capture of a room has observed.
  * Journals stage only captured sources, so a later source is in none of them. */
 function evidenceFrontierKey(agentId: UUID, roomId: UUID): string {
@@ -1049,8 +1050,8 @@ export class EvaluatorService extends BaseService {
                 // Source reconciliation updates evidence without resetting
                 // backoff on an already pending extraction job.
                 metadata: {
-                  updateInterval: 1000,
-                  baseInterval: 1000,
+                  updateInterval: BACKGROUND_JOB_INTERVAL_MS,
+                  baseInterval: BACKGROUND_JOB_INTERVAL_MS,
                   maxFailures: 5,
                   ...task.metadata,
                 },
@@ -1380,7 +1381,11 @@ export class EvaluatorService extends BaseService {
         newest = row.createdAt;
     if (!Number.isFinite(newest)) return;
     const key = evidenceFrontierKey(this.runtime.agentId, roomId);
-    for (let attempt = 0; attempt < 8; attempt += 1) {
+    for (
+      let attempt = 0;
+      attempt < EVIDENCE_FRONTIER_CAS_ATTEMPTS;
+      attempt += 1
+    ) {
       const current = await this.runtime.getCache<unknown>(key);
       if (typeof current === "number" && current >= newest) return;
       if (await this.runtime.compareAndSetCache(key, current, newest)) return;
@@ -1413,7 +1418,7 @@ export class EvaluatorService extends BaseService {
       : fn();
   }
   async stop(): Promise<void> {
-    // Stateless service.
+    this.indexContinuations.clear();
   }
   list(): RegisteredEvaluator[] {
     return [...this.runtime.evaluators];
