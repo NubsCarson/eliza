@@ -183,8 +183,7 @@ export function getStage1UnusableDecisionRepair(
     (terminalReask && contextRequests.length === 0) ||
     (simpleAnswer && replyText.length === 0);
   // A simple answer that stops on "into"/"the"/"and" with no closing
-  // punctuation was cut off (live 2026-10-07, zw1gd6: "...now people can
-  // deploy that cash into "). Unaddressed fragments stay silent at the send
+  // punctuation was cut off. Unaddressed fragments stay silent at the send
   // boundary; an addressed one gets this review instead of shipping.
   const endedMidClause = simpleAnswer && replyEndsMidClause(replyText);
   if (!endedWithoutAnswer && !endedMidClause) return undefined;

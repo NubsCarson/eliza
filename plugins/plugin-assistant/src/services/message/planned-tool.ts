@@ -897,12 +897,10 @@ export function collectPlannerTools(
   const turnTools = actionTools.filter(
     (tool) => !terminalNames.has(normalizeActionIdentifier(tool.name)),
   );
-  // The provider caches the tool list as a prefix, and the planner names the
-  // first offered tool in every later shared parameter description. Sorting
-  // by name put a per-turn tool first (ATTACHMENT, CALENDAR_*), so a new tool
-  // set changed every definition from position 0 (live 2026-10-07: 68 of 82
-  // first planner calls read no prompt cache). The protocol tools every turn
-  // offers lead; turn tools follow in their canonical build order.
+  // Providers cache the tool list as a prefix, and the planner names the
+  // first offered tool in every later shared parameter description. The
+  // protocol tools every turn offers lead; turn tools follow in their
+  // canonical build order.
   return [
     ...CORE_PLANNER_TERMINALS,
     ...turnTools.filter((tool) => isDiscoveryActionName(tool.name)),

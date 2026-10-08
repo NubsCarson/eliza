@@ -97,10 +97,8 @@ const CLAUSE_CONTINUING_WORDS: ReadonlySet<string> = new Set([
 
 /**
  * A multi-sentence-length reply that stops on a clause-continuing word with no
- * closing punctuation was cut off mid-sentence. Live 2026-10-07
- * (step-1791366273010-zw1gd6) an unaddressed chime-in shipped as "...now
- * people can deploy that cash into ". Short casual questions ("what are you
- * into") stay below the length floor.
+ * closing punctuation was cut off mid-sentence. Short casual questions ("what
+ * are you into") stay below the length floor.
  */
 export function replyEndsMidClause(reply: string | undefined): boolean {
   const trimmed = typeof reply === "string" ? reply.trim() : "";
