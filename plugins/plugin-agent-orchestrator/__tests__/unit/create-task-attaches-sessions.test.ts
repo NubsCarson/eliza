@@ -242,8 +242,6 @@ describe("TASKS:create attaches spawned sessions to the minted task thread", () 
   });
 
   it("marks the one-shot runner's own stop after a completed turn as teardown", async () => {
-    // The swarm coordinator posts no stop notice for a marked teardown stop,
-    // however late it handles it (live 2026-10-07 bubble-pop).
     const acp = statefulAcp();
     const runtime = runtimeWithServices({
       acp,

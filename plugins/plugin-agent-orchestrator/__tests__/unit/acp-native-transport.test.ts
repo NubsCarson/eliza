@@ -389,8 +389,6 @@ describe("NativeAcpClient JSON-RPC lifecycle", () => {
   });
 
   it("reads an error-severity AIR session failure as the turn's terminal failure", async () => {
-    // codex-acp's shape for a turn that died on an expired ChatGPT login
-    // (live 2026-10-07): end_turn, no text, the failure only in AIR metadata.
     const { client, p } = await startClient();
     const prompted = client.prompt("session-1", "build the haiku wall");
     await waitForWrites(p, 2);

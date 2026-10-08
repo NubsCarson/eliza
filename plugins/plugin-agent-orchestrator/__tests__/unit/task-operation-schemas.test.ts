@@ -111,8 +111,6 @@ describe("TASKS operation contracts", () => {
   });
 
   it("lets the planner name a per-task model that reaches the spawn", async () => {
-    // "use fable 5.1 for this" had no parameter to land in, so the configured
-    // default always ran.
     for (const name of ["TASKS_CREATE", "TASKS_SPAWN_AGENT"]) {
       expect(fields(name)).toContain("model");
     }
