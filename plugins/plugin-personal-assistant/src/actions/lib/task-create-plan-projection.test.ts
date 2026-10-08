@@ -10,8 +10,8 @@ import {
   envelopeToolSchema,
 } from "../../../../plugin-openai/utils/cerebras-tool-argument-envelope.ts";
 import {
+  buildExtractionPrompt,
   buildTaskCreatePlan,
-  taskCreatePlanGuidance,
 } from "./extract-task-plan";
 import {
   parseNativeTaskCreatePlan,
@@ -434,7 +434,7 @@ it("keeps null unknown rather than a destination guess and retains timed extract
   // fallback extractor share one contract, and neither may omit the field.
   for (const guidance of [
     TASK_CREATE_PLAN_PARAMETER.description,
-    taskCreatePlanGuidance(),
+    buildExtractionPrompt("remind me to call mom", "", "now"),
   ]) {
     expect(guidance).toContain("use null for an unknown destination");
     expect(guidance).toContain("do not omit the decision");

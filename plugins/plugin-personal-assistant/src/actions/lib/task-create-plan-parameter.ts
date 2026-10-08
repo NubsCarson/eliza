@@ -3,7 +3,7 @@ import { validateSchema } from "@elizaos/core";
 import {
   buildTaskCreatePlan,
   type ExtractedTaskCreatePlan,
-  nativeProjectionGuidance,
+  NATIVE_PROJECTION_GUIDANCE,
 } from "./extract-task-plan.js";
 import { UNDATED_TODO_EXTRACTION_GUIDANCE } from "./undated-todo-intent.js";
 
@@ -145,7 +145,7 @@ export const TASK_CREATE_PLAN_PARAMETER: ActionParameter = {
     // Required and nullable in the schema. Stated here as well because the
     // body must stay independent of title, which the field text does not say.
     "- description: always include it for mode=create. Copy an explicit requested reminder body exactly, independently of the title; use null when no separate alert body was requested. Do not silently reduce an explicit body to the title or put delivery instructions in it.",
-    `- nativeProjection: ${nativeProjectionGuidance()}`,
+    `- nativeProjection: ${NATIVE_PROJECTION_GUIDANCE}`,
     '- cadenceKind: once = a single date and/or clock time without a recurrence word; a deadline ("by the 20th", "before Friday") is once on that date, never a reason to ask for a time. weekly = named weekdays; times_per_day = only explicitly named clock times; count_per_day = a count quota without invented clock slots.',
     UNDATED_TODO_EXTRACTION_GUIDANCE,
     "- windows: wake up/before work -> morning, lunch -> afternoon, after work/dinner -> evening, before bed -> night. weekdays and dueWeekday: 0=Sun..6=Sat. timeZone: only an IANA zone the owner names.",
