@@ -47,7 +47,7 @@ it("overlays agent-entry failure replies from eliza.json on the preset's", () =>
       list: [
         {
           id: "main",
-          name: "remilio",
+          name: "Agent",
           templates: {
             insufficientCreditsReply: ENTRY_CREDITS_REPLY,
             replyUnavailableFailureReply: ENTRY_REPLY_UNAVAILABLE,
