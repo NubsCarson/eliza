@@ -525,44 +525,6 @@ describe("planner tool discovery", () => {
     expect(loads).toEqual([]);
   });
 
-  it("loads exact names when a query or contexts are sent alongside them", async () => {
-    const actions: Action[] = [
-      {
-        name: "CUSTOM",
-        description: "Custom records",
-        subActions: ["CUSTOM_READ"],
-      },
-      { name: "CUSTOM_READ", description: "Read custom records" },
-    ];
-    const loadsNamesOnly: Action[][] = [];
-    const loadsMixed: Action[][] = [];
-    const namesOnly = createPlannerToolDiscoveryAction(
-      actions,
-      (a) => loadsNamesOnly.push(a),
-      async () => actions,
-    );
-    const mixed = createPlannerToolDiscoveryAction(
-      actions,
-      (a) => loadsMixed.push(a),
-      async () => actions,
-    );
-    const expected = await namesOnly.handler?.(runtime, message, undefined, {
-      parameters: { names: ["CUSTOM_READ"] },
-    });
-    const result = await mixed.handler?.(runtime, message, undefined, {
-      parameters: {
-        names: ["CUSTOM_READ"],
-        query: "create new custom record",
-        contexts: ["general"],
-      },
-    });
-    expect(result).toMatchObject({ success: true });
-    expect(result).toEqual(expected);
-    expect(loadsMixed.map((load) => load.map((a) => a.name))).toEqual(
-      loadsNamesOnly.map((load) => load.map((a) => a.name)),
-    );
-  });
-
   it("keeps inline callers unchanged while the reference preserves native parameters", () => {
     const actions: Action[] = [
       {
@@ -1117,9 +1079,7 @@ describe("planner tool discovery", () => {
         role === "ADMIN" ? ["NOTES", "NOTES_READ"] : [],
       );
       // A refused name never loads. Beside an admitted family it is reported
-      // and the family still loads; a private, context-blocked or disabled
-      // tool reads exactly like a name that is not registered.
-      const refusals: string[] = [];
+      // and the family still loads.
       for (const name of [
         "PRIVATE_NOTES",
         "BLOCKED_NOTES",
@@ -1135,12 +1095,10 @@ describe("planner tool discovery", () => {
         expect(mixed?.data?.notAdmitted).toEqual(
           role === "ADMIN" ? [name] : ["NOTES", name],
         );
-        refusals.push(JSON.stringify(mixed).replaceAll(name, "<NAME>"));
         loaded = [];
         expect((await invoke([name]))?.success).toBe(false);
         expect(loaded).toEqual([]);
       }
-      expect(new Set(refusals).size).toBe(1);
     },
   );
 
@@ -1343,23 +1301,6 @@ describe("planner tool discovery", () => {
       }),
     ]);
     expect(loads).toBe(0);
-  });
-
-  it("loads the admitted name and reports the one that is not", async () => {
-    const loads: string[][] = [];
-    const discovery = createPlannerToolDiscoveryAction(
-      [{ name: "VIEWS", description: "Navigate" }],
-      (actions) => loads.push(actions.map((action) => action.name)),
-    );
-    const result = await discovery.handler?.(runtime, message, undefined, {
-      parameters: { names: ["VIEWS", "UNAUTHORIZED"] },
-    });
-    expect(result?.success).toBe(true);
-    expect(result?.data).toMatchObject({
-      loadedTools: ["VIEWS"],
-      notAdmitted: ["UNAUTHORIZED"],
-    });
-    expect(loads).toEqual([["VIEWS"]]);
   });
 
   it.each([

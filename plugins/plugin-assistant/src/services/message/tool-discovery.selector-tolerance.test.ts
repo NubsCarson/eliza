@@ -76,15 +76,46 @@ describe("empty selector arrays count as omitted", () => {
     expect(loads).toHaveLength(1);
   });
 
-  it("still loads exact names sent beside a query", async () => {
+  it("still loads exact names sent beside a query and contexts", async () => {
     const { call } = discoveryHarness(catalog, message);
-    const result = await call({ names: ["NOTES_LIST"], query: "create" });
+    const result = await call({
+      names: ["NOTES_LIST"],
+      query: "create",
+      contexts: ["calendar"],
+    });
     expect(result?.success).toBe(true);
     expect(result?.data?.loadedTools).toEqual(["NOTES_LIST"]);
   });
 });
 
 describe("malformed selectors", () => {
+  async function expectRefusedOnce(
+    turn: Memory,
+    params: Record<string, unknown>,
+  ) {
+    const { call, loads } = discoveryHarness(catalog, turn);
+    const result = await call(params);
+    expect(result?.success).toBe(false);
+    expect(result?.data).toMatchObject({
+      coachingFailure: true,
+      retryable: false,
+    });
+    expect(result?.error).toContain("No tools were loaded");
+    expect(loads).toEqual([]);
+    // The planner loop skips an identical repeat of a non-retryable call.
+    const repeat = { id: "repeat", name: "DISCOVER_ACTIONS", params };
+    const trajectory: PlannerTrajectory = {
+      context: { id: "turn", events: [] },
+      steps: [{ iteration: 1, toolCall: { ...repeat, id: "first" }, result }],
+      archivedSteps: [],
+      plannedQueue: [],
+      evaluatorOutputs: [],
+    };
+    expect(
+      partitionRedundantSucceededCalls([repeat], trajectory).nonRetryable,
+    ).toEqual([repeat]);
+  }
+
   it.each([
     ["a blank name beside a query", { names: [""], query: "create a note" }],
     ["a non-string name beside a query", { names: [7], query: "notes" }],
@@ -92,32 +123,10 @@ describe("malformed selectors", () => {
     ["a non-string context", { contexts: [7] }],
     ["contexts that is not an array", { contexts: "notes" }],
     ["an unknown mode beside a query", { mode: "list", query: "notes" }],
-    ["an empty load without task context", {}],
-  ])(
-    "refuses %s and the loop skips the identical repeat",
-    async (_label, params) => {
-      const { call, loads } = discoveryHarness(catalog, {
-        content: { text: "" },
-      } as Memory);
-      const result = await call(params);
-      expect(result?.success).toBe(false);
-      expect(result?.data).toMatchObject({
-        coachingFailure: true,
-        retryable: false,
-      });
-      expect(result?.error).toContain("No tools were loaded");
-      expect(loads).toEqual([]);
-      const repeat = { id: "repeat", name: "DISCOVER_ACTIONS", params };
-      const trajectory: PlannerTrajectory = {
-        context: { id: "turn", events: [] },
-        steps: [{ iteration: 1, toolCall: { ...repeat, id: "first" }, result }],
-        archivedSteps: [],
-        plannedQueue: [],
-        evaluatorOutputs: [],
-      };
-      expect(
-        partitionRedundantSucceededCalls([repeat], trajectory).nonRetryable,
-      ).toEqual([repeat]);
-    },
+  ])("refuses %s and does not retry it", (_label, params) =>
+    expectRefusedOnce(message, params),
   );
+
+  it("refuses an empty load without task context and does not retry it", () =>
+    expectRefusedOnce({ content: { text: "" } } as Memory, {}));
 });
