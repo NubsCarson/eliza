@@ -212,6 +212,7 @@ vi.mock("../lifeops/service.js", () => {
         {
           definition: {
             id: "def-1",
+            metadata: {},
             title: "workout",
             domain: "user_lifeops",
             subjectType: "owner",
@@ -859,6 +860,7 @@ describe("runLifeOperationHandler definition update targeting", () => {
       serviceState.extraDefinitions.push({
         definition: {
           id: "def-destination",
+          metadata: {},
           title: "Stretch",
           cadence: { kind: "daily", windows: ["morning"] },
           windowPolicy: { timezone: "UTC", windows: [] },
