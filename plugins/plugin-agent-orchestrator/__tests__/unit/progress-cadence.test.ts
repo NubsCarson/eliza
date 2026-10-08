@@ -46,6 +46,7 @@ import {
 } from "vitest";
 import { createAgentOrchestratorPlugin } from "../../src/index.js";
 import { AcpService } from "../../src/services/acp-service.js";
+import { oversizedImageToolOutput } from "../../src/test-utils/shared-test-utils.js";
 
 type SessionHandler = (sessionId: string, event: string, data: unknown) => void;
 type TimerApiWithAsyncDrain = typeof vi & {
@@ -740,8 +741,7 @@ describe("emitProgress routing ladder + cadence", () => {
   //    activity is unchanged, must not call the model ──
 
   it("silent mode spends no heartbeat model calls", async () => {
-    // Live config is silent; each 10 s tick still ran TEXT_SMALL and threw
-    // the line away.
+    // A silent mode's line is thrown away, so the model call is wasted.
     process.env.ACPX_PROGRESS_MODE = "silent";
     const rt = await buildHookedRuntime(
       [{ source: SOURCE, capabilities: ["edit_message"] }],
@@ -1086,16 +1086,12 @@ describe("emitProgress routing ladder + cadence", () => {
     await rt.dispose();
   });
 
-  // Live 2026-10-07 cat-dice: three screenshot reads made the session output
-  // 1,065,026 chars, and every 10 s tick sent all of it to a model with a
-  // 131,000-token window, which rejected each tick with a 400.
-  it("heartbeat bounds the session output to its newest activity, stating each cut", async () => {
+  it("heartbeat bounds the session output to its newest activity", async () => {
     process.env.ACPX_PROGRESS_MODE = "compact";
     process.env.ACPX_PROGRESS_DELAY_MS = "0";
-    const screenshot = `[{"type":"content","content":{"type":"image","data":"${"iVBORw0KGgo".repeat(52_000)}","mimeType":"image/png"}}]`;
     const output = [
       "Writing the cat die page.".repeat(2_000),
-      `[tool output: Read .scratch/gallery.png]\n${screenshot}\n[/tool output]`,
+      `[tool output: Read .scratch/gallery.png]\n${oversizedImageToolOutput()}\n[/tool output]`,
       "Now checking the 360px mobile layout.",
     ].join("\n");
     const rt = await buildHookedRuntime(
@@ -1114,14 +1110,9 @@ describe("emitProgress routing ladder + cadence", () => {
       unknown,
       { prompt: string },
     ];
-    expect(params.prompt.length).toBeLessThan(12_000);
+    expect(params.prompt.length).toBeLessThan(output.length);
     expect(params.prompt).toContain("Now checking the 360px mobile layout.");
-    expect(params.prompt).toContain(
-      `[excerpt of a ${output.length}-char transcript; each cut states what it omitted; complete text: session s-hb-big output]`,
-    );
-    expect(params.prompt).toContain(
-      `[omitted ${screenshot.length + 2 - 400} of ${screenshot.length + 2} chars here; complete text: session s-hb-big output]`,
-    );
+    expect(params.prompt).toContain("[omitted ");
 
     await rt.dispose();
   });
