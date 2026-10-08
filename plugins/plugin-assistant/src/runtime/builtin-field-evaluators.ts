@@ -134,15 +134,15 @@ export function readCompleteStringHints(raw: unknown): string[] | null {
 export const intentsFieldEvaluator: ResponseHandlerFieldEvaluator<string[]> = {
   name: "intents",
   description:
-    "One verb phrase per requested runtime outcome, including useful prerequisite reads; keep navigation and record changes separate. Omit work awaiting clarification; keep independent executable work. Empty for answers complete without execution.",
+    "One verb phrase per requested runtime outcome, including useful prerequisite reads and outcomes the reply would decline or defer; the planner checks availability. Keep navigation and record changes separate. Omit work awaiting clarification the supplied context cannot answer; keep independent executable work. Empty for answers complete without execution.",
   descriptionCompressed:
-    "One verb phrase per requested runtime outcome, including useful prerequisite reads; keep navigation and record changes separate. Omit work awaiting clarification; keep independent executable work. Empty for answers complete without execution.",
+    "One verb phrase per requested runtime outcome, including useful prerequisite reads and outcomes the reply would decline or defer; the planner checks availability. Keep navigation and record changes separate. Omit work awaiting clarification the supplied context cannot answer; keep independent executable work. Empty for answers complete without execution.",
   priority: 15,
   schema: {
     type: "array",
     items: { type: "string" },
     description:
-      "One verb phrase per requested runtime outcome, including useful prerequisite reads; keep navigation and record changes separate. Omit work awaiting clarification; keep independent executable work. Empty for answers complete without execution.",
+      "One verb phrase per requested runtime outcome, including useful prerequisite reads and outcomes the reply would decline or defer; the planner checks availability. Keep navigation and record changes separate. Omit work awaiting clarification the supplied context cannot answer; keep independent executable work. Empty for answers complete without execution.",
   },
   parse: readCompleteStringHints,
 };
@@ -227,16 +227,16 @@ export const replyTextFieldEvaluator: ResponseHandlerFieldEvaluator<string> = {
   name: "replyText",
   description:
     ACKNOWLEDGMENT_RULE +
-    " Complete answer for simple; brief acknowledgment for planned work, without unsupported completion or capability refusal. IGNORE is empty. Navigation-only replies confirm the destination is open, held until success; keep navigation intents pending. They never prove record reads or writes. Exact quotations preserve every character.",
+    " Complete answer for simple; brief acknowledgment for planned work, without unsupported completion. Never state that a capability is unavailable; the planner checks availability. IGNORE is empty. Navigation-only replies confirm the destination is open, held until success; keep navigation intents pending. They never prove record reads or writes. Exact quotations preserve every character.",
   descriptionCompressed:
     ACKNOWLEDGMENT_RULE +
-    " Complete answer for simple; brief acknowledgment for planned work, without unsupported completion or capability refusal. IGNORE is empty. Navigation-only replies confirm the destination is open, held until success; keep navigation intents pending. They never prove record reads or writes. Exact quotations preserve every character.",
+    " Complete answer for simple; brief acknowledgment for planned work, without unsupported completion. Never state that a capability is unavailable; the planner checks availability. IGNORE is empty. Navigation-only replies confirm the destination is open, held until success; keep navigation intents pending. They never prove record reads or writes. Exact quotations preserve every character.",
   priority: 20,
   schema: {
     type: "string",
     description:
       ACKNOWLEDGMENT_RULE +
-      " Complete answer for simple; brief acknowledgment for planned work, without unsupported completion or capability refusal. IGNORE is empty. Navigation-only replies confirm the destination is open, held until success; keep navigation intents pending. They never prove record reads or writes. Exact quotations preserve every character.",
+      " Complete answer for simple; brief acknowledgment for planned work, without unsupported completion. Never state that a capability is unavailable; the planner checks availability. IGNORE is empty. Navigation-only replies confirm the destination is open, held until success; keep navigation intents pending. They never prove record reads or writes. Exact quotations preserve every character.",
   },
   parse(value) {
     if (typeof value !== "string") return "";
