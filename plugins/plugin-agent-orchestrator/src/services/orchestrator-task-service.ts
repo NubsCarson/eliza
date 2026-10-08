@@ -1809,14 +1809,11 @@ export class OrchestratorTaskService extends Service {
       await this.syncSmithersRunCopies(acp, completed, prepared.sessionId);
       if (!link.keepAliveAfterComplete) {
         try {
-          // Mark the stop administrative BEFORE stopping so the swarm
-          // coordinator's `stopped` synthesis reads it as lifecycle plumbing.
-          await markSessionAdministrativelyStopped(
+          await this.stopAcpSession(
             acp,
             prepared.sessionId,
             "smithers_recovery",
           );
-          await acp.stopSession(prepared.sessionId);
         } catch (err) {
           // error-policy:J6 the graph and both durable links are already
           // completed; transport teardown cannot turn committed work into a
@@ -5722,14 +5719,7 @@ export class OrchestratorTaskService extends Service {
     } finally {
       unsubscribe?.();
       try {
-        // Mark the stop administrative BEFORE stopping so the swarm
-        // coordinator's `stopped` synthesis reads it as lifecycle plumbing.
-        await markSessionAdministrativelyStopped(
-          acp,
-          verifierSessionId,
-          "verifier_teardown",
-        );
-        await acp.stopSession(verifierSessionId);
+        await this.stopAcpSession(acp, verifierSessionId, "verifier_teardown");
       } catch (stopErr) {
         // error-policy:J6 best-effort teardown of the ephemeral verifier session;
         // a failed stop is warned and must not mask the verdict.
