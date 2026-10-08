@@ -23,6 +23,7 @@ import {
   redactBasicEmails,
   resolveStateDir,
   resolveTrajectoryGate,
+  resolveTrajectoryWriteDelayMs,
   sanitizeTrajectoryJsonObject,
   type TrajectoryActionAttemptRecord as TrajectoryActionAttempt,
   type TrajectoryLlmCallRecord as TrajectoryLlmCall,
@@ -2012,16 +2013,17 @@ export function enqueueStepWrite(
   return current;
 }
 /**
- * Queue work that waits up to `delayMs` at the tail of its owner queue so later
- * captures can join it. Any other write on the owner, an explicit flush or
- * shutdown releases it at once, so queue order and durability boundaries hold.
+ * Queue work that waits up to the trajectory write delay at the tail of its
+ * owner queue so later captures can join it. Any other write on the owner, an
+ * explicit flush or shutdown releases it at once, so queue order and durability
+ * boundaries hold.
  */
 export function enqueueDeferredStepWrite(
   runtime: IAgentRuntime,
   stepId: string,
-  delayMs: number,
   work: () => Promise<void>,
 ): Promise<void> {
+  const delayMs = resolveTrajectoryWriteDelayMs();
   if (delayMs <= 0) return enqueueStepWrite(runtime, stepId, work);
   let open!: () => void;
   const gate = new Promise<void>((resolve) => {

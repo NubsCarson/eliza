@@ -20,7 +20,6 @@ import {
   projectToolDiagnosticValue,
   type RecordedStage,
   recordedStageToSemanticStage,
-  resolveTrajectoryWriteDelayMs,
   Service,
   sanitizeTrajectoryJsonObject,
   type TrajectoryDetailRecord as Trajectory,
@@ -833,7 +832,7 @@ function enqueueTrajectoryCapture(
   trajectoryId: string,
   capture: TrajectoryCapture,
   isEnabled: () => boolean,
-): Promise<void> {
+): void {
   let batches = pendingCaptureBatches.get(runtime);
   if (!batches) {
     batches = new Map();
@@ -848,30 +847,24 @@ function enqueueTrajectoryCapture(
   ) {
     pending.captures.push(capture);
     lastWritePromises.set(runtime, pending.write);
-    return pending.write;
+    return;
   }
   const ownerBatches = batches;
   const captures = [capture];
-  const write = enqueueDeferredStepWrite(
-    runtime,
-    trajectoryId,
-    resolveTrajectoryWriteDelayMs(),
-    async () => {
-      // Freeze batch membership before the first await; arrivals during I/O
-      // belong to a later queue entry rather than mutating this transaction.
-      if (ownerBatches.get(trajectoryId)?.write === write) {
-        ownerBatches.delete(trajectoryId);
-        if (ownerBatches.size === 0) pendingCaptureBatches.delete(runtime);
-      }
-      if (!isEnabled()) return;
-      const tableReady = await ensureTrajectoriesTable(runtime);
-      if (!tableReady) return;
-      await persistTrajectoryCaptures(runtime, trajectoryId, captures);
-    },
-  );
+  const write = enqueueDeferredStepWrite(runtime, trajectoryId, async () => {
+    // Freeze batch membership before the first await; arrivals during I/O
+    // belong to a later queue entry rather than mutating this transaction.
+    if (ownerBatches.get(trajectoryId)?.write === write) {
+      ownerBatches.delete(trajectoryId);
+      if (ownerBatches.size === 0) pendingCaptureBatches.delete(runtime);
+    }
+    if (!isEnabled()) return;
+    const tableReady = await ensureTrajectoriesTable(runtime);
+    if (!tableReady) return;
+    await persistTrajectoryCaptures(runtime, trajectoryId, captures);
+  });
   ownerBatches.set(trajectoryId, { owner, captures, write });
   lastWritePromises.set(runtime, write);
-  return write;
 }
 
 async function persistTrajectoryCaptures(
