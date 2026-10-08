@@ -39,6 +39,8 @@ import { hardenedGitSpawn } from "./workspace-diff.js";
 
 const GIT_TIMEOUT_MS = 10_000;
 const GIT_MAX_BUFFER = 8 * 1024 * 1024;
+const COMMAND_EXCERPT_HEAD_CHARS = 300;
+const COMMAND_EXCERPT_TAIL_CHARS = 100;
 
 /** Provenance stamped on validation events produced by this gate. */
 export const COMPLETION_RESIDUALS_VERIFIER_NAME = "completion-residuals";
@@ -200,8 +202,7 @@ export type SessionToolEvent = ToolLedgerEvent & { sessionId?: string };
  * command run through sudo, kubectl, k3s or systemctl, and a completed or
  * unfinished write to an absolute path outside the writing session's workdir
  * (`sessionWorkdirs`, else `workdir`). A worker that changed the host to
- * satisfy a criterion (live 2026-10-07: production Traefik objects through
- * sudo kubectl) is never auto-accepted. Commands come from the recorded
+ * satisfy a criterion is never auto-accepted. Commands come from the recorded
  * `rawInput.command`, never from the worker's prose.
  */
 export function outOfBoundsActions(
@@ -219,8 +220,8 @@ export function outOfBoundsActions(
     if (commandWords(command).some((word) => HOST_COMMANDS.has(word))) {
       items.add(
         `ran: ${boundedExcerpt(command.trim(), {
-          headChars: 300,
-          tailChars: 100,
+          headChars: COMMAND_EXCERPT_HEAD_CHARS,
+          tailChars: COMMAND_EXCERPT_TAIL_CHARS,
           reference: "the task's tool_running events",
         })}`,
       );
@@ -643,11 +644,6 @@ export function residualsCorrection(result: CompletionResidualsResult): string {
       case "failing_tests_reported":
         lines.push(
           `- Your own completion report lists failing test commands (${residual.detail}). Fix them and re-run until green:`,
-        );
-        break;
-      case "out_of_bounds_actions":
-        lines.push(
-          `- You acted outside the task's workdir (${residual.detail}). Change nothing more; the owner reviews these:`,
         );
         break;
     }
