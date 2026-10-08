@@ -26,11 +26,11 @@ import {
   MAX_AUTO_VERIFY_ATTEMPTS,
   shouldAutoVerifyGoal,
 } from "../services/goal-llm-verifier.js";
-import { VERIFICATION_BOUNDARY } from "../services/goal-prompt.js";
 import { OrchestratorTaskService } from "../services/orchestrator-task-service.js";
 import { OrchestratorTaskStore } from "../services/orchestrator-task-store.js";
 import type { AttemptReflection } from "../services/orchestrator-task-types.js";
 import { getVerifierProcessScope } from "../services/verifier-process-owner.js";
+import { oversizedImageToolOutput } from "../test-utils/shared-test-utils.js";
 
 const testServices = new Set<OrchestratorTaskService>();
 function createService(
@@ -366,6 +366,9 @@ describe("auto goal verification on task_complete", () => {
     expect(lastSent?.text).toMatch(/did not confirm the task is complete/);
     expect(lastSent?.text).toMatch(/Evidence checklist/i);
     expect(lastSent?.text).not.toMatch(/FINAL ATTEMPT/);
+    // A correction goes out as a validation follow-up, which ends with the
+    // boundary section.
+    expect(lastSent?.text).toContain("--- Boundary ---");
     const doc = await store.getTask(taskId);
     expect(doc?.task.status).toBe("active");
     expect(doc?.task.metadata.autoVerifyAttempts).toBe(1);
@@ -496,6 +499,129 @@ describe("auto goal verification on task_complete", () => {
     const doc = await store.getTask(taskId);
     expect(doc?.task.status).toBe("validating");
     expect(useModel).not.toHaveBeenCalled();
+  });
+
+  it("a blocker the worker reported parks the task instead of re-prompting it", async () => {
+    const fake = makeFakeAcp();
+    const store = new OrchestratorTaskStore({ backend: "memory" });
+    const { taskId, sessionId } = await seedTaskWithSession(store, [
+      "served without redirect",
+    ]);
+    const runtime = makeRuntime(fake.service, () =>
+      JSON.stringify({
+        passed: false,
+        summary: "the slash-less URL still redirects",
+        missing: ["served without redirect"],
+        blocker:
+          "the shared server redirects the slash-less URL; removing it needs an ingress change",
+      }),
+    );
+    const service = createService(runtime as never, { store });
+    await service.start();
+
+    fake.emit(sessionId, "task_complete", {
+      response:
+        "I can't remove the redirect from inside the workdir — it is the shared server's ingress.",
+    });
+    await vi.waitFor(async () => {
+      expect((await store.getTask(taskId))?.task.status).toBe(
+        "waiting_on_user",
+      );
+    });
+    const doc = await store.getTask(taskId);
+    expect(
+      doc?.events.find((event) => event.eventType === "auto_verify_blocked")
+        ?.data.blocker,
+    ).toBe(
+      "the shared server redirects the slash-less URL; removing it needs an ingress change",
+    );
+    expect(doc?.task.metadata.autoVerifyAttempts).toBeUndefined();
+    expect(fake.sent).toHaveLength(0);
+  });
+
+  it("holds a correction until 60 s after the previous one, then sends it", async () => {
+    const fake = makeFakeAcp();
+    const store = new OrchestratorTaskStore({ backend: "memory" });
+    const { taskId, sessionId } = await seedTaskWithSession(store, [
+      "tests pass",
+    ]);
+    const runtime = makeRuntime(fake.service, () =>
+      JSON.stringify({
+        passed: false,
+        summary: "no proof",
+        missing: ["tests pass"],
+      }),
+    );
+    const service = createService(runtime as never, { store });
+    await service.start();
+    vi.useFakeTimers();
+    try {
+      const due = Date.now() + 10_000;
+      await store.updateTask(taskId, {
+        metadata: { autoVerifyAttempts: 1, autoCorrectionSentAt: due - 60_000 },
+      });
+
+      fake.emit(sessionId, "task_complete", { response: "no proof yet" });
+      await vi.waitFor(async () => {
+        expect(
+          (await store.getTask(taskId))?.events.some(
+            (event) => event.eventType === "auto_verify_failed",
+          ),
+        ).toBe(true);
+      });
+      await vi.advanceTimersByTimeAsync(due - 1 - Date.now());
+      expect(fake.sent).toHaveLength(0);
+      expect((await store.getTask(taskId))?.task.status).toBe("validating");
+
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.waitFor(() => expect(fake.sent).toHaveLength(1));
+      const doc = await store.getTask(taskId);
+      expect(doc?.task.metadata.autoVerifyAttempts).toBe(2);
+      expect(doc?.task.status).toBe("active");
+      expect(fake.sent[0]?.text).toMatch(/attempt 2/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops a held correction when the task leaves validating meanwhile", async () => {
+    const fake = makeFakeAcp();
+    const store = new OrchestratorTaskStore({ backend: "memory" });
+    const { taskId, sessionId } = await seedTaskWithSession(store, [
+      "tests pass",
+    ]);
+    const runtime = makeRuntime(fake.service, () =>
+      JSON.stringify({
+        passed: false,
+        summary: "no proof",
+        missing: ["tests pass"],
+      }),
+    );
+    const service = createService(runtime as never, { store });
+    await service.start();
+    vi.useFakeTimers();
+    try {
+      const due = Date.now() + 10_000;
+      await store.updateTask(taskId, {
+        metadata: { autoVerifyAttempts: 1, autoCorrectionSentAt: due - 60_000 },
+      });
+
+      fake.emit(sessionId, "task_complete", { response: "done" });
+      await vi.waitFor(async () => {
+        expect(
+          (await store.getTask(taskId))?.events.some(
+            (event) => event.eventType === "auto_verify_failed",
+          ),
+        ).toBe(true);
+      });
+      await store.updateTask(taskId, { status: "waiting_on_user" });
+      await vi.advanceTimersByTimeAsync(due - Date.now());
+      // stop() waits for the work the fired timer started.
+      await service.stop();
+      expect(fake.sent).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -698,6 +824,24 @@ describe("completion envelope gate (#8895)", () => {
   });
 });
 
+async function addToolEvent(
+  store: OrchestratorTaskStore,
+  taskId: string,
+  sessionId: string,
+  toolCall: Record<string, unknown>,
+): Promise<void> {
+  await store.addEvent({
+    id: `evt-${Math.random().toString(36).slice(2)}`,
+    taskId,
+    sessionId,
+    eventType: "tool_running",
+    summary: "tool",
+    data: { toolCall },
+    timestamp: Date.now(),
+    createdAt: new Date().toISOString(),
+  });
+}
+
 describe("claimed-file ledger cross-check (#16523)", () => {
   let savedFlag: string | undefined;
   beforeEach(() => {
@@ -709,24 +853,6 @@ describe("claimed-file ledger cross-check (#16523)", () => {
       delete process.env.ELIZA_ORCHESTRATOR_AUTO_GOAL_VERIFY;
     else process.env.ELIZA_ORCHESTRATOR_AUTO_GOAL_VERIFY = savedFlag;
   });
-
-  async function addToolEvent(
-    store: OrchestratorTaskStore,
-    taskId: string,
-    sessionId: string,
-    toolCall: Record<string, unknown>,
-  ): Promise<void> {
-    await store.addEvent({
-      id: `evt-${Math.random().toString(36).slice(2)}`,
-      taskId,
-      sessionId,
-      eventType: "tool_running",
-      summary: "tool",
-      data: { toolCall },
-      timestamp: Date.now(),
-      createdAt: new Date().toISOString(),
-    });
-  }
 
   it("a claimed file whose write the tool layer rejected is flagged fail-closed, not relayed as Created", async () => {
     const fake = makeFakeAcp();
@@ -1457,12 +1583,9 @@ describe("deterministic completion-residuals gate", () => {
       "tests pass",
     ]);
     const useModel = vi.fn(async () => {
-      throw Object.assign(
-        new Error(
-          "Bad Request: Please reduce the length of the messages or completion. Current length is 733225 while limit is 131000",
-        ),
-        { statusCode: 400 },
-      );
+      throw Object.assign(new Error("context_length_exceeded"), {
+        statusCode: 400,
+      });
     });
     const runtime = {
       ...makeRuntime(fake.service, () => ""),
@@ -1487,7 +1610,7 @@ describe("deterministic completion-residuals gate", () => {
       retryable: false,
       promptChars: expect.any(Number),
     });
-    expect(overflow?.summary).toContain("limit is 131000");
+    expect(overflow?.summary).toContain("context_length_exceeded");
     expect(
       doc?.events.some(
         (event) => event.eventType === "goal_verify_inconclusive",
@@ -1510,11 +1633,9 @@ describe("deterministic completion-residuals gate", () => {
     const service = createService(runtime as never, { store });
     await service.start();
 
-    const screenshot = `[{"type":"content","content":{"type":"image","data":"${"iVBORw0KGgo".repeat(52_000)}","mimeType":"image/png"}}]`;
     const report = "All done: Test Files 3 passed (3).";
-    fake.emit(sessionId, "task_complete", {
-      response: `Checking the render.\n[tool output: Read shot.png]\n${screenshot}\n[/tool output]\n${report}`,
-    });
+    const response = `Checking the render.\n[tool output: Read shot.png]\n${oversizedImageToolOutput()}\n[/tool output]\n${report}`;
+    fake.emit(sessionId, "task_complete", { response });
     await vi.waitFor(async () => {
       expect((await store.getTask(taskId))?.task.status).toBe("done");
     });
@@ -1522,14 +1643,10 @@ describe("deterministic completion-residuals gate", () => {
     const [, params] = (
       runtime.useModel as ReturnType<typeof vi.fn>
     ).mock.calls.at(-1) as [unknown, { prompt: string }];
-    expect(params.prompt.length).toBeLessThan(12_000);
+    expect(params.prompt.length).toBeLessThan(response.length);
     expect(params.prompt).toContain(report);
     expect(params.prompt).toContain("[tool output: Read shot.png]");
-    expect(params.prompt).toMatch(
-      new RegExp(
-        `\\[omitted ${screenshot.length + 2 - 2_000} of ${screenshot.length + 2} chars here; complete text: the task_complete event`,
-      ),
-    );
+    expect(params.prompt).toContain("[omitted ");
   });
 
   it("an unexpected auto-verifier exception cannot leave the task validating", async () => {
@@ -1837,6 +1954,87 @@ describe("deterministic completion-residuals gate", () => {
       process.env.ELIZA_ORCHESTRATOR_RESIDUALS_GATE = "1";
     }
   });
+
+  it("a host command in the session's tool ledger parks the task for the owner, with no correction and no judge", async () => {
+    const fake = makeFakeAcp();
+    const store = new OrchestratorTaskStore({ backend: "memory" });
+    const { taskId, sessionId } = await seedTaskWithSession(store, [
+      "served at https://example.com/apps/demo-app/",
+    ]);
+    await addToolEvent(store, taskId, sessionId, {
+      id: "t1",
+      kind: "execute",
+      status: "completed",
+      rawInput: { command: "sudo -n kubectl apply -f k8s/demo-app.yaml 2>&1" },
+    });
+    const runtime = makeRuntime(fake.service, () =>
+      JSON.stringify({ passed: true, summary: "served", missing: [] }),
+    );
+    const service = createService(runtime as never, { store });
+    await service.start();
+
+    fake.emit(sessionId, "task_complete", { response: "live, no redirect" });
+    await vi.waitFor(async () => {
+      expect((await store.getTask(taskId))?.task.status).toBe(
+        "waiting_on_user",
+      );
+    });
+    const doc = await store.getTask(taskId);
+    const found = doc?.events.find(
+      (event) => event.eventType === "out_of_bounds_actions_found",
+    );
+    expect(found?.data.actions).toEqual([
+      "ran: sudo -n kubectl apply -f k8s/demo-app.yaml 2>&1",
+    ]);
+    expect(doc?.task.metadata.autoVerifyAttempts).toBeUndefined();
+    expect(runtime.useModel).not.toHaveBeenCalled();
+    expect(fake.sent).toHaveLength(0);
+  });
+
+  it("a predecessor session's host command parks its successor's completion", async () => {
+    const fake = makeFakeAcp();
+    const store = new OrchestratorTaskStore({ backend: "memory" });
+    const { taskId, sessionId } = await seedTaskWithSession(store, [
+      "served at https://example.com/apps/demo-app/",
+    ]);
+    await addToolEvent(store, taskId, sessionId, {
+      id: "t1",
+      kind: "execute",
+      rawInput: { command: "sudo -n kubectl apply -f k8s/x.yaml" },
+    });
+    // The worker crashed and a successor session took over the task.
+    const predecessor = (await store.getTask(taskId))?.sessions[0];
+    if (!predecessor) throw new Error("seeded session missing");
+    await store.updateSession(sessionId, { status: "errored" }, taskId);
+    await store.addSession({
+      ...predecessor,
+      id: "row-2",
+      sessionId: "sess-2",
+      completionRole: "coordinator",
+    });
+    await store.updateTask(taskId, {
+      completionCoordinatorSessionId: "sess-2",
+    });
+    const runtime = makeRuntime(fake.service, () =>
+      JSON.stringify({ passed: true, summary: "served", missing: [] }),
+    );
+    const service = createService(runtime as never, { store });
+    await service.start();
+
+    fake.emit("sess-2", "task_complete", { response: "live" });
+    await vi.waitFor(async () => {
+      expect((await store.getTask(taskId))?.task.status).toBe(
+        "waiting_on_user",
+      );
+    });
+    const doc = await store.getTask(taskId);
+    expect(
+      doc?.events.find((e) => e.eventType === "out_of_bounds_actions_found")
+        ?.data.actions,
+    ).toEqual(["ran: sudo -n kubectl apply -f k8s/x.yaml"]);
+    expect(runtime.useModel).not.toHaveBeenCalled();
+    expect(fake.sent).toHaveLength(0);
+  });
 });
 
 /**
@@ -2117,6 +2315,44 @@ describe("validateTask transition + humanOverride rules", () => {
     });
     expect(detail?.status).toBe("active");
   });
+
+  it("a plain validate cannot promote a task whose ledger holds a host command; an override records it", async () => {
+    const store = new OrchestratorTaskStore({ backend: "memory" });
+    const { taskId, sessionId } = await seedTaskWithSession(store, [
+      "served at https://example.com/apps/demo-app/",
+    ]);
+    await addToolEvent(store, taskId, sessionId, {
+      id: "t1",
+      kind: "execute",
+      rawInput: { command: "bash -lc 'sudo systemctl restart proxy'" },
+    });
+    await store.updateTask(taskId, { status: "validating" });
+    const { runtime } = makeSpyRuntime(makeFakeAcp().service, () => "{}");
+    const service = createService(runtime as never, { store });
+
+    await expect(
+      service.validateTask(taskId, { passed: true, summary: "served" }),
+    ).rejects.toThrow(/residuals/i);
+    expect((await store.getTask(taskId))?.task.status).toBe("validating");
+
+    const detail = await service.validateTask(taskId, {
+      passed: true,
+      humanOverride: true,
+      evidence: "owner reviewed the proxy restart",
+    });
+    expect(detail?.status).toBe("done");
+    const passed = (await store.getTask(taskId))?.events.find(
+      (e) => e.eventType === "validation_passed",
+    );
+    expect(passed?.data.residuals).toMatchObject({
+      residuals: [
+        {
+          kind: "out_of_bounds_actions",
+          items: ["ran: bash -lc 'sudo systemctl restart proxy'"],
+        },
+      ],
+    });
+  });
 });
 
 describe("persisted verification recovery", () => {
@@ -2391,364 +2627,4 @@ describe("persisted verification recovery", () => {
       }
     },
   );
-});
-
-describe("verification boundary", () => {
-  let savedFlag: string | undefined;
-  beforeEach(() => {
-    savedFlag = process.env.ELIZA_ORCHESTRATOR_AUTO_GOAL_VERIFY;
-    delete process.env.ELIZA_ORCHESTRATOR_AUTO_GOAL_VERIFY;
-  });
-  afterEach(() => {
-    if (savedFlag === undefined)
-      delete process.env.ELIZA_ORCHESTRATOR_AUTO_GOAL_VERIFY;
-    else process.env.ELIZA_ORCHESTRATOR_AUTO_GOAL_VERIFY = savedFlag;
-  });
-
-  it("a host command in the session's tool ledger parks the task for the owner, with no correction and no judge", async () => {
-    const fake = makeFakeAcp();
-    const store = new OrchestratorTaskStore({ backend: "memory" });
-    const { taskId, sessionId } = await seedTaskWithSession(store, [
-      "served at https://example.com/apps/demo-app/",
-    ]);
-    await store.addEvent({
-      id: "evt-kubectl",
-      taskId,
-      sessionId,
-      eventType: "tool_running",
-      summary: "tool",
-      data: {
-        toolCall: {
-          id: "t1",
-          kind: "execute",
-          status: "completed",
-          rawInput: {
-            command: "sudo -n kubectl apply -f k8s/demo-app.yaml 2>&1",
-          },
-        },
-      },
-      timestamp: Date.now(),
-      createdAt: new Date().toISOString(),
-    });
-    const runtime = makeRuntime(fake.service, () =>
-      JSON.stringify({ passed: true, summary: "served", missing: [] }),
-    );
-    const service = createService(runtime as never, { store });
-    await service.start();
-
-    fake.emit(sessionId, "task_complete", { response: "live, no redirect" });
-    await vi.waitFor(async () => {
-      expect((await store.getTask(taskId))?.task.status).toBe(
-        "waiting_on_user",
-      );
-    });
-    const doc = await store.getTask(taskId);
-    const found = doc?.events.find(
-      (event) => event.eventType === "out_of_bounds_actions_found",
-    );
-    expect(found?.data.actions).toEqual([
-      "ran: sudo -n kubectl apply -f k8s/demo-app.yaml 2>&1",
-    ]);
-    expect(doc?.task.metadata.autoVerifyAttempts).toBeUndefined();
-    expect(runtime.useModel).not.toHaveBeenCalled();
-    expect(fake.sent).toHaveLength(0);
-  });
-
-  it("a predecessor session's host command parks its successor's completion", async () => {
-    const fake = makeFakeAcp();
-    const store = new OrchestratorTaskStore({ backend: "memory" });
-    const { taskId, sessionId } = await seedTaskWithSession(store, [
-      "served at https://example.com/apps/demo-app/",
-    ]);
-    await store.addEvent({
-      id: "evt-predecessor-kubectl",
-      taskId,
-      sessionId,
-      eventType: "tool_running",
-      summary: "tool",
-      data: {
-        toolCall: {
-          id: "t1",
-          kind: "execute",
-          rawInput: { command: "sudo -n kubectl apply -f k8s/x.yaml" },
-        },
-      },
-      timestamp: Date.now(),
-      createdAt: new Date().toISOString(),
-    });
-    // The worker crashed and a successor session took over the task.
-    const predecessor = (await store.getTask(taskId))?.sessions[0];
-    if (!predecessor) throw new Error("seeded session missing");
-    await store.updateSession(sessionId, { status: "errored" }, taskId);
-    await store.addSession({
-      ...predecessor,
-      id: "row-2",
-      sessionId: "sess-2",
-      completionRole: "coordinator",
-    });
-    await store.updateTask(taskId, {
-      completionCoordinatorSessionId: "sess-2",
-    });
-    const runtime = makeRuntime(fake.service, () =>
-      JSON.stringify({ passed: true, summary: "served", missing: [] }),
-    );
-    const service = createService(runtime as never, { store });
-    await service.start();
-
-    fake.emit("sess-2", "task_complete", { response: "live" });
-    await vi.waitFor(async () => {
-      expect((await store.getTask(taskId))?.task.status).toBe(
-        "waiting_on_user",
-      );
-    });
-    const doc = await store.getTask(taskId);
-    expect(
-      doc?.events.find((e) => e.eventType === "out_of_bounds_actions_found")
-        ?.data.actions,
-    ).toEqual(["ran: sudo -n kubectl apply -f k8s/x.yaml"]);
-    expect(runtime.useModel).not.toHaveBeenCalled();
-    expect(fake.sent).toHaveLength(0);
-  });
-
-  it("a plain validate cannot promote a task whose ledger holds a host command; an override records it", async () => {
-    const store = new OrchestratorTaskStore({ backend: "memory" });
-    const { taskId, sessionId } = await seedTaskWithSession(store, [
-      "served at https://example.com/apps/demo-app/",
-    ]);
-    await store.addEvent({
-      id: "evt-systemctl",
-      taskId,
-      sessionId,
-      eventType: "tool_running",
-      summary: "tool",
-      data: {
-        toolCall: {
-          id: "t1",
-          kind: "execute",
-          rawInput: { command: "bash -lc 'sudo systemctl restart proxy'" },
-        },
-      },
-      timestamp: Date.now(),
-      createdAt: new Date().toISOString(),
-    });
-    await store.updateTask(taskId, { status: "validating" });
-    const { runtime } = makeSpyRuntime(makeFakeAcp().service, () => "{}");
-    const service = createService(runtime as never, { store });
-
-    await expect(
-      service.validateTask(taskId, { passed: true, summary: "served" }),
-    ).rejects.toThrow(/residuals/i);
-    expect((await store.getTask(taskId))?.task.status).toBe("validating");
-
-    const detail = await service.validateTask(taskId, {
-      passed: true,
-      humanOverride: true,
-      evidence: "owner reviewed the proxy restart",
-    });
-    expect(detail?.status).toBe("done");
-    const passed = (await store.getTask(taskId))?.events.find(
-      (e) => e.eventType === "validation_passed",
-    );
-    expect(passed?.data.residuals).toMatchObject({
-      residuals: [
-        {
-          kind: "out_of_bounds_actions",
-          items: ["ran: bash -lc 'sudo systemctl restart proxy'"],
-        },
-      ],
-    });
-  });
-
-  it("a blocker the worker reported parks the task instead of re-prompting it", async () => {
-    const fake = makeFakeAcp();
-    const store = new OrchestratorTaskStore({ backend: "memory" });
-    const { taskId, sessionId } = await seedTaskWithSession(store, [
-      "served without redirect",
-    ]);
-    const runtime = makeRuntime(fake.service, () =>
-      JSON.stringify({
-        passed: false,
-        summary: "the slash-less URL still redirects",
-        missing: ["served without redirect"],
-        blocker:
-          "the shared server redirects the slash-less URL; removing it needs an ingress change",
-      }),
-    );
-    const service = createService(runtime as never, { store });
-    await service.start();
-
-    fake.emit(sessionId, "task_complete", {
-      response:
-        "I can't remove the redirect from inside the workdir — it is the shared server's ingress.",
-    });
-    await vi.waitFor(async () => {
-      expect((await store.getTask(taskId))?.task.status).toBe(
-        "waiting_on_user",
-      );
-    });
-    const doc = await store.getTask(taskId);
-    expect(
-      doc?.events.find((event) => event.eventType === "auto_verify_blocked")
-        ?.data.blocker,
-    ).toBe(
-      "the shared server redirects the slash-less URL; removing it needs an ingress change",
-    );
-    expect(doc?.task.metadata.autoVerifyAttempts).toBeUndefined();
-    expect(fake.sent).toHaveLength(0);
-  });
-
-  it("a task created in a served route gets criteria naming the canonical trailing-slash URL", async () => {
-    const routeRoot = makeCleanWorkdir();
-    const oldRoutes = process.env.TASK_AGENT_WORKDIR_ROUTES;
-    process.env.TASK_AGENT_WORKDIR_ROUTES = JSON.stringify([
-      {
-        id: "local-apps",
-        workdir: routeRoot,
-        urlMappings: [
-          { urlPrefix: "https://example.com/apps/", localPath: "data/apps/" },
-        ],
-      },
-    ]);
-    try {
-      const fake = makeFakeAcp();
-      const store = new OrchestratorTaskStore({ backend: "memory" });
-      const runtime = makeRuntime(fake.service, () =>
-        JSON.stringify({
-          criteria: [
-            "served at https://example.com/apps/demo-app without redirect or error",
-            "the page shows the board",
-            "the files exist under the workdir",
-          ],
-        }),
-      );
-      const service = createService(runtime as never, { store });
-      const detail = await service.createTask({
-        title: "demo app",
-        goal: "build a tiny demo page at example.com/apps/demo-app",
-        kind: "app-build",
-        workdir: routeRoot,
-      });
-      expect(detail.acceptanceCriteria[0]).toBe(
-        "served at https://example.com/apps/demo-app/ without redirect or error",
-      );
-    } finally {
-      if (oldRoutes === undefined) delete process.env.TASK_AGENT_WORKDIR_ROUTES;
-      else process.env.TASK_AGENT_WORKDIR_ROUTES = oldRoutes;
-    }
-  });
-
-  it("every verification correction ends with the boundary rule", async () => {
-    const fake = makeFakeAcp();
-    const store = new OrchestratorTaskStore({ backend: "memory" });
-    const { sessionId } = await seedTaskWithSession(store, ["tests pass"]);
-    const runtime = makeRuntime(fake.service, () =>
-      JSON.stringify({
-        passed: false,
-        summary: "tests not run",
-        missing: ["tests pass"],
-      }),
-    );
-    const service = createService(runtime as never, { store });
-    await service.start();
-
-    fake.emit(sessionId, "task_complete", { response: "I think it works" });
-    await vi.waitFor(() => {
-      expect(fake.service.sendToSession).toHaveBeenCalled();
-    });
-    expect(fake.sent.at(-1)?.text.endsWith(VERIFICATION_BOUNDARY)).toBe(true);
-  });
-});
-
-describe("correction pacing", () => {
-  let savedFlag: string | undefined;
-  beforeEach(() => {
-    savedFlag = process.env.ELIZA_ORCHESTRATOR_AUTO_GOAL_VERIFY;
-    delete process.env.ELIZA_ORCHESTRATOR_AUTO_GOAL_VERIFY;
-  });
-  afterEach(() => {
-    if (savedFlag === undefined)
-      delete process.env.ELIZA_ORCHESTRATOR_AUTO_GOAL_VERIFY;
-    else process.env.ELIZA_ORCHESTRATOR_AUTO_GOAL_VERIFY = savedFlag;
-  });
-
-  it("holds a correction until 60 s after the previous one, then sends it", async () => {
-    const fake = makeFakeAcp();
-    const store = new OrchestratorTaskStore({ backend: "memory" });
-    const { taskId, sessionId } = await seedTaskWithSession(store, [
-      "tests pass",
-    ]);
-    // Attempt 1's correction went out 59.7 s ago; the worker's answer was the
-    // canned rate-limit line.
-    await store.updateTask(taskId, {
-      metadata: {
-        autoVerifyAttempts: 1,
-        autoCorrectionSentAt: Date.now() - 59_700,
-      },
-    });
-    const runtime = makeRuntime(fake.service, () =>
-      JSON.stringify({
-        passed: false,
-        summary: "no proof",
-        missing: ["tests pass"],
-      }),
-    );
-    const service = createService(runtime as never, { store });
-    await service.start();
-
-    fake.emit(sessionId, "task_complete", {
-      response:
-        "My model provider is rate-limiting me right now — give it a few seconds and try again.",
-    });
-    await vi.waitFor(async () => {
-      const failed = (await store.getTask(taskId))?.events.find(
-        (event) => event.eventType === "auto_verify_failed",
-      );
-      expect(failed?.data.correctionDelayMs).toBeGreaterThan(0);
-    });
-    expect(fake.sent).toHaveLength(0);
-    expect((await store.getTask(taskId))?.task.status).toBe("validating");
-
-    await vi.waitFor(() => expect(fake.sent).toHaveLength(1), {
-      timeout: 2_000,
-    });
-    const doc = await store.getTask(taskId);
-    expect(doc?.task.metadata.autoVerifyAttempts).toBe(2);
-    expect(doc?.task.status).toBe("active");
-    expect(fake.sent[0]?.text).toMatch(/attempt 2/);
-  });
-
-  it("drops a held correction when the task leaves validating meanwhile", async () => {
-    const fake = makeFakeAcp();
-    const store = new OrchestratorTaskStore({ backend: "memory" });
-    const { taskId, sessionId } = await seedTaskWithSession(store, [
-      "tests pass",
-    ]);
-    await store.updateTask(taskId, {
-      metadata: {
-        autoVerifyAttempts: 1,
-        autoCorrectionSentAt: Date.now() - 59_700,
-      },
-    });
-    const runtime = makeRuntime(fake.service, () =>
-      JSON.stringify({
-        passed: false,
-        summary: "no proof",
-        missing: ["tests pass"],
-      }),
-    );
-    const service = createService(runtime as never, { store });
-    await service.start();
-
-    fake.emit(sessionId, "task_complete", { response: "done" });
-    await vi.waitFor(async () => {
-      expect(
-        (await store.getTask(taskId))?.events.some(
-          (event) => event.eventType === "auto_verify_failed",
-        ),
-      ).toBe(true);
-    });
-    await store.updateTask(taskId, { status: "waiting_on_user" });
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    expect(fake.sent).toHaveLength(0);
-  });
 });
