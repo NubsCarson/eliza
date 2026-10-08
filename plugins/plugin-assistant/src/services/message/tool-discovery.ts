@@ -214,6 +214,20 @@ export function createPlannerToolDiscoveryAction(
       let contexts = isObjectRecord(callOptions?.parameters)
         ? callOptions.parameters.contexts
         : undefined;
+      // An empty array selects nothing: `contexts: []` scopes no domain, and
+      // `names: []` beside a query or contexts names no tool. Both were
+      // refused as "query and/or contexts, or exact names, not both" although
+      // the planner had sent one selector (live 2026-10-08,
+      // step-1791429033817-826yz3: {contexts: []} once and {names: [], query}
+      // twice while it looked for the tool that builds a web page).
+      if (Array.isArray(contexts) && contexts.length === 0)
+        contexts = undefined;
+      if (
+        Array.isArray(names) &&
+        names.length === 0 &&
+        (query !== undefined || contexts !== undefined)
+      )
+        names = undefined;
       // Exact names are the stronger request: when a planner also sends a
       // query or contexts, load the named tools instead of rejecting the call.
       // Live 2026-10-07: qwen sent {names: ["NOTES_CREATE"], query} three
@@ -268,16 +282,17 @@ export function createPlannerToolDiscoveryAction(
             (typeof query !== "string" || !query.trim())) ||
           (contexts !== undefined &&
             (!Array.isArray(contexts) ||
-              contexts.length === 0 ||
               !contexts.every(
                 (context): context is string =>
                   typeof context === "string" && context.trim().length > 0,
               )))
         ) {
+          // Reached only by malformed selectors: valid names beside a query
+          // load the names, and empty arrays count as omitted.
           return {
             success: false,
             error:
-              "Use query and/or contexts, or exact names, not both. No tools were loaded.",
+              "Malformed selectors. Retry with either query (a non-empty string, optionally with contexts as an array of domain IDs) or names (an array of exact tool names), and mode load or describe. No tools were loaded.",
             data: {
               readOnlyOperation: true,
               coachingFailure: true,
