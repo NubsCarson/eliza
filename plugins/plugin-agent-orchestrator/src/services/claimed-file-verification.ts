@@ -119,16 +119,15 @@ function isMutatingCall(toolCall: Record<string, unknown>): boolean {
   return WRITE_CONTENT_KEYS.some((key) => key in rawInput);
 }
 
-/**
- * Fold recorded `tool_running`/`tool_result` events into a write ledger.
- * Events for one tool call arrive as a series (initial submission, enriched
- * updates, terminal status); the LAST recorded status per call id wins, and
- * the call's path set is the union across its updates (the initial
- * submission often has an empty `rawInput`, enriched later).
- */
-export function extractWriteLedger(events: ToolLedgerEvent[]): WriteLedger {
-  const byCall = new Map<string, { paths: Set<string>; status?: string }>();
-  let anonymousIndex = 0;
+/** The tool call of every recorded `tool_running`/`tool_result` event, with
+ *  the arguments it was submitted with. */
+export function* recordedToolCalls(
+  events: readonly ToolLedgerEvent[],
+): Generator<{
+  event: ToolLedgerEvent;
+  toolCall: Record<string, unknown>;
+  rawInput: Record<string, unknown>;
+}> {
   for (const event of events) {
     if (
       event.eventType !== "tool_running" &&
@@ -139,6 +138,25 @@ export function extractWriteLedger(events: ToolLedgerEvent[]): WriteLedger {
     const toolCall = isRecord(event.data.toolCall)
       ? event.data.toolCall
       : event.data;
+    yield {
+      event,
+      toolCall,
+      rawInput: isRecord(toolCall.rawInput) ? toolCall.rawInput : {},
+    };
+  }
+}
+
+/**
+ * Fold recorded `tool_running`/`tool_result` events into a write ledger.
+ * Events for one tool call arrive as a series (initial submission, enriched
+ * updates, terminal status); the LAST recorded status per call id wins, and
+ * the call's path set is the union across its updates (the initial
+ * submission often has an empty `rawInput`, enriched later).
+ */
+export function extractWriteLedger(events: ToolLedgerEvent[]): WriteLedger {
+  const byCall = new Map<string, { paths: Set<string>; status?: string }>();
+  let anonymousIndex = 0;
+  for (const { toolCall } of recordedToolCalls(events)) {
     if (!isMutatingCall(toolCall)) continue;
     // A call without an id cannot be folded across updates; give it a unique
     // slot so its own status still classifies its paths.

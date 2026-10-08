@@ -27,6 +27,7 @@ import { statSync } from "node:fs";
 import * as path from "node:path";
 import {
   extractWriteLedger,
+  recordedToolCalls,
   type ToolLedgerEvent,
 } from "./claimed-file-verification.js";
 import {
@@ -209,21 +210,7 @@ export function outOfBoundsActions(
   sessionWorkdirs: Readonly<Record<string, string>> = {},
 ): string[] {
   const items = new Set<string>();
-  for (const event of events) {
-    if (
-      event.eventType !== "tool_running" &&
-      event.eventType !== "tool_result"
-    ) {
-      continue;
-    }
-    const toolCall =
-      event.data.toolCall !== null && typeof event.data.toolCall === "object"
-        ? (event.data.toolCall as Record<string, unknown>)
-        : event.data;
-    const rawInput =
-      toolCall.rawInput !== null && typeof toolCall.rawInput === "object"
-        ? (toolCall.rawInput as Record<string, unknown>)
-        : {};
+  for (const { rawInput } of recordedToolCalls(events)) {
     const command = Array.isArray(rawInput.command)
       ? rawInput.command.filter((part) => typeof part === "string").join(" ")
       : typeof rawInput.command === "string"

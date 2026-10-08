@@ -66,6 +66,7 @@ import {
 } from "./child-terminal-result.js";
 import {
   extractWriteLedger,
+  recordedToolCalls,
   verifyClaimedFiles,
 } from "./claimed-file-verification.js";
 import {
@@ -3384,19 +3385,10 @@ export class OrchestratorTaskService extends Service {
     completedOnly = false,
   ): EvidenceSignal[] {
     const signals: EvidenceSignal[] = [];
-    for (const event of events) {
-      if (
-        event.eventType !== "tool_running" &&
-        event.eventType !== "tool_result"
-      )
-        continue;
-      const toolCall = isRecord(event.data.toolCall)
-        ? event.data.toolCall
-        : event.data;
+    for (const { event, toolCall, rawInput } of recordedToolCalls(events)) {
       if (completedOnly && !isCompletedToolEvidence(toolCall)) continue;
       const output = str(toolCall.output) ?? str(event.data.output);
       if (!output) continue;
-      const rawInput = isRecord(toolCall.rawInput) ? toolCall.rawInput : {};
       const command =
         str(rawInput.command) ??
         str(toolCall.title) ??
