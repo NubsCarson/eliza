@@ -2149,12 +2149,9 @@ export function resolveCalendarMutationCandidates(args: {
     // The only date came from the planner — its `details.date`, or a day it
     // folded into a typed query target — and it contradicts the single
     // upcoming event carrying the requested title. The user's own words name
-    // no day, so the title identifies the target and the planner's day was a
-    // mis-resolved preference (live 2026-10-07: "move the chimney thing to 4"
-    // arrived as target "chimney sweep Oct 7", today, for the friday Oct 9
-    // event). A day the user stated, even one the date parser cannot read
-    // ("the 7th"), a title match that already started, or several title
-    // matches still take the strict paths.
+    // no day, so the title identifies the target. A day the user stated, even
+    // one the date parser cannot read, a title match that already started, or
+    // several title matches still take the strict paths.
     const userTexts = args.nonPlannerDateTexts.map(dateText);
     const userStatedDate = resolveStatedTargetLocalDate({
       action: args.action,
@@ -4739,10 +4736,7 @@ export type CalendarAttendeeNotAdded = {
  * Only an address the user wrote is written as a guest. A planner-authored
  * address is never written. It blocks the create only when the destination
  * shares events with attendee addresses and the user named that guest; any
- * other create proceeds without it and reports the omission. Live 2026-10-07
- * the planner attached the owner as sam@nubilio.org to "put a car inspection
- * on my calendar" and invented marcus@unknown.com for "a call with marcus";
- * both built-in calendar creates were refused although no address was sent.
+ * other create proceeds without it and reports the omission.
  */
 export function userAuthorizedCalendarAttendees(
   attendees: CreateLifeOpsCalendarEventAttendee[] | undefined,
@@ -5519,9 +5513,8 @@ const calendarAction: CalendarHandlerAction = {
       if (!payload.interaction || typeof payload.text !== "string") {
         // `turnComplete:false` demands an evaluation after this step. Failures
         // and pauses for input or approval keep it; a settled success omits
-        // it so a planned batch can advance on its receipt. Live 2026-10-07
-        // an evaluator call (7-13K tokens, ~1 s) only re-approved the call
-        // the planner had already queued. The final reply stays model-phrased.
+        // it so a planned batch can advance on its receipt. The final reply
+        // stays model-phrased.
         const settled =
           payload.success &&
           effectReceipt.outcome !== "failed" &&
@@ -5692,11 +5685,8 @@ const calendarAction: CalendarHandlerAction = {
           state,
           message,
         );
-        // Note provenance is copied, never authored. Live 2026-10-07 the
-        // planner filled sourceNote for a plain "piano tuner friday at 3pm"
-        // request (agentId "remilio-nubilio", an all-zero hash); the service
-        // rejected it as a source conflict and paused the turn for user input
-        // the user could not give, before a replan created the event anyway.
+        // Note provenance is copied from a Notes read, never authored by the
+        // planner.
         const sourceNote = admitPlannerCalendarNoteSource({
           value: details?.sourceNote,
           notesReadReferences: notesReadSourceReferences(

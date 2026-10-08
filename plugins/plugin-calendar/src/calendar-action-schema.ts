@@ -208,11 +208,8 @@ export const CALENDAR_DETAILS_PARAMETER_SCHEMA: ActionParameterSchema = {
       type: "array",
       items: { type: "string" },
     },
-    // Shape only: the create handler grounds a reference in this turn's Notes
-    // read before the service validates it strictly. A required/pattern check
-    // here rejected the whole call first (live 2026-10-07,
-    // step-1791371123058-itbbhh: an invented reference with an empty hash cost
-    // a second planner round instead of being dropped).
+    // Shape only: the create handler grounds the reference before the service
+    // validates it strictly.
     sourceNote: {
       type: "object",
       description:
@@ -406,10 +403,8 @@ export const CALENDAR_SEARCH_DETAILS_PARAMETER_SCHEMA: ActionParameterSchema = {
 };
 
 /** A promoted delete names its event with targetKind/target, so its details
- * carry only the target's current day and scope. The complete umbrella
- * details (every create field and alias) made one CALENDAR_DELETE_EVENT tool
- * ~16K characters (live 2026-10-07, step-1791361785273-19ihr5). Lookups
- * always include hidden calendars, so that switch is not offered. */
+ * carry only the target's current day and scope. Lookups always include
+ * hidden calendars, so that switch is not offered. */
 export const CALENDAR_DELETE_DETAILS_PARAMETER_SCHEMA: ActionParameterSchema = {
   type: "object",
   properties: {

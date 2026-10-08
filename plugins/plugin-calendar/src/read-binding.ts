@@ -74,9 +74,7 @@ export const calendarReadBindingField: ResponseHandlerFieldEvaluator<
       Boolean(intents[Number(binding.intentId.slice("intent:".length)) - 1]),
     );
     // Stage 1's own domain routing outranks a read binding that no selected
-    // domain serves. Live 2026-10-07 (step-1791372682775-lmc2nv) a reminder
-    // cancel routed to [simple, todos] also bound search_events, and the
-    // forced Calendar search ran before the reminder was looked for.
+    // domain serves.
     const domains = (Array.isArray(parsed.contexts) ? parsed.contexts : [])
       .map(String)
       .filter((context) => context !== "general" && context !== "simple");
