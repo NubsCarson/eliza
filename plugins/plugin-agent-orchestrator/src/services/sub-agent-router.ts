@@ -47,6 +47,7 @@ import {
 } from "./coding-account-selection.js";
 import {
   beginPendingHandoff,
+  hasPendingHandoff,
   settlePendingHandoff,
 } from "./handoff-pending.js";
 import {
@@ -664,11 +665,6 @@ export class SubAgentRouter extends Service {
   private readonly parentAgentBuffers = new Map<string, string>();
   private readonly parentAgentDispatchCounts = new Map<string, number>();
   private readonly verifyRetryHandedOffSessions = new Set<string>();
-  // Sessions that already claimed their single verify-retry successor. Taken
-  // synchronously before the successor spawn is awaited (see
-  // retryIncompleteBuild), so a second report from the same session cannot
-  // dispatch a sibling successor while the first is still spawning.
-  private readonly verifyRetryClaimedSessions = new Set<string>();
   // Legacy-entity sweep memos (#15102). Rooms already swept this process, and
   // sessions whose origin room the spawn-time probe already resolved — both
   // FIFO-bounded like the per-session tracking maps above. A failed sweep
@@ -927,7 +923,6 @@ export class SubAgentRouter extends Service {
     this.parentAgentBuffers.clear();
     this.parentAgentDispatchCounts.clear();
     this.verifyRetryHandedOffSessions.clear();
-    this.verifyRetryClaimedSessions.clear();
     this.sweptLegacyEntityRooms.clear();
     this.legacySweepProbedSessions.clear();
     this.loopState = createRouterLoopState({
@@ -2708,19 +2703,13 @@ ${originalTask}
 
 Do not report done until every referenced URL in the final page resolves without verification errors.`;
 
-    // A session hands its work to at most ONE verify-retry successor. A
-    // keep-alive session reports task_complete again whenever it is
-    // re-prompted (the task validator's corrective prompts), and each report
-    // re-verifies the same dead URLs; reports are handled concurrently, so
-    // before this claim each one spawned its own sibling successor while the
-    // first was still spawning (live 2026-10-07: three retry-1 siblings from
-    // one session, each retrying again — six sessions for one request).
-    // A report that finds the claim taken posts nothing (true), but it does
-    // not mark the session handed off: the claimant's spawn may still fail.
-    // The claimant alone settles the outcome — handed off on success; on
-    // failure it releases the claim and posts the failure, and the session
-    // stays live so a later report can retry.
-    if (this.verifyRetryClaimedSessions.has(session.id)) {
+    // A session hands off to at most one successor: concurrent reports must
+    // not each spawn one. The pending handoff covers the spawn in flight, the
+    // handed-off mark every report after it.
+    if (
+      hasPendingHandoff(session.id) ||
+      this.verifyRetryHandedOffSessions.has(session.id)
+    ) {
       this.log(
         "info",
         "verify-retry successor already dispatched for this session; suppressing duplicate report",
@@ -2744,18 +2733,14 @@ Do not report done until every referenced URL in the final page resolves without
       });
       return false;
     }
-    // Claimed before the first await, so concurrent reports cannot both pass.
-    this.verifyRetryClaimedSessions.add(session.id);
-    pruneOldestTracked(
-      this.verifyRetryClaimedSessions,
-      PARENT_AGENT_TRACKING_CAP,
-    );
 
     // Pre-stamp the retry decision BEFORE awaiting the spawn: the retry
     // subprocess can take seconds to become ready, and the original session's
     // teardown `stopped` fires inside that window — a post-spawn-only stamp
     // (the prior shape) let synthesis post a false "stopped before
-    // completion" for a build whose retry was already in flight.
+    // completion" for a build whose retry was already in flight. The pending
+    // handoff registers before the first await, so concurrent reports cannot
+    // both pass the guard above.
     const pendingToken = await this.markHandoffPending(session.id);
     try {
       const result = await service.spawnSession({
@@ -2782,7 +2767,7 @@ Do not report done until every referenced URL in the final page resolves without
       if (spawnKey) this.noteSpawnForOrigin(spawnKey);
       // The successor exists: from here the original session's events are
       // handoff residue. Marked only here, where the spawn is known to have
-      // succeeded (see the claim above).
+      // succeeded.
       this.verifyRetryHandedOffSessions.add(session.id);
       this.log("info", "re-dispatched sub-agent after failed verification", {
         sessionId: session.id,
@@ -2802,10 +2787,9 @@ Do not report done until every referenced URL in the final page resolves without
       );
       return true;
     } catch (err) {
-      // The decision did not survive: release the claim and clear the pending
-      // marker BEFORE returning so the caller's surfaced verification failure
-      // and any later genuine stop synthesize normally.
-      this.verifyRetryClaimedSessions.delete(session.id);
+      // The decision did not survive: clear the pending marker BEFORE
+      // returning so the caller's surfaced verification failure and any later
+      // genuine stop synthesize normally, and a later report can retry.
       await this.clearHandoffPending(session.id, pendingToken);
       this.log(
         "warn",
