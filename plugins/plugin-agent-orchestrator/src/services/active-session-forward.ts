@@ -124,6 +124,12 @@ export function createActiveSessionForwardHandler(
         ownerOnly.length > 0 && !(await hasOwnerAccess(runtime, message))
           ? bound.filter((s) => !ownerOnly.includes(s))
           : bound;
+      if (reachable.length < bound.length) {
+        runtime.logger?.debug?.(
+          { src: SRC, sessionIds: ownerOnly.map((s) => s.id) },
+          "owner-only sessions skipped for a non-owner sender",
+        );
+      }
 
       // "Crowded room": more than one live sub-agent bound to this room.
       const multiParty = bound.length > 1;
