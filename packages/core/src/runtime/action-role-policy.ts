@@ -23,7 +23,8 @@ import {
  * When an exact action name appears in this policy, its declared `contextGate`
  * is bypassed and access is decided solely by whether the caller satisfies the
  * policy's minimum role. Used to whitelist actions whose upstream `contextGate`
- * is narrower than a particular deployment needs.
+ * is narrower than a particular deployment needs. A key that names an umbrella
+ * also gates its promoted virtuals, the stricter role winning.
  *
  * The policy is evaluated in exactly one place — the shared `actionGateFailure`
  * / `canActionRun` gate in `runtime/action-gate.ts` — which every
@@ -191,7 +192,8 @@ export function getActionRolePolicyWarnings(
 
 /**
  * Warn about `ACTION_ROLE_POLICY` keys that match no registered action name.
- * Policy lookup is exact-name only; similes intentionally do not authorize.
+ * A key matches by exact name only (an umbrella's key then also gates its
+ * promoted virtuals); similes intentionally do not authorize.
  * Returns the unmatched keys for tests.
  */
 export function warnOnUnmatchedActionRolePolicyKeys(

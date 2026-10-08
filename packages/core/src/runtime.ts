@@ -1545,10 +1545,9 @@ export class AgentRuntime implements IAgentRuntime {
 				.map((plugin) => this.registerPlugin(plugin)),
 		];
 		await Promise.all(pluginRegistrationPromises);
-		// Hosts register more plugins after initialize (the agent's deferred
-		// wave carries TASKS), so a key unmatched here is not yet inert. The
-		// host runs warnOnUnmatchedActionRolePolicyKeys after its last action
-		// registration instead.
+		// A host may register more actions after initialize, so a key unmatched
+		// here is not yet inert; the host runs warnOnUnmatchedActionRolePolicyKeys
+		// after its last registration.
 		for (const warning of getActionRolePolicyWarnings(this.actions)) {
 			if (warning.type === "unmatched") continue;
 			this.logger.warn(
