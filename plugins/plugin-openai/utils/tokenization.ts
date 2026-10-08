@@ -25,24 +25,24 @@ const encoders = {
   p50k_edit: p50kEdit,
 } satisfies Record<TiktokenEncoding, typeof cl100k>;
 
-function resolveTokenizerEncoding(modelName: string): typeof cl100k {
-  const normalized = modelName.toLowerCase();
-  const fallbackEncoding: SupportedEncoding = normalized.includes("4o")
-    ? "o200k_base"
-    : "cl100k_base";
+/** The model's own encoder, or undefined when js-tiktoken does not know the model. */
+function knownEncoder(modelName: string): typeof cl100k | undefined {
   try {
     return encoders[getEncodingNameForModel(modelName as TiktokenModel)];
   } catch {
     // error-policy:J3 untrusted-input sanitizing — js-tiktoken throws on model
-    // names outside its static registry (custom/newer models); fall back to the
-    // closest base encoding so token estimates stay usable instead of throwing.
-    return encoders[fallbackEncoding];
+    // names outside its static registry (custom/newer models); the explicit
+    // result is "no exact tokenizer".
+    return undefined;
   }
 }
 
-/** Count a provider-prepared request with the concrete selected model. */
-export function countTokensForModel(modelName: string, text: string): number {
-  return resolveTokenizerEncoding(modelName).encode(text).length;
+/** Falls back to the closest base encoding so token estimates stay usable. */
+function resolveTokenizerEncoding(modelName: string): typeof cl100k {
+  const fallbackEncoding: SupportedEncoding = modelName.toLowerCase().includes("4o")
+    ? "o200k_base"
+    : "cl100k_base";
+  return knownEncoder(modelName) ?? encoders[fallbackEncoding];
 }
 
 /**
@@ -54,16 +54,8 @@ export function countTokensForModel(modelName: string, text: string): number {
 export function exactTokenCounterForModel(
   modelName: string
 ): ((text: string) => number) | undefined {
-  let encoding: TiktokenEncoding;
-  try {
-    encoding = getEncodingNameForModel(modelName as TiktokenModel);
-  } catch {
-    // error-policy:J3 a model outside js-tiktoken's registry has no known
-    // encoding; the explicit result is "no exact tokenizer".
-    return undefined;
-  }
-  const encoder = encoders[encoding];
-  return (text) => encoder.encode(text).length;
+  const encoder = knownEncoder(modelName);
+  return encoder ? (text) => encoder.encode(text).length : undefined;
 }
 
 function getModelName(runtime: IAgentRuntime, modelType: ModelTypeName): string {
