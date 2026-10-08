@@ -218,9 +218,8 @@ export class DiscordTriageAdapter extends BaseMessageAdapter {
 
 		// Without a limit the service reads a channel's history until it runs
 		// out, so a sweep bounded only by `sinceMs` would walk every channel
-		// back to its first message and discard almost all of it (a "today"
-		// brief held a turn for 283 s). The boundary stops each walk at the
-		// first page that reaches the period start.
+		// back to its first message and discard almost all of it. The boundary
+		// stops each walk at the first page that reaches the period start.
 		const after =
 			limit === undefined && opts.sinceMs !== undefined
 				? snowflakeBefore(opts.sinceMs)

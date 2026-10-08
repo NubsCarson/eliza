@@ -364,9 +364,6 @@ describe("DiscordTriageAdapter", () => {
 		expect(refs.map((r) => r.externalId)).toEqual(["new"]);
 	});
 
-	// Live 2026-10-08: a "today" inbox sweep passed sinceMs and no limit, the
-	// service read every channel back to its first message, and the brief that
-	// asked for it held its turn for 283 s.
 	it("stops an unlimited sinceMs sweep at the period start instead of reading whole histories", async () => {
 		const sinceMs = Date.UTC(2026, 9, 7, 4, 0, 0);
 		// The first and the last id one millisecond can hold.
