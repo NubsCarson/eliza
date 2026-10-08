@@ -156,6 +156,10 @@ describe("Stage 1 response format", () => {
       expect(
         calls[1]?.messages.find((message) => message.role === "user")?.content,
       ).toContain(full);
+      // The re-ask echoes the first decision without the read it fulfilled.
+      const echoed = calls[1]?.messages.at(-1)?.content;
+      expect(echoed).toContain('"contexts":["simple"]');
+      expect(echoed).not.toContain("userPersonalityPreferences");
     },
   );
 
