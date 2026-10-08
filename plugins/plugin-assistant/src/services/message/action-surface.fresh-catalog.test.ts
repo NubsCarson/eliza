@@ -1,10 +1,7 @@
 /** Exercises DISCOVER_ACTIONS fresh-catalog admission through the real candidate gates. */
 import { type Action, AgentRuntime, type Memory } from "@elizaos/core";
 import { describe, expect, it, vi } from "vitest";
-import {
-  collectFreshDiscoveryActions,
-  collectV5PlannerCandidateActions,
-} from "./action-surface";
+import { collectFreshDiscoveryActions } from "./action-surface";
 
 function fixture() {
   const runtime = new AgentRuntime({
@@ -81,11 +78,6 @@ function fixture() {
   };
 }
 
-const explicitWarnings = (warn: { mock: { calls: unknown[][] } }) =>
-  warn.mock.calls.filter(([, text]) =>
-    String(text).startsWith("Explicit stage-1 candidate"),
-  );
-
 describe("DISCOVER_ACTIONS fresh catalog admission", () => {
   it("admits the full authorized catalog without explicit-candidate rejections or duplicate validation", async () => {
     const { args, warn, unavailableGeneral } = fixture();
@@ -96,7 +88,7 @@ describe("DISCOVER_ACTIONS fresh catalog admission", () => {
       "LEDGER_CREATE",
       "MEMORY_CREATE",
     ]);
-    expect(explicitWarnings(warn)).toEqual([]);
+    expect(warn).not.toHaveBeenCalled();
     expect(unavailableGeneral).toHaveBeenCalledTimes(1);
   });
 
@@ -106,33 +98,14 @@ describe("DISCOVER_ACTIONS fresh catalog admission", () => {
       ...args,
       names: ["SETTINGS_UNAVAILABLE", "MEMORY_CREATE"],
     });
-    expect(admitted.map((action) => action.name)).toContain("MEMORY_CREATE");
-    expect(admitted.map((action) => action.name)).not.toContain(
-      "SETTINGS_UNAVAILABLE",
-    );
-    const warnings = explicitWarnings(warn);
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0][0]).toMatchObject({
-      action: "SETTINGS_UNAVAILABLE",
-      candidate: "SETTINGS_UNAVAILABLE",
-      gate: "validate-returned-false",
-    });
-  });
-
-  it("admits the same actions the all-names explicit request admitted", async () => {
-    const { args, warn } = fixture();
-    const fresh = await collectFreshDiscoveryActions({ ...args, names: [] });
-    expect(explicitWarnings(warn)).toEqual([]);
-    const allNamesAsCandidates = await collectV5PlannerCandidateActions({
-      ...args,
-      candidateActions: args.runtime.actions.map((action) => action.name),
-    });
-    // The superseded request labelled every unavailable action an explicit
-    // Stage-1 rejection; admission itself must not change.
-    expect(explicitWarnings(warn).length).toBeGreaterThan(0);
-    expect(fresh.map((action) => action.name).sort()).toEqual(
-      allNamesAsCandidates.map((action) => action.name).sort(),
-    );
+    expect(admitted.map((action) => action.name)).toEqual(["MEMORY_CREATE"]);
+    expect(warn.mock.calls.map(([fields]) => fields)).toEqual([
+      expect.objectContaining({
+        action: "SETTINGS_UNAVAILABLE",
+        candidate: "SETTINGS_UNAVAILABLE",
+        gate: "validate-returned-false",
+      }),
+    ]);
   });
 
   it("still applies role gates to a fresh catalog refresh", async () => {
