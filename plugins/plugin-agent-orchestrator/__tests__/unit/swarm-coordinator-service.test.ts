@@ -25,6 +25,15 @@ import {
   type SwarmEvent,
   sessionHasRouterOrigin,
 } from "../../src/services/swarm-coordinator-service.ts";
+import { flushEventLoop } from "../../src/test-utils/shared-test-utils.ts";
+
+const ROOM = "11111111-1111-4111-8111-111111111111";
+const TASK_ROOM = "22222222-2222-4222-8222-222222222222";
+
+// A flush deep enough to drain the per-session terminal completion chain
+// (each event is 2+ awaits deep: chain .then + metadata await + eviction
+// scheduling).
+const flushChains = () => flushEventLoop(6);
 
 /** Minimal AcpService stub: captures the onSessionEvent handler so the test
  *  can drive synthetic session events through the coordinator. */
@@ -1837,13 +1846,6 @@ describe("SwarmCoordinatorService", () => {
     await coordinator.stop();
   });
 
-  // A microtask/macrotask flush deep enough to drain the per-session terminal
-  // completion chain (each event is 2+ awaits deep: chain .then + metadata
-  // await + eviction scheduling).
-  const flushChains = async () => {
-    for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
-  };
-
   it("fires swarm-complete ONCE when two terminal events for the same non-router session race the metadata await", async () => {
     // Regression (codex review, #11634): AcpService invokes listeners
     // synchronously without awaiting them, so two terminal events emitted
@@ -1987,25 +1989,19 @@ describe("SwarmCoordinatorService", () => {
   });
 });
 
-describe("SwarmCoordinatorService stop notices (bubble-pop, live 2026-10-07)", () => {
-  // Task 336444d2: the result "bubble pop is live: …" reached Discord at
-  // 11:36:36; the goal verifier then re-engaged the closed session three times
-  // (attempt 3 at 11:58:19). That turn's close reached Discord at 12:02:32 as
-  // "bubble pop toy web app — stopped before completion.".
-  const ROOM_ID = "11111111-1111-4111-8111-111111111111";
-  const TASK_ROOM_ID = "22222222-2222-4222-8222-222222222222";
-  const SESSION = "074cc6af-f37b-4fa8-b5c4-2ab2b86985f4";
-  const SPAWNED_AT = Date.parse("2026-10-07T11:33:10.404Z");
-  const RELAYED_AT = Date.parse("2026-10-07T11:36:35.157Z");
+describe("SwarmCoordinatorService stop notices", () => {
+  const SESSION = "33333333-3333-4333-8333-333333333333";
+  const SPAWNED_AT = 1_000;
+  const RELAYED_AT = 2_000;
 
   function setup(metadata: Record<string, unknown>) {
     const acp = makeAcpStub({
       agentType: "claude",
-      workdir: "/home/milady/projects/agent-home",
+      workdir: "/tmp/acp-test",
       metadata: {
-        label: "bubble pop toy web app",
-        originRoomId: ROOM_ID,
-        taskRoomId: TASK_ROOM_ID,
+        label: "demo",
+        originRoomId: ROOM,
+        taskRoomId: TASK_ROOM,
         source: "discord",
         ...metadata,
       },
@@ -2032,16 +2028,16 @@ describe("SwarmCoordinatorService stop notices (bubble-pop, live 2026-10-07)", (
       const fired = vi.fn(async () => {});
       coordinator.setSwarmCompleteCallback(fired);
 
-      // Turn 4 (verifier attempt 3) streams, completes, and is ceded.
+      // A verifier turn streams, completes, and is ceded.
       acp.emit(SESSION, "tool_running", { toolCall: { title: "Terminal" } });
-      acp.emit(SESSION, "task_complete", { response: "bubble pop is live" });
+      acp.emit(SESSION, "task_complete", { response: "the app is live" });
       await vi.advanceTimersByTimeAsync(0);
       // The event-loop backlog delays the close past the 60 s eviction that
       // drops the in-memory cession marker.
       await vi.advanceTimersByTimeAsync(60_000);
       acp.emit(SESSION, "stopped", {
         sessionId: SESSION,
-        response: "[tool output: …] bubble pop is live",
+        response: "[tool output: …] the app is live",
       });
       await vi.advanceTimersByTimeAsync(0);
 
@@ -2063,7 +2059,7 @@ describe("SwarmCoordinatorService stop notices (bubble-pop, live 2026-10-07)", (
       sessionId: SESSION,
       closedAfterReportedTurn: true,
     });
-    for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
+    await flushChains();
 
     expect(fired).not.toHaveBeenCalled();
     expect(router.relayStoppedSession).not.toHaveBeenCalled();
@@ -2086,7 +2082,7 @@ describe("SwarmCoordinatorService stop notices (bubble-pop, live 2026-10-07)", (
       exitCode: 137,
     });
     acp.emit(SESSION, "stopped", { sessionId: SESSION });
-    for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
+    await flushChains();
 
     expect(fired).not.toHaveBeenCalled();
     expect(router.relayStoppedSession).toHaveBeenCalledTimes(1);
@@ -2104,7 +2100,7 @@ describe("SwarmCoordinatorService stop notices (bubble-pop, live 2026-10-07)", (
     coordinator.setSwarmCompleteCallback(fired);
 
     acp.emit(SESSION, "stopped", { sessionId: SESSION });
-    for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
+    await flushChains();
 
     expect(fired).toHaveBeenCalledTimes(1);
     expect(fired.mock.calls[0][0]).toMatchObject({
@@ -2116,9 +2112,6 @@ describe("SwarmCoordinatorService stop notices (bubble-pop, live 2026-10-07)", (
 });
 
 describe("sessionHasRouterOrigin", () => {
-  const ROOM = "11111111-1111-4111-8111-111111111111";
-  const TASK_ROOM = "22222222-2222-4222-8222-222222222222";
-
   // The predicate takes ONLY the session metadata — the exact input
   // readOrigin(session) reads (session.metadata). It must NOT consult the
   // terminal event's data record, or it would judge a session router-owned
