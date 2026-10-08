@@ -9,11 +9,9 @@ import type {
   Action,
   ActionResult,
   AgentContext,
-  ContextObject,
   IAgentRuntime,
   Memory,
   RoleGateRole,
-  ToolDefinition,
 } from "@elizaos/core";
 import {
   actionGateRejection,
@@ -35,10 +33,7 @@ import {
   inferActionSearchContexts,
   retrieveContextualPlannerActions,
 } from "./action-surface.js";
-import {
-  collectBudgetedStageOneCandidateActions,
-  collectPlannerTools,
-} from "./planned-tool.js";
+import { collectBudgetedStageOneCandidateActions } from "./planned-tool.js";
 
 /**
  * The families DISCOVER_ACTIONS may list and load: every registered action the
@@ -701,29 +696,4 @@ export function createPlannerToolDiscoveryAction(
     },
     examples: [],
   };
-}
-
-/** Keep explicitly requested operations direct. Represent generated siblings
- * through their complete parent contract, as in initial planner assembly.
- * Callers without requested names retain the legacy expanded surface. Existing
- * definitions and backing execution actions remain unchanged. */
-export function appendDiscoveredPlannerTools(
-  context: ContextObject,
-  current: ToolDefinition[],
-  discovered: readonly Action[],
-  requestedNames?: readonly string[],
-): void {
-  const names = new Set(current.map((tool) => tool.name));
-  // Explicit child selections retain their native constraints. Named families
-  // still consolidate unselected siblings through the complete umbrella;
-  // legacy callers without names retain the flat expansion.
-  for (const tool of collectPlannerTools(context, discovered, {
-    canonicalFamilies: requestedNames !== undefined,
-    directActionNames: new Set(requestedNames),
-  })) {
-    if (!names.has(tool.name)) {
-      current.push(tool);
-      names.add(tool.name);
-    }
-  }
 }
