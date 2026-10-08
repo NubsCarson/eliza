@@ -9,7 +9,10 @@ import {
   looksLikeRawFieldTranscript,
   stripReasoningBlocks,
 } from "@elizaos/core";
-import { SIMPLE_CONTEXT_ID } from "../../runtime/message-handler";
+import {
+  isRoutingTierContext,
+  SIMPLE_CONTEXT_ID,
+} from "../../runtime/message-handler";
 import {
   PROGRESS_ONLY_ANSWER_REJECT,
   PROGRESS_ONLY_REPLY_OPENERS_PATTERN,
@@ -270,10 +273,7 @@ function permitsInferredCodingDelegation(
   if (looksLikeExplicitDelegationRequest(messageText)) return true;
   const domains = (contexts ?? [])
     .map((context) => context.trim().toLowerCase())
-    .filter(
-      (context) =>
-        context && context !== "general" && context !== SIMPLE_CONTEXT_ID,
-    );
+    .filter((context) => context && !isRoutingTierContext(context));
   return domains.length === 0 || domains.includes("code");
 }
 
@@ -372,7 +372,7 @@ export function inferDirectCurrentRequestCandidateInference(
     inference.kind === "filesystem" &&
     contexts?.some((context) => {
       const name = context.trim().toLowerCase();
-      return name && name !== "general" && name !== SIMPLE_CONTEXT_ID;
+      return name && !isRoutingTierContext(name);
     })
   )
     return { names: [], kind: null };

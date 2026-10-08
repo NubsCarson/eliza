@@ -39,6 +39,7 @@ import {
   tokenizeActionSearchText,
 } from "../../runtime/action-retrieval.ts";
 import { tierActionResults } from "../../runtime/action-tiering.ts";
+import { isRoutingTierContext } from "../../runtime/message-handler";
 import {
   buildRuntimeActionLookup,
   resolveRuntimeAction,
@@ -78,7 +79,7 @@ function plannerDomainOwnership(action: Action, domain: string): number {
   if (domains.has(domain)) return 2 + 1 / domains.size;
   const contexts = actionDiscoveryContexts(action)
     .map(normalizeContextId)
-    .filter((context) => context !== "general" && context !== "simple");
+    .filter((context) => !isRoutingTierContext(context));
   return domains.size === 0 && contexts.length === 1 && contexts[0] === domain
     ? 3
     : 0;
@@ -376,7 +377,7 @@ export function retrieveContextualPlannerActions(args: {
   const declaredDomains = new Set(
     (args.contexts ?? [])
       .map(normalizeContextId)
-      .filter((context) => context !== "general" && context !== "simple"),
+      .filter((context) => !isRoutingTierContext(context)),
   );
   const queryDomains = new Set(
     (args.queryContexts ?? [])

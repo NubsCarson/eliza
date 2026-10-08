@@ -25,6 +25,7 @@ import {
   normalizeContextId,
 } from "@elizaos/core";
 import { buildActionCatalog } from "../../runtime/action-catalog";
+import { isRoutingTierContext } from "../../runtime/message-handler";
 import { isPlannerProtocolToolName } from "../../runtime/planner-loop";
 import {
   actionDiscoveryContexts,
@@ -348,7 +349,7 @@ export function createPlannerToolDiscoveryAction(
           mode === "describe" && query === undefined
             ? explicitContexts
             : explicitContexts?.filter(
-                (context) => context !== "general" && context !== "simple",
+                (context) => !isRoutingTierContext(context),
               );
         const scopedContexts =
           domainContexts && domainContexts.length > 0

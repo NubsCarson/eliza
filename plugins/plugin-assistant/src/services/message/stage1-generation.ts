@@ -8,7 +8,10 @@ import type {
   MessageHandlerResult,
 } from "@elizaos/core";
 import { ChannelType, MESSAGE_SOURCE_CLIENT_CHAT } from "@elizaos/core";
-import { parseMessageHandlerOutput } from "../../runtime/message-handler";
+import {
+  isRoutingTierContext,
+  parseMessageHandlerOutput,
+} from "../../runtime/message-handler";
 import { textContainsAgentName } from "./addressing.js";
 import {
   extractGenerateTextContentText,
@@ -121,9 +124,7 @@ export function getStage1RoutingRepair(
   // no-navigation declaration cannot represent its own pending intents either.
   // Repair the model's declarations, rather than guessing an action from prose.
   const missingRoute =
-    parsed.contexts.every(
-      (context) => context === "general" || context === "simple",
-    ) &&
+    parsed.contexts.every(isRoutingTierContext) &&
     candidateActionNames.length === 0 &&
     typeof visual === "object" &&
     visual !== null &&
