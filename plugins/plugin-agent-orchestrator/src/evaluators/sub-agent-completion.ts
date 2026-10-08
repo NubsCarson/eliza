@@ -14,8 +14,7 @@
  * `sub-agent-failure.ts`.
  *
  * Relayed replies are verification-aware: a result knocked back by a failed
- * verification carries a provisional note, and the completions the verifier's
- * corrective prompts produce are not relayed again.
+ * verification carries a provisional note.
  */
 import {
   type AgentContext,
@@ -26,7 +25,6 @@ import {
   type ResponseHandlerEvaluator,
 } from "@elizaos/core";
 import { SIMPLE_CONTEXT_ID } from "@elizaos/plugin-assistant";
-import { MAX_AUTO_VERIFY_ATTEMPTS } from "../services/goal-llm-verifier.js";
 
 const SUB_AGENT_SOURCE = MESSAGE_SOURCE_SUB_AGENT;
 const EMPTY_COMPLETION_PLACEHOLDER =
@@ -572,11 +570,9 @@ function hasVerifiedCompletionReply(
 // first relay goes out as the result; a pending verification adds nothing to
 // it, because the user only needs to hear about verification when it fails. A
 // task knocked back by a failed verification (re-engage in flight, or parked
-// for a human after the attempt cap) gets a provisional note. The completions
-// the verifier's own corrective prompts produce are not relayed at all: the
-// user already has this result, and the verifier owns the loop. When no
-// durable record backs the session (non-durable flows, tests without the
-// service), behavior is exactly as before.
+// for a human after the attempt cap) gets a provisional note. When no durable
+// record backs the session (non-durable flows, tests without the service),
+// the relay carries no framing.
 
 /** Matches OrchestratorTaskService.serviceType. String-referenced so this
  * planner-path module does not pull the whole task-service dependency tree. */
@@ -586,10 +582,6 @@ const VERIFICATION_REENGAGED_NOTE =
   "Note: verification found gaps in this result and the agent is being re-engaged to close them — treat the above as provisional.";
 
 interface CompletionVerificationView {
-  /** The completion answers the verifier's corrective prompt: the task is
-   *  `validating` again after a failed verification re-engaged the worker,
-   *  below the attempt cap. */
-  reverifying: boolean;
   verificationFailed: boolean;
   /** Worker-disclosed residual risks from the completion-time gate snapshot.
    * Disclosure is deliberately non-blocking (blocking it teaches workers to
@@ -628,13 +620,6 @@ async function verificationViewFor(
     const snapshot = asRecord(task.metadata?.completionResiduals);
     const disclosedRisks = stringArrayOf(snapshot?.disclosedRisks);
     return {
-      // Each re-engage bumps the counter before its corrective prompt. At the
-      // cap the counter stops moving, so a completion there may answer the
-      // user's own follow-up on the parked task; it is relayed.
-      reverifying:
-        task.status === "validating" &&
-        attempts > 0 &&
-        attempts < MAX_AUTO_VERIFY_ATTEMPTS,
       // A `validating` task that fell back to `active` (re-engage) or parked
       // `waiting_on_user` with a non-zero attempt counter means verification
       // rejected the claim being relayed right now.
@@ -744,21 +729,6 @@ export const subAgentCompletionResponseEvaluator: ResponseHandlerEvaluator = {
     // branch below that relays the completion as a user-facing reply frames it
     // through this view so a claim verification rejected reads as provisional.
     const verification = await verificationViewFor(runtime, message);
-    // Live 2026-10-07: each re-engaged completion of an already relayed app
-    // build posted its URL again with a canned "verification still running"
-    // line. The verifier owns that loop; the user hears from it on failure.
-    if (verification?.reverifying) {
-      return {
-        processMessage: "IGNORE",
-        requiresTool: false,
-        clearReply: true,
-        clearCandidateActions: true,
-        clearParentActionHints: true,
-        debug: [
-          "sub-agent completion answers a verification re-engage; the result was already relayed and the verifier owns the outcome",
-        ],
-      };
-    }
     // Router URL-verify failure (dead URLs listed in the completion): every
     // relayed reply below must disclose the gap, so this is computed ABOVE the
     // first relay branch — the deliverable and degenerate-partial relays

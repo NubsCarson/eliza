@@ -1,10 +1,9 @@
 /**
  * Verifies the completion evaluator's verification-aware framing against the
  * REAL OrchestratorTaskService + in-memory store: a first completion for a
- * task still in `validating` relays as the result with no pending note, a
- * completion that answers the verifier's re-engage posts nothing, a task
+ * task still in `validating` relays as the result with no pending note, a task
  * knocked back by a failed verification carries a provisional note, and a
- * verified-`done` (or record-less) completion relays exactly as before.
+ * verified-`done` (or record-less) completion relays with no framing.
  */
 import type { Memory, MessageHandlerResult, UUID } from "@elizaos/core";
 import { describe, expect, it, vi } from "vitest";
@@ -133,36 +132,17 @@ describe("sub-agent completion: verification-aware framing", () => {
     expect(reply).toBe("The answer is 42.");
   });
 
-  it("posts nothing for a completion that answers a verification re-engage", async () => {
-    // Live 2026-10-07 (frog-flip): two re-engaged completions of an already
-    // relayed result each posted "<url>" plus a canned pending note.
-    for (const autoVerifyAttempts of [1, 2]) {
+  it("relays a completion that arrives while a re-engaged task validates again", async () => {
+    // The router relays one result per user input, so a completion that
+    // reaches the evaluator after a failed verification answers the user's
+    // own follow-up, below the attempt cap and at it.
+    for (const autoVerifyAttempts of [1, 3]) {
       const world = await makeWorld({
         status: "validating",
         autoVerifyAttempts,
       });
-      const result = await subAgentCompletionResponseEvaluator.evaluate({
-        runtime: world.runtime,
-        message: makeCompletion(world.sessionId),
-        messageHandler: makeHandler(),
-      } as unknown as Parameters<
-        typeof subAgentCompletionResponseEvaluator.evaluate
-      >[0]);
-      expect(result.processMessage).toBe("IGNORE");
-      expect(result.clearReply).toBe(true);
-      expect(result.reply).toBeUndefined();
+      expect(await relayFor(world)).toBe("The answer is 42.");
     }
-  });
-
-  it("relays a completion that arrives after verification parked the task", async () => {
-    // At the attempt cap the verifier escalates instead of re-prompting, so a
-    // later completion answers the user's own follow-up.
-    const world = await makeWorld({
-      status: "validating",
-      autoVerifyAttempts: 3,
-    });
-    const reply = await relayFor(world);
-    expect(reply).toBe("The answer is 42.");
   });
 
   it("frames a relay as provisional after a failed verification (re-engage in flight)", async () => {
