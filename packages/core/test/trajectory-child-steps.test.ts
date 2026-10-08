@@ -1,4 +1,4 @@
-/** Provider child steps start at their first model capture, never up front. */
+/** Child trajectory steps: a provider's starts at its first model capture, and only an evaluator's flushes the batched writer. */
 import { expect, it } from "vitest";
 import {
 	getTrajectoryContext,
@@ -9,6 +9,7 @@ import {
 	logActiveTrajectoryLlmCall,
 	type TrajectoryLlmCallDetails,
 	withActionStep,
+	withEvaluatorStep,
 	withProviderStep,
 } from "../src/trajectory-utils";
 import type { IAgentRuntime } from "../src/types/runtime";
@@ -16,6 +17,7 @@ import type { IAgentRuntime } from "../src/types/runtime";
 function fixture() {
 	const started: Array<{ parentStepId?: string; kind?: string }> = [];
 	const logged: string[] = [];
+	const flushed: string[] = [];
 	const logger = {
 		isEnabled: () => true,
 		startTrajectory: async () => "trajectory-1",
@@ -27,7 +29,9 @@ function fixture() {
 		logLlmCall: (call: { stepId: string }) => {
 			logged.push(call.stepId);
 		},
-		flushWriteQueue: async () => {},
+		flushWriteQueue: async (trajectoryId: string) => {
+			flushed.push(trajectoryId);
+		},
 		completeStep: () => {},
 	};
 	const runtime = {
@@ -37,7 +41,7 @@ function fixture() {
 			type === "trajectories" ? [logger] : [],
 		reportError: () => {},
 	} as unknown as IAgentRuntime;
-	return { runtime, started, logged };
+	return { runtime, started, logged, flushed };
 }
 
 const call = {
@@ -54,9 +58,8 @@ const call = {
 
 const turn = { trajectoryId: "trajectory-1", trajectoryStepId: "parent-step" };
 
-// Live 2026-10-07: 3,599 provider child steps in two days and none held a
-// model call (vx66yx: 40 of 44 child rows were {"llmCalls":[],
-// "providerAccesses":[]}), each a persisted row and a step-start write.
+// Most providers call no model, so an eager child step would persist an empty
+// row for each of them.
 it("persists no child step for a provider that calls no model", async () => {
 	const { runtime, started } = fixture();
 	await runWithTrajectoryContext({ ...turn }, () =>
@@ -106,4 +109,28 @@ it("keeps action child steps eager and isolated from a provider's pending child"
 	);
 	expect(started).toEqual([expect.objectContaining({ kind: "action" })]);
 	expect(logged).toEqual(["child-1"]);
+});
+
+// The batched writer persists a turn's captures together; a flush per child
+// would force one write per tool call.
+it("leaves action and provider child records to the batched writer", async () => {
+	const { runtime, flushed } = fixture();
+	await runWithTrajectoryContext({ ...turn }, async () => {
+		await withActionStep(runtime, "SEARCH", async () => ({ success: true }));
+		await withProviderStep(runtime, "SUMMARY", () => {
+			logActiveTrajectoryLlmCall(runtime, call);
+		});
+	});
+	await new Promise((resolve) => setTimeout(resolve, 0));
+	expect(flushed).toEqual([]);
+});
+
+it("still flushes an evaluator child before returning to the parent run", async () => {
+	const { runtime, flushed } = fixture();
+	await runWithTrajectoryContext({ ...turn }, () =>
+		withEvaluatorStep(runtime, "post_turn", async () => {
+			expect(flushed).toEqual([]);
+		}),
+	);
+	expect(flushed).toEqual(["trajectory-1"]);
 });
