@@ -17,6 +17,7 @@ import {
   readEnv,
   resolveStateDir,
   resolveTraceCorrelationFromEnv,
+  resolveTrajectoryWriteDelayMs,
   type StartTrajectoryInput,
   stringifyForDiagnostics,
   type ToolDiagnosticTextRedactor,
@@ -147,18 +148,6 @@ function serializeRecordedTrajectory(
     });
   }
   return serialized;
-}
-
-const DEFAULT_TRAJECTORY_WRITE_DELAY_MS = 5_000;
-
-/** Wait before a recorded stage is written; 0 writes every stage at once. */
-function resolveTrajectoryWriteDelayMs(): number {
-  const raw = process.env.ELIZA_TRAJECTORY_WRITE_DELAY_MS?.trim();
-  if (!raw) return DEFAULT_TRAJECTORY_WRITE_DELAY_MS;
-  const value = Number(raw);
-  return Number.isFinite(value) && value >= 0
-    ? value
-    : DEFAULT_TRAJECTORY_WRITE_DELAY_MS;
 }
 
 function formatTimestamp(ms: number | undefined): string {
