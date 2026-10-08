@@ -325,6 +325,26 @@ function makeService() {
 	return { graph, runtime, service };
 }
 
+/** Gives the text channel 201 messages, newest first, read in `before` pages. */
+function pagedHistory(graph: ReturnType<typeof makeDiscordGraph>) {
+	const all = Array.from({ length: 201 }, (_, index) =>
+		makeMessage({
+			id: String(900_000_000_000_000_000n - BigInt(index)),
+			content: `message ${index}`,
+			createdTimestamp: 2_000_000 - index,
+		}),
+	);
+	const fetch = vi.fn(async (params: { before?: string; limit?: number }) => {
+		const start = params.before
+			? all.findIndex((message) => message.id === params.before) + 1
+			: 0;
+		const page = all.slice(start, start + (params.limit ?? 100));
+		return new Collection(page.map((message) => [message.id, message]));
+	});
+	graph.textChannel.messages.fetch = fetch;
+	return { all, fetch };
+}
+
 afterEach(() => {
 	vi.restoreAllMocks();
 });
@@ -1108,22 +1128,7 @@ describe("DiscordService account-scoped primitives", () => {
 
 	it("paginates complete connector history when limit is omitted", async () => {
 		const { graph, runtime, service } = makeService();
-		const all = Array.from({ length: 201 }, (_, index) =>
-			makeMessage({
-				id: String(900_000_000_000_000_000n - BigInt(index)),
-				content: `message ${index}`,
-				createdTimestamp: 2_000_000 - index,
-			}),
-		);
-		graph.textChannel.messages.fetch = vi.fn(
-			async (params: { before?: string; limit?: number }) => {
-				const start = params.before
-					? all.findIndex((message) => message.id === params.before) + 1
-					: 0;
-				const page = all.slice(start, start + (params.limit ?? 100));
-				return new Collection(page.map((message) => [message.id, message]));
-			},
-		);
+		const { fetch } = pagedHistory(graph);
 
 		const result = await service.fetchConnectorMessages(
 			{
@@ -1134,26 +1139,12 @@ describe("DiscordService account-scoped primitives", () => {
 		);
 
 		expect(result).toHaveLength(201);
-		expect(graph.textChannel.messages.fetch).toHaveBeenCalledTimes(4);
+		expect(fetch).toHaveBeenCalledTimes(4);
 	});
 
 	it("stops an unlimited history read at the after boundary and skips a channel with nothing newer", async () => {
 		const { graph, runtime, service } = makeService();
-		const all = Array.from({ length: 201 }, (_, index) =>
-			makeMessage({
-				id: String(900_000_000_000_000_000n - BigInt(index)),
-				content: `message ${index}`,
-				createdTimestamp: 2_000_000 - index,
-			}),
-		);
-		const fetch = vi.fn(async (params: { before?: string; limit?: number }) => {
-			const start = params.before
-				? all.findIndex((message) => message.id === params.before) + 1
-				: 0;
-			const page = all.slice(start, start + (params.limit ?? 100));
-			return new Collection(page.map((message) => [message.id, message]));
-		});
-		graph.textChannel.messages.fetch = fetch;
+		const { all, fetch } = pagedHistory(graph);
 		const target = { source: "discord", channelId: graph.textChannel.id };
 		const read = (after: string) =>
 			service.fetchConnectorMessages({ runtime, target }, { target, after });
