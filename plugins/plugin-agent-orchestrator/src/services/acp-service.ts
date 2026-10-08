@@ -2324,35 +2324,52 @@ export class AcpService extends Service {
           ?.keepAliveAfterComplete === true;
 
       if (this.transportMode === "native") {
-        const result = await this.spawnNativeSession(id, session, {
+        const attach = this.spawnNativeSession(id, session, {
           ...opts,
           model: spawnModel,
           env: sessionEnv,
           customCredentials,
         });
-        if (opts.initialTask?.trim()) {
-          const initialTaskRun = this.sendPrompt(id, initialTask ?? "", {
-            timeoutMs: resolveInitialTaskPromptTimeoutMs(opts.timeoutMs),
-            model: spawnModel,
+        if (!opts.initialTask?.trim()) return await attach;
+        // A spawn that carries its task is accepted once its slot is reserved:
+        // the helper boots in the background, and a helper that cannot boot
+        // reaches the caller as the session's error event, the way a failed
+        // first prompt does.
+        const initialTaskRun = attach
+          .catch((err: unknown) => {
+            // error-policy:J2 release the scratch dir from shared-cap
+            // accounting, as the catch below does for an awaited spawn, then
+            // propagate the boot failure unchanged.
+            if (isolate) this.workspaceRegistry.markTerminal(workdir);
+            throw err;
           })
-            .catch((err: unknown) => {
-              // error-policy:J5 fire-and-forget initial prompt; the underlying
-              // failure is also surfaced by sendPrompt (errored status + error event).
-              this.log("error", "initial prompt failed", {
-                sessionId: id,
-                agentType,
-                promptLength: initialTask?.length ?? 0,
-                promptPreview: preview(initialTask ?? ""),
-                error: errorMessage(err),
-              });
-            })
-            .finally(async () => {
-              if (keepAliveAfterComplete) return;
-              await this.closeInitialTaskSession(id);
+          .then((attached) =>
+            // A session stopped while its helper booted is not reopened.
+            TERMINAL_SESSION_STATUSES.has(attached.status)
+              ? undefined
+              : this.sendPrompt(id, initialTask ?? "", {
+                  timeoutMs: resolveInitialTaskPromptTimeoutMs(opts.timeoutMs),
+                  model: spawnModel,
+                }),
+          )
+          .catch((err: unknown) => {
+            // error-policy:J5 fire-and-forget initial prompt; the underlying
+            // failure is also surfaced by the boot or the prompt itself
+            // (errored status + error event).
+            this.log("error", "initial prompt failed", {
+              sessionId: id,
+              agentType,
+              promptLength: initialTask?.length ?? 0,
+              promptPreview: preview(initialTask ?? ""),
+              error: errorMessage(err),
             });
-          this.trackInitialTaskRun(initialTaskRun, id);
-        }
-        return result;
+          })
+          .finally(async () => {
+            if (keepAliveAfterComplete) return;
+            await this.closeInitialTaskSession(id);
+          });
+        this.trackInitialTaskRun(initialTaskRun, id);
+        return toSpawnResult(session);
       }
 
       const args = this.baseArgs({
@@ -3613,6 +3630,14 @@ export class AcpService extends Service {
       });
       client = attached.client;
       const { nativeSession } = attached;
+      // The session can be stopped or deleted while its helper boots; the
+      // booted helper must not bring it back.
+      const current = await this.store.get(id);
+      if (!current || TERMINAL_SESSION_STATUSES.has(current.status)) {
+        // error-policy:J6 best-effort teardown of a helper nothing will use.
+        await client.close().catch(() => undefined);
+        return toSpawnResult(current ?? { ...session, status: "stopped" });
+      }
       this.nativeClients.set(id, client);
       await this.store.update(id, {
         status: "ready",

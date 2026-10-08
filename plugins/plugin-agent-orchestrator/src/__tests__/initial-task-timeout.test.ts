@@ -10,11 +10,20 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { IAgentRuntime } from "@elizaos/core";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  type MockInstance,
+  vi,
+} from "vitest";
 import {
   AcpService,
   resolveInitialTaskPromptTimeoutMs,
 } from "../services/acp-service.ts";
+import { getSharedWorkspaceRegistry } from "../services/workspace-registry.ts";
 
 const FAKE_AGENT = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -25,7 +34,7 @@ const FAKE_AGENT = join(
   "fake-acp-agent.mjs",
 );
 
-function makeRuntime(): IAgentRuntime {
+function makeRuntime(agentCommand = `node ${FAKE_AGENT}`): IAgentRuntime {
   return {
     agentId: "00000000-0000-4000-8000-00000000t1m3",
     logger: { debug() {}, info() {}, warn() {}, error() {} },
@@ -33,7 +42,7 @@ function makeRuntime(): IAgentRuntime {
       if (k === "ELIZA_ACP_TRANSPORT") return "native";
       if (k === "ELIZA_ACP_DEFAULT_AGENT") return "elizaos";
       if (k === "ELIZA_ACP_NO_TERMINAL") return "true";
-      if (k === "ELIZA_ELIZAOS_ACP_COMMAND") return `node ${FAKE_AGENT}`;
+      if (k === "ELIZA_ELIZAOS_ACP_COMMAND") return agentCommand;
       return process.env[k as keyof typeof process.env] as string | undefined;
     },
   } as never;
@@ -171,11 +180,15 @@ describe("initial-task spawn path applies the detached timeout (real AcpService 
       initialTask: "Build a random-color web app",
     });
     try {
+      // The spawn is accepted before the helper has booted.
+      expect(spawned.status).toBe("running");
       await vi.waitFor(() => {
         expect(sendSpy).toHaveBeenCalled();
       });
       const [, , promptOpts] = sendSpy.mock.calls[0];
       expect(promptOpts?.timeoutMs).toBe(0);
+      // Let the turn end: the cleanup must not close the helper mid-request.
+      await sendSpy.mock.results[0]?.value;
     } finally {
       await service.closeSession(spawned.sessionId).catch(() => {});
     }
@@ -197,8 +210,82 @@ describe("initial-task spawn path applies the detached timeout (real AcpService 
       });
       const [, , promptOpts] = sendSpy.mock.calls[0];
       expect(promptOpts?.timeoutMs).toBe(45_000);
+      // Let the turn end: the cleanup must not close the helper mid-request.
+      await sendSpy.mock.results[0]?.value;
     } finally {
       await service.closeSession(spawned.sessionId).catch(() => {});
+    }
+  }, 60_000);
+
+  it("a helper that exits while booting errors the accepted session instead of failing the spawn", async () => {
+    // node exits at once: the script does not exist.
+    service = new AcpService(makeRuntime(`node ${FAKE_AGENT}.missing`));
+    const sendSpy = vi.spyOn(service, "sendPrompt");
+    const errors: unknown[] = [];
+    service.onSessionEvent((_sessionId, event, data) => {
+      if (event === "error") errors.push(data);
+    });
+    await service.start();
+    const spawned = await service.spawnSession({
+      agentType: "elizaos",
+      workdir,
+      isolateWorkdir: true,
+      approvalPreset: "permissive",
+      initialTask: "Build a random-color web app",
+    });
+    expect(spawned.status).toBe("running");
+    // stop() drains the background boot and its initial-task run.
+    await service.stop();
+    expect((await service.getSession(spawned.sessionId))?.status).toBe(
+      "errored",
+    );
+    expect(errors).toHaveLength(1);
+    expect(sendSpy).not.toHaveBeenCalled();
+    expect(getSharedWorkspaceRegistry().isLive(spawned.workdir)).toBe(false);
+  }, 60_000);
+
+  it("a session closed while its helper boots stays stopped and never gets the initial prompt", async () => {
+    const lifecycle = service as unknown as {
+      attachNativeClientWithManagedCodexFallback(
+        opts: unknown,
+      ): Promise<{ client: { close(): Promise<void> } }>;
+    };
+    const attach =
+      lifecycle.attachNativeClientWithManagedCodexFallback.bind(service);
+    let release!: () => void;
+    const barrier = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let closeSpy: MockInstance<() => Promise<void>> | undefined;
+    vi.spyOn(
+      lifecycle,
+      "attachNativeClientWithManagedCodexFallback",
+    ).mockImplementation(async (opts) => {
+      // The helper boots for real; only its hand-over to the service waits.
+      const attached = await attach(opts);
+      closeSpy = vi.spyOn(attached.client, "close");
+      await barrier;
+      return attached;
+    });
+    const sendSpy = vi.spyOn(service, "sendPrompt");
+    await service.start();
+    try {
+      const spawned = await service.spawnSession({
+        agentType: "elizaos",
+        workdir,
+        approvalPreset: "permissive",
+        initialTask: "Build a random-color web app",
+      });
+      await service.closeSession(spawned.sessionId);
+      release();
+      await service.stop();
+      expect(closeSpy).toHaveBeenCalled();
+      expect((await service.getSession(spawned.sessionId))?.status).toBe(
+        "stopped",
+      );
+      expect(sendSpy).not.toHaveBeenCalled();
+    } finally {
+      release();
     }
   }, 60_000);
 });
