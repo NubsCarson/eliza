@@ -228,11 +228,7 @@ export function hasOnlyWeakDirectReplyPlanningSignals(args: {
 }): boolean {
   for (const context of args.contexts) {
     const normalized = context.trim().toLowerCase();
-    if (
-      normalized &&
-      normalized !== SIMPLE_CONTEXT_ID &&
-      normalized !== "general"
-    ) {
+    if (normalized && !isRoutingTierContext(normalized)) {
       return false;
     }
   }

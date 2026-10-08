@@ -117,8 +117,7 @@ export function inferActionSearchContexts(
   ].filter((context) => {
     const normalized = normalizeContextId(context);
     return (
-      normalized !== "general" &&
-      normalized !== "simple" &&
+      !isRoutingTierContext(normalized) &&
       [normalized, ...(aliases?.(normalized) ?? [])].some((name) =>
         containsDomainPhrase(query, name),
       )
@@ -384,9 +383,7 @@ export function retrieveContextualPlannerActions(args: {
       .map(normalizeContextId)
       .filter(
         (context) =>
-          context !== "general" &&
-          context !== "simple" &&
-          !declaredDomains.has(context),
+          !isRoutingTierContext(context) && !declaredDomains.has(context),
       ),
   );
   const domains = new Set([
