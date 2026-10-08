@@ -2243,29 +2243,36 @@ describe("structured Notes field patches", () => {
     ]);
   });
   it.each([
-    ["a legacy label copied from its body", "gm guys", "gm all", "gm all"],
-    ["an explicit label", "Errands", "buy bike lights", "Errands"],
-  ])(
-    "keeps %s in sync with a body replacement",
-    async (_, title, body, expected) => {
-      const runtime = await executorHarness();
-      const service = getNotesService(runtime);
-      const note = await service.createNote({ title, body: "gm guys" });
-      const result = await execute(runtime, {
-        name: "NOTES_PATCH",
-        params: {
-          expectedRevision: service.snapshot().revision,
-          target: { kind: "id", value: note.id },
-          changes: [{ field: "body", value: body }],
-        },
-      });
-      expect(result.success, JSON.stringify(result)).toBe(true);
-      expect(service.getNote(note.id)).toMatchObject({
-        title: expected,
-        body: `\n${body}`,
-      });
-    },
-  );
+    [
+      "re-derives a label that was copied from the body",
+      "call the vet",
+      "call the dentist",
+      "call the dentist",
+    ],
+    [
+      "leaves an explicit label unchanged when the body is replaced",
+      "Errands",
+      "buy bike lights",
+      "Errands",
+    ],
+  ])("%s", async (_, title, body, expected) => {
+    const runtime = await executorHarness();
+    const service = getNotesService(runtime);
+    const note = await service.createNote({ title, body: "call the vet" });
+    const result = await execute(runtime, {
+      name: "NOTES_PATCH",
+      params: {
+        expectedRevision: service.snapshot().revision,
+        target: { kind: "id", value: note.id },
+        changes: [{ field: "body", value: body }],
+      },
+    });
+    expect(result.success, JSON.stringify(result)).toBe(true);
+    expect(service.getNote(note.id)).toMatchObject({
+      title: expected,
+      body: `\n${body}`,
+    });
+  });
   it("keeps a title set alongside a one-line note's body", async () => {
     const runtime = await executorHarness();
     const service = getNotesService(runtime);
