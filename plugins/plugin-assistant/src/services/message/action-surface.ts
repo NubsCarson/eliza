@@ -290,7 +290,7 @@ function searchEntryFields(action: Action): readonly unknown[] {
 }
 
 /** The catalog `buildActionCatalog` makes of `actions` without sub-actions. */
-export function flatSearchCatalog(actions: readonly Action[]): ActionCatalog {
+function flatSearchCatalog(actions: readonly Action[]): ActionCatalog {
   const flat = actions.map((action) => ({ ...action, subActions: undefined }));
   // Grouping, order and warnings come from the ordinary build without the
   // search index; only the indexed entries are reused.
