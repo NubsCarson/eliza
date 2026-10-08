@@ -381,8 +381,6 @@ describe("TASKS:history", () => {
   });
 
   it("counts task header rows, not task documents, when no search is given", async () => {
-    // Live 2026-09-09 a "count, window active" history parsed every
-    // unarchived task document (199 documents, 32 MB, by 2026-10-07).
     const now = Date.now();
     const headers = [
       { id: "task-active", status: "active", lastActivityAt: now },
@@ -403,9 +401,7 @@ describe("TASKS:history", () => {
             !filter.statuses || filter.statuses.includes(header.status),
         ),
     );
-    const listTasks = vi.fn(async () => {
-      throw new Error("a count must not read task documents");
-    });
+    const listTasks = vi.fn();
 
     const result = await taskHistoryAction.handler(
       runtimeWithServices({ taskService: { listTasks, listTaskHeaders } }),

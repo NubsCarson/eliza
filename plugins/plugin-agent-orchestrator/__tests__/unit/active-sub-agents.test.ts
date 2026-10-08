@@ -290,7 +290,7 @@ describe("activeSubAgentsProvider", () => {
   });
 });
 
-describe("activeSubAgentsProvider in-flight tasks (live 2026-10-07)", () => {
+describe("activeSubAgentsProvider in-flight tasks", () => {
   const HOUR = 60 * 60 * 1000;
   function task(
     id: string,
@@ -313,9 +313,7 @@ describe("activeSubAgentsProvider in-flight tasks (live 2026-10-07)", () => {
       async (filter: { statuses: readonly string[] }) =>
         tasks.filter((entry) => filter.statuses.includes(String(entry.status))),
     );
-    const listTasks = vi.fn(async () => {
-      throw new Error("the provider must not read whole task documents");
-    });
+    const listTasks = vi.fn();
     const service = serviceMock({
       listSessions: () => [],
       listTaskHeaders,
@@ -338,8 +336,8 @@ describe("activeSubAgentsProvider in-flight tasks (live 2026-10-07)", () => {
   });
 
   it("reads in-flight task headers in one status-filtered call, never task documents", async () => {
-    // Per-status document lists still parsed an active build's whole
-    // document (16.7 MB on bubble-pop) on every planner turn.
+    // A document list parses every in-flight task's whole document on each
+    // planner turn.
     const { runtime, listTaskHeaders, listTasks } = providerRuntime([
       { ...task("t-here", "active", "room1", 60_000), activeSessionCount: 1 },
     ]);
