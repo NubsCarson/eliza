@@ -1979,13 +1979,14 @@ function resolveStatedTargetLocalDate(args: {
   action: "update" | "delete";
   texts: (string | undefined)[];
   timeZone: string;
+  now: Date;
 }): LocalDateOnly | null {
   for (const text of args.texts) {
     if (!text || text.trim().length === 0) {
       continue;
     }
     const scoped = resolveTargetScopedText(args.action, text);
-    const parsed = parseExplicitLocalDate(scoped, args.timeZone);
+    const parsed = parseExplicitLocalDate(scoped, args.timeZone, args.now);
     if (parsed) {
       return parsed;
     }
@@ -2080,7 +2081,7 @@ export function resolveCalendarMutationCandidates(args: {
   plannerAuthoredDate?: boolean;
   /** Target text with the planner's date field excluded by provenance. */
   nonPlannerDateTexts?: (string | undefined)[];
-  now?: Date;
+  now: Date;
 }): LifeOpsCalendarEvent[] {
   const titleHint = args.titleHint;
   const byTitle = titleHint
@@ -2104,12 +2105,14 @@ export function resolveCalendarMutationCandidates(args: {
     action: args.action,
     texts,
     timeZone: args.timeZone,
+    now: args.now,
   });
   const queryDate =
     !statedDate && titleHint
       ? parseExplicitLocalDate(
           calendarDateConstraintText(titleHint, titles),
           args.timeZone,
+          args.now,
         )
       : null;
   // User target dates outrank the query. A destination-bearing update does
@@ -2135,11 +2138,7 @@ export function resolveCalendarMutationCandidates(args: {
     onDate.length === 0 &&
     byTitle.length === 1 &&
     onlyByTitle &&
-    calendarEventIsUpcoming(
-      onlyByTitle,
-      args.timeZone,
-      args.now ?? new Date(),
-    ) &&
+    calendarEventIsUpcoming(onlyByTitle, args.timeZone, args.now) &&
     titleHint?.trim() &&
     args.plannerAuthoredDate &&
     args.nonPlannerDateTexts
@@ -2155,6 +2154,7 @@ export function resolveCalendarMutationCandidates(args: {
       action: args.action,
       texts: userTexts,
       timeZone: args.timeZone,
+      now: args.now,
     });
     const userNamedUnparsedDay = userTexts.some(
       (text) =>
@@ -6182,6 +6182,7 @@ const calendarAction: CalendarHandlerAction = {
               excludePlannerDate: true,
             }),
             timeZone: planningTimeZone,
+            now: new Date(calendarMessageObservedAt(message)),
           });
           if (candidates.length === 0) {
             const fallback = buildCalendarEventNotFoundFallback(
@@ -6701,6 +6702,7 @@ const calendarAction: CalendarHandlerAction = {
               excludePlannerDate: true,
             }),
             timeZone: planningTimeZone,
+            now: new Date(calendarMessageObservedAt(message)),
           });
           if (candidates.length === 0) {
             const fallback = buildCalendarEventNotFoundFallback(

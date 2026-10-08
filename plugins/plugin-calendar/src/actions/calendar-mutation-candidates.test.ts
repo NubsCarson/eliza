@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import { resolveCalendarMutationCandidates } from "./calendar-handler.js";
 
 const TZ = "America/Los_Angeles";
+const NOW = new Date("2026-09-06T21:15:00.000Z");
 function event(
   id: string,
   title: string,
@@ -50,14 +51,15 @@ describe("resolveCalendarMutationCandidates with a planner-authored date", () =>
             titleHint: query,
             texts: [query],
             timeZone: TZ,
+            now: NOW,
           }),
         ).toEqual(expected);
       }
     }
   });
   it("keeps the only title match when details.date alone contradicts it", () => {
-    // Live 2026-09-06 21:15: "move my dentist appointment to friday at 4pm"
-    // arrived with details.date 2026-09-04 while the appointment was on the 11th.
+    // The planner sent details.date 2026-09-04 while the appointment was on
+    // the 11th.
     const candidates = resolveCalendarMutationCandidates({
       action: "update",
       events: [dentistFriday, gym],
@@ -70,7 +72,7 @@ describe("resolveCalendarMutationCandidates with a planner-authored date", () =>
       plannerAuthoredDate: true,
       nonPlannerDateTexts: ["move my dentist appointment to friday at 4pm"],
       timeZone: TZ,
-      now: new Date("2026-09-06T21:15:00.000Z"),
+      now: NOW,
     });
     expect(candidates.map((c) => c.id)).toEqual(["e1"]);
   });
@@ -100,6 +102,7 @@ describe("resolveCalendarMutationCandidates with a planner-authored date", () =>
       ],
       plannerAuthoredDate: true,
       timeZone: TZ,
+      now: NOW,
     });
     expect(candidates).toEqual([]);
   });
@@ -113,6 +116,7 @@ describe("resolveCalendarMutationCandidates with a planner-authored date", () =>
         plannerAuthoredDate: true,
         nonPlannerDateTexts: ["delete the event"],
         timeZone: TZ,
+        now: NOW,
       }),
     ).toEqual([]);
   });
@@ -126,6 +130,7 @@ describe("resolveCalendarMutationCandidates with a planner-authored date", () =>
         plannerAuthoredDate: true,
         nonPlannerDateTexts: ["2026-09-04"],
         timeZone: TZ,
+        now: NOW,
       }),
     ).toEqual([]);
   });
@@ -137,6 +142,7 @@ describe("resolveCalendarMutationCandidates with a planner-authored date", () =>
       texts: ["move my dentist appointment to 4pm", undefined, "2026-09-04"],
       plannerAuthoredDate: true,
       timeZone: TZ,
+      now: NOW,
     });
     expect(candidates).toEqual([]);
   });
@@ -148,15 +154,15 @@ describe("resolveCalendarMutationCandidates with a planner-authored date", () =>
       texts: ["move my dentist appointment to 4pm", undefined, "2026-09-12"],
       plannerAuthoredDate: true,
       timeZone: TZ,
+      now: NOW,
     });
     expect(candidates.map((c) => c.id)).toEqual(["e2"]);
   });
 });
 
 describe("resolveCalendarMutationCandidates with a typed query target", () => {
-  // Live 2026-10-07: "can you move the chimney thing to 4 instead" arrived as
-  // targetKind=query target "chimney sweep Oct 7" (today); the only Chimney
-  // sweep was on Friday Oct 9.
+  // The planner sent targetKind=query target "chimney sweep Oct 7" (today);
+  // the only Chimney sweep was on Friday Oct 9.
   const chimney = event("c1", "Chimney sweep", "2026-10-09T22:00:00.000Z");
   const resolve = (
     action: "update" | "delete",
@@ -273,6 +279,7 @@ describe("resolveCalendarMutationCandidates with all-day events", () => {
           titleHint: "field trip",
           texts: [query],
           timeZone: timezone,
+          now: NOW,
         }),
       ).toEqual([first]);
     },
