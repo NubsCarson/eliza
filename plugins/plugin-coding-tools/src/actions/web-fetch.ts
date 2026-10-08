@@ -10,7 +10,6 @@
  * copy keyed by the body's SHA-256 revision, or from a fresh fetch whose body
  * must hash to that same revision.
  */
-import { createHash } from "node:crypto";
 import type {
   Action,
   ActionResult,
@@ -22,8 +21,10 @@ import type {
 import {
   buildReadView,
   logger,
+  sha256Text,
   stripHtmlRawTextElements,
   toWellFormedUnicode,
+  truncateWellFormed,
 } from "@elizaos/core";
 import { decodeHTML } from "entities";
 import {
@@ -32,6 +33,7 @@ import {
   readStringParam,
   successActionResult,
 } from "../lib/format.js";
+import { normalizePageEnd, normalizePageStart } from "../lib/text-boundary.js";
 import { guardedTextHttpRequest } from "../lib/web-http.js";
 import { CODING_TOOLS_CONTEXTS } from "../types.js";
 
@@ -118,6 +120,8 @@ const MAX_JSON_EXTRACT_SEGMENT_LENGTH = 256;
  * its end, and only the first window is kept for paging.
  */
 const WEB_FETCH_MAX_BYTES = 256 * 1024;
+/** Characters of a cut response that are kept for paging. */
+const WEB_FETCH_CUT_WINDOW_CHARS = 262_144;
 /**
  * Bytes read from a JSON response (or any non-HTML one when extract is given).
  * JSON must be read whole to be parsed, so it gets a larger ceiling; a larger
@@ -495,9 +499,7 @@ function cutBody(
   contentType: string,
   extract: string | undefined,
 ): ExtractedBody {
-  let end = Math.min(body.length, WEB_FETCH_MAX_BYTES);
-  if (end < body.length && isHighSurrogate(body.charCodeAt(end - 1))) end--;
-  const window = body.slice(0, end);
+  const window = truncateWellFormed(body, WEB_FETCH_CUT_WINDOW_CHARS);
   const html = contentType.toLowerCase().includes("html");
   return {
     value: html ? htmlToReadableText(window) : window.trim(),
@@ -619,35 +621,15 @@ export function __resetWebFetchContinuationsForTests(): void {
   continuationBodies.clear();
 }
 
-function sha256Hex(text: string): string {
-  return createHash("sha256").update(text).digest("hex");
-}
-
-function isHighSurrogate(code: number): boolean {
-  return code >= 0xd800 && code <= 0xdbff;
-}
-
-function isLowSurrogate(code: number): boolean {
-  return code >= 0xdc00 && code <= 0xdfff;
-}
-
 /** End of the page starting at `start`: a line boundary in its final quarter
  * when one exists, never between the halves of a surrogate pair. */
 function pageEnd(text: string, start: number): number {
-  const limit = start + WEB_FETCH_PAGE_CHARS;
-  if (limit >= text.length) return text.length;
-  let end = limit;
+  const end = normalizePageEnd(text, start, WEB_FETCH_PAGE_CHARS);
+  if (end === text.length) return end;
   const newline = text.lastIndexOf("\n", end - 1);
-  if (newline >= start + Math.floor(WEB_FETCH_PAGE_CHARS * 0.75))
-    end = newline + 1;
-  if (
-    end > start + 1 &&
-    isHighSurrogate(text.charCodeAt(end - 1)) &&
-    isLowSurrogate(text.charCodeAt(end))
-  ) {
-    end -= 1;
-  }
-  return end;
+  return newline >= start + Math.floor(WEB_FETCH_PAGE_CHARS * 0.75)
+    ? newline + 1
+    : end;
 }
 
 function describeJsonValue(value: unknown): string {
@@ -782,12 +764,7 @@ function pagedBodyResult(
       { action: "WEB_FETCH", url: body.url, total_characters: total },
     );
   }
-  const start =
-    offset > 0 &&
-    isLowSurrogate(body.text.charCodeAt(offset)) &&
-    isHighSurrogate(body.text.charCodeAt(offset - 1))
-      ? offset - 1
-      : offset;
+  const start = normalizePageStart(body.text, offset);
   const end = pageEnd(body.text, start);
   const hasMore = end < total;
   const page = body.text.slice(start, end);
@@ -850,7 +827,7 @@ function pagedBodyResult(
         : body.cut
           ? "partial-source-loss"
           : "complete",
-      sliceSha256: sha256Hex(page),
+      sliceSha256: sha256Text(page),
       sourceSha256: body.revision,
       ...(body.cut && !hasMore
         ? {
@@ -1006,7 +983,7 @@ export const webFetchAction: Action = {
         url,
         extract,
         text: wellFormed,
-        revision: sha256Hex(wellFormed),
+        revision: sha256Text(wellFormed),
         kind: extracted.kind,
         ...(extracted.extractResolved !== undefined
           ? { extractResolved: extracted.extractResolved }
