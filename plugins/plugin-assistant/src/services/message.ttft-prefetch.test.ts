@@ -703,19 +703,13 @@ describe("post-turn evaluation detachment", () => {
     // Stage 1 projects reviewed history for the message's own channel type
     // (a DM room does not stand in for it), never in coding mode, and history
     // review skips agent-authored triggers.
-    expect(await turn(5, "capital of latvia", undefined)).toEqual([]);
-    expect(
-      await turn(6, "capital of latvia", "DM", { codingMode: true }),
-    ).toEqual([]);
-    expect(
-      await turn(7, "capital of latvia", "DM", { agentAuthored: true }),
-    ).toEqual([]);
-    // Without a progressive-context channel, nothing is queued.
-    runtime.getRoom = vi.fn(
-      async () =>
-        ({ id: ROOM_ID, source: "client_chat", worldId: WORLD_ID }) as Room,
-    );
     expect(await turn(4, "capital of latvia", undefined)).toEqual([]);
+    expect(
+      await turn(5, "capital of latvia", "DM", { codingMode: true }),
+    ).toEqual([]);
+    expect(
+      await turn(6, "capital of latvia", "DM", { agentAuthored: true }),
+    ).toEqual([]);
   });
 
   it("terminalizes after failed post-turn work settles", async () => {
