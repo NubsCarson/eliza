@@ -1,5 +1,7 @@
 /** Shared trajectory-persistence policy. Production, tests, and protected profiles default off; explicit operator settings control persistence. */
 
+import { parseNonNegativeInteger } from "../utils/number-parsing.ts";
+
 const TRUTHY = new Set(["1", "true", "yes", "on"]);
 
 /**
@@ -77,13 +79,9 @@ const DEFAULT_TRAJECTORY_WRITE_DELAY_MS = 5_000;
  * The database capture queue and the file recorder both read it here, so the
  * two stores share one default and one parse.
  */
-export function resolveTrajectoryWriteDelayMs(
-	env: NodeJS.ProcessEnv = process.env,
-): number {
-	const raw = env.ELIZA_TRAJECTORY_WRITE_DELAY_MS?.trim();
-	if (!raw) return DEFAULT_TRAJECTORY_WRITE_DELAY_MS;
-	const value = Number(raw);
-	return Number.isFinite(value) && value >= 0
-		? value
-		: DEFAULT_TRAJECTORY_WRITE_DELAY_MS;
+export function resolveTrajectoryWriteDelayMs(): number {
+	return parseNonNegativeInteger(
+		process.env.ELIZA_TRAJECTORY_WRITE_DELAY_MS,
+		DEFAULT_TRAJECTORY_WRITE_DELAY_MS,
+	);
 }
