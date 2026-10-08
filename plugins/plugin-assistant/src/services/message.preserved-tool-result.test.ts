@@ -39,6 +39,7 @@ import {
   PROVIDER_CONTEXT_OVERFLOW,
   registerDirectActionRoutingRule,
 } from "@elizaos/core";
+import type { CharacterFailureTemplates } from "@elizaos/host/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { modelOutputIncomplete } from "../__tests__/stage1/fixtures.js";
 import type { PlannerToolResult } from "../runtime/planner-loop.ts";
@@ -133,7 +134,7 @@ async function createHarness(options: {
   evaluatorFailure?: Error;
   onEvaluator?: () => void;
   plannerCall?: () => ReturnType<typeof plannerCalendarCall>;
-  templates?: Record<string, string>;
+  templates?: Partial<CharacterFailureTemplates>;
 }): Promise<Harness> {
   const runtime = createSQLiteTestRuntime({
     plugins: [createAssistantPlugin()],
@@ -1893,11 +1894,9 @@ describe("planner-loop death after a completed tool", () => {
   });
 
   const FAILURE_TEMPLATES = {
-    transientFailureReply:
-      "something broke before i could answer. try again in a sec.",
-    plannerExhaustionFailureReply:
-      "ran out of attempts before i could finish that. try again or narrow it down.",
-  };
+    transientFailureReply: "sentinel: transient",
+    plannerExhaustionFailureReply: "sentinel: exhausted",
+  } satisfies Partial<CharacterFailureTemplates>;
 
   it.each([
     {
