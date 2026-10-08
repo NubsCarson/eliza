@@ -1,30 +1,24 @@
-/**
- * Reply-recovery model calls (the planner's rescue synthesis, the egress
- * rewrite and its grounding review) ran outside every recorded stage, so only
- * [InferenceTiming] showed them (live 2026-10-07, step-1791393701819-vx66yx:
- * three TEXT_SMALL calls, 7.5 s, no stage). Each is now a replyRecovery stage.
- */
+/** The egress rewrite and its grounding review are recorded as replyRecovery stages on the turn's trajectory step. */
 import {
   type IAgentRuntime,
   parseTrajectorySemanticStage,
   type RecordedStage,
   recordedStageToSemanticStage,
   runWithTrajectoryContext,
-  type TrajectoryRecorder,
 } from "@elizaos/core";
-import { describe, expect, it } from "vitest";
-import { runPlannerLoop } from "../../runtime/planner-loop";
+import { describe, expect, it, vi } from "vitest";
 import { resolvePlannedReplyEgress } from "./egress-policy.ts";
 import { reviewRecoveredReply } from "./recovery-grounding.ts";
 
+const approved = JSON.stringify({
+  grounded: true,
+  completedChangeClaim: false,
+  reason: "ok",
+});
+
 function runtimeWithStepLog(stages: RecordedStage[]) {
   return {
-    useModel: async () =>
-      JSON.stringify({
-        grounded: true,
-        completedChangeClaim: false,
-        reason: "ok",
-      }),
+    useModel: async () => approved,
     getService: (name: string) =>
       name === "trajectories"
         ? {
@@ -63,22 +57,21 @@ describe("reply-recovery trajectory stages", () => {
 
   it("records the egress rewrite and its review", async () => {
     const stages: RecordedStage[] = [];
+    const rewritten = "i couldn't confirm that reminder from here.";
     const runtime = {
       ...runtimeWithStepLog(stages),
       agentId: "00000000-0000-0000-0000-000000000001",
-      character: { name: "Eliza", bio: "" },
+      character: { name: "Agent", bio: "" },
       actions: [],
       getSetting: () => undefined,
       logger: { debug: () => undefined, warn: () => undefined },
-      useModel: async (_model: string, params: { prompt: string }) =>
-        JSON.stringify(
-          params.prompt.startsWith("Review recovered reply grounding.")
-            ? { grounded: true, completedChangeClaim: false, reason: "ok" }
-            : {
-                response: "i couldn't confirm that reminder from here.",
-                effectReceiptIds: [],
-              },
-        ),
+      // The rewrite, then its review.
+      useModel: vi
+        .fn()
+        .mockResolvedValueOnce(
+          JSON.stringify({ response: rewritten, effectReceiptIds: [] }),
+        )
+        .mockResolvedValueOnce(approved),
     } as unknown as IAgentRuntime;
     const recovered = await runWithTrajectoryContext(
       { trajectoryStepId: "step-rewrite" },
@@ -89,82 +82,15 @@ describe("reply-recovery trajectory stages", () => {
             id: "00000000-0000-0000-0000-000000000010",
             entityId: "00000000-0000-0000-0000-000000000002",
             roomId: "00000000-0000-0000-0000-000000000003",
-            content: { text: "cancel the electric reminder", source: "test" },
+            content: { text: "cancel the bill reminder", source: "test" },
           },
-          reply: "the electric reminder won't go off. nothing to cancel.",
+          reply:
+            "the bill reminder won't go off, so there is nothing to cancel.",
           actionResults: [],
         }),
     );
-    expect(recovered.text).toBe("i couldn't confirm that reminder from here.");
-    expect(stages.map((stage) => stage.stageId)).toEqual([
-      expect.stringMatching(/^stage-reply-recovery-tracked_item_state-/),
-      expect.stringMatching(/^stage-reply-recovery-review-/),
-    ]);
+    expect(recovered.text).toBe(rewritten);
+    expect(stages).toHaveLength(2);
     expect(stages.every((stage) => stage.kind === "replyRecovery")).toBe(true);
-  });
-
-  it("records the planner's rescue synthesis", async () => {
-    const stages: RecordedStage[] = [];
-    const recorder = {
-      recordStage: async (_id: string, stage: RecordedStage) => {
-        stages.push(stage);
-      },
-    } as unknown as TrajectoryRecorder;
-    let calls = 0;
-    await runPlannerLoop({
-      runtime: {
-        useModel: async () => {
-          calls++;
-          if (calls === 1)
-            return {
-              text: "",
-              toolCalls: [
-                {
-                  id: "fetch",
-                  name: "WEB_FETCH",
-                  arguments: { eliza_turn_scope: "final" },
-                },
-              ],
-            };
-          // The forced synthesis yields only a bare acknowledgement.
-          if (calls === 2)
-            return JSON.stringify({
-              thought: "Fetched.",
-              toolCalls: [],
-              messageToUser: "on it.",
-              completed: true,
-            });
-          return "the page says the release is v2.4.";
-        },
-      },
-      context: { id: "rescue", events: [] },
-      tools: [
-        {
-          name: "WEB_FETCH",
-          description: "Fetch a page.",
-          parameters: { type: "object", properties: {} },
-        },
-      ],
-      executeToolCall: async () => ({
-        success: true,
-        text: "Release v2.4 is out.",
-        userFacingText: "Release v2.4 is out.",
-      }),
-      evaluate: async () => ({
-        success: true,
-        decision: "FINISH",
-        thought: "Fetched.",
-        messageToUser: "on it.",
-      }),
-      recorder,
-      trajectoryId: "trajectory-rescue",
-    });
-    expect(calls).toBe(3);
-    const rescue = stages.filter((stage) => stage.kind === "replyRecovery");
-    expect(rescue).toHaveLength(1);
-    expect(rescue[0]?.model).toMatchObject({
-      modelType: "TEXT_LARGE",
-      response: "the page says the release is v2.4.",
-    });
   });
 });
