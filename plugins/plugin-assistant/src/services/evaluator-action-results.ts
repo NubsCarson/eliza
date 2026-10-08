@@ -46,16 +46,12 @@ function bound(
   return copy;
 }
 
-/** Where an excerpt's marker says the complete value lives. */
-export const evaluatorActionResultReference = (messageId: string | undefined) =>
-  `the complete value stays in the stored action results of message ${messageId ?? "(unknown)"}`;
-
 /** Excerpt long string fields of the turn's action results for an evaluator. */
 export function boundEvaluatorActionResults(
   results: readonly ActionResult[],
   messageId: string | undefined,
 ): ActionResult[] {
-  const reference = evaluatorActionResultReference(messageId);
+  const reference = `the complete value stays in the stored action results of message ${messageId ?? "(unknown)"}`;
   const copies = new WeakMap<object, unknown>();
   return results.map(
     (result) => bound(result, reference, copies) as ActionResult,

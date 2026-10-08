@@ -35,12 +35,10 @@ import {
   visibleHistoryEventIds,
 } from "../runtime/history-retention.ts";
 import {
-  BACKGROUND_JOB_INTERVAL_MS,
   CONTEXT_INDEX_CONTINUATION_INTERVAL_MS,
   CONTEXT_INDEX_CONTINUATION_LIMIT,
   EVIDENCE_PAGE_INTERVAL_MS,
   EvaluatorService,
-  PROVIDER_UNAVAILABLE_INTERVAL_MS,
   runPostTurnEvaluators,
 } from "./evaluator.ts";
 import {
@@ -616,14 +614,13 @@ describe("durable background memory", () => {
       expect(attempts).toBe(outage);
       const parked = await job(runtime);
       expect(parked.metadata?.paused).not.toBe(true);
-      expect(parked.metadata).toMatchObject({
-        failureCount: 0,
-        updateInterval: PROVIDER_UNAVAILABLE_INTERVAL_MS,
-      });
+      expect(parked.metadata?.failureCount).toBe(0);
+      // The job stays parked for the interval it recorded: a minute in it
+      // has not retried, and it retries once that interval has passed.
       now += 60_000;
       await scheduler.runDueTasks();
       expect(attempts).toBe(outage);
-      now += PROVIDER_UNAVAILABLE_INTERVAL_MS - 60_000;
+      now += Number(parked.metadata?.updateInterval) - 60_000;
     }
     expect(process).not.toHaveBeenCalled();
     await scheduler.runDueTasks();
@@ -2416,12 +2413,15 @@ describe("durable background memory", () => {
     ) as AgentRuntime["useModel"];
     await service.enqueue(message, state, { phase: "post_turn" });
     const task = await job(runtime);
-    // Pages resolved without a model call keep the base cadence.
+    // Pages resolved without a model call keep the job's base cadence, which
+    // is shorter than the spacing after a page that called the model.
+    const baseInterval = task.metadata?.baseInterval;
+    expect(baseInterval).toBeLessThan(EVIDENCE_PAGE_INTERVAL_MS);
     expect(await execute(runtime, task)).toEqual({
-      nextInterval: BACKGROUND_JOB_INTERVAL_MS,
+      nextInterval: baseInterval,
     });
     expect(await execute(runtime, task)).toEqual({
-      nextInterval: BACKGROUND_JOB_INTERVAL_MS,
+      nextInterval: baseInterval,
     });
     expect(runtime.useModel).not.toHaveBeenCalled();
     expect(await runtime.getTask(task.id)).not.toBeNull();

@@ -31,7 +31,6 @@ import {
 import { createAssistantPlugin } from "../index.ts";
 import { renderActionResultsForModel } from "../runtime/planner-rendering";
 import { EvaluatorService, runPostTurnEvaluators } from "./evaluator.ts";
-import { evaluatorActionResultReference } from "./evaluator-action-results.ts";
 import { getRoomTranscript } from "./evaluator-transcript";
 
 const LARGE_PROMPT_SECTION_CHARS = 130_000;
@@ -1416,7 +1415,10 @@ describe("EvaluatorService", () => {
     expect(prompt).toContain("fetch-receipt-1");
     expect(prompt).toContain("BODY_HEAD");
     expect(prompt).toContain("BODY_TAIL");
-    expect(prompt).toContain(evaluatorActionResultReference(message.id));
+    // The marker counts the whole value and names the message that stores it.
+    const marker = prompt.match(/\[\d+ of (\d+) characters omitted[^\]]*\]/);
+    expect(marker?.[1]).toBe(String(body.length));
+    expect(marker?.[0]).toContain(message.id);
     // The JSON rendering writes half of a split pair as a surrogate escape.
     expect(prompt).not.toMatch(/\\ud[89a-f][0-9a-f]{2}/i);
     // The success section refers to the one shared excerpt.
