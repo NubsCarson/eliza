@@ -8574,8 +8574,7 @@ async function ensureToolTurnFinalMessage(
   if (
     message &&
     message !== HANDLED_STEP_FALLBACK_MESSAGE &&
-    result.evaluator?.success === true &&
-    result.evaluator.decision === "FINISH" &&
+    result.evaluator?.decision === "FINISH" &&
     message === sanitizePlannerMessage(result.evaluator.messageToUser) &&
     repairFinishWithProgressPromise(result.evaluator, result.trajectory)
       .decision === "FINISH" &&

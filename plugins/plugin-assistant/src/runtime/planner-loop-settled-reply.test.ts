@@ -115,9 +115,10 @@ describe("settled navigation reply recovery", () => {
       const evaluate = vi.fn(async () => ({
         decision: "FINISH" as const,
         success: verified,
+        // A failed verdict's reply is final even when it offers a retry.
         messageToUser: verified
           ? "Reminder set for 4:33."
-          : "I could not verify the requested time.",
+          : "I could not verify the requested time. Grant me calendar access and I'll check it again.",
         effectReceiptIds: [receipt.receiptId],
       }));
       const result = await runPlannerLoop({
@@ -160,7 +161,7 @@ describe("settled navigation reply recovery", () => {
       expect(result.finalMessage).toBe(
         verified
           ? "Reminder set for 4:33."
-          : "I could not verify the requested time.",
+          : "I could not verify the requested time. Grant me calendar access and I'll check it again.",
       );
       if (!verified) expect(result.evaluator?.success).toBe(false);
       expect(result.trajectory.steps[0].result?.effectReceipts).toEqual([
