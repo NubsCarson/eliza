@@ -224,9 +224,9 @@ describe("boundedTranscriptExcerpt", () => {
   it("states the complete transcript length once, then each cut", () => {
     const input = `${"n".repeat(100)}\n[tool output: cat]\n${"b".repeat(1_000)}\n[/tool output]\nlast line`;
     const out = boundedTranscriptExcerpt(input, bound);
-    expect(
-      out.startsWith(`${header(input)}${"n".repeat(20)}\n[omitted `),
-    ).toBe(true);
+    expect(out.startsWith(`${header(input)}${"n".repeat(20)}\n[omitted `)).toBe(
+      true,
+    );
     expect(out.endsWith("\n[/tool output]\nlast line")).toBe(true);
     expect(out.length).toBeLessThan(400);
   });
