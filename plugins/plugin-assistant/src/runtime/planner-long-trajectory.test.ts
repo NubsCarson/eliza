@@ -1181,8 +1181,9 @@ describe("long progressive planner trajectories", () => {
               );
             return {
               text: "",
-              toolCalls: ["WRITE", "READ"].map((name) => ({
-                id: `pending-${name}`,
+              // The response repeats its write; the queue runs it once.
+              toolCalls: ["WRITE", "WRITE", "READ"].map((name, index) => ({
+                id: `pending-${index}`,
                 name,
                 arguments: {
                   path: "/workspace/output",

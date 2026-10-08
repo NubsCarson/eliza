@@ -7980,7 +7980,12 @@ export function partitionRedundantSucceededCalls(
     const identity = toolCallIdentity(call);
     if (succeeded.has(identity)) redundant.push(call);
     else if (failedNonRetryable.has(identity)) nonRetryable.push(call);
-    else fresh.push(call);
+    else {
+      fresh.push(call);
+      // A batch is written before any of its results exist, so an identical
+      // call later in it is a duplicate, not a deliberate repeat.
+      succeeded.add(identity);
+    }
   }
   return { fresh, redundant, nonRetryable };
 }
