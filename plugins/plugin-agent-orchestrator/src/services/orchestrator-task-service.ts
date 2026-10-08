@@ -788,9 +788,9 @@ export function residualsOrchestratorOwnedArtifacts(
 }
 
 /** The task's tool ledger for the residuals gate: every session's recorded
- * tool calls, since a respawned or successor session's report must not clear
- * what a predecessor ran (live cd93ebb2 has two sessions), and each session's
- * own workdir to judge its writes against. */
+ * tool calls, since a successor session's report must not clear what a
+ * predecessor ran, and each session's own workdir to judge its writes
+ * against. */
 function residualsToolLedger(
   doc: OrchestratorTaskDocument,
 ): Pick<CompletionResidualsInput, "toolEvents" | "sessionWorkdirs"> {
@@ -1024,13 +1024,9 @@ function parseUsage(data: unknown): ParsedUsage | null {
 }
 
 /**
- * The event data the task timeline stores. A `stopped` or `cancelled` event
- * carries the session's whole accumulated output, every earlier turn
- * included: 1.8 MB per close on the 2026-10-07 bubble-pop task, stored again
- * in its childTerminalResult, so three closes were 10.4 MB of a 16.7 MB
- * document that every streamed chunk re-read and rewrote. Each turn's
- * complete reply is on its own task_complete event, so the timeline keeps a
- * bounded excerpt. Listeners still receive the complete live event.
+ * The event data the task timeline stores. A stopped/cancelled event carries
+ * the session's whole accumulated output; the timeline keeps a bounded excerpt
+ * since each turn's reply is on its task_complete event.
  */
 function storedEventData(
   event: string,
@@ -1155,11 +1151,8 @@ function describeEvent(event: string, data: unknown): string {
 }
 
 /**
- * Minimum time between two automatic verification corrections to one task.
- * A worker whose model provider is rate-limited answers a correction with its
- * canned failure line in about a second: live 2026-10-07 (tip-calc c95e3aff)
- * three corrections and three such answers took 6 s, spent the whole attempt
- * budget inside one provider rate-limit window, and parked a delivered app.
+ * Minimum time between two automatic corrections to one task, so a provider
+ * rate-limit window cannot consume the whole attempt budget.
  */
 const CORRECTION_SPACING_MS = 60_000;
 
@@ -5289,9 +5282,9 @@ export class OrchestratorTaskService extends Service {
 
       if (verdict.blocker) {
         // The worker reported it cannot meet a criterion inside its workdir.
-        // Re-prompting it to meet the criterion anyway is what drove a worker
-        // into production ingress changes; park for the owner instead, with
-        // no corrective attempt charged.
+        // Re-prompting it to meet the criterion anyway pushes it to act
+        // outside the workdir; park for the owner instead, with no corrective
+        // attempt charged.
         await this.store.addEvent({
           id: randomUUID(),
           taskId,
@@ -7060,7 +7053,7 @@ export class OrchestratorTaskService extends Service {
       // Only a user's message, or a send the caller marks as the user's (a
       // retry turn), is user input. The verifier's corrective and resume
       // prompts are the orchestrator's own: a result the router already
-      // relayed is not relayed again for them (live 2026-10-07, cat-dice).
+      // relayed is not relayed again for them.
       const userInput = opts.userInput ?? reason === "user_message";
       await acp.sendToSession(
         sessionId,
