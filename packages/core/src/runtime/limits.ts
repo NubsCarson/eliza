@@ -35,9 +35,8 @@ export interface ChainingLoopConfig {
 	maxMemorySearchRounds: number;
 	/**
 	 * Explicit model window for planner input budgets; provider errors remain
-	 * authoritative. Unset by default so budgets fall back to the registered or
-	 * core default window rather than a claimed 1M (live: a 296K-token planner
-	 * request reached a 131K Cerebras model with the over-budget guard idle).
+	 * authoritative. Unset by default so the registered window, or the core
+	 * default, bounds the budget.
 	 */
 	contextWindowTokens?: number;
 	/** Optional model label for diagnostics; context limits are explicit metadata. */

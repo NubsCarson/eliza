@@ -1527,8 +1527,7 @@ async function withChildTrajectoryStep<T>(
 	let childContext: TrajectoryContext;
 	let closed = false;
 	if (options.deferUntilModelCall && trajectoryId) {
-		// Live 2026-10-07: 3,599 provider child steps in two days, none with a
-		// model call; each still cost a persisted row and a step-start write.
+		// A provider scope that calls no model must not persist an empty step.
 		let started = false;
 		childContext = {
 			...parentCtx,
