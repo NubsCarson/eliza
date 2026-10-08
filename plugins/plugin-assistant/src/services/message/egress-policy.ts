@@ -61,7 +61,6 @@ import {
   replyClaimsEmptyTrackedWorkState,
   type TrackedItemFamily,
   type TrackedItemStateClaim,
-  trackedItemStateClaimFamilies,
   trackedItemStateClaims,
 } from "./side-effect-claims.ts";
 import {
@@ -286,9 +285,6 @@ export function appliedEffectReceiptIdsForReply(
 /**
  * An action result grounds only the capability it actually proves.
  * Empty tracked-work claims require a `resource:tracked-work` read action.
- * Tracked-item state claims require a read or cancel of every claimed family
- * in this turn; a failed call grounds only what its not-found code or failed
- * create shows.
  * Completion claims require exact action-owned or evaluator-authored text bound to an active
  * committed receipt from this turn — applied, or a replayed no-op proving the
  * desired state was already committed; bare success, previews, non-replayed
@@ -313,17 +309,6 @@ export function plannedReplyHasClaimGroundingReceipt(args: {
       action,
     ]),
   );
-  if (args.kind === "tracked_item_state") {
-    const claims = trackedItemStateClaims(args.reply);
-    return (
-      claims.length > 0 &&
-      claims.every((claim) =>
-        args.results.some((result) =>
-          resultGroundsTrackedItemClaim(result, claim, actionsByName),
-        ),
-      )
-    );
-  }
   return args.results.some((result, resultIndex) => {
     if (
       args.kind === "empty_tracked_state" &&
@@ -731,16 +716,22 @@ export function evaluatePlannedReplyEgress(args: {
   // Grounding this claim allows only itself: a receipt for the completed
   // change beside it proves nothing about another item's state, and an
   // empty-collection claim in the same reply is still checked below.
-  if (
-    trackedItemStateClaimFamilies(reply).length > 0 &&
-    !plannedReplyHasClaimGroundingReceipt({
-      kind: "tracked_item_state",
-      reply,
-      results: args.actionResults,
-      actions: args.actions,
-    })
-  ) {
-    return { verdict: "reject", kind: "tracked_item_state" };
+  const itemClaims = trackedItemStateClaims(reply);
+  if (itemClaims.length > 0) {
+    const actionsByName = new Map(
+      args.actions.map((action) => [
+        normalizeActionIdentifier(action.name),
+        action,
+      ]),
+    );
+    if (
+      !itemClaims.every((claim) =>
+        args.actionResults.some((result) =>
+          resultGroundsTrackedItemClaim(result, claim, actionsByName),
+        ),
+      )
+    )
+      return { verdict: "reject", kind: "tracked_item_state" };
   }
   if (claimsCompletion) return { verdict: "allow" };
   if (replyClaimsEmptyTrackedWorkState(reply)) {

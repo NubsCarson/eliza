@@ -957,12 +957,6 @@ export function trackedItemStateClaims(reply: string): TrackedItemStateClaim[] {
     return asserts === undefined ? [] : [{ family, asserts }];
   });
 }
-/** The claimed families alone, for callers that only ask whether the reply makes such a claim. */
-export function trackedItemStateClaimFamilies(
-  reply: string,
-): TrackedItemFamily[] {
-  return trackedItemStateClaims(reply).map((claim) => claim.family);
-}
 // ── Progress-promise detection ──────────────────────────────────────────────
 // A short reply whose ENTIRE content is a promise to do work ("On it.",
 // "Checking your list now.") asserts that background work is underway. On a

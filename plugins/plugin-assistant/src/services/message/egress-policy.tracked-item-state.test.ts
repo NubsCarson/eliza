@@ -9,7 +9,7 @@
 import type { Action, ActionResult } from "@elizaos/core";
 import { describe, expect, it } from "vitest";
 import { evaluatePlannedReplyEgress } from "./egress-policy.ts";
-import { trackedItemStateClaimFamilies } from "./side-effect-claims.ts";
+import { trackedItemStateClaims } from "./side-effect-claims.ts";
 
 const action = (name: string, tags: string[]): Action =>
   ({
@@ -146,6 +146,8 @@ const reminderCreate: ActionResult = {
 };
 const verdict = (reply: string, actionResults: ActionResult[]) =>
   evaluatePlannedReplyEgress({ reply, actionResults, actions });
+const claimedFamilies = (reply: string) =>
+  trackedItemStateClaims(reply).map((claim) => claim.family);
 
 // Live replies (bot.log / memories, 2026-10-07).
 const triggerMissReply =
@@ -159,17 +161,15 @@ const livenessReply =
 
 describe("tracked-item state claims at egress", () => {
   it("names the families a claim is about", () => {
-    expect(trackedItemStateClaimFamilies(triggerMissReply)).toEqual([
-      "reminders",
-    ]);
-    expect(trackedItemStateClaimFamilies(crossFamilyReply)).toEqual([
+    expect(claimedFamilies(triggerMissReply)).toEqual(["reminders"]);
+    expect(claimedFamilies(crossFamilyReply)).toEqual([
       "reminders",
       "calendar",
       "todos",
     ]);
-    expect(trackedItemStateClaimFamilies(livenessReply)).toEqual(["reminders"]);
+    expect(claimedFamilies(livenessReply)).toEqual(["reminders"]);
     expect(
-      trackedItemStateClaimFamilies(
+      claimedFamilies(
         "nothing to delete — the car inspection never actually saved, so nothing is on your calendar from that.",
       ),
     ).toEqual(["calendar"]);
@@ -185,7 +185,7 @@ describe("tracked-item state claims at egress", () => {
       "the webhook won't fire twice, nothing to cancel there.",
       "the app is still live at https://nubilio.org/apps/bubble-pop/",
     ]) {
-      expect(trackedItemStateClaimFamilies(reply)).toEqual([]);
+      expect(claimedFamilies(reply)).toEqual([]);
     }
   });
 
@@ -193,11 +193,11 @@ describe("tracked-item state claims at egress", () => {
     // The calendar is named in another sentence, so the claim is not about it.
     const reply =
       "the stretch reminder won't go off now. next up on your calendar is the 3pm sync.";
-    expect(trackedItemStateClaimFamilies(reply)).toEqual(["reminders"]);
+    expect(claimedFamilies(reply)).toEqual(["reminders"]);
     expect(verdict(reply, [reminderCancel])).toEqual({ verdict: "allow" });
     // A claim whose sentence names no family keeps the nearest one.
     expect(
-      trackedItemStateClaimFamilies(
+      claimedFamilies(
         "your calendar is busy tomorrow. i checked the bank reminder. it never saved.",
       ),
     ).toEqual(["reminders"]);

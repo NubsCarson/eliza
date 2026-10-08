@@ -138,7 +138,7 @@ import {
   orderHistoryFirst,
   referenceRepeatedHistory,
 } from "../services/message/history-wire.ts";
-import { trackedItemStateClaimFamilies } from "../services/message/side-effect-claims.ts";
+import { trackedItemStateClaims } from "../services/message/side-effect-claims.ts";
 import {
   declaredIntentsFromContext,
   repairFinishWithProgressPromise,
@@ -770,7 +770,7 @@ async function runPlannerLoopIterations(
       )) ||
     (isPlainObject(stageOnePlan) &&
       typeof stageOnePlan.reply === "string" &&
-      trackedItemStateClaimFamilies(stageOnePlan.reply).length > 0);
+      trackedItemStateClaims(stageOnePlan.reply).length > 0);
   // Per-turn required-tool miss budget (see
   // PlannerLoopParams.requiredToolMissBudgetOverride). Honored ONLY when a
   // shape-guarded Stage-1 answer is available to finish with: the reduced
