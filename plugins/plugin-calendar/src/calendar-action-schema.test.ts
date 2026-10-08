@@ -7,6 +7,10 @@ import {
   normalizeCalendarDetails,
 } from "./actions/calendar-handler";
 import type { CalendarActionDeps } from "./actions/deps";
+import {
+  CALENDAR_DETAIL_ALIASES,
+  CALENDAR_DETAILS_PARAMETER_SCHEMA,
+} from "./calendar-action-schema";
 
 function deps(): CalendarActionDeps {
   return {
@@ -104,6 +108,21 @@ describe("calendar argument compatibility", () => {
     expect(
       validateToolArgs(createCalendarActionRunner(deps()), args),
     ).toMatchObject({ valid: true, errors: [], args });
+  });
+
+  it("describes each detail field once while every spelling stays accepted", () => {
+    const properties = CALENDAR_DETAILS_PARAMETER_SCHEMA.properties ?? {};
+    for (const [canonical, aliases] of Object.entries(
+      CALENDAR_DETAIL_ALIASES,
+    )) {
+      const spellings = [canonical, ...aliases];
+      for (const spelling of spellings)
+        expect(properties[spelling], spelling).toBeDefined();
+      const described = spellings.filter(
+        (spelling) => properties[spelling]?.description,
+      );
+      expect(described.length, canonical).toBeLessThanOrEqual(1);
+    }
   });
 
   it("accepts a historical timestamp alias before normalizing its value", () => {
