@@ -244,48 +244,59 @@ describe("initial-task spawn path applies the detached timeout (real AcpService 
     expect(getSharedWorkspaceRegistry().isLive(spawned.workdir)).toBe(false);
   }, 60_000);
 
-  it("a session closed while its helper boots stays stopped and never gets the initial prompt", async () => {
-    const lifecycle = service as unknown as {
-      attachNativeClientWithManagedCodexFallback(
-        opts: unknown,
-      ): Promise<{ client: { close(): Promise<void> } }>;
-    };
-    const attach =
-      lifecycle.attachNativeClientWithManagedCodexFallback.bind(service);
-    let release!: () => void;
-    const barrier = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    let closeSpy: MockInstance<() => Promise<void>> | undefined;
-    vi.spyOn(
-      lifecycle,
-      "attachNativeClientWithManagedCodexFallback",
-    ).mockImplementation(async (opts) => {
-      // The helper boots for real; only its hand-over to the service waits.
-      const attached = await attach(opts);
-      closeSpy = vi.spyOn(attached.client, "close");
-      await barrier;
-      return attached;
-    });
-    const sendSpy = vi.spyOn(service, "sendPrompt");
-    await service.start();
-    try {
-      const spawned = await service.spawnSession({
-        agentType: "elizaos",
-        workdir,
-        approvalPreset: "permissive",
-        initialTask: "Build a random-color web app",
+  it.each(["boots", "fails to boot"] as const)(
+    "a session closed while its helper %s stays stopped and never gets the initial prompt",
+    async (outcome) => {
+      const lifecycle = service as unknown as {
+        attachNativeClientWithManagedCodexFallback(
+          opts: unknown,
+        ): Promise<{ client: { close(): Promise<void> } }>;
+      };
+      const attach =
+        lifecycle.attachNativeClientWithManagedCodexFallback.bind(service);
+      let release!: () => void;
+      const barrier = new Promise<void>((resolve) => {
+        release = resolve;
       });
-      await service.closeSession(spawned.sessionId);
-      release();
-      await service.stop();
-      expect(closeSpy).toHaveBeenCalled();
-      expect((await service.getSession(spawned.sessionId))?.status).toBe(
-        "stopped",
-      );
-      expect(sendSpy).not.toHaveBeenCalled();
-    } finally {
-      release();
-    }
-  }, 60_000);
+      let closeSpy: MockInstance<() => Promise<void>> | undefined;
+      vi.spyOn(
+        lifecycle,
+        "attachNativeClientWithManagedCodexFallback",
+      ).mockImplementation(async (opts) => {
+        // The helper boots for real; only its hand-over to the service waits.
+        const attached = await attach(opts);
+        closeSpy = vi.spyOn(attached.client, "close");
+        await barrier;
+        if (outcome === "boots") return attached;
+        await attached.client.close();
+        throw new Error("helper exited");
+      });
+      const sendSpy = vi.spyOn(service, "sendPrompt");
+      const errors: unknown[] = [];
+      service.onSessionEvent((_sessionId, event, data) => {
+        if (event === "error") errors.push(data);
+      });
+      await service.start();
+      try {
+        const spawned = await service.spawnSession({
+          agentType: "elizaos",
+          workdir,
+          approvalPreset: "permissive",
+          initialTask: "Build a random-color web app",
+        });
+        await service.closeSession(spawned.sessionId);
+        release();
+        await service.stop();
+        expect(closeSpy).toHaveBeenCalled();
+        expect((await service.getSession(spawned.sessionId))?.status).toBe(
+          "stopped",
+        );
+        expect(errors).toHaveLength(0);
+        expect(sendSpy).not.toHaveBeenCalled();
+      } finally {
+        release();
+      }
+    },
+    60_000,
+  );
 });

@@ -3664,6 +3664,13 @@ export class AcpService extends Service {
       // set above before the store writes that can throw here. Idempotent when
       // the failure happened before the set.
       this.nativeClients.delete(id);
+      // error-policy:J6 a helper that fails to boot after its session was
+      // stopped or deleted is the end of that teardown: the stored outcome
+      // stands and there is no failure left to report.
+      const current = await this.store.get(id);
+      if (!current || TERMINAL_SESSION_STATUSES.has(current.status)) {
+        return toSpawnResult(current ?? { ...session, status: "stopped" });
+      }
       const normalizedAgentType =
         normalizeTaskAgentAdapter(session.agentType) ?? session.agentType;
       const failure = isSubscriptionCodingAdapter(normalizedAgentType)
