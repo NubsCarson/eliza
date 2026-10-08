@@ -677,7 +677,7 @@ export class SubAgentRouter extends Service {
   // state_lost respawn cap), the cross-session completion-dedupe compare-
   // and-set and the one-failure-relay-per-lineage claim are consolidated into
   // one pure, fuzz-tested reducer. Every counter lives in `loopState`;
-  // `handleEvent` drives `routerLoopTransition` once per decision point and
+  // `relayEvent` drives `routerLoopTransition` once per decision point and
   // executes the returned decision. See router-loop-guard.ts and the fuzz test
   // (router-loop-guard.test.ts) for the invariants — no double-post, no early
   // force-stop, no leaked session (#9960, #7967).
@@ -729,7 +729,7 @@ export class SubAgentRouter extends Service {
 
   /** Keep the LONGEST non-empty result for an origin (full 479001600 wins over
    *  truncated 479). Longest-wins presumes every recorded result is relayable —
-   *  handleEvent gates verify-FAILED completions out upstream
+   *  relayEvent gates verify-FAILED completions out upstream
    *  (captureOriginResultForCompletion) so a failed build's verbose narration
    *  can never shadow a successful retry's shorter answer. */
   recordOriginResult(
@@ -1008,28 +1008,24 @@ export class SubAgentRouter extends Service {
    */
   async relayStoppedSession(
     sessionId: string,
-    facts: Record<string, unknown>,
+    facts: { exitCode?: number; signal?: string },
   ): Promise<void> {
-    // Each stop is its own turn for the delivered-event dedupe; repeats of
-    // one stop are already dropped by the coordinator and the lineage's
-    // one-failure-relay rule.
-    await this.handleEvent(
-      sessionId,
-      "stopped",
-      facts,
-      undefined,
-      `stopped:${Date.now()}`,
-      true,
-    );
+    const eventAt = Date.now();
+    const acp = this.acp;
+    const session = await acp?.getSession(sessionId);
+    if (!acp || !session) return;
+    // Not a raw ACP event, so no delivered-event dedupe: the coordinator and
+    // the one-failure-relay rule already drop repeats of one stop.
+    await this.relayEvent(acp, session, "stopped", facts, eventAt);
   }
 
+  /** Filter the raw ACP event stream down to the events worth a relay. */
   private async handleEvent(
     sessionId: string,
     event: SessionEventName,
     data: unknown,
     sessionSnapshot?: SessionInfo,
     turnId?: string,
-    coordinatorStop = false,
   ): Promise<void> {
     // Streamed child output: intercept `USE_SKILL parent-agent <json>` and
     // bridge it to the parent-agent broker. `message` chunks are not injected
@@ -1082,28 +1078,13 @@ export class SubAgentRouter extends Service {
         await this.sweepLegacySubAgentParticipants(probedOrigin.roomId);
       }
     }
-    if (!shouldInject(event) && !(coordinatorStop && event === "stopped")) {
-      return;
-    }
-    // A relay stamps this time, so user input sent after the event counts as a
-    // new request even while the relay is still being composed.
+    if (!shouldInject(event)) return;
     const eventAt = Date.now();
     const acp = this.acp;
     if (!acp) return;
     const session =
       sessionSnapshot ?? (await acp.getSession(sessionId)) ?? undefined;
     if (!session) return;
-    if (this.verifyRetryHandedOffSessions.has(sessionId)) {
-      this.log(
-        "debug",
-        "suppressing original session event after verify retry handoff",
-        {
-          sessionId,
-          event,
-        },
-      );
-      return;
-    }
     if (event === "error" && isUnsupportedAcpMethodError(data)) {
       this.log(
         "debug",
@@ -1119,6 +1100,36 @@ export class SubAgentRouter extends Service {
     if (this.delivered.has(dedupKey)) return;
     this.delivered.add(dedupKey);
     pruneDelivered(this.delivered, 256);
+
+    await this.relayEvent(acp, session, event, data, eventAt);
+  }
+
+  /**
+   * Compose one session event into a synthetic inbound message and post it to
+   * the rooms its routing kind selects, unless a recovery or dedupe rule
+   * settles it without a post. `eventAt` is the time the event was received:
+   * a relay stamps it, so user input sent after the event counts as a new
+   * request even while the relay is still being composed.
+   */
+  private async relayEvent(
+    acp: AcpService,
+    session: SessionInfo,
+    event: SessionEventName,
+    data: unknown,
+    eventAt: number,
+  ): Promise<void> {
+    const sessionId = session.id;
+    if (this.verifyRetryHandedOffSessions.has(sessionId)) {
+      this.log(
+        "debug",
+        "suppressing original session event after verify retry handoff",
+        {
+          sessionId,
+          event,
+        },
+      );
+      return;
+    }
 
     const origin = readOrigin(session);
     if (!origin) {
@@ -1487,7 +1498,7 @@ export class SubAgentRouter extends Service {
       })
       .catch((err) => {
         // error-policy:J7 background event-routing: createEntity failure is warned;
-        // the downstream memory insert self-guards, so it must not abort handleEvent.
+        // the downstream memory insert self-guards, so it must not abort relayEvent.
         this.log("warn", "createEntity for sub-agent failed", {
           sessionId,
           event,
@@ -3395,7 +3406,7 @@ function swarmTargetsForRouting(
 ): SwarmRoomTarget[] {
   if (routingKind === QUESTION_FOR_TASK_CREATOR) {
     // ONE planner turn, in the task room only. The user-facing leg is a
-    // DIRECT origin-channel post (postQuestionToOriginRoom in handleEvent):
+    // DIRECT origin-channel post (postQuestionToOriginRoom in relayEvent):
     // adding the origin room here would run a second full handleMessage
     // planner turn whose reply callback targets the same origin room —
     // double-answering one question.

@@ -148,17 +148,16 @@ function readString(
 
 /** What a stop event states about how the session ended, without its output
  *  (`response` is the session's raw transcript, never relay text). */
-function stopFacts(record: Record<string, unknown>): Record<string, unknown> {
+function stopFacts(record: Record<string, unknown>): {
+  exitCode?: number;
+  signal?: string;
+} {
+  const signal = readString(record, "signal");
   return {
     ...(typeof record.exitCode === "number"
       ? { exitCode: record.exitCode }
       : {}),
-    ...(readString(record, "signal")
-      ? { signal: readString(record, "signal") }
-      : {}),
-    ...(readString(record, "stopReason")
-      ? { stopReason: readString(record, "stopReason") }
-      : {}),
+    ...(signal ? { signal } : {}),
   };
 }
 
@@ -581,13 +580,11 @@ export class SwarmCoordinatorService
   }
 
   /** The router's facts relay for a genuine stop (duck-typed, see above). */
-  private routerStopRelay():
-    | ((sessionId: string, facts: Record<string, unknown>) => Promise<void>)
-    | undefined {
+  private routerStopRelay() {
     const router = this.runtime.getService(SUB_AGENT_ROUTER_SERVICE_TYPE) as {
       relayStoppedSession?: (
         sessionId: string,
-        facts: Record<string, unknown>,
+        facts: { exitCode?: number; signal?: string },
       ) => Promise<void>;
     } | null;
     return typeof router?.relayStoppedSession === "function"
