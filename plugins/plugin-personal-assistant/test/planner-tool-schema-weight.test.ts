@@ -7,6 +7,12 @@
  * the serialized tool core builds for the planner (pre-fix compact chars:
  * CALENDAR 19879, CALENDAR_CREATE_EVENT 5715, OWNER_ALARMS 14010,
  * OWNER_ALARMS_CREATE 13874).
+ *
+ * The two OWNER_ALARMS budgets were re-measured after merging elizaos develop
+ * 8a4bb42f05c: 9820 and 9734 chars, against budgets of 8_950 and 8_850.
+ * Upstream made the plan's `description` required and nullable with its
+ * alert-body rule, and requires an explicit nativeProjection decision. The
+ * handler now enforces both, so they are budgeted rather than trimmed.
  */
 import {
   buildPlannerToolsFromActions,
@@ -30,8 +36,8 @@ const actions = [
 const BUDGETS = {
   CALENDAR: 14_600,
   CALENDAR_CREATE_EVENT: 5_200,
-  OWNER_ALARMS: 8_950,
-  OWNER_ALARMS_CREATE: 8_850,
+  OWNER_ALARMS: 9_900,
+  OWNER_ALARMS_CREATE: 9_800,
 };
 
 it.each(Object.entries(BUDGETS))(
@@ -64,7 +70,9 @@ it("keeps the handler-enforced plan contracts on the native createPlan tool", ()
   expect(description).toContain(UNDATED_TODO_EXTRACTION_GUIDANCE);
   for (const rule of [
     "never grants permission to save or confirm a pending draft",
-    "use null for mode=create",
+    "use null for an unknown destination",
+    "do not omit the decision",
+    "always include it for mode=create",
     "at most one, only for once",
     "never a reason to ask for a time",
     "only explicitly named clock times",
