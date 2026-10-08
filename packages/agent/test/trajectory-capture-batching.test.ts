@@ -1,60 +1,30 @@
 /** Host trajectory capture batching against real PGlite: a turn's records share one load and one transaction, a child start leaves its parent row alone, and reads, delays and terminalization still observe every record. */
 import { randomUUID } from "node:crypto";
-import type { TrajectoryDetailRecord } from "@elizaos/core";
-import { trajectoriesPlugin } from "@elizaos/plugin-assistant";
 import { createTestRuntime } from "@elizaos/testing/runtime";
-import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import {
   executeRawSql,
   extractRequiredRows,
   sqlQuote,
 } from "../src/runtime/trajectory-internals.ts";
-import { installDatabaseTrajectoryLogger } from "../src/runtime/trajectory-storage.ts";
-
-/** The registered trajectories service as the installed bridge exposes it. */
-type BridgeLogger = {
-  startTrajectory(
-    agentId: string,
-    options: { source: string; roomId: string },
-  ): Promise<string>;
-  startStep(trajectoryId: string, state: Record<string, unknown>): string;
-  logLlmCall(params: Record<string, unknown>): void;
-  updateLatestLlmCall(stepId: string, patch: Record<string, unknown>): void;
-  logProviderAccess(params: Record<string, unknown>): void;
-  completeStep(
-    trajectoryId: string,
-    stepId: string,
-    action: Record<string, unknown>,
-  ): void;
-  flushWriteQueue(trajectoryId: string): Promise<void>;
-  endTrajectory(trajectoryId: string, status: string): Promise<void>;
-  getTrajectoryDetail(
-    trajectoryId: string,
-  ): Promise<TrajectoryDetailRecord | null>;
-};
+import { DatabaseTrajectoryLogger } from "../src/runtime/trajectory-storage.ts";
 
 let fixture: Awaited<ReturnType<typeof createTestRuntime>>;
-let logger: BridgeLogger;
+let logger: DatabaseTrajectoryLogger;
 
 beforeAll(async () => {
   vi.stubEnv("ELIZA_TRAJECTORY_LOGGING", "1");
   vi.stubEnv("ELIZA_DISABLE_TRAJECTORY_LOGGING", undefined);
   fixture = await createTestRuntime({
     characterName: "TrajectoryCaptureBatching",
-    plugins: [trajectoriesPlugin],
   });
-  await fixture.runtime.getServiceLoadPromise("trajectories");
-  const registered = fixture.runtime.getService("trajectories");
-  if (!registered) throw new Error("Trajectory service did not start");
-  await installDatabaseTrajectoryLogger(fixture.runtime);
-  logger = registered as unknown as BridgeLogger;
+  logger = new DatabaseTrajectoryLogger(fixture.runtime);
+  logger.setEnabled(true);
 }, 120_000);
 
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.stubEnv("ELIZA_TRAJECTORY_LOGGING", "1");
-  vi.stubEnv("ELIZA_DISABLE_TRAJECTORY_LOGGING", undefined);
-  vi.restoreAllMocks();
+// Long enough that nothing is written until a test asks for it.
+beforeEach(() => {
+  vi.stubEnv("ELIZA_TRAJECTORY_WRITE_DELAY_MS", "60000");
 });
 
 afterAll(async () => {
@@ -97,7 +67,6 @@ function llmCall(stepId: string, response: string): Record<string, unknown> {
 }
 
 it("writes a turn's captures in one transaction and one load", async () => {
-  vi.stubEnv("ELIZA_TRAJECTORY_WRITE_DELAY_MS", "60000");
   const { trajectoryId, rootId } = await startTurn();
   const transaction = vi.spyOn(
     fixture.runtime.adapter.db as {
@@ -146,7 +115,6 @@ it("writes a turn's captures in one transaction and one load", async () => {
 });
 
 it("links a started child through its row without rewriting the parent", async () => {
-  vi.stubEnv("ELIZA_TRAJECTORY_WRITE_DELAY_MS", "60000");
   const { trajectoryId, rootId } = await startTurn();
   logger.logLlmCall(llmCall(rootId, "parent body"));
   await logger.flushWriteQueue(trajectoryId);
@@ -174,7 +142,6 @@ it("links a started child through its row without rewriting the parent", async (
 });
 
 it("applies an enrichment to the queued call it followed, not a stored one", async () => {
-  vi.stubEnv("ELIZA_TRAJECTORY_WRITE_DELAY_MS", "60000");
   const { trajectoryId, rootId } = await startTurn();
   logger.logLlmCall(llmCall(rootId, "stored earlier"));
   await logger.flushWriteQueue(trajectoryId);
@@ -202,7 +169,6 @@ it("applies an enrichment to the queued call it followed, not a stored one", asy
 });
 
 it("defers captures until a read, a barrier or the configured delay", async () => {
-  vi.stubEnv("ELIZA_TRAJECTORY_WRITE_DELAY_MS", "60000");
   const read = await startTurn();
   logger.logLlmCall(llmCall(read.rootId, "visible to a live read"));
   await new Promise((resolve) => setTimeout(resolve, 250));
@@ -225,7 +191,6 @@ it("defers captures until a read, a barrier or the configured delay", async () =
 });
 
 it("persists every queued capture before the terminal status", async () => {
-  vi.stubEnv("ELIZA_TRAJECTORY_WRITE_DELAY_MS", "60000");
   const { trajectoryId, rootId } = await startTurn();
   logger.logLlmCall(llmCall(rootId, "last words"));
   await logger.endTrajectory(trajectoryId, "completed");
