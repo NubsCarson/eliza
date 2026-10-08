@@ -931,7 +931,7 @@ export class SubAgentRouter extends Service {
     });
   }
 
-  /** The ONE entity every router post is attributed to (#15102). */
+  /** The ONE entity every router post is attributed to. */
   private sharedSubAgentEntityId(): UUID {
     this.sharedEntityIdMemo ??= sharedSubAgentEntityId(this.runtime.agentId);
     return this.sharedEntityIdMemo;
