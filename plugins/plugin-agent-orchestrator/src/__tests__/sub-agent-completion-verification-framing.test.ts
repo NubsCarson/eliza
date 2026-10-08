@@ -8,6 +8,7 @@
 import type { Memory, MessageHandlerResult, UUID } from "@elizaos/core";
 import { describe, expect, it, vi } from "vitest";
 import { subAgentCompletionResponseEvaluator } from "../evaluators/sub-agent-completion.js";
+import { MAX_AUTO_VERIFY_ATTEMPTS } from "../services/goal-llm-verifier.js";
 import { OrchestratorTaskService } from "../services/orchestrator-task-service.js";
 import { OrchestratorTaskStore } from "../services/orchestrator-task-store.js";
 import type { OrchestratorTaskStatus } from "../services/orchestrator-task-types.js";
@@ -136,7 +137,7 @@ describe("sub-agent completion: verification-aware framing", () => {
     // The router relays one result per user input, so a completion that
     // reaches the evaluator after a failed verification answers the user's
     // own follow-up, below the attempt cap and at it.
-    for (const autoVerifyAttempts of [1, 3]) {
+    for (const autoVerifyAttempts of [1, MAX_AUTO_VERIFY_ATTEMPTS]) {
       const world = await makeWorld({
         status: "validating",
         autoVerifyAttempts,
@@ -155,7 +156,7 @@ describe("sub-agent completion: verification-aware framing", () => {
   it("frames a relay as provisional when verification exhausted to waiting_on_user", async () => {
     const world = await makeWorld({
       status: "waiting_on_user",
-      autoVerifyAttempts: 3,
+      autoVerifyAttempts: MAX_AUTO_VERIFY_ATTEMPTS,
     });
     const reply = await relayFor(world);
     expect(reply).toContain("verification found gaps");
