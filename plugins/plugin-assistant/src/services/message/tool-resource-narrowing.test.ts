@@ -45,9 +45,8 @@ it.each([
   expect(result.actions.map((action) => action.name).sort()).toEqual(expected);
 });
 
-// "cancel" narrows to the named family like "delete" does; without that, every
-// family's *_CANCEL/*_DELETE child competed for the tool budget (review of the
-// P5c2 fix: "cancel the alarm" ranked OWNER_ALARMS_DELETE 9th of 10).
+// "cancel" narrows to the named family like "delete" does, so other families'
+// cancel and delete operations do not compete for the tool budget.
 it.each([
   ["cancel the alarm", ["OWNER_ALARMS_DELETE", "OWNER_ALARMS_SKIP"]],
   [
@@ -219,14 +218,12 @@ const CANCEL_OR_DELETE = [
   "CALENDAR_DELETE_EVENT",
 ];
 
-// Live 2026-10-07 (battery P5c2): the planner's discovery query for "never
-// mind, cancel the electric one" kept OWNER_REMINDERS_DELETE and TRIGGER_DELETE
-// but dropped OWNER_REMINDERS_CANCEL, and the planner picked TRIGGER_DELETE.
+// A cancel query keeps the cancel operation beside the delete operations.
 it.each([
   // Operation filtering only; resource narrowing happens in action-surface.
-  ["cancel delete reminder pay electric bill", [...CANCEL_OR_DELETE]],
+  ["cancel delete reminder pay the bill", [...CANCEL_OR_DELETE]],
   ["cancel the reminder", [...CANCEL_OR_DELETE]],
-  ["cancel the call with theo", [...CANCEL_OR_DELETE]],
+  ["cancel the design review call", [...CANCEL_OR_DELETE]],
   [
     "delete the reminder",
     ["OWNER_REMINDERS_DELETE", "TRIGGER_DELETE", "CALENDAR_DELETE_EVENT"],
