@@ -950,6 +950,24 @@ describe("long progressive planner trajectories", () => {
     expect(partition.fresh).toEqual([]);
     expect(partition.nonRetryable).toEqual([call]);
   });
+  it("runs an inspection again after a coding mutation in the same response", () => {
+    const [read, edit] = ["READ", "EDIT"].map((name) => ({
+      id: name,
+      name,
+      params: { path: "/workspace/file" },
+    }));
+    expect(
+      partitionRedundantSucceededCalls([read, edit, edit, read], {
+        codingMode: true,
+        archivedSteps: [],
+        steps: [],
+      } as unknown as PlannerTrajectory),
+    ).toEqual({
+      fresh: [read, edit, read],
+      redundant: [edit],
+      nonRetryable: [],
+    });
+  });
   it("keeps native reply schemas identical throughout the trajectory", async () => {
     const h = harness(4);
     const schemas: string[] = [];

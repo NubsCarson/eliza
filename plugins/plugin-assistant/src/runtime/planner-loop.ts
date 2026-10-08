@@ -7950,22 +7950,25 @@ export function partitionRedundantSucceededCalls(
 } {
   const succeeded = new Set<string>();
   const failedNonRetryable = new Set<string>();
+  const settle = (call: PlannerToolCall, identity: string) => {
+    // A coding mutation can change the answer to any earlier inspection.
+    // Clear those settled identities before recording the mutation itself so
+    // READ-after-EDIT remains executable while an exact duplicate EDIT is
+    // still suppressed.
+    if (
+      trajectory.codingMode === true &&
+      ["WRITE", "EDIT"].includes(call.name.toUpperCase())
+    ) {
+      succeeded.clear();
+    }
+    succeeded.add(identity);
+  };
   for (const step of [...trajectory.archivedSteps, ...trajectory.steps]) {
     if (!step.toolCall || !step.result) continue;
     const identity = toolCallIdentity(step.toolCall);
     if (step.result.success === true) {
       if (isRepeatableObservation(step.result)) continue;
-      // A successful coding mutation can change the answer to any earlier
-      // inspection. Clear those settled identities before recording the
-      // mutation itself so READ-after-EDIT remains executable while an exact
-      // duplicate EDIT is still suppressed.
-      if (
-        trajectory.codingMode === true &&
-        ["WRITE", "EDIT"].includes(step.toolCall.name.toUpperCase())
-      ) {
-        succeeded.clear();
-      }
-      succeeded.add(identity);
+      settle(step.toolCall, identity);
     } else if (
       step.result.failureProvenance?.retryable === false ||
       step.result.data?.retryable === false
@@ -7984,7 +7987,7 @@ export function partitionRedundantSucceededCalls(
       fresh.push(call);
       // A batch is written before any of its results exist, so an identical
       // call later in it is a duplicate, not a deliberate repeat.
-      succeeded.add(identity);
+      settle(call, identity);
     }
   }
   return { fresh, redundant, nonRetryable };
