@@ -2443,13 +2443,12 @@ export class OrchestratorTaskService extends Service {
               taskId,
             );
           }
-          await this.store.addEvent({
-            id: randomUUID(),
+          await this.parkForOwner(
             taskId,
-            sessionId: coordinator.sessionId,
-            eventType: "completion_review_delivery_failed",
-            summary: `Could not deliver contributor receipts to the completion coordinator: ${message}`,
-            data: {
+            coordinator.sessionId,
+            "completion_review_delivery_failed",
+            `Could not deliver contributor receipts to the completion coordinator: ${message}`,
+            {
               coordinatorSessionId: coordinator.sessionId,
               contributorSessionIds: undelivered.map(
                 (session) => session.sessionId,
@@ -2458,11 +2457,7 @@ export class OrchestratorTaskService extends Service {
               retryMethod: "recoverCompletionBarriers",
               error: message,
             },
-            timestamp: Date.now(),
-            createdAt: nowIso(),
-          });
-          await this.advanceTaskStatus(taskId, "awaiting_user");
-          this.emitChange(taskId);
+          );
           this.runtime.reportError?.(
             "OrchestratorTask.dispatchContributionReview",
             err,
