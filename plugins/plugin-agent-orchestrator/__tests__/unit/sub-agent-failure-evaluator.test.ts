@@ -57,10 +57,7 @@ function makeContext(overrides: {
 
 describe("subAgentFailureResponseEvaluator", () => {
   it("ships the model's own failure reply instead of a canned retry offer", () => {
-    // Live 2026-10-07: "Couldn't finish the "haiku wall web app" task —
-    // Authentication required. Want me to retry?" replaced the model's reply.
-    const modelReply =
-      "the haiku wall didn't build: codex's login on the box expired. run codex login --device-auth and i'll pick it back up.";
+    const modelReply = "the build did not finish: the backend login expired.";
     const context = makeContext({
       messageHandler: {
         plan: { contexts: ["general"], reply: modelReply, requiresTool: true },
@@ -78,7 +75,6 @@ describe("subAgentFailureResponseEvaluator", () => {
   });
 
   it("lets the planner phrase the failure when Stage 1 chose silence", () => {
-    // Live 2026-10-07: Stage 1 answered the first auth error with IGNORE.
     const context = makeContext({
       messageHandler: { processMessage: "IGNORE" },
     });
@@ -102,13 +98,11 @@ describe("subAgentFailureResponseEvaluator", () => {
   });
 
   it("lets the model phrase a genuine stop the router relayed as facts", () => {
-    // The fixed "<label> — stopped before completion." synthesis line is
-    // replaced by a router-relayed stop; the planner phrases it.
     const context = makeContext({
-      text: "[sub-agent: bubble pop toy web app (claude) — stopped]\nThe sub-agent session stopped before it reported a result for this task (exit code 137); no completion or failure was delivered for it.",
+      text: "[sub-agent: demo app (claude) — stopped]\nThe sub-agent session stopped before it reported a result for this task (exit code 137); no completion or failure was delivered for it.",
       metadata: {
         subAgentEvent: "stopped",
-        subAgentLabel: "bubble pop toy web app",
+        subAgentLabel: "demo app",
       },
       messageHandler: { processMessage: "IGNORE" },
     });
