@@ -233,24 +233,21 @@ describe("buildCompletionEvidenceString (typed bundle, #8894)", () => {
     expect(evidence).toContain("## GROUND TRUTH");
   });
 
-  // Live 2026-10-07 cat-dice: the reply is the whole turn's transcript. Three
-  // screenshot reads made it 1,065,026 chars, and the verifier request was
-  // rejected at 733,225 tokens against a 131,000-token limit.
   it("bounds a transcript reply's tool outputs and keeps the final report", () => {
     const image = `[{"type":"content","content":{"type":"image","data":"${"iVBORw0KGgo".repeat(52_000)}","mimeType":"image/png"}}]`;
     const report =
-      "**https://nubilio.org/apps/cat-dice/** is live: a 3D cat die you click to roll.";
+      "**https://example.com/apps/demo-app/** is live: a die you click to roll.";
     const summary = [
       "Rendering the gallery.",
       `[tool output: Read .scratch/gallery.png]\n${image}\n[/tool output]`,
-      "[tool output: curl]\n200 https://nubilio.org/apps/cat-dice/\n[/tool output]",
+      "[tool output: curl]\n200 https://example.com/apps/demo-app/\n[/tool output]",
       report,
     ].join("\n");
     const path = "/state/trajectories/t1/completion-evidence.jsonl";
     const evidence = buildCompletionEvidenceString({
       summary,
-      verifiedUrls: ["https://nubilio.org/apps/cat-dice/"],
-      fsVerifiedFiles: ["data/apps/cat-dice/index.html"],
+      verifiedUrls: ["https://example.com/apps/demo-app/"],
+      fsVerifiedFiles: ["data/apps/demo-app/index.html"],
       screenshots: [],
       trajectoryPath: path,
     });
@@ -260,13 +257,13 @@ describe("buildCompletionEvidenceString (typed bundle, #8894)", () => {
       `[excerpt of a ${summary.length}-char transcript; each cut states what it omitted; complete text: the task_complete event and bundle.summary in ${path}]`,
     );
     expect(evidence).toContain(report);
-    expect(evidence).toContain("200 https://nubilio.org/apps/cat-dice/");
+    expect(evidence).toContain("200 https://example.com/apps/demo-app/");
     expect(evidence).toContain("[tool output: Read .scratch/gallery.png]");
     expect(evidence).toContain(
       `[omitted ${image.length + 2 - 2_000} of ${image.length + 2} chars here; complete text: the task_complete event and bundle.summary in ${path}]`,
     );
     expect(evidence).toContain("## VERIFIED URLS");
-    expect(evidence).toContain("- data/apps/cat-dice/index.html");
+    expect(evidence).toContain("- data/apps/demo-app/index.html");
   });
 
   it("bounds a long reply around its end, naming the omitted span", () => {

@@ -38,17 +38,8 @@ import {
 } from "./transcript-sanitizer.js";
 import type { WorkspaceChangeSet } from "./workspace-diff.js";
 
-/**
- * Verifier prompt bounds for evidence that grows with the session rather than
- * with the deliverable. The `task_complete` reply is the whole turn's
- * transcript, including every captured tool output (live 2026-10-07 cat-dice:
- * three screenshot reads made it 1,065,026 chars, 733,225 qwen tokens against
- * a 131,000-token window and a 150K tokens/minute bucket). The judge needs the
- * agent's report and enough of each tool result to see what it showed; the
- * complete reply stays in the task_complete event and the evidence record.
- * Worst case (base64/JSON at ~1.4 chars per token) the reply section stays
- * under ~20K tokens.
- */
+/** Bounds for evidence that grows with the session rather than the
+ *  deliverable. */
 const REPLY_TOOL_OUTPUT_CHARS = 2_000;
 const REPLY_HEAD_CHARS = 6_000;
 /** The report closes the turn, so the end of the reply gets the larger share. */
@@ -56,7 +47,7 @@ const REPLY_TAIL_CHARS = 20_000;
 /** Mined check lines: the run summary is at the end of each bucket. */
 const TOOL_LINES_HEAD_CHARS = 2_000;
 const TOOL_LINES_TAIL_CHARS = 6_000;
-/** Holds a whole single-file app (cat-dice index.html: 30,029 chars). */
+/** Holds a whole single-file app. */
 const FILE_CONTENT_HEAD_CHARS = 32_000;
 const FILE_CONTENT_TAIL_CHARS = 8_000;
 
