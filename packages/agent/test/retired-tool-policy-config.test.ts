@@ -1,30 +1,12 @@
 import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { loadElizaConfig, saveElizaConfig } from "../src/config/config.ts";
 import { buildConfigSchema } from "../src/config/schema.ts";
 import { ToolPolicySchema } from "../src/config/zod-schema.agent-runtime.ts";
 import { ElizaSchema } from "../src/config/zod-schema.ts";
+import { cleanupTempConfigs, tempConfigFile } from "./support/temp-config.ts";
 
-const directories: string[] = [];
-afterEach(() => {
-  vi.unstubAllEnvs();
-  for (const directory of directories.splice(0))
-    fs.rmSync(directory, { recursive: true, force: true });
-});
-
-function configFile() {
-  const directory = fs.mkdtempSync(
-    path.join(os.tmpdir(), "retired-tool-policy-"),
-  );
-  directories.push(directory);
-  const file = path.join(directory, "config.json");
-  vi.stubEnv("ELIZA_STATE_DIR", directory);
-  vi.stubEnv("ELIZA_CONFIG_PATH", file);
-  vi.stubEnv("ELIZA_CONFIG_PERSIST_PATH", file);
-  return file;
-}
+afterEach(cleanupTempConfigs);
 
 it.each([
   { tools: { profile: "minimal" } },
@@ -45,6 +27,25 @@ it.each([
       ),
     ).toBe(true);
   }
+});
+
+it("accepts failure replies on an agent entry and rejects other template keys", () => {
+  const entry = (templates: Record<string, string>) => ({
+    agents: { list: [{ id: "main", templates }] },
+  });
+
+  expect(
+    ElizaSchema.safeParse(
+      entry({
+        insufficientCreditsReply: "Out of credits.",
+        replyUnavailableFailureReply: "No reply could be composed.",
+      }),
+    ).success,
+  ).toBe(true);
+  expect(
+    ElizaSchema.safeParse(entry({ messageHandlerTemplate: "{{name}}" }))
+      .success,
+  ).toBe(false);
 });
 
 it("rejects shared connector policy restrictions", () => {
@@ -69,7 +70,7 @@ it("keeps unrestricted policies and supported tool settings valid", () => {
 });
 
 it("refuses actual disk load before config environment hydration", () => {
-  const file = configFile();
+  const file = tempConfigFile();
   vi.stubEnv("RETIRED_POLICY_HYDRATION_CANARY", "before");
   fs.writeFileSync(
     file,
@@ -83,7 +84,7 @@ it("refuses actual disk load before config environment hydration", () => {
 });
 
 it("refuses actual save without changing the previous file", () => {
-  const file = configFile();
+  const file = tempConfigFile();
   const previous = '{"tools":{"profile":"full"}}';
   fs.writeFileSync(file, previous);
   expect(() => saveElizaConfig({ tools: { deny: ["terminal"] } })).toThrow(
@@ -93,7 +94,7 @@ it("refuses actual save without changing the previous file", () => {
 });
 
 it("refuses nested connector sender restrictions on actual load", () => {
-  const file = configFile();
+  const file = tempConfigFile();
   fs.writeFileSync(
     file,
     JSON.stringify({
@@ -139,7 +140,7 @@ it("refuses an explicit runtime override before starting the agent", async () =>
 it.each([{ toolProfile: "minimal" }, { tools: { deny: ["terminal"] } }])(
   "refuses retired character settings on actual disk load: %j",
   (settings) => {
-    const file = configFile();
+    const file = tempConfigFile();
     fs.writeFileSync(
       file,
       JSON.stringify({ agents: { list: [{ id: "review", settings }] } }),
@@ -194,7 +195,7 @@ it("keeps unrestricted character settings and unrelated plugin settings", async 
 });
 
 it("refuses retired character settings on save without changing previous bytes", () => {
-  const file = configFile();
+  const file = tempConfigFile();
   const previous = '{"agents":{"list":[{"id":"review"}]}}';
   fs.writeFileSync(file, previous);
   expect(() =>

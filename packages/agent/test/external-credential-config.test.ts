@@ -1,25 +1,12 @@
 import fs from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { saveElizaConfig } from "../src/config/config.ts";
+import { cleanupTempConfigs, tempConfigFile } from "./support/temp-config.ts";
 
-const directories: string[] = [];
-afterEach(() => {
-  vi.unstubAllEnvs();
-  for (const directory of directories.splice(0))
-    fs.rmSync(directory, { recursive: true, force: true });
-});
-function destination() {
-  const directory = fs.mkdtempSync(path.join(tmpdir(), "external-config-"));
-  directories.push(directory);
-  const file = path.join(directory, "config.json");
-  vi.stubEnv("ELIZA_STATE_DIR", directory);
-  vi.stubEnv("ELIZA_CONFIG_PATH", file);
-  return file;
-}
+afterEach(cleanupTempConfigs);
 it("persists ordinary settings without hydrated external credentials and preserves in-memory input", () => {
-  const file = destination();
+  const file = tempConfigFile();
   const key = "fixture-host-held-cloud-secret";
   vi.stubEnv(
     "ELIZA_CONFIG_EXTERNAL_SECRET_ENV_VARS",
@@ -41,7 +28,7 @@ it("persists ordinary settings without hydrated external credentials and preserv
   expect(fs.readFileSync(file, "utf8")).not.toContain(key);
 });
 it("leaves unselected credentials unchanged and rejects malformed policy before replacing a file", () => {
-  const file = destination();
+  const file = tempConfigFile();
   vi.stubEnv("ELIZA_CONFIG_EXTERNAL_SECRET_ENV_VARS", "");
   saveElizaConfig({ cloud: { apiKey: "fixture-legacy-key" } });
   const before = fs.readFileSync(file, "utf8");
@@ -54,7 +41,7 @@ it("leaves unselected credentials unchanged and rejects malformed policy before 
 });
 
 it("preserves saved and explicit connector options when connector credentials are persisted", async () => {
-  const file = destination();
+  const file = tempConfigFile();
   const { prepareFirstRunConnectors } = await import("@elizaos/host/protocol");
   const { loadElizaConfig } = await import("../src/config/config.ts");
   const prepared = prepareFirstRunConnectors(
@@ -88,7 +75,7 @@ it("preserves saved and explicit connector options when connector credentials ar
 });
 
 it("keeps unavailable owner configuration distinct from an unset name", async () => {
-  const file = destination();
+  const file = tempConfigFile();
   const { fetchConfiguredOwnerName, persistConfiguredOwnerName } = await import(
     "../src/services/owner-name.ts"
   );
@@ -112,7 +99,7 @@ it.each([
 ] as const)(
   "applies authenticated $provider strategy changes to the live pool and durable config",
   async ({ provider, strategy }) => {
-    const file = destination();
+    const file = tempConfigFile();
     vi.stubEnv("ELIZA_API_BIND_HOST", "127.0.0.1");
     vi.stubEnv("ELIZA_API_TOKEN", "strategy-route-test-token");
     vi.stubEnv("ELIZA_REQUIRE_LOCAL_AUTH", "1");
