@@ -515,7 +515,7 @@ function acceptsNewTrajectoryCapture(
 function reportLateTrajectoryCapture(
   runtime: IAgentRuntime,
   stepId: string,
-  captureType: "llm" | "provider" | "semanticStage",
+  captureType: "llm" | "llmPatch" | "provider" | "semanticStage",
   purpose?: string,
 ): void {
   const entry = rememberClosedTrajectoryStep(runtime, stepId);
@@ -568,7 +568,7 @@ function acceptsTrajectoryStepCapture(
   runtime: IAgentRuntime,
   enabled: boolean,
   stepId: string,
-  captureType: "llm" | "provider" | "semanticStage",
+  captureType: "llm" | "llmPatch" | "provider" | "semanticStage",
   purpose?: string,
 ): boolean {
   if (!acceptsNewTrajectoryCapture(runtime, enabled)) return false;
@@ -803,7 +803,13 @@ function normalizeSettledAction(
  * reloaded and re-applied, so `apply` must be repeatable on a fresh copy.
  */
 type TrajectoryCapture = {
-  kind: "llm" | "provider" | "semanticStage" | "childStart" | "action";
+  kind:
+    | "llm"
+    | "llmPatch"
+    | "provider"
+    | "semanticStage"
+    | "childStart"
+    | "action";
   stepId: string;
   timestamp: number;
   apply: (trajectory: PersistedTrajectory) => readonly string[];
@@ -1581,6 +1587,144 @@ function enqueueLlmCapture(
   enqueueTrajectoryCapture(runtime, owner, trajectoryId, capture, isEnabled);
 }
 
+function isGenericTrajectoryModel(model: string): boolean {
+  const normalized = model.trim().toUpperCase();
+  return (
+    normalized.length === 0 ||
+    normalized === "UNKNOWN" ||
+    normalized.startsWith("TEXT_") ||
+    normalized.startsWith("REASONING_") ||
+    normalized.startsWith("OBJECT_")
+  );
+}
+
+/**
+ * Fill in what a model call's own capture left out. A recorded value stays,
+ * except a generic model label; provider metadata is merged. Returns whether
+ * the call changed.
+ */
+function applyLlmCallPatch(
+  call: PersistedLlmCall,
+  patch: Record<string, unknown>,
+): boolean {
+  let updated = false;
+  const nextModel = toText(patch.model, "").trim();
+  const currentModel = toText(call.model, "").trim();
+  if (
+    nextModel &&
+    currentModel !== nextModel &&
+    (currentModel.length === 0 ||
+      isGenericTrajectoryModel(currentModel) ||
+      !isGenericTrajectoryModel(nextModel))
+  ) {
+    call.model = nextModel;
+    updated = true;
+  }
+
+  for (const field of ["systemPrompt", "userPrompt", "response"] as const) {
+    const nextText = toText(patch[field], "");
+    if (!toText(call[field], "") && nextText) {
+      call[field] = nextText;
+      updated = true;
+    }
+  }
+
+  for (const field of [
+    "temperature",
+    "maxTokens",
+    "latencyMs",
+    "promptTokens",
+    "completionTokens",
+  ] as const) {
+    const nextValue = toOptionalNumber(patch[field]);
+    if (nextValue === undefined) continue;
+    const currentValue = toOptionalNumber(call[field]);
+    // Zero is a valid sampling setting, not a missing measurement.
+    if (
+      currentValue !== undefined &&
+      (field === "temperature" || currentValue > 0)
+    )
+      continue;
+    call[field] = nextValue;
+    updated = true;
+  }
+
+  if (typeof patch.tokenUsageEstimated === "boolean") {
+    const currentEstimated = call.tokenUsageEstimated;
+    if (
+      typeof currentEstimated !== "boolean" ||
+      (currentEstimated && !patch.tokenUsageEstimated)
+    ) {
+      call.tokenUsageEstimated = patch.tokenUsageEstimated;
+      updated = true;
+    }
+  }
+
+  const patchProviderMetadata = asRecord(patch.providerMetadata);
+  if (patchProviderMetadata) {
+    call.providerMetadata = {
+      ...asRecord(call.providerMetadata),
+      ...patchProviderMetadata,
+    };
+    updated = true;
+  }
+
+  const enriched = enrichTrajectoryLlmCall({ ...call });
+  const nextStepType = toText(enriched.stepType, "");
+  if (nextStepType && toText(call.stepType, "") !== nextStepType) {
+    call.stepType = nextStepType;
+    updated = true;
+  }
+  const nonEmptyTags = (tags: unknown): string[] =>
+    Array.isArray(tags)
+      ? tags.filter(
+          (tag): tag is string => typeof tag === "string" && tag.length > 0,
+        )
+      : [];
+  const nextTags = nonEmptyTags(enriched.tags);
+  if (
+    nextTags.length > 0 &&
+    JSON.stringify(nonEmptyTags(call.tags)) !== JSON.stringify(nextTags)
+  ) {
+    call.tags = nextTags;
+    updated = true;
+  }
+  return updated;
+}
+
+/**
+ * Queue an enrichment of the step's latest model call. It waits in the same
+ * batch as that call's own record, so it is applied to the call it describes
+ * and not to an earlier stored one.
+ */
+function enqueueLlmCallPatchCapture(
+  runtime: IAgentRuntime,
+  owner: object,
+  trajectoryId: string,
+  stepId: string,
+  patch: Record<string, unknown>,
+  isEnabled: () => boolean,
+): void {
+  enqueueTrajectoryCapture(
+    runtime,
+    owner,
+    trajectoryId,
+    {
+      kind: "llmPatch",
+      stepId,
+      timestamp: Date.now(),
+      apply: (trajectory) => {
+        const calls = trajectory.steps.find(
+          (step) => step.stepId === stepId,
+        )?.llmCalls;
+        const call = calls?.[calls.length - 1];
+        return call && applyLlmCallPatch(call, patch) ? [stepId] : [];
+      },
+    },
+    isEnabled,
+  );
+}
+
 function enqueueProviderCapture(
   runtime: IAgentRuntime,
   owner: object,
@@ -2303,6 +2447,29 @@ export async function installDatabaseTrajectoryLogger(
       resolveBridgeTrajectoryId(runtime, normalized.stepId),
       normalized.stepId,
       normalized.semantic,
+      bridgeIsEnabled,
+    );
+  };
+
+  logger.updateLatestLlmCall = (
+    stepId: string,
+    patch: Record<string, unknown>,
+  ) => {
+    if (
+      !acceptsTrajectoryStepCapture(
+        runtime,
+        bridgeIsEnabled(),
+        stepId,
+        "llmPatch",
+      )
+    )
+      return;
+    enqueueLlmCallPatchCapture(
+      runtime,
+      logger,
+      resolveBridgeTrajectoryId(runtime, stepId),
+      stepId,
+      patch,
       bridgeIsEnabled,
     );
   };
@@ -3433,6 +3600,26 @@ export class DatabaseTrajectoryLogger extends Service {
       resolveBridgeTrajectoryId(this.runtime, normalized.stepId),
       normalized.stepId,
       normalized.semantic,
+      () => this.enabled,
+    );
+  }
+
+  updateLatestLlmCall(stepId: string, patch: Record<string, unknown>): void {
+    if (
+      !acceptsTrajectoryStepCapture(
+        this.runtime,
+        this.enabled,
+        stepId,
+        "llmPatch",
+      )
+    )
+      return;
+    enqueueLlmCallPatchCapture(
+      this.runtime,
+      this,
+      resolveBridgeTrajectoryId(this.runtime, stepId),
+      stepId,
+      patch,
       () => this.enabled,
     );
   }

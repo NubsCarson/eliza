@@ -19,6 +19,7 @@ type BridgeLogger = {
   ): Promise<string>;
   startStep(trajectoryId: string, state: Record<string, unknown>): string;
   logLlmCall(params: Record<string, unknown>): void;
+  updateLatestLlmCall(stepId: string, patch: Record<string, unknown>): void;
   logProviderAccess(params: Record<string, unknown>): void;
   completeStep(
     trajectoryId: string,
@@ -170,6 +171,34 @@ it("links a started child through its row without rewriting the parent", async (
 
   await logger.endTrajectory(trajectoryId, "completed");
   expect((await storedStep(rootId))?.childSteps).toEqual(children);
+});
+
+it("applies an enrichment to the queued call it followed, not a stored one", async () => {
+  vi.stubEnv("ELIZA_TRAJECTORY_WRITE_DELAY_MS", "60000");
+  const { trajectoryId, rootId } = await startTurn();
+  logger.logLlmCall(llmCall(rootId, "stored earlier"));
+  await logger.flushWriteQueue(trajectoryId);
+
+  logger.logLlmCall(llmCall(rootId, "still queued"));
+  logger.updateLatestLlmCall(rootId, {
+    latencyMs: 42,
+    providerMetadata: { promptOptimization: { mode: "fixture" } },
+  });
+
+  const detail = await logger.getTrajectoryDetail(trajectoryId);
+  expect(
+    detail?.steps
+      ?.find((step) => step.stepId === rootId)
+      ?.llmCalls?.map((call) => [
+        call.response,
+        call.latencyMs,
+        call.providerMetadata,
+      ]),
+  ).toEqual([
+    ["stored earlier", undefined, undefined],
+    ["still queued", 42, { promptOptimization: { mode: "fixture" } }],
+  ]);
+  await logger.endTrajectory(trajectoryId, "completed");
 });
 
 it("defers captures until a read, a barrier or the configured delay", async () => {
