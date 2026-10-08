@@ -1699,16 +1699,17 @@ export const briefAction: Action & {
     );
     const period = genericRequest ? "today" : resolvePeriod(params, subaction);
     const format: "narrative" | "json" =
-      !genericRequest && params.format === "json" ? "json" : "narrative";
+      params.format === "json" ? "json" : "narrative";
     const optimizationTask = resolveBriefOptimizationTask({ params, message });
-    const deferReply = format === "narrative" && plannerOwned;
 
     const briefing = await assembleBriefing({
       runtime,
       subaction,
       period,
       include,
-      format: deferReply ? "json" : format,
+      // The planner writes its turn's reply from the grounding below whatever
+      // format it passed, so only a direct caller composes a narrative here.
+      format: plannerOwned ? "json" : format,
       optimizationTask,
       asOf,
     });
@@ -1726,7 +1727,7 @@ export const briefAction: Action & {
         },
       },
     };
-    if (deferReply) {
+    if (plannerOwned) {
       try {
         const prompt = buildNarrativePrompt({
           kind: briefing.kind,
