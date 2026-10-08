@@ -854,13 +854,10 @@ export function replyClaimsEmptyTrackedWorkState(reply: string): boolean {
 }
 
 // Item-level twin of the collection claims above: assertions that ONE tracked
-// item is absent ("nothing to cancel"), will not happen ("it won't go off at
-// 6:02"), never persisted ("it didn't stick") or is still live. Live
-// 2026-10-07 (step-1791366166432-2urc1s) a trigger-store miss became "it won't
-// go off at 6:02. nothing to flip." while the owner reminder stayed active and
-// fired; step-1791366212767-kjm9fv shipped "nothing to cancel" with no read.
-// A leading pronoun subject belongs to the match, so an uncertainty lead ("I
-// can't confirm that it won't go off") ends where the claim starts.
+// item is absent ("nothing to cancel"), will not happen ("it won't go off"),
+// never persisted ("it didn't stick") or is still live. A leading pronoun
+// subject belongs to the match, so an uncertainty lead ("I can't confirm that
+// it won't go off") ends where the claim starts.
 const TRACKED_ITEM_SUBJECT = String.raw`(?:(?:it|that(?:\s+one)?|this(?:\s+one)?|they)\s+)?`;
 const trackedItemClaimPatterns = (sources: readonly string[]): RegExp[] =>
   sources.map((source) => new RegExp(String.raw`\b${source}\b`, "gi"));
@@ -897,10 +894,9 @@ export type TrackedItemStateClaim = {
 
 // The reply's own nouns name the family a claim is about: the ones in the
 // claim's sentence, so a family named only in another sentence is not part of
-// it. A claim whose sentence names none ("so it won't go off at 6:02. nothing
-// to flip.") refers to the nearest sentence that does, looking back first.
-// Without any the wording is not about a tracked item ("the job won't fire
-// twice").
+// it. A claim whose sentence names none refers to the nearest sentence that
+// does, looking back first. Without any the wording is not about a tracked
+// item ("the job won't fire twice").
 const TRACKED_ITEM_FAMILY_NOUNS: ReadonlyArray<[TrackedItemFamily, RegExp]> = [
   ["reminders", /\b(?:reminders?|alarms?)\b/i],
   ["calendar", /\b(?:calendars?|meetings?|appointments?)\b/i],
