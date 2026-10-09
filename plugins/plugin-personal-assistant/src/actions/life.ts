@@ -1349,19 +1349,31 @@ async function resolveDefinitionForMutation(
     };
   }
   // A cancel only stops a reminder from firing. One with nothing left to stop
-  // is selected by its ID or an exactly named title, never by word overlap,
-  // and never over a named reminder that can still fire.
+  // is selected by its ID or an exactly named title, never by word overlap.
   const now = Date.now();
   const candidates = archiveOnly
     ? defs.filter((entry) => !definitionHasNothingToCancel(entry, now))
     : defs;
   if (explicitlyNamed.length > 1) {
-    const cancellable = explicitlyNamed.filter((entry) =>
-      candidates.includes(entry),
+    // Archived or completed records sharing a title cannot fire, so a cancel
+    // with no clock time to choose by means the one reminder that still can.
+    const open = explicitlyNamed.filter(
+      ({ definition }) =>
+        definition.status !== "archived" && definition.status !== "completed",
     );
     const match =
       resolveDuplicateByTimeHint(explicitlyNamed, ownerText) ??
-      (cancellable.length === 1 ? cancellable[0] : null);
+      (archiveOnly &&
+      open.length === 1 &&
+      candidates.includes(open[0]) &&
+      resolveOwnerDefinitionSurface(open[0].definition) === "OWNER_REMINDERS" &&
+      explicitlyNamed.every(
+        (entry) =>
+          normalizeTitle(entry.definition.title) ===
+          normalizeTitle(open[0].definition.title),
+      )
+        ? open[0]
+        : null);
     return match
       ? { match, ambiguousCandidates: [] }
       : {
