@@ -370,7 +370,6 @@ describe("Calendar attendee original-source contract", {
     // and reports the omission instead of pausing.
     const result = await execute(mode);
     expect(result.success, JSON.stringify(result)).toBe(true);
-    expect(JSON.stringify(result)).toContain('"reason":"not_requested"');
     expect(JSON.stringify(result)).not.toContain('"awaitingUserInput":true');
     const feed = await service.getCalendarFeed(URL_, WINDOW);
     expect(feed.events).toHaveLength(1);
@@ -395,42 +394,32 @@ describe("Calendar attendee original-source contract", {
       "partial name",
       { email: "sam.taylor@acme.com", displayName: "Sam Taylor" },
       "Invite Sam",
-      "address_unverified",
     ],
     [
       "full name",
       { email: "sam.taylor@acme.com", displayName: "Sam Taylor" },
       "Invite Sam Taylor",
-      "address_unverified",
     ],
-    [
-      "missing display name",
-      { email: "sam.taylor@acme.com" },
-      "Invite Sam",
-      "address_unverified",
-    ],
+    ["missing display name", { email: "sam.taylor@acme.com" }, "Invite Sam"],
     [
       "reserved explicit",
       { email: "sam@example.com" },
       "Invite sam@example.com",
-      "address_unverified",
     ],
     [
       "invented attendee",
       { email: "sam.taylor@acme.com" },
       "Add a barber appointment",
-      "not_requested",
     ],
   ])(
     "reports %s instead of writing the unverified address",
-    async (_label, attendee, request, reason) => {
+    async (_label, attendee, request) => {
       const result = await execute(
         "empty",
         attendee,
         `${request} on 2050-08-04 at 3 PM UTC for an hour.`,
       );
       expect(result.success, JSON.stringify(result)).toBe(true);
-      expect(JSON.stringify(result)).toContain(`"reason":"${reason}"`);
       const feed = await service.getCalendarFeed(URL_, WINDOW);
       expect(feed.events).toHaveLength(1);
       expect(feed.events[0].attendees).toEqual([]);

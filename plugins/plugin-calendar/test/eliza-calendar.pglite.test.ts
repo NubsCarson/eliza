@@ -578,11 +578,6 @@ describe("built-in Eliza calendar (real PGlite)", { timeout: 30_000 }, () => {
       },
     );
     expect(result?.success, JSON.stringify(result)).toBe(true);
-    expect(result?.data).toMatchObject({
-      attendeesNotAdded: [
-        { email: "shawmakesmagic@example.invalid", reason: "not_requested" },
-      ],
-    });
     expect(
       (
         await pg.query(
@@ -644,15 +639,6 @@ describe("built-in Eliza calendar (real PGlite)", { timeout: 30_000 }, () => {
     );
     expect(result?.success, JSON.stringify(result)).toBe(true);
     expect(reported).not.toHaveBeenCalled();
-    expect(result?.data).toMatchObject({
-      attendeesNotAdded: [
-        {
-          email: "dana@unverified-mailbox.net",
-          displayName: "Dana",
-          reason: "address_unverified",
-        },
-      ],
-    });
     expect(result?.data?.awaitingUserInput).toBeUndefined();
     expect(result?.effectReceipts?.[0]).toMatchObject({ outcome: "applied" });
     const feed = await service.getCalendarFeed(INTERNAL_URL, {
