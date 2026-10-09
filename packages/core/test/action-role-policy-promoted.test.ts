@@ -21,7 +21,6 @@ afterEach(() => {
 	_resetActionRolePolicyCacheForTests();
 });
 
-// Shape of the orchestrator's TASKS umbrella: USER role gate, promoted ops.
 function tasksFamily(): Map<string, Action> {
 	const parent: Action = {
 		name: "TASKS",
