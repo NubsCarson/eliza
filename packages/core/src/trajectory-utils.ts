@@ -1445,16 +1445,7 @@ function tryStringify(value: unknown): string {
 
 async function withChildTrajectoryStep<T>(
 	runtime: IAgentRuntime | null | undefined,
-	options: {
-		purpose: string;
-		actionName?: string;
-		evaluatorName?: string;
-		/**
-		 * Start the child step on the scope's first model capture instead of up
-		 * front, so a scope that calls no model persists no empty step.
-		 */
-		deferUntilModelCall?: boolean;
-	},
+	options: { purpose: string; actionName?: string; evaluatorName?: string },
 	fn: (hasChildStep: boolean) => Promise<T> | T,
 ): Promise<T> {
 	if (!runtime) {
@@ -1526,7 +1517,7 @@ async function withChildTrajectoryStep<T>(
 
 	let childContext: TrajectoryContext;
 	let closed = false;
-	if (options.deferUntilModelCall && trajectoryId) {
+	if (options.purpose === "provider" && trajectoryId) {
 		// A provider scope that calls no model must not persist an empty step.
 		let started = false;
 		childContext = {
@@ -1707,11 +1698,7 @@ export async function withProviderStep<T>(
 ): Promise<T> {
 	return withChildTrajectoryStep(
 		runtime,
-		{
-			purpose: "provider",
-			actionName: providerName,
-			deferUntilModelCall: true,
-		},
+		{ purpose: "provider", actionName: providerName },
 		fn,
 	);
 }
