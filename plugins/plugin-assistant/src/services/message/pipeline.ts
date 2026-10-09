@@ -2103,12 +2103,10 @@ export async function runV5MessageRuntimeStage1(
               runtime: plannerRuntimeForEval,
               context,
               trajectory,
-              hasUnresolvedToolFailure,
-              plannerToolNames,
+              ...loopInputs
             }) =>
               runEvaluator({
-                hasUnresolvedToolFailure,
-                plannerToolNames,
+                ...loopInputs,
                 runtime: plannerRuntimeForEval,
                 context,
                 trajectory,
@@ -2324,13 +2322,11 @@ export async function runV5MessageRuntimeStage1(
             runtime: plannerRuntimeForEval,
             context,
             trajectory,
-            hasUnresolvedToolFailure,
-            plannerToolNames,
+            ...loopInputs
           }) =>
             timeInferenceSpan("evaluators:planner", () =>
               runEvaluator({
-                hasUnresolvedToolFailure,
-                plannerToolNames,
+                ...loopInputs,
                 runtime: plannerRuntimeForEval,
                 context,
                 trajectory,
