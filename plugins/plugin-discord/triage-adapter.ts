@@ -57,8 +57,7 @@ interface DiscordConnectorFetchParams {
  */
 function snowflakeBefore(sinceMs: number): string | undefined {
 	const timestamp = Math.floor(sinceMs);
-	if (!Number.isFinite(sinceMs) || timestamp <= DiscordSnowflake.epochNumber)
-		return undefined;
+	if (timestamp <= DiscordSnowflake.epochNumber) return undefined;
 	return (
 		DiscordSnowflake.generate({
 			timestamp,

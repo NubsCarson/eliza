@@ -3283,22 +3283,17 @@ export class MessageManager {
 				await abortPendingDraft();
 
 				if (!responseEmitted) {
-					// The character owns this wording. With no line nothing is sent, and
-					// the slot is released so the sweeper cannot re-run committed work.
-					const line = characterTemplate(
-						this.runtime,
-						{ values: {}, data: {}, text: "" },
-						"replyUnavailableFailureReply",
-					);
-					if (line) {
-						await sendFailureReply(line);
-					} else if (speakerLease) {
-						await releaseSpeakerLease(
+					// The character's line when it defines one.
+					await sendFailureReply(
+						characterTemplate(
 							this.runtime,
-							speakerLease,
-							"generation-failed",
-						);
-					}
+							{ values: {}, data: {}, text: "" },
+							"replyUnavailableFailureReply",
+						) ??
+							(generationTimedOut
+								? "I timed out while generating that reply. Please retry."
+								: "I hit a provider issue while generating the reply. Please retry."),
+					);
 				}
 				if (!inboundMemoryCommitted) {
 					inboundMemoryCommitted =
