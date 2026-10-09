@@ -11,13 +11,13 @@ import {
   createTaskAction,
   sendToAgentAction,
   spawnAgentAction,
-} from "../../src/actions/tasks.js";
+} from "../actions/tasks.js";
 import {
   callback,
   serviceMock,
   session,
   state,
-} from "../../src/test-utils/action-test-utils.js";
+} from "../test-utils/action-test-utils.js";
 
 const OWNER = "11111111-1111-4111-8111-111111111111";
 const ADMIN = "22222222-2222-4222-8222-222222222222";
