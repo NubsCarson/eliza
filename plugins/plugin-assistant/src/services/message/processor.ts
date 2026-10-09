@@ -69,6 +69,7 @@ import { sanitizeAttachmentsForStorage } from "./attachment-input.js";
 import type { MessageAttachments } from "./attachments.js";
 import { runBotGroupAddressGate, runBotLoopGate } from "./bot-loop-gate";
 import { runBotNoiseTriage } from "./bot-noise-triage";
+import { isProgressiveContextChannel } from "./channel-protocol.ts";
 import { createV5MessageContextObject } from "./context-assembly.js";
 import type {
   ResolvedMessageOptions,
@@ -1582,7 +1583,12 @@ export class MessageProcessor {
         return;
       }
       await withEvaluatorStep(runtime, "post_turn", async () => {
-        if (semanticSignal) {
+        // Stage 1 reads the history review of every progressive-channel turn;
+        // extraction lanes skip a plain reply through the false semantic signal.
+        if (
+          semanticSignal ||
+          isProgressiveContextChannel(message.content.channelType)
+        ) {
           await runPostTurnEvaluators(runtime, message, state, {
             didRespond: didRespondGate,
             responses: responseMessages,
