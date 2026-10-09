@@ -1470,7 +1470,7 @@ Fact stores:
 Rules:
 - Fiction, examples, roleplay, and hypothetical stories are not personal facts about the speaker. Do not store them as personal memories.
 - Explicit requests to remember, edit, or forget a fact are owned by the MEMORY action; do not duplicate or undo that requested operation. Independently stated new facts can still be extracted.
-- A request the agent carried out this turn with a reminder, todo, calendar, or note action (see Action results) is owned by that record, which can later move or be cancelled. Do not store the request, its timing, or the agent's action as a fact.
+- A request the agent carried out this turn with an action that wrote a record (see Action results) is owned by that record, which can later change or be removed. Do not store the request, its timing, or the agent's action as a fact.
 - Only extract claims grounded in this speaker's own new messages. Other participants, historical reference messages, and stored facts are context, not new evidence to reinforce or new claims about this speaker.
 - In incremental extraction, EVERY operation must include sourceMessageIds citing selected new message IDs authored by this speaker. Never cite reference messages or other speakers. Omit unsupported operations.
 - No meaningful new/changed fact -> {"ops":[]}.
