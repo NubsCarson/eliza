@@ -8,16 +8,12 @@ import type {
   MessageHandlerResult,
 } from "@elizaos/core";
 import { ChannelType, MESSAGE_SOURCE_CLIENT_CHAT } from "@elizaos/core";
-import {
-  isRoutingTierContext,
-  parseMessageHandlerOutput,
-} from "../../runtime/message-handler";
+import { parseMessageHandlerOutput } from "../../runtime/message-handler";
 import { textContainsAgentName } from "./addressing.js";
 import {
   extractGenerateTextContentText,
   getV5ModelText,
 } from "./generate-text-result";
-import { replyEndsMidClause } from "./reply-quality.ts";
 import { stage1HitCompletionLimit } from "./stage1-completion.js";
 import {
   applyDirectCurrentCandidateBackstopToMessageHandler,
@@ -124,7 +120,9 @@ export function getStage1RoutingRepair(
   // no-navigation declaration cannot represent its own pending intents either.
   // Repair the model's declarations, rather than guessing an action from prose.
   const missingRoute =
-    parsed.contexts.every(isRoutingTierContext) &&
+    parsed.contexts.every(
+      (context) => context === "general" || context === "simple",
+    ) &&
     candidateActionNames.length === 0 &&
     typeof visual === "object" &&
     visual !== null &&
@@ -143,10 +141,9 @@ export function getStage1RoutingRepair(
 }
 
 /**
- * An explicit RESPOND decision with no answer or pending work, or a simple
- * answer cut off mid-sentence, may receive one model correction. Hosts may opt
- * terminal decisions into the same review; the caller shares its budget with
- * the direct IGNORE review and reviews only addressed turns.
+ * An explicit RESPOND decision with no answer or pending work may receive
+ * one model correction. Hosts may opt terminal decisions into the same review;
+ * the caller shares its budget with the direct IGNORE review.
  * Corrected output still passes normal terminal routing and reply validation.
  */
 export function getStage1UnusableDecisionRepair(
@@ -173,28 +170,21 @@ export function getStage1UnusableDecisionRepair(
     ? parsed.contextRequests
     : [];
   // Requested context must be loaded before reviewing an incomplete decision.
-  const simpleAnswer =
-    shouldRespond === "RESPOND" &&
-    parsed.requiresTool !== true &&
-    contexts.every((context) => context === "simple") &&
-    intents.length === 0 &&
-    candidates.length === 0 &&
-    contextRequests.length === 0;
   const endedWithoutAnswer =
     (terminalReask && contextRequests.length === 0) ||
-    (simpleAnswer && replyText.length === 0);
-  // A simple answer that stops on "into"/"the"/"and" with no closing
-  // punctuation was cut off. Unaddressed fragments stay silent at the send
-  // boundary; an addressed one gets this review instead of shipping.
-  const endedMidClause = simpleAnswer && replyEndsMidClause(replyText);
-  if (!endedWithoutAnswer && !endedMidClause) return undefined;
+    (shouldRespond === "RESPOND" &&
+      replyText.length === 0 &&
+      parsed.requiresTool !== true &&
+      contexts.every((context) => context === "simple") &&
+      intents.length === 0 &&
+      candidates.length === 0 &&
+      contextRequests.length === 0);
+  if (!endedWithoutAnswer) return undefined;
   return [
     "response_contract_repair:",
     terminalReask
       ? `Your previous HANDLE_RESPONSE ended a directly addressed turn with ${String(shouldRespond)}. Reconsider the complete original request, standing instructions and context. Preserve STOP for explicit disengagement and IGNORE when silence is appropriate; otherwise provide an answer or actionable route. This is review of the original response, not a new user request. Nothing has been delivered or executed.`
-      : endedMidClause
-        ? "Your previous HANDLE_RESPONSE declared a simple answer whose replyText stops mid-sentence. A simple response must contain the complete answer. Reconsider the original request and all its instructions. This is validation of that response, not a new user request. Nothing in it has been delivered or executed."
-        : "Your previous HANDLE_RESPONSE declared RESPOND but provided neither an answer nor pending work. A simple response must contain the complete nonempty answer. Reconsider the original request and all its instructions. This is validation of that response, not a new user request. Nothing in it has been delivered or executed.",
+      : "Your previous HANDLE_RESPONSE declared RESPOND but provided neither an answer nor pending work. A simple response must contain the complete nonempty answer. Reconsider the original request and all its instructions. This is validation of that response, not a new user request. Nothing in it has been delivered or executed.",
     'Return HANDLE_RESPONSE with a consistent decision for the original request: either answer it simply with a nonempty replyText, intents=[], contexts=["simple"], replyEffectStatus="none", or route it to the applicable planning contexts and a pending reply. If the original request calls for disengagement or silence, use STOP or IGNORE without a reply or actions. Otherwise do not declare RESPOND with an empty reply and no pending work. Do not invent tool names or claim an unverified effect.',
     "previous_model_response:",
     JSON.stringify(parsed),

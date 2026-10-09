@@ -69,48 +69,6 @@ export function isUnusableStage1Reply(reply: string | undefined): boolean {
   return false;
 }
 
-// Words that cannot close a clause: articles, possessive determiners,
-// coordinating conjunctions and the prepositions that need an object.
-const CLAUSE_CONTINUING_WORDS: ReadonlySet<string> = new Set([
-  "a",
-  "an",
-  "the",
-  "your",
-  "my",
-  "their",
-  "our",
-  "its",
-  "and",
-  "or",
-  "but",
-  "nor",
-  "than",
-  "because",
-  "of",
-  "to",
-  "into",
-  "onto",
-  "from",
-  "with",
-  "for",
-]);
-
-/**
- * A multi-sentence-length reply that stops on a clause-continuing word with no
- * closing punctuation was cut off mid-sentence. Short casual questions ("what
- * are you into") stay below the length floor.
- */
-export function replyEndsMidClause(reply: string | undefined): boolean {
-  const trimmed = typeof reply === "string" ? reply.trim() : "";
-  if (/[.!?…:;)\]}"'`*_~>]$|\p{Extended_Pictographic}$/u.test(trimmed))
-    return false;
-  const words = trimmed.split(/\s+/u);
-  if (words.length < 12) return false;
-  return CLAUSE_CONTINUING_WORDS.has(
-    (words.at(-1) ?? "").toLowerCase().replace(/[^\p{L}']/gu, ""),
-  );
-}
-
 export const EXACT_WORD_COUNT_BY_NAME: Record<string, number> = {
   one: 1,
   two: 2,

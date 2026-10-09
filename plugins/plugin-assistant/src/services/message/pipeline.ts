@@ -157,7 +157,6 @@ import {
 import {
   isTerseReplyWorthKeeping,
   isUnusableStage1Reply,
-  replyEndsMidClause,
 } from "./reply-quality.ts";
 import {
   withActionResultsForPrompt,
@@ -821,28 +820,6 @@ export async function runV5MessageRuntimeStage1(
       return {
         kind: "terminal",
         action: route.type === "stopped" ? "STOP" : "IGNORE",
-        messageHandler,
-        state: args.state,
-      };
-    }
-
-    // Nobody asked: a chime-in cut off mid-sentence is withheld, never
-    // shipped as a fragment or swapped for fixed copy. A silent turn must
-    // return before the commit signal below.
-    if (
-      route.type === "final_reply" &&
-      !resumedPlanner &&
-      ambientTurn &&
-      sourceReplyForRouting === undefined &&
-      replyEndsMidClause(route.reply)
-    ) {
-      args.runtime.logger?.warn?.(
-        { src: "service:message", roomId: args.message.roomId },
-        "[message] Unaddressed Stage-1 reply ends mid-sentence; staying silent",
-      );
-      return {
-        kind: "terminal",
-        action: "IGNORE",
         messageHandler,
         state: args.state,
       };
