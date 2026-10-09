@@ -131,10 +131,7 @@ import {
 } from "./lifeops/activity-signal-lifecycle.js";
 import { anticipationFeedbackEvaluator } from "./lifeops/anticipation/evaluator.js";
 import { createApprovalQueue } from "./lifeops/approval-queue.js";
-import {
-  BRIEFING_CONTEXT,
-  createTrackedWorkRecapDirectRoutingRule,
-} from "./lifeops/briefing/direct-routing.js";
+import { createTrackedWorkRecapDirectRoutingRule } from "./lifeops/briefing/direct-routing.js";
 import { handleBriefMessageMutation } from "./lifeops/briefing/message-engagement-handler.js";
 import { CalendarCardAccessStore } from "./lifeops/calendar-card.js";
 import { registerLifeOpsCalendarGate } from "./lifeops/calendar-gate.js";
@@ -951,7 +948,6 @@ const rawPersonalAssistantPlugin: Plugin = {
     // These registries participate in the first inbound turn. Establish them
     // before plugin discovery yields so a newly ready runtime cannot briefly
     // answer an actionable request as plain chat.
-    runtime.contexts.tryRegister(BRIEFING_CONTEXT);
     registerCandidateActionBackstopRule(
       runtime,
       createScheduledTaskCandidateBackstopRule(),

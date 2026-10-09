@@ -1454,19 +1454,7 @@ export const briefAction: Action & {
     "BRIEF compose_morning|compose_evening|compose_weekly|recalibrate|reset_recalibration; LifeOpsBriefing",
   routingHint:
     'briefing/digest ("morning brief", "evening summary", "this week", "daily digest") -> BRIEF; one-domain read -> CALENDAR.feed, MESSAGE.triage, etc.',
-  // `productivity` is the registered home the default taxonomy gives briefs
-  // (its aliases cover "briefing" and "dossier"). `briefing` is the
-  // owner-gated context this plugin registers (BRIEFING_CONTEXT): Stage 1 is
-  // only offered a context some action declares, so without it here that
-  // catalog line and its brief/rundown/digest aliases are never consulted.
-  contexts: [
-    "productivity",
-    "briefing",
-    "calendar",
-    "inbox",
-    "tasks",
-    "finance",
-  ],
+  contexts: ["productivity", "calendar", "inbox", "tasks", "finance"],
   roleGate: { minRole: "OWNER" },
   suppressPostActionContinuation: true,
   validate: async (runtime, message) => hasLifeOpsAccess(runtime, message),

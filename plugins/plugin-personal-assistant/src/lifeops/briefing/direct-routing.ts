@@ -1,31 +1,11 @@
 /**
- * Declarative routing contract for owner day/week brief and recap requests:
- * the `briefing` Stage-1 context BRIEF declares, and a direct route whose
- * matcher distinguishes live tracked-work reads from literal visible-chat
+ * Declarative direct-route contract for owner day/week recap requests.
+ * The matcher distinguishes live tracked-work reads from literal visible-chat
  * recall, while core verifies that the named BRIEF action is role-eligible,
  * validated, and tagged as a tracked-work reader before forcing planning.
  */
 
-import type { ContextDefinition, DirectActionRoutingRule } from "@elizaos/core";
-
-/**
- * Stage 1 is offered only registered contexts, so the `briefing` context BRIEF
- * declares is defined here for the plugin to register. Its aliases let a
- * Stage-1 intent naming a brief, rundown or digest add this domain to planner
- * exposure through the shared context-alias inference.
- */
-export const BRIEFING_CONTEXT: ContextDefinition = {
-  id: "briefing",
-  label: "Briefing",
-  aliases: ["brief", "rundown", "digest"],
-  description:
-    "The owner's composed morning, evening or weekly brief: a rundown or digest of the day across calendar, reminders, todos and inbox.",
-  descriptionCompressed:
-    "Morning/evening/weekly brief, rundown or digest of the owner's day.",
-  sensitivity: "private",
-  cacheScope: "turn",
-  roleGate: { minRole: "OWNER" },
-};
+import type { DirectActionRoutingRule } from "@elizaos/core";
 
 const VISIBLE_CHAT_RECALL =
   /\b(?:in|from|of)\s+(?:this|our|the)\s+(?:chat|conversation|thread)\b|\b(?:what|which)\s+(?:did|have)\s+i\s+(?:say|said|mention|mentioned|write|wrote|paste|pasted|tell|told)\b|\bwhat\s+i\s+(?:just\s+)?(?:said|wrote|pasted|mentioned)\b|\b(?:messages?|text|content)\s+(?:i\s+)?(?:just\s+)?(?:pasted|above)\b|\brecap\s+(?:our|this|the)\s+(?:chat|conversation|thread)\b/iu;
