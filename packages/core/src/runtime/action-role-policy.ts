@@ -117,9 +117,9 @@ export type ActionRolePolicyWarning =
 	  };
 
 /**
- * A promoted virtual (`TASKS_SPAWN_AGENT`) runs its umbrella's handler, so a
- * policy on the umbrella (`TASKS`) gates it too; with both set, the stricter
- * role wins. The parent comes from the promotion marker, never from similes.
+ * A promoted virtual runs its umbrella's handler, so a policy on the umbrella
+ * gates it too; with both set, the stricter role wins. The parent comes from
+ * the promotion marker, never from similes.
  */
 export function resolveActionRolePolicyRole(
 	action: string | PolicyAddressableAction,
