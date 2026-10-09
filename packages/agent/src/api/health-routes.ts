@@ -18,7 +18,6 @@
 import type http from "node:http";
 import {
   type AgentRuntime,
-  getModelProviderHealth,
   getSwarmCoordinatorService,
   MIN_SECRET_LENGTH,
   ModelType,
@@ -599,23 +598,16 @@ export async function readLocalTextModelReadiness(
   }
 }
 
-/**
- * One readiness snapshot for HTTP and WebSocket status payloads. `degraded`
- * reports that some text provider's latest call failed on credits or
- * credentials; it never changes `canRespond`, which gates the app shell.
- */
+/** One readiness snapshot for HTTP and WebSocket status payloads. */
 export async function responseReadinessFields(
   runtime: AgentRuntime | null,
   agentState: string,
 ) {
   const localModelReadiness = await readLocalTextModelReadiness(runtime);
-  const providerHealth = runtime ? getModelProviderHealth(runtime) : null;
   return {
     canRespond: computeCanRespond(runtime, agentState, localModelReadiness),
     ...cloudModelReadinessField(runtime),
     localModelReadiness,
-    providerHealth,
-    degraded: providerHealth?.status === "degraded",
   };
 }
 
