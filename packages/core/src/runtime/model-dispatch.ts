@@ -115,10 +115,6 @@ import {
 } from "./model-policy.js";
 import type { RuntimePipelineHooks } from "./pipeline-hooks.js";
 import {
-	noteModelProviderFailure,
-	noteModelProviderSuccess,
-} from "./provider-health.ts";
-import {
 	dropDuplicateLeadingSystemMessage,
 	resolveEffectiveSystemPrompt,
 } from "./system-prompt";
@@ -302,8 +298,7 @@ export class RuntimeModelDispatch {
 	/**
 	 * Record the provider that served a successful `useModel` call, keyed by the
 	 * requested model-type string. Only real (non-empty) provider names are
-	 * stored so a caller reading it back never sees a fabricated value. A
-	 * text-generation success also marks that provider's health ok.
+	 * stored so a caller reading it back never sees a fabricated value.
 	 */
 	noteResolvedModelProvider(
 		modelTypeKey: string,
@@ -311,9 +306,6 @@ export class RuntimeModelDispatch {
 	): void {
 		if (typeof provider === "string" && provider.trim().length > 0) {
 			this.lastResolvedModelProviderByType.set(modelTypeKey, provider);
-			if (TEXT_GENERATION_MODEL_KEYS.includes(modelTypeKey)) {
-				noteModelProviderSuccess(this.runtime, provider);
-			}
 		}
 	}
 
@@ -2318,16 +2310,7 @@ export class RuntimeModelDispatch {
 					);
 				}
 				throwIfAborted();
-				if (handlerStartedAt !== null) {
-					markModelCallFailure(error);
-					if (TEXT_GENERATION_MODEL_KEYS.includes(requestedModelKey)) {
-						noteModelProviderFailure(
-							this.runtime,
-							resolvedModel.provider,
-							error,
-						);
-					}
-				}
+				if (handlerStartedAt !== null) markModelCallFailure(error);
 				// A model can unload between admission and dispatch. Record that
 				// real attempt, but retain the previous provider failure if absence
 				// is the only fallback outcome. Output/request errors stay decisive.

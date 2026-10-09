@@ -224,11 +224,6 @@ export {
 	providerReviewSources,
 	withProviderReviewSchema,
 } from "./runtime/provider-context.ts";
-export {
-	getModelProviderHealth,
-	type ModelProviderHealth,
-	type ModelProviderOutcome,
-} from "./runtime/provider-health.ts";
 // Export recent-errors provider
 export * from "./runtime/recent-errors-provider";
 export * from "./runtime/response-grammar";

@@ -1,4 +1,4 @@
-/** Real runtimes with the production local-inference router installed; checks `canRespond` against what a turn would do, and provider health against real dispatch outcomes, with no external calls. */
+/** Real runtimes with the production local-inference router installed; checks `canRespond` against what a turn would do, with no inference or external calls. */
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -108,55 +108,6 @@ it("gates a Cloud-only runtime behind the router when the catalog lacks the mode
 
     runtime.registerModel(ModelType.TEXT_LARGE, noInference, "custom-fallback");
     expect(computeCanRespond(runtime, "running", null)).toBe(true);
-  } finally {
-    await runtime.stop();
-  }
-});
-
-it("reports a provider out of credits as degraded without gating canRespond", async () => {
-  const runtime = await initializedRuntime("Provider out of credits");
-  try {
-    let failure: Error | null = Object.assign(new Error("Payment Required"), {
-      statusCode: 402,
-    });
-    runtime.registerModel(
-      ModelType.TEXT_LARGE,
-      async () => {
-        if (failure) throw failure;
-        return "reply";
-      },
-      "openai",
-    );
-    expect(await responseReadinessFields(runtime, "running")).toMatchObject({
-      canRespond: true,
-      degraded: false,
-      providerHealth: { status: "unknown" },
-    });
-
-    await expect(
-      runtime.useModel(ModelType.TEXT_LARGE, { prompt: "first turn" }),
-    ).rejects.toThrow("Payment Required");
-    expect(await responseReadinessFields(runtime, "running")).toMatchObject({
-      canRespond: true,
-      degraded: true,
-      providerHealth: {
-        status: "degraded",
-        providers: {
-          openai: {
-            status: "failing",
-            lastFailureKind: "MODEL_INSUFFICIENT_CREDITS",
-          },
-        },
-      },
-    });
-
-    failure = null;
-    await runtime.useModel(ModelType.TEXT_LARGE, { prompt: "after top-up" });
-    expect(await responseReadinessFields(runtime, "running")).toMatchObject({
-      canRespond: true,
-      degraded: false,
-      providerHealth: { status: "ok", providers: { openai: { status: "ok" } } },
-    });
   } finally {
     await runtime.stop();
   }
