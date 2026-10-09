@@ -47,11 +47,6 @@ export function webChatWorldId(agentId: UUID): UUID {
   return stringToUuid(`${agentId}-web-chat-world`);
 }
 
-/** The web-chat world id used before it was keyed by agent id. */
-function legacyWebChatWorldId(agentName: string): UUID {
-  return stringToUuid(`${agentName}-web-chat-world`);
-}
-
 /**
  * Every world that can hold the agent's web conversations: the id-keyed world,
  * then the legacy name-keyed world for the current character name and for each
@@ -59,16 +54,14 @@ function legacyWebChatWorldId(agentName: string): UUID {
  * names there). Legacy worlds are only read; nothing is written to them.
  */
 async function webChatWorldIds(rt: AgentRuntime): Promise<UUID[]> {
-  const names = new Set<string>([rt.character.name ?? "Eliza"]);
   const agentEntity = await rt.getEntityById(rt.agentId);
-  for (const name of agentEntity?.names ?? []) {
-    if (name.length > 0) names.add(name);
-  }
+  const names = new Set([
+    rt.character.name ?? "Eliza",
+    ...(agentEntity?.names ?? []),
+  ]);
   return [
-    ...new Set([
-      webChatWorldId(rt.agentId),
-      ...Array.from(names, legacyWebChatWorldId),
-    ]),
+    webChatWorldId(rt.agentId),
+    ...Array.from(names, (name) => stringToUuid(`${name}-web-chat-world`)),
   ];
 }
 
@@ -154,8 +147,7 @@ export async function restoreConversationFromDb(
   if (
     !room?.worldId ||
     room.channelId !== `${WEB_CONVERSATION_CHANNEL_PREFIX}${convId}` ||
-    (room.worldId !== webChatWorldId(rt.agentId) &&
-      !(await webChatWorldIds(rt)).includes(room.worldId))
+    !(await webChatWorldIds(rt)).includes(room.worldId)
   ) {
     return undefined;
   }
