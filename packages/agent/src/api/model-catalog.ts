@@ -45,7 +45,7 @@ export interface ModelCatalog {
  */
 export const CODING_MODEL_DEFAULTS: Readonly<Record<string, string>> = {
   codex: "gpt-5.6-sol",
-  claude: "claude-opus-5-5",
+  claude: "claude-opus-4-8",
 };
 
 // The ultra tier trades cost and latency for maximum reasoning + delegation;
