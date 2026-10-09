@@ -15,8 +15,6 @@ export const RECORDED_STAGE_KINDS = [
 	"subPlanner",
 	"compaction",
 	"factsAndRelationships",
-	// Rescue, reply-recovery rewrite and recovery grounding-review model calls.
-	"replyRecovery",
 ] as const;
 
 export type RecordedStageKind = (typeof RECORDED_STAGE_KINDS)[number];

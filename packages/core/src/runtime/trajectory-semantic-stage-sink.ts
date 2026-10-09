@@ -36,36 +36,10 @@ function resolveDatabaseStageLogger(
 }
 
 /**
- * Mirror one stage into the turn's database trajectory step. Skipped when the
- * turn has no ALS step id or no database trajectories service is running.
- */
-export function mirrorStageToTrajectoryStep(
-	runtime: SemanticStageFanOutRuntime,
-	stage: RecordedStage,
-): void {
-	try {
-		const stepId = getTrajectoryContext()?.trajectoryStepId;
-		if (!stepId) return;
-		resolveDatabaseStageLogger(runtime)?.logSemanticStage({ stepId, stage });
-	} catch (error) {
-		// error-policy:J7 the database mirror is observability; its failure
-		// is warned and reported, never allowed to break the turn or a file
-		// write that already completed.
-		runtime.logger.warn?.(
-			{ error, stageId: stage.stageId, stageKind: stage.kind },
-			"[TrajectoryRecorder] failed to mirror stage into database trajectory",
-		);
-		runtime.reportError("TrajectorySemanticStageSink.recordStage", error, {
-			stageId: stage.stageId,
-			stageKind: stage.kind,
-			diagnosticOnly: true,
-		});
-	}
-}
-
-/**
  * Wrap a trajectory recorder so every recorded stage is also mirrored into the
- * turn's database trajectory step. The inner (file) write always runs.
+ * turn's database trajectory step. The inner (file) write always runs; the
+ * database mirror is skipped when the turn has no ALS step id or no database
+ * trajectories service is running.
  */
 export function withSemanticStageFanOut(
 	inner: TrajectoryRecorder,
@@ -96,7 +70,26 @@ export function withSemanticStageFanOut(
 					diagnosticOnly: true,
 				});
 			});
-			mirrorStageToTrajectoryStep(runtime, stage);
+			try {
+				const stepId = getTrajectoryContext()?.trajectoryStepId;
+				if (!stepId) return;
+				const dbLogger = resolveDatabaseStageLogger(runtime);
+				if (!dbLogger) return;
+				dbLogger.logSemanticStage({ stepId, stage });
+			} catch (error) {
+				// error-policy:J7 the database mirror is observability; its failure
+				// is warned and reported, never allowed to break the turn or the
+				// already-completed file write.
+				runtime.logger.warn?.(
+					{ error, trajectoryId, stageKind: stage.kind },
+					"[TrajectoryRecorder] failed to mirror stage into database trajectory",
+				);
+				runtime.reportError("TrajectorySemanticStageSink.recordStage", error, {
+					trajectoryId,
+					stageKind: stage.kind,
+					diagnosticOnly: true,
+				});
+			}
 		},
 	};
 }
