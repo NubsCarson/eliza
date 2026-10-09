@@ -2121,7 +2121,7 @@ describe("structured Notes field patches", () => {
     ["NOTES_GET", "NOTES_UPDATE"],
     ["NOTES_LIST", "NOTES_PATCH"],
   ])(
-    "rejects a stale %s revision through %s without a receipt or durable write",
+    "rejects a stale %s revision through %s without a receipt or durable write and returns the current note for the retry",
     async (readName, writeName) => {
       const runtime = await executorHarness();
       const service = getNotesService(runtime);
@@ -2165,6 +2165,23 @@ describe("structured Notes field patches", () => {
       expect(result.effectReceipts).toBeUndefined();
       expect(service.snapshot()).toEqual(committed);
       expect(await fs.readFile(service.store.filePath, "utf8")).toBe(bytes);
+      const wire = projectToolResultForModel(
+        actionResultToPlannerToolResult(result),
+      );
+      expect(wire.data).toMatchObject({ error: "NOTES_EDIT_CONFLICT" });
+      expect(wire.promptData?.notes).toEqual([
+        projectNoteForModel(service.getNote(note.id)),
+      ]);
+      expect(wire.promptData?.notesRevision).toBe(committed.revision);
+      const retried = await execute(runtime, {
+        name: writeName,
+        params: {
+          ...replacement,
+          expectedRevision: wire.promptData?.notesRevision,
+        },
+      });
+      expect(retried.success, JSON.stringify(retried)).toBe(true);
+      expect(service.getNote(note.id).body).toBe("\nStale replacement");
     },
   );
 

@@ -182,13 +182,18 @@ function resolveNoteIndex(
 function assertEditRevision(
   current: number,
   expected: number | undefined,
+  noteId: string,
 ): void {
   if (expected !== undefined && current !== expected)
     throw new ElizaError(
       "The notes changed since this edit was prepared. Read the note again and reconcile the requested edit; nothing changed.",
       {
         code: "NOTES_EDIT_CONFLICT",
-        context: { expectedRevision: expected, currentRevision: current },
+        context: {
+          expectedRevision: expected,
+          currentRevision: current,
+          noteId,
+        },
         severity: "ephemeral",
       },
     );
@@ -502,10 +507,10 @@ export class NotesService extends Service {
     const updatedAt = this.now().toISOString();
     let consolidatedIds: string[] = [];
     const transaction = await this.store.transact((draft) => {
-      assertEditRevision(draft.revision, revision);
       const index = draft.notes.findIndex((note) => note.id === id);
       const existing = draft.notes[index];
       if (index < 0 || !existing) throw notFound(id);
+      assertEditRevision(draft.revision, revision, existing.id);
       const updated = applyNotePatch(existing, patch, updatedAt);
       const oldKey = noteContentKey(existing);
       const updatedKey = noteContentKey(updated);
@@ -560,7 +565,6 @@ export class NotesService extends Service {
     const updatedAt = this.now().toISOString();
     const consolidatedIds: string[] = [];
     const transaction = await this.store.transact((draft) => {
-      assertEditRevision(draft.revision, revision);
       const index = resolveNoteIndex(draft.notes, selector, value);
       const existing = draft.notes[index];
       if (!existing) {
@@ -569,6 +573,7 @@ export class NotesService extends Service {
           severity: "fatal",
         });
       }
+      assertEditRevision(draft.revision, revision, existing.id);
       const updated = applyNotePatch(existing, patch, updatedAt);
       const oldKey = noteContentKey(existing);
       const updatedKey = noteContentKey(updated);
