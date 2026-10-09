@@ -23,7 +23,6 @@ import {
   redactBasicEmails,
   resolveStateDir,
   resolveTrajectoryGate,
-  resolveTrajectoryWriteDelayMs,
   sanitizeTrajectoryJsonObject,
   type TrajectoryActionAttemptRecord as TrajectoryActionAttempt,
   type TrajectoryLlmCallRecord as TrajectoryLlmCall,
@@ -189,6 +188,8 @@ export const stepWriteQueues = new WeakMap<
   Map<string, Promise<void>>
 >();
 export const lastWritePromises = new WeakMap<object, Promise<void>>();
+// How long a queued capture batch waits for the turn's later records to join it.
+const TRAJECTORY_WRITE_DELAY_MS = 5_000;
 // Release handles for the capture batch waiting at the tail of an owner queue.
 const deferredStepWriteReleases = new WeakMap<
   object,
@@ -2027,8 +2028,6 @@ export function enqueueDeferredStepWrite(
   stepId: string,
   work: () => Promise<void>,
 ): Promise<void> {
-  const delayMs = resolveTrajectoryWriteDelayMs();
-  if (delayMs <= 0) return enqueueStepWrite(runtime, stepId, work);
   let open!: () => void;
   const gate = new Promise<void>((resolve) => {
     open = resolve;
@@ -2037,26 +2036,18 @@ export function enqueueDeferredStepWrite(
     await gate;
     await work();
   });
-  const runtimeKey = runtime as object;
-  let releases = deferredStepWriteReleases.get(runtimeKey);
-  if (!releases) {
-    releases = new Map();
-    deferredStepWriteReleases.set(runtimeKey, releases);
-  }
-  const ownerReleases = releases;
+  const releases =
+    deferredStepWriteReleases.get(runtime) ?? new Map<string, () => void>();
+  deferredStepWriteReleases.set(runtime, releases);
   const release = (): void => {
     clearTimeout(timer);
-    if (ownerReleases.get(stepId) === release) {
-      ownerReleases.delete(stepId);
-      if (ownerReleases.size === 0)
-        deferredStepWriteReleases.delete(runtimeKey);
-    }
+    releases.delete(stepId);
     open();
   };
-  const timer = setTimeout(release, delayMs);
+  const timer = setTimeout(release, TRAJECTORY_WRITE_DELAY_MS);
   // A pending diagnostic batch never keeps the process alive; stop drains it.
-  (timer as { unref?: () => void }).unref?.();
-  ownerReleases.set(stepId, release);
+  timer.unref();
+  releases.set(stepId, release);
   return current;
 }
 /** Start deferred batches now: one owner's, or every owner's when omitted. */
@@ -2482,24 +2473,11 @@ const derivedChildLinkSteps = new WeakSet<PersistedStep>();
  */
 function deriveChildStepLinks(steps: PersistedStep[]): PersistedStep[] {
   const byId = new Map(steps.map((step) => [step.stepId, step]));
-  const linked = new Map<PersistedStep, Set<string>>();
   for (const step of steps) {
-    const parentStepId = step.parentStepId;
-    if (!parentStepId || parentStepId === step.stepId) continue;
-    const parent = byId.get(parentStepId);
-    if (!parent) continue;
-    let children = linked.get(parent);
-    if (!children) {
-      children = new Set(parent.childSteps ?? []);
-      linked.set(parent, children);
-    }
-    if (children.has(step.stepId)) continue;
-    children.add(step.stepId);
-    if (!derivedChildLinkSteps.has(parent)) {
-      parent.childSteps = [...(parent.childSteps ?? [])];
-      derivedChildLinkSteps.add(parent);
-    }
-    parent.childSteps?.push(step.stepId);
+    const parent = step.parentStepId ? byId.get(step.parentStepId) : undefined;
+    if (!parent || parent.childSteps?.includes(step.stepId)) continue;
+    parent.childSteps = [...(parent.childSteps ?? []), step.stepId];
+    derivedChildLinkSteps.add(parent);
   }
   return steps;
 }
@@ -3663,20 +3641,13 @@ export async function saveTrajectory(
   );
   const replaceAllSteps = options.changedStepIds === undefined;
   const changedStepIds = new Set(options.changedStepIds ?? []);
-  const requiresConditionalWrite =
-    options.requireActiveExisting === true ||
-    options.expectedUpdatedAt !== undefined;
   const updatesLegacySnapshot =
     replaceAllSteps || options.updateLegacySnapshot === true;
-  // Upserts and explicit snapshot updates serialize every step anyway.
-  const serializesAllSteps = updatesLegacySnapshot || !requiresConditionalWrite;
   const stepsToPersist = replaceAllSteps
     ? normalizeAllSteps()
-    : serializesAllSteps
-      ? normalizeAllSteps().filter((step) => changedStepIds.has(step.stepId))
-      : trajectory.steps
-          .filter((step) => changedStepIds.has(step.stepId))
-          .map((step) => normalizeStepForPersistence(trajectory.id, step));
+    : trajectory.steps
+        .filter((step) => changedStepIds.has(step.stepId))
+        .map((step) => normalizeStepForPersistence(trajectory.id, step));
   const updateLegacyStepsSql = updatesLegacySnapshot
     ? "steps_json = EXCLUDED.steps_json,"
     : "";
@@ -3804,7 +3775,6 @@ export async function saveTrajectory(
       stepsToPersist,
       replaceAllSteps,
       {
-        requiresConditionalWrite,
         requireActiveExisting: options.requireActiveExisting === true,
         expectedUpdatedAt: options.expectedUpdatedAt,
         createOnly: options.createOnly === true,
@@ -3842,19 +3812,21 @@ async function persistTrajectoryAndSteps(
   steps: PersistedStep[],
   replaceAllSteps: boolean,
   precondition: {
-    requiresConditionalWrite: boolean;
     requireActiveExisting: boolean;
     expectedUpdatedAt?: string;
     createOnly: boolean;
   },
 ): Promise<void> {
+  const requiresConditionalWrite =
+    precondition.requireActiveExisting ||
+    precondition.expectedUpdatedAt !== undefined;
   // Materialize the chosen statement before yielding so caller mutations while
   // awaiting the database cannot alter the validated parent snapshot.
-  const parentWriteSql = precondition.requiresConditionalWrite
+  const parentWriteSql = requiresConditionalWrite
     ? parentUpdateSql
     : parentUpsertSql();
   await executeRawSqlTransaction(runtime, async (execute) => {
-    if (!precondition.requiresConditionalWrite) {
+    if (!requiresConditionalWrite) {
       await assertTrajectoryAgentOwnership(
         execute,
         trajectoryId,

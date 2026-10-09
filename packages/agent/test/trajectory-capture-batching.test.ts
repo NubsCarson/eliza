@@ -1,7 +1,7 @@
-/** Host trajectory capture batching against real PGlite: a turn's records share one load and one transaction, a child start leaves its parent row alone, and reads, delays and terminalization still observe every record. */
+/** Host trajectory capture batching against real PGlite: a turn's records share one load and one transaction, a child start leaves its parent row alone, and reads and terminalization still observe every record. */
 import { randomUUID } from "node:crypto";
 import { createTestRuntime } from "@elizaos/testing/runtime";
-import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import {
   executeRawSql,
   extractRequiredRows,
@@ -21,11 +21,6 @@ beforeAll(async () => {
   logger = new DatabaseTrajectoryLogger(fixture.runtime);
   logger.setEnabled(true);
 }, 120_000);
-
-// Long enough that nothing is written until a test asks for it.
-beforeEach(() => {
-  vi.stubEnv("ELIZA_TRAJECTORY_WRITE_DELAY_MS", "60000");
-});
 
 afterAll(async () => {
   if (fixture) await fixture.cleanup();
@@ -166,28 +161,6 @@ it("applies an enrichment to the queued call it followed, not a stored one", asy
     ["still queued", 42, { promptOptimization: { mode: "fixture" } }],
   ]);
   await logger.endTrajectory(trajectoryId, "completed");
-});
-
-it("defers captures until a read, a barrier or the configured delay", async () => {
-  const read = await startTurn();
-  logger.logLlmCall(llmCall(read.rootId, "visible to a live read"));
-  await new Promise((resolve) => setTimeout(resolve, 250));
-  expect((await storedStep(read.rootId))?.llmCalls).toEqual([]);
-  const detail = await logger.getTrajectoryDetail(read.trajectoryId);
-  expect(
-    detail?.steps
-      ?.find((step) => step.stepId === read.rootId)
-      ?.llmCalls?.map((call) => call.response),
-  ).toEqual(["visible to a live read"]);
-  await logger.endTrajectory(read.trajectoryId, "completed");
-
-  vi.stubEnv("ELIZA_TRAJECTORY_WRITE_DELAY_MS", "20");
-  const timed = await startTurn();
-  logger.logLlmCall(llmCall(timed.rootId, "written after the delay"));
-  await vi.waitFor(async () => {
-    expect((await storedStep(timed.rootId))?.llmCalls).toHaveLength(1);
-  });
-  await logger.endTrajectory(timed.trajectoryId, "completed");
 });
 
 it("persists every queued capture before the terminal status", async () => {
