@@ -1544,11 +1544,19 @@ export class AgentRuntime implements IAgentRuntime {
 				.map((plugin) => this.registerPlugin(plugin)),
 		];
 		await Promise.all(pluginRegistrationPromises);
-		// A host may register more actions after initialize, so a key unmatched
-		// here is not yet inert; the host runs warnOnUnmatchedActionRolePolicyKeys
-		// after its last registration.
 		for (const warning of getActionRolePolicyWarnings(this.actions)) {
-			if (warning.type === "unmatched") continue;
+			if (warning.type === "unmatched") {
+				this.logger.warn(
+					{
+						src: "agent",
+						agentId: this.agentId,
+						action: warning.actionName,
+						policyRole: warning.policyRole,
+					},
+					"[AgentRuntime] ACTION_ROLE_POLICY entry does not match a registered action name",
+				);
+				continue;
+			}
 			this.logger.warn(
 				{
 					src: "agent",
