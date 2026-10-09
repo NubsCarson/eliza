@@ -68,7 +68,6 @@ import {
   shouldUseSmithersTaskRunner,
   smithersDurableRunMetadata,
 } from "../services/smithers-task-integration";
-import { sharedSubAgentEntityId } from "../services/sub-agent-entity.js";
 import {
   KNOWN_ADAPTER_TYPES,
   normalizeTaskAgentAdapter,
@@ -513,7 +512,12 @@ async function isOwnerRequest(
 ): Promise<boolean> {
   if (
     content.source === MESSAGE_SOURCE_SUB_AGENT &&
-    message.entityId === sharedSubAgentEntityId(runtime.agentId)
+    message.entityId ===
+      (
+        runtime.getService?.("ACPX_SUB_AGENT_ROUTER") as {
+          sharedSubAgentEntityId?: () => string;
+        } | null
+      )?.sharedSubAgentEntityId?.()
   ) {
     const sessionId = plainString(
       objectValue(content.metadata)?.subAgentSessionId,

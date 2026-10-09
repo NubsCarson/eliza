@@ -12,7 +12,6 @@ import {
   sendToAgentAction,
   spawnAgentAction,
 } from "../../src/actions/tasks.js";
-import { sharedSubAgentEntityId } from "../../src/services/sub-agent-entity.js";
 import {
   callback,
   serviceMock,
@@ -24,6 +23,7 @@ const OWNER = "11111111-1111-4111-8111-111111111111";
 const ADMIN = "22222222-2222-4222-8222-222222222222";
 const MEMBER = "33333333-3333-4333-8333-333333333333";
 const STRANGER = "44444444-4444-4444-8444-444444444444";
+const ROUTER_ENTITY = "55555555-5555-4555-8555-555555555555";
 
 type Svc = ReturnType<typeof serviceMock>;
 
@@ -45,9 +45,14 @@ function runtimeFor(svc: Svc): IAgentRuntime {
     getSetting: vi.fn((key: string) =>
       key === "ELIZA_ADMIN_ENTITY_ID" ? OWNER : undefined,
     ),
-    getService: vi.fn((type: string) =>
-      type === "ACP_SERVICE" || type === "ACP_SUBPROCESS_SERVICE" ? svc : null,
-    ),
+    getService: vi.fn((type: string) => {
+      if (type === "ACP_SERVICE" || type === "ACP_SUBPROCESS_SERVICE") {
+        return svc;
+      }
+      return type === "ACPX_SUB_AGENT_ROUTER"
+        ? { sharedSubAgentEntityId: () => ROUTER_ENTITY }
+        : null;
+    }),
     hasService: vi.fn(() => true),
     getRoom: vi.fn(async () => ({ id: "room1", worldId: "world1" })),
     getWorld: vi.fn(async () => ({
@@ -207,10 +212,7 @@ describe("TASKS spawn_agent: owner-only backends", () => {
     "gives a router re-spawn the owner flag stamped on its predecessor (%s → %s)",
     async (stamped, expected) => {
       const { predecessor, svc } = withPredecessor(stamped);
-      await spawn(
-        reinjection(sharedSubAgentEntityId("agent1"), predecessor.id),
-        svc,
-      );
+      await spawn(reinjection(ROUTER_ENTITY, predecessor.id), svc);
       expect(spawnedWith(svc)).toMatchObject({
         agentType: expected,
         metadata: expect.objectContaining({ ownerRequested: stamped }),

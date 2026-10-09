@@ -12,7 +12,7 @@
  * narration, so one task yields one user-facing completion rather than one per
  * lineage generation.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { isTokenExpiryText } from "@elizaos/auth/auth";
@@ -82,7 +82,6 @@ import {
   SsrfBlockedError,
   safeFetch,
 } from "./ssrf-guard.js";
-import { sharedSubAgentEntityId } from "./sub-agent-entity.js";
 import {
   lastUserInputAt,
   relayedSinceUserInput,
@@ -109,6 +108,7 @@ type RuntimeWithSendTarget = IAgentRuntime & {
 };
 
 const ACPX_ROUTER_SOURCE = MESSAGE_SOURCE_SUB_AGENT;
+const SUB_AGENT_ENTITY_NAMESPACE = "acpx:sub-agent";
 // Display name of the ONE shared entity every router post is attributed to.
 // The name is frozen at first creation per DB (adapter-side
 // onConflictDoNothing), so keep it generic — per-session identity lives on
@@ -926,9 +926,16 @@ export class SubAgentRouter extends Service {
     });
   }
 
-  /** The ONE entity every router post is attributed to. */
-  private sharedSubAgentEntityId(): UUID {
-    this.sharedEntityIdMemo ??= sharedSubAgentEntityId(this.runtime.agentId);
+  /**
+   * The ONE entity every router post is attributed to (#15102). Derived from
+   * the agentId only — NOT the sessionId — so entity growth is O(1) per agent.
+   * The `:shared` suffix guarantees no collision with any legacy per-session
+   * id (those hashed a sessionId UUID in that position).
+   */
+  sharedSubAgentEntityId(): UUID {
+    this.sharedEntityIdMemo ??= deriveUuidFromString(
+      `${this.runtime.agentId}:${SUB_AGENT_ENTITY_NAMESPACE}:shared`,
+    );
     return this.sharedEntityIdMemo;
   }
 
@@ -4548,4 +4555,19 @@ function readSetting(runtime: IAgentRuntime, key: string): string | undefined {
   }
   const env = process.env[key];
   return typeof env === "string" && env.length > 0 ? env : undefined;
+}
+
+/**
+ * Deterministic UUIDv5-like derivation from a string. Same input → same
+ * UUID. Local replacement for `createUniqueUuid` from @elizaos/core so
+ * this service stays type-only on core (no runtime dist dependency).
+ */
+function deriveUuidFromString(input: string): UUID {
+  const digest = createHash("sha1").update(input).digest("hex");
+  const bytes = digest.slice(0, 32).split("");
+  // Set version (5) and variant bits per RFC 4122.
+  bytes[12] = "5";
+  bytes[16] = ((parseInt(bytes[16] ?? "0", 16) & 0x3) | 0x8).toString(16);
+  const hex = bytes.join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}` as UUID;
 }
