@@ -2043,7 +2043,6 @@ async function runPlannerLoopIterations(
               error,
             );
             if (unavailable) return unavailable;
-            getStreamingContext()?.abortSignal?.throwIfAborted();
             // error-policy:J4 judging the unexecuted Stage-1 draft replaced
             // only the first planner call. A judgment that failed before any
             // output approves nothing, so plan the request instead of handing
@@ -2052,6 +2051,7 @@ async function runPlannerLoopIterations(
               initialStageOneReply !== undefined &&
               (error instanceof ElizaError || isModelProviderError(error))
             ) {
+              getStreamingContext()?.abortSignal?.throwIfAborted();
               params.runtime.logger?.warn?.(
                 {
                   iteration,
