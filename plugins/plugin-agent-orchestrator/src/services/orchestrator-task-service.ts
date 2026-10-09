@@ -5237,7 +5237,6 @@ export class OrchestratorTaskService extends Service {
           {
             verifier: LLM_GOAL_VERIFIER_NAME,
             retryable: false,
-            promptChars: verdict.contextOverflow.promptChars,
           },
         );
         return;

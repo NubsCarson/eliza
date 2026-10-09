@@ -299,7 +299,7 @@ export interface GoalVerificationResult {
   /** Set with `inconclusive` when the provider rejected the prompt at its
    *  context limit. The same evidence builds the same prompt, so a retry
    *  cannot succeed; callers escalate instead of retrying. */
-  contextOverflow?: { promptChars: number };
+  contextOverflow?: true;
 }
 
 const EMPTY_CRITERIA_SUMMARY =
@@ -493,7 +493,7 @@ export async function verifyGoalCompletion(
         missing: [...input.acceptanceCriteria],
         rawResponse: "",
         inconclusive: true,
-        contextOverflow: { promptChars: prompt.length },
+        contextOverflow: true,
       };
     }
     return {

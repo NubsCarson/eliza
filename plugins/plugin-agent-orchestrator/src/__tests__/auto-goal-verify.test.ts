@@ -1566,7 +1566,6 @@ describe("deterministic completion-residuals gate", () => {
     expect(overflow?.data).toMatchObject({
       verifier: "llm-goal-verifier",
       retryable: false,
-      promptChars: expect.any(Number),
     });
     expect(overflow?.summary).toContain("context_length_exceeded");
     expect(
