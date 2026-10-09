@@ -26,6 +26,8 @@ import {
   relationshipEvaluator,
   successEvaluator,
 } from "../features/advanced-capabilities/evaluators/reflection-items";
+import { ExperienceService } from "../features/advanced-capabilities/experience/service";
+import { advancedEvaluators } from "../features/advanced-capabilities/index";
 import { createAdvancedMemoryPlugin } from "../features/advanced-memory/index";
 import { createAssistantPlugin } from "../index.ts";
 import {
@@ -801,25 +803,39 @@ describe("durable background memory", () => {
     async (channelType, enabled) => {
       const { runtime, service, message } = await setup();
       await runtime.registerPlugin(createAdvancedMemoryPlugin());
+      // With the reflection and experience lanes live, a plain turn must leave
+      // the history review as the job's only model section.
+      runtime.services.set("EXPERIENCE", [new ExperienceService(runtime)]);
+      for (const entry of advancedEvaluators) runtime.registerEvaluator(entry);
       const source = {
         ...message,
         content: { ...message.content, channelType },
       };
       await runtime.upsertMemory(source, "messages");
-      runtime.useModel = vi.fn(async (_type, params) =>
-        retentionAnswer(retentionPrompt(params), ["h1"]),
-      ) as AgentRuntime["useModel"];
+      const sections: string[][] = [];
+      runtime.useModel = vi.fn(async (_type, params) => {
+        const { responseSchema } = params as {
+          responseSchema: { required: string[] };
+        };
+        sections.push(responseSchema.required);
+        return retentionAnswer(retentionPrompt(params), ["h1"]);
+      }) as AgentRuntime["useModel"];
       if (
         channelType === ChannelType.DM ||
         channelType === ChannelType.VOICE_DM
       ) {
         vi.spyOn(runtime, "getServiceLoadPromise").mockResolvedValue(service);
-        await runPostTurnEvaluators(runtime, source, state);
+        await runPostTurnEvaluators(runtime, source, state, {
+          semanticSignal: false,
+        });
       } else {
-        await service.enqueue(source, state, { phase: "post_turn" });
+        await service.enqueue(source, state, {
+          phase: "post_turn",
+          semanticSignal: false,
+        });
       }
       await execute(runtime, await job(runtime));
-      expect(runtime.useModel).toHaveBeenCalledTimes(enabled ? 1 : 0);
+      expect(sections).toEqual(enabled ? [["historyRetention"]] : []);
       if (enabled) {
         expect(
           await getEvaluatorProgressState(runtime, source, "historyRetention"),

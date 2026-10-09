@@ -475,7 +475,12 @@ export const experiencePatternEvaluator: Evaluator<
   schema: experienceSchema,
   async shouldRun({ runtime, message, state, options }) {
     assertExtractionSourcesUnchanged(options.extraction);
-    if (!message.roomId || !message.content.text) return false;
+    if (
+      options.semanticSignal === false ||
+      !message.roomId ||
+      !message.content.text
+    )
+      return false;
     if (isSyntheticMemory(message)) return false;
     const experienceService = runtime.getService(
       "EXPERIENCE",
