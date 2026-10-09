@@ -32,12 +32,6 @@ export interface EvaluatorRunOptions {
 	 */
 	semanticSignal?: boolean;
 	/**
-	 * Post-turn work for a turn without semantic signal: persist only the
-	 * background lanes declared `contextIndex`. Legacy evaluators and memory
-	 * extraction lanes do not run; their own journals keep the turn's evidence.
-	 */
-	contextIndexOnly?: boolean;
-	/**
 	 * Runtime-owned, durable evidence batch for an incremental evaluator. All
 	 * changed records are complete; historical chat remains in message storage.
 	 * Processors must make replay of evidenceId idempotent before opting in.
@@ -128,10 +122,6 @@ export interface Evaluator<TOutput = JsonValue, TPrepared = unknown> {
 	 * Background inference releases room ownership; prepare/prompt are revalidated
 	 * under a new room lease before any staged output or effects are applied. */
 	background?: boolean;
-	/** A background lane that indexes the room's own originals for foreground
-	 * context projection and writes no semantic memory. It also runs after
-	 * turns without a post-turn semantic signal (see contextIndexOnly). */
-	contextIndex?: boolean;
 	/** Must preserve originals/manual records, durably retire invalid derived effects,
 	 * and return other retained supporting sources requiring re-evaluation. */
 	reconcileEvidence?(
