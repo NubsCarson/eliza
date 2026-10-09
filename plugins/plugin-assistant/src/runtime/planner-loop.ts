@@ -1377,7 +1377,7 @@ async function runPlannerLoopIterations(
               rejectedBeforeExecution: true,
             },
             content:
-              "Your previous response reached the output token limit before it was complete, so none of it was used and no call from it ran. Respond again compactly: keep tool arguments minimal (never enumerate many indexed or repeated fields), and keep any reply short.",
+              "Your previous response reached the output token limit before it was complete, so none of it was used and no call from it ran. Respond again compactly.",
           });
           continue;
         }
