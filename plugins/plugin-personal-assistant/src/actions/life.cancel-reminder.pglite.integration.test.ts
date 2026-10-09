@@ -212,7 +212,6 @@ it("hands a missing cancellation target to the reply as evidence, not a fixed li
     context: {
       reason: "update_target_not_found",
       target: "Zebra marimba lesson",
-      pendingPreview: null,
     },
   });
   expect(result.effectReceipts).toEqual([

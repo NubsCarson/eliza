@@ -113,7 +113,6 @@ import {
 import {
   normalizeLifeInputText,
   normalizeTitle,
-  titlesNameEachOther,
 } from "../lifeops/title-match.js";
 import {
   extractGoalCreatePlanWithLlm,
@@ -580,8 +579,6 @@ function resolveDeferredLifeDraftReuseMode(args: {
   llmMode?: DeferredLifeDraftFollowupMode;
   /** Number of messages since the draft was stored. */
   turnsSinceDraft?: number;
-  /** An explicit update whose target no saved item answers to. */
-  updateTargetUnsaved: boolean;
 }): DeferredLifeDraftReuseMode | null {
   if (!args.draft) {
     return null;
@@ -606,19 +603,7 @@ function resolveDeferredLifeDraftReuseMode(args: {
   const explicitOperationMatchesDraft =
     explicitOperation === draftOperation ||
     (explicitOperation === "create" && draftOperation.startsWith("create_"));
-  // A change to an unsaved preview often arrives as an update. It edits the
-  // preview only when the follow-up classifier says edit and no saved item
-  // answers to the update target; every other mismatch leaves the draft alone.
-  const updateEditsUnsavedDraft =
-    explicitOperation === "update" &&
-    draftOperation.startsWith("create_") &&
-    args.llmMode === "edit" &&
-    args.updateTargetUnsaved;
-  if (
-    explicitOperation &&
-    !explicitOperationMatchesDraft &&
-    !updateEditsUnsavedDraft
-  ) {
+  if (explicitOperation && !explicitOperationMatchesDraft) {
     return null;
   }
 
@@ -640,89 +625,6 @@ function resolveDeferredLifeDraftReuseMode(args: {
     return "confirm";
   }
   return null;
-}
-
-/**
- * The item an owner operation names: planner fields first, then the routing
- * pass's gap-fillers. The update-vs-preview check and the dispatch below both
- * resolve their target here.
- */
-function lifeOperationTargetName(
-  params: LifeParams,
-  routedParams: LifeParams | undefined,
-): string | undefined {
-  return [
-    params.target,
-    params.title,
-    routedParams?.target,
-    routedParams?.title,
-  ].find(
-    (candidate): candidate is string =>
-      typeof candidate === "string" && candidate.trim().length > 0,
-  );
-}
-
-/**
- * Whether the update branch would find a saved target (or have to ask which
- * one). Mirrors its lookup exactly, so an update reaches an unsaved preview
- * only where it would otherwise have reported not-found.
- */
-async function lifeUpdateTargetNamesSavedItem(args: {
-  service: LifeOpsService;
-  kind: LifeKind;
-  target: string | undefined;
-  ownerText: string;
-  domain: LifeOpsDomain | undefined;
-}): Promise<boolean> {
-  if (args.kind === "goal") {
-    return (await resolveGoal(args.service, args.target, args.domain)) !== null;
-  }
-  const { match, ambiguousCandidates } = await resolveDefinitionForMutation(
-    args.service,
-    args.target,
-    args.ownerText,
-    args.domain,
-  );
-  return match !== null || ambiguousCandidates.length > 0;
-}
-
-/**
- * The live, unsaved create preview an update that found no saved item names
- * by title. Its existence is evidence for the reply, never authority to write;
- * a preview the target does not name is unrelated and stays out of evidence.
- */
-function pendingCreatePreviewForUpdate(args: {
-  draft: DeferredLifeDraft | null;
-  kind: LifeKind;
-  target: string | undefined;
-  turnsSinceDraft?: number;
-}): {
-  title: string;
-  preview: Record<string, unknown>;
-} | null {
-  const { draft } = args;
-  if (
-    !draft ||
-    deferredLifeDraftExpiryReason(args) !== null ||
-    draft.operation !==
-      (args.kind === "goal" ? "create_goal" : "create_definition") ||
-    !titlesNameEachOther(draft.request.title, args.target ?? "")
-  ) {
-    return null;
-  }
-  return {
-    title: draft.request.title,
-    preview: {
-      saved: false,
-      awaitingConfirmation: true,
-      operation: draft.operation,
-      title: draft.request.title,
-      cadence: draft.request.cadence ?? null,
-      ...(draft.operation === "create_definition"
-        ? { timezone: draft.request.timezone ?? null }
-        : {}),
-    },
-  };
 }
 
 // A confirmation is "bare" when stripping the yes-cues and politeness filler
@@ -2073,53 +1975,6 @@ function buildLifeServiceErrorFallback(
     return "LifeOps is rate-limited right now. Try again in a bit.";
   }
   return "I couldn't finish that LifeOps change yet. Tell me the task and timing again, and I'll try it a different way.";
-}
-
-/**
- * The rejected, persona-rendered result for a typed LifeOps service failure,
- * shared by the handler's action boundary and the lookups that run before it.
- */
-async function renderLifeServiceErrorResult(args: {
-  runtime: IAgentRuntime;
-  message: Memory;
-  state: State | undefined;
-  intent: string;
-  operation: LifeOwnedOperation | null;
-  actionName: string;
-  error: LifeOpsServiceError;
-}): Promise<PendingLifeActionResult> {
-  const { runtime, message, state, intent, operation, actionName, error } =
-    args;
-  logger.error(
-    {
-      boundary: "lifeops-owner-action",
-      operation,
-      status: error.status,
-      err: error,
-    },
-    `[LifeAction] ${operation ?? "unknown"} failed: ${error.message}`,
-  );
-  const fallback = buildLifeServiceErrorFallback(error, intent);
-  return {
-    success: false,
-    text: await renderLifeActionReply({
-      runtime,
-      message,
-      state,
-      intent,
-      scenario: "service_error",
-      fallback,
-      context: {
-        status: error.status,
-        operation,
-      },
-    }),
-    data: {
-      actionName,
-      error: "LIFEOPS_SERVICE_ERROR",
-      status: error.status,
-    },
-  };
 }
 
 type LifeConnectedQueryOperation =
@@ -4818,62 +4673,6 @@ async function runLifeOperationHandlerInner(
     Object.hasOwn(SUBACTIONS, params.subaction)
       ? (params.subaction as LifeOwnedOperation)
       : explicitAction?.operation;
-  // A planner-named action dispatches with this plan unless a deferred draft
-  // is reused. It carries no routed params, so its target is already final.
-  const explicitActionPlan: ResolvedLifeOperationPlan | null = explicitAction
-    ? {
-        confidence: 1,
-        missing: [],
-        operation: explicitAction.operation,
-        kind: explicitAction.kind,
-        shouldAct: true,
-      }
-    : null;
-  // The owner's request; only a confirm-mode reuse swaps in the draft's.
-  const requestIntent = normalizeLifeInputText(
-    params.intent?.trim() ?? currentText,
-  );
-  const draftKind: LifeKind =
-    deferredDraft?.operation === "create_goal" ? "goal" : "definition";
-  const domain = detailString(details, "domain") as LifeOpsDomain | undefined;
-  // Only the narrow update-vs-preview case pays for this lookup; a saved
-  // target keeps the ordinary update path and leaves the preview untouched.
-  // It reads the update branch's own plan, target and owner text. A routed
-  // update (no planner action) learns its target only after routing, so it
-  // never edits a preview.
-  let updateTargetUnsaved = false;
-  if (
-    explicitSubaction === "update" &&
-    explicitActionPlan?.operation === "update" &&
-    deferredDraftFollowupMode === "edit" &&
-    draftIsFromPriorTurn &&
-    deferredDraft !== null &&
-    (params.kind === undefined || params.kind === draftKind)
-  ) {
-    try {
-      updateTargetUnsaved = !(await lifeUpdateTargetNamesSavedItem({
-        service,
-        kind: draftKind,
-        target: lifeOperationTargetName(params, undefined),
-        ownerText: messageText(message) || requestIntent,
-        domain,
-      }));
-    } catch (err) {
-      // error-policy:J1 This lookup runs ahead of the action boundary's try; a typed domain failure still settles as the boundary's rejected service_error result.
-      if (err instanceof LifeOpsServiceError) {
-        return renderLifeServiceErrorResult({
-          runtime,
-          message,
-          state,
-          intent: requestIntent,
-          operation: "update",
-          actionName: ownerSurfaceActionName,
-          error: err,
-        });
-      }
-      throw err;
-    }
-  }
   const deferredDraftReuseMode = resolveDeferredLifeDraftReuseMode({
     details,
     draft: deferredDraft,
@@ -4882,13 +4681,13 @@ async function runLifeOperationHandlerInner(
     explicitOperation: explicitSubaction,
     llmMode: deferredDraftFollowupMode,
     turnsSinceDraft,
-    updateTargetUnsaved,
   });
   const reuseDeferredDraft = deferredDraftReuseMode !== null;
-  const intent =
-    deferredDraftReuseMode === "confirm"
+  const intent = reuseDeferredDraft
+    ? deferredDraftReuseMode === "confirm"
       ? normalizeLifeInputText(deferredDraft?.intent ?? "")
-      : requestIntent;
+      : normalizeLifeInputText(params.intent?.trim() ?? currentText)
+    : normalizeLifeInputText(params.intent?.trim() ?? currentText);
   if (!intent) {
     const fallback = "Tell me what you want me to do.";
     return {
@@ -4918,18 +4717,26 @@ async function runLifeOperationHandlerInner(
           confidence: 1,
           missing: [] as ExtractedLifeMissingField[],
           operation: "create",
-          kind: draftKind,
+          kind:
+            deferredDraft.operation === "create_goal" ? "goal" : "definition",
           shouldAct: true,
         }
-      : (explicitActionPlan ??
-        (await routeLifeSubaction({
-          runtime,
-          message,
-          state,
-          options,
-          intent,
-          explicitSubaction,
-        })));
+      : explicitAction
+        ? {
+            confidence: 1,
+            missing: [],
+            operation: explicitAction.operation,
+            kind: explicitAction.kind,
+            shouldAct: true,
+          }
+        : await routeLifeSubaction({
+            runtime,
+            message,
+            state,
+            options,
+            intent,
+            explicitSubaction,
+          });
   const explicitKind: LifeKind | undefined =
     params.kind === "definition" || params.kind === "goal"
       ? params.kind
@@ -5079,11 +4886,19 @@ async function runLifeOperationHandlerInner(
       },
     };
   }
+  const domain = detailString(details, "domain") as LifeOpsDomain | undefined;
   const ownership = requestedOwnership(domain);
   // Params extracted by the routing pass (resolveActionArgs) fill gaps the
   // planner left open — snooze minutes/preset and the target especially.
   const routedParams = operationPlan.params;
-  const targetName = lifeOperationTargetName(params, routedParams);
+  const targetName = [
+    params.target,
+    params.title,
+    routedParams?.target,
+    routedParams?.title,
+  ].find(
+    (candidate) => typeof candidate === "string" && candidate.trim().length > 0,
+  );
   // Consent must come from the owner's current text. A pending draft proves
   // only that a preview exists; neither a planner `confirmed:true` field nor a
   // Stage-1 applied-effect claim can authorize the consequential write.
@@ -6271,50 +6086,36 @@ async function runLifeOperationHandlerInner(
     }
 
     // A missing update target is evidence for the turn's final reply, not a
-    // verbatim line: the persona voices it, and a live unsaved preview the
-    // target names (the usual reason nothing matched) is named instead of a
-    // bare not-found.
+    // verbatim line: the persona voices it.
     const updateTargetNotFound = async (
       kind: LifeKind,
-    ): Promise<PendingLifeActionResult> => {
-      const pending = pendingCreatePreviewForUpdate({
-        draft: deferredDraft,
-        kind,
-        target: targetName,
-        turnsSinceDraft,
-      });
-      const fallback = pending
-        ? `"${pending.title}" isn't saved yet. It's still a preview waiting for your confirmation, so nothing was updated.`
-        : kind === "goal"
-          ? "I could not find that goal to update."
-          : "I could not find that item to update.";
-      return {
-        success: false,
-        text: await renderLifeActionReply({
-          runtime,
-          message,
-          state,
-          intent,
-          scenario: "reply_only",
-          fallback,
-          context: {
-            reason: "update_target_not_found",
-            target: targetName ?? null,
-            pendingPreview: pending?.preview ?? null,
-          },
-        }),
-        values: {
-          success: false,
-          error: "LIFEOPS_TARGET_NOT_FOUND",
-        },
-        data: {
-          actionName: ownerSurfaceActionName,
-          error: "LIFEOPS_TARGET_NOT_FOUND",
+    ): Promise<PendingLifeActionResult> => ({
+      success: false,
+      text: await renderLifeActionReply({
+        runtime,
+        message,
+        state,
+        intent,
+        scenario: "reply_only",
+        fallback:
+          kind === "goal"
+            ? "I could not find that goal to update."
+            : "I could not find that item to update.",
+        context: {
+          reason: "update_target_not_found",
           target: targetName ?? null,
-          ...(pending ? { pendingPreview: pending.preview } : {}),
         },
-      };
-    };
+      }),
+      values: {
+        success: false,
+        error: "LIFEOPS_TARGET_NOT_FOUND",
+      },
+      data: {
+        actionName: ownerSurfaceActionName,
+        error: "LIFEOPS_TARGET_NOT_FOUND",
+        target: targetName ?? null,
+      },
+    });
 
     // Likewise a which-one question: the persona asks it from the candidates
     // carried here as data.
@@ -7397,15 +7198,36 @@ async function runLifeOperationHandlerInner(
   } catch (err) {
     // error-policy:J1 The action boundary translates typed domain failures into a rejected user-visible operation.
     if (err instanceof LifeOpsServiceError) {
-      return renderLifeServiceErrorResult({
-        runtime,
-        message,
-        state,
-        intent,
-        operation,
-        actionName: ownerSurfaceActionName,
-        error: err,
-      });
+      logger.error(
+        {
+          boundary: "lifeops-owner-action",
+          operation,
+          status: err.status,
+          err,
+        },
+        `[LifeAction] ${operation ?? "unknown"} failed: ${err.message}`,
+      );
+      const fallback = buildLifeServiceErrorFallback(err, intent);
+      return {
+        success: false,
+        text: await renderLifeActionReply({
+          runtime,
+          message,
+          state,
+          intent,
+          scenario: "service_error",
+          fallback,
+          context: {
+            status: err.status,
+            operation,
+          },
+        }),
+        data: {
+          actionName: ownerSurfaceActionName,
+          error: "LIFEOPS_SERVICE_ERROR",
+          status: err.status,
+        },
+      };
     }
     throw err;
   }

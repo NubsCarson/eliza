@@ -1,6 +1,6 @@
 /**
- * Folds owner-typed text and compares item titles the same way for the owner
- * actions and the owner item lookup.
+ * Folds owner-typed text and item titles the same way for the owner actions
+ * and the owner item lookup.
  */
 
 /** Fold unicode spaces and whitespace runs so typed and stored text match. */
@@ -13,15 +13,4 @@ export function normalizeLifeInputText(value: string): string {
 
 export function normalizeTitle(value: string): string {
   return normalizeLifeInputText(value).toLowerCase();
-}
-
-/** Whether either title contains the other; an empty title names nothing. */
-export function titlesNameEachOther(a: string, b: string): boolean {
-  const left = normalizeTitle(a);
-  const right = normalizeTitle(b);
-  return (
-    left.length > 0 &&
-    right.length > 0 &&
-    (left.includes(right) || right.includes(left))
-  );
 }
