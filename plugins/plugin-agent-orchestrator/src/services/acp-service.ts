@@ -35,6 +35,7 @@ import {
 } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, resolve, sep } from "node:path";
+import { codexCliSubscriptionState } from "@elizaos/auth/auth";
 import {
   CODING_AGENT_BACKEND_PREFLIGHTS,
   CODING_AGENT_BACKENDS,
@@ -155,7 +156,6 @@ import {
   stripSubscriptionApiEnvironment,
   subscriptionCodingAdapterCommand,
 } from "./subscription-coding-adapters.js";
-import { hasCodexChatgptLogin } from "./task-agent-frameworks.js";
 import { normalizeTaskAgentAdapter } from "./task-agent-routing.js";
 import {
   type AcpCapacity,
@@ -5642,7 +5642,7 @@ export class AcpService extends Service {
       agentType === "codex" &&
       ((typeof env.CODEX_HOME === "string" &&
         isCodexSubscriptionHome(env.CODEX_HOME)) ||
-        hasCodexChatgptLogin(env.CODEX_HOME))
+        codexCliSubscriptionState(env.CODEX_HOME || undefined) === "valid")
     ) {
       // A Codex ChatGPT subscription login lives in the injected CODEX_HOME,
       // or in the ambient one (`codex login` → ~/.codex/auth.json).
