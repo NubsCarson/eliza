@@ -145,38 +145,3 @@ describe("held async handoff acknowledgement", () => {
     expect(calls).toHaveLength(1);
   });
 });
-
-describe("progress-opener reply gate", () => {
-  const ACK =
-    "on it. kicked off the bubble pop build at https://example.test/apps/bubble-pop — page of bubbles, click to pop with a little sound. will ping you when it's live.";
-  // The task started without an accepted handoff, and the evaluator approved
-  // it with a bare acknowledgement.
-  const acknowledged = {
-    result: { success: true, text: spawnResult.text },
-    evaluate: async () => ({
-      success: true,
-      decision: "FINISH" as const,
-      thought: "Spawned.",
-      messageToUser: "on it.",
-    }),
-  };
-
-  it("keeps a reply that continues past its opener", async () => {
-    const { result, calls } = await runSpawnTurn({
-      ...acknowledged,
-      synthesized: ACK,
-    });
-    expect(result.finalMessage).toBe(ACK);
-    // planner + one synthesis; no rescue call.
-    expect(calls).toHaveLength(2);
-  });
-
-  it("still discards a bare acknowledgement", async () => {
-    const { result, calls } = await runSpawnTurn({
-      ...acknowledged,
-      synthesized: "on it, one sec.",
-    });
-    expect(result.finalMessage).not.toBe("on it, one sec.");
-    expect(calls).toHaveLength(3);
-  });
-});

@@ -680,11 +680,6 @@ async function runPlannerLoopIterations(
   // param stays on the normal path — that is the deliberate no-actions-gated
   // planning mode, not a failed resolution — and an ack-shaped stage-1 draft
   // falls through so the loop can still produce a real answer.
-  //
-  // Stage 1 marks a draft written for work it expects to run as pending.
-  // Before that work runs, the draft is a promise, never an answer.
-  const stageOneDraftPromisesWork =
-    isPlainObject(stageOnePlan) && stageOnePlan.replyEffectStatus === "pending";
   if (
     params.tools !== undefined &&
     params.tools.length > 0 &&
@@ -696,9 +691,9 @@ async function runPlannerLoopIterations(
       isDiscoveryActionName(getToolDefinitionName(tool) ?? ""),
     )
   ) {
-    const stageOneDecline = stageOneDraftPromisesWork
-      ? undefined
-      : userSafeCapturedAnswerCandidate(params.stageOneReplyText);
+    const stageOneDecline = userSafeCapturedAnswerCandidate(
+      params.stageOneReplyText,
+    );
     if (stageOneDecline !== undefined) {
       return {
         status: "finished",
@@ -717,10 +712,9 @@ async function runPlannerLoopIterations(
   // only when the required-tool gate exhausts without a captured refusal — the
   // ground-truth answer Stage 1 already produced beats the caller's generic
   // apology (see PlannerLoopParams.stageOneReplyText).
-  const stageOneAnswerText =
-    requireNonTerminalToolCall && !stageOneDraftPromisesWork
-      ? userSafeCapturedAnswerCandidate(params.stageOneReplyText)
-      : undefined;
+  const stageOneAnswerText = requireNonTerminalToolCall
+    ? userSafeCapturedAnswerCandidate(params.stageOneReplyText)
+    : undefined;
   // A candidate tool is not permission to act. If Stage 1 supplied an answer
   // without a work claim and the planner proposes to finish, judge that
   // proposal against the complete request before demanding a tool. This lets
@@ -10746,25 +10740,8 @@ function userSafeCapturedAnswerCandidate(
   if (hasInFlightActionClaim(candidate)) {
     return undefined;
   }
-  if (
-    PROGRESS_ONLY_ANSWER_REJECT.test(candidate) &&
-    isBareProgressAcknowledgement(candidate)
-  )
-    return undefined;
+  if (PROGRESS_ONLY_ANSWER_REJECT.test(candidate)) return undefined;
   return candidate;
-}
-
-/**
- * The opener gate exists for an acknowledgement with nothing behind it ("On
- * it.", "Checking the price now."). A reply that continues past its opener is
- * an answer.
- */
-function isBareProgressAcknowledgement(candidate: string): boolean {
-  if (candidate.length <= 64) return true;
-  const sentences = candidate
-    .split(/(?<=[.!?…])\s+|\n+/u)
-    .filter((sentence) => sentence.trim());
-  return sentences.length <= 1 && candidate.split(/\s+/u).length <= 15;
 }
 
 const CLARIFICATION_REQUEST =
