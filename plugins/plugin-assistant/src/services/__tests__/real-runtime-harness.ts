@@ -25,10 +25,7 @@ afterEach(async () => {
   );
 });
 
-export async function createRealRuntimeHarness(
-  stage1: () => object,
-  source = "test",
-) {
+export async function createRealRuntimeHarness(stage1: () => object) {
   const runtime = createSQLiteTestRuntime({
     plugins: [createAssistantPlugin()],
     character: createCharacter({ name: `Harness${v4().slice(0, 8)}` }),
@@ -50,7 +47,7 @@ export async function createRealRuntimeHarness(
     worldId: asUUID(v4()),
     userName: "tester",
     name: "tester",
-    source,
+    source: "test",
     type: ChannelType.DM,
   });
   const service = new DefaultMessageService();
@@ -60,7 +57,7 @@ export async function createRealRuntimeHarness(
     entityId,
     agentId: runtime.agentId,
     roomId,
-    content: { text, source, channelType: ChannelType.DM },
+    content: { text, source: "test", channelType: ChannelType.DM },
     createdAt: Date.now(),
   });
   return { runtime, service, makeMessage };
