@@ -109,15 +109,18 @@ function call(name: string, args: Record<string, unknown>, scope: string) {
   };
 }
 
-function harness(
-  childResult: ActionResult,
-  subVerdict: EvaluatorOutput = {
-    // A nested evaluator that would keep planning after the failure.
-    success: false,
-    decision: "CONTINUE",
-    thought: "The requested outcome has not been confirmed.",
+const unavailable: ActionResult = {
+  success: false,
+  text: 'Browser action failed: No browser target is available for subaction "navigate".',
+  failureProvenance: MISSING_BROWSER,
+  values: { success: false, error: "UNAVAILABLE", fallbackSafe: true },
+  data: {
+    actionName: "BROWSER_NAVIGATE",
+    dispatchFailure: { kind: "UNAVAILABLE", fallbackSafe: true },
   },
-) {
+};
+
+function harness() {
   const { umbrella, actions } = browserFamily();
   const surfaces: string[][] = [];
   const runtime = {
@@ -156,7 +159,14 @@ function harness(
     previousResults: [],
   });
   const childCalls: PlannerToolCall[] = [];
-  const subEvaluate = vi.fn(async (): Promise<EvaluatorOutput> => subVerdict);
+  // A nested evaluator that would keep planning after the failure.
+  const subEvaluate = vi.fn(
+    async (): Promise<EvaluatorOutput> => ({
+      success: false,
+      decision: "CONTINUE",
+      thought: "The requested outcome has not been confirmed.",
+    }),
+  );
   const context = createContextObject({
     id: "sub-planner-capability-release",
     events: actions.map((action) => ({
@@ -175,28 +185,17 @@ function harness(
         evaluate: subEvaluate,
         execute: async (_runtime, _ctx, toolCall) => {
           childCalls.push(structuredClone(toolCall));
-          return childResult;
+          return unavailable;
         },
       }),
     );
   return { runtime, surfaces, childCalls, subEvaluate, runUmbrella };
 }
 
-const unavailable: ActionResult = {
-  success: false,
-  text: 'Browser action failed: No browser target is available for subaction "navigate".',
-  failureProvenance: MISSING_BROWSER,
-  values: { success: false, error: "UNAVAILABLE", fallbackSafe: true },
-  data: {
-    actionName: "BROWSER_NAVIGATE",
-    dispatchFailure: { kind: "UNAVAILABLE", fallbackSafe: true },
-  },
-};
-
 describe("sub-planner scope release on a missing capability", () => {
   it("returns the failure to the parent, whose next round offers its own tools again", async () => {
     const { runtime, surfaces, childCalls, subEvaluate, runUmbrella } =
-      harness(unavailable);
+      harness();
     const parentEvaluate = vi.fn(
       async ({ trajectory }): Promise<EvaluatorOutput> =>
         trajectory.steps.at(-1)?.toolCall?.name === "WEB_FETCH"
