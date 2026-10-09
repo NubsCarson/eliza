@@ -30,7 +30,6 @@ import { isSessionBusyError } from "./parent-agent-dispatch.js";
 import { sanitizeCompletionRelay } from "./transcript-sanitizer.js";
 import {
   type PromptResult,
-  relayedSinceUserInput,
   STOPPED_AFTER_REPORTED_TURN_KEY,
   TERMINAL_SESSION_STATUSES,
 } from "./types.js";
@@ -1114,15 +1113,6 @@ export class SwarmCoordinatorService
         (this.synthesizedCompletionSessions.has(retryOf) ||
           this.validatorPassSessions.has(retryOf))
       ) {
-        return;
-      }
-      // The router already relayed this session's result and no user input
-      // followed: a stop now ends a turn the orchestrator started (a goal
-      // verifier corrective turn, a restart resume) or its own teardown, not
-      // anything the user is waiting on. The stamps are durable session
-      // metadata, so this holds after the 60 s eviction drops the in-memory
-      // cession marker and across a restart.
-      if (relayedSinceUserInput(fresh)) {
         return;
       }
     }
