@@ -109,7 +109,6 @@ import {
   messageExplicitlyAddressesAgent,
   resolveStage1ReplyGateMode,
   resolveStage1SenderRole,
-  resolveTurnSenderRole,
 } from "./addressing.js";
 import { isProgressiveContextChannel } from "./channel-protocol.ts";
 import { createV5MessageContextObject } from "./context-assembly.js";
@@ -249,7 +248,11 @@ export async function runV5MessageRuntimeStage1(
       },
     );
   }
-  const senderRole = await resolveTurnSenderRole(args.runtime, args.message);
+  const senderRole =
+    getTrajectoryContext()?.userRole ??
+    (await timeInferenceSpan("message:stage1:sender-role", () =>
+      resolveStage1SenderRole(args.runtime, args.message),
+    ));
   const availableContexts = await listAvailableContextsForTurn(
     args.runtime,
     args.message,

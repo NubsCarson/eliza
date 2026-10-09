@@ -20,7 +20,6 @@ import {
   isAmbientStage1Turn,
   messageExplicitlyAddressesAgent,
   resolveStage1SenderRole,
-  resolveTurnSenderRole,
 } from "./addressing.js";
 import { normalizeActionIdentifier } from "./direct-action-heuristics";
 
@@ -225,15 +224,8 @@ export async function composeResponseState(
       STAGE1_RESPONSE_STATE_PROVIDERS.some((name) => name === provider.name) &&
       (provider.roleGate || provider.contextGate?.roleGate),
   );
-  // A forced fresh compose (skipCache) is a re-authorization point and looks
-  // the role up again.
   const roles = needsRole
-    ? [
-        await (skipCache ? resolveStage1SenderRole : resolveTurnSenderRole)(
-          runtime,
-          message,
-        ),
-      ]
+    ? [await resolveStage1SenderRole(runtime, message)]
     : undefined;
   return runtime.composeState(
     message,
