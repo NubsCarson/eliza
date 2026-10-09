@@ -199,12 +199,6 @@ function assertEditRevision(
     );
 }
 
-/** A legacy note's label repeats its body's first line, so it is a copy of the body text. */
-function hasDerivedTitle(note: StickyNote): boolean {
-  const [firstBodyLine] = note.body.slice(1).split("\n", 1);
-  return note.body.startsWith("\n") && firstBodyLine === note.title;
-}
-
 function applyNotePatch(
   existing: StickyNote,
   patch: UpdateNoteInput,
@@ -250,15 +244,6 @@ function applyNotePatch(
   }
   if (patch.content !== undefined) {
     Object.assign(updated, parseNoteContent(patch.content));
-  } else if (
-    patch.title === undefined &&
-    patch.body?.trim() &&
-    hasDerivedTitle(existing)
-  ) {
-    // The label was derived from the text a body edit replaces; derive it
-    // again so it cannot keep the old wording. Explicit title edits stay.
-    updated.title = parseNoteContent(patch.body, "note.body").title;
-    updated.body = `\n${patch.body}`;
   } else {
     if (patch.title !== undefined) updated.title = patch.title;
     // Public structured bodies exclude the separator; stored remainders include it.
