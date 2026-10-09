@@ -1399,26 +1399,15 @@ export async function generateStage1Decision(
       { code: "STAGE1_INVALID_SOURCE_REPLY", severity: "ephemeral" },
     );
   }
-  const repeatedRoutingConflict =
-    routingRepairAttempted &&
-    getStage1RoutingRepair(rawFieldParsed) !== undefined;
-  // A preview repeated after repair with its intents still listed resolves to
-  // the preview: it waits on the user, so none of those intents may run now.
-  const repeatedPreviewConflict =
-    repeatedRoutingConflict &&
-    rawFieldParsed?.shouldRespond === "RESPOND" &&
-    rawFieldParsed.replyEffectStatus === "non_applied" &&
-    rawFieldParsed.requiresTool !== true &&
-    getStage1RoutingRepair({ ...rawFieldParsed, intents: [] }) === undefined;
   if (
-    repeatedRoutingConflict &&
-    !repeatedPreviewConflict &&
+    routingRepairAttempted &&
     (hasNavigationWithoutPendingIntent(rawFieldParsed) ||
       rawFieldParsed?.replyEffectStatus === "non_applied" ||
       rawFieldParsed?.shouldRespond === "STOP" ||
-      rawFieldParsed?.shouldRespond === "IGNORE")
+      rawFieldParsed?.shouldRespond === "IGNORE") &&
+    getStage1RoutingRepair(rawFieldParsed)
   ) {
-    // A repeated terminal-work or unclaimed-navigation conflict cannot authorize effects or a
+    // A repeated preview/pending-work or unclaimed-navigation conflict cannot authorize effects or a
     // terminal reply. Keep the recorded model attempts and reject before fields.
     throw new ElizaError(
       "Stage-1 decision still conflicts with pending work after repair; retry with a consistent routing decision",
@@ -1452,13 +1441,6 @@ export async function generateStage1Decision(
   if (rawFieldParsed) {
     const normalizedRawParsed =
       normalizeRawParsedForFieldRegistry(rawFieldParsed);
-    if (repeatedPreviewConflict) {
-      args.runtime.logger?.warn?.(
-        { src: "service:message", intents: normalizedRawParsed.intents },
-        "[message] Stage-1 preview still listed intents after repair; dropping them so the preview waits on the user",
-      );
-      normalizedRawParsed.intents = [];
-    }
     if (
       !selectedResponseHandlerFields.some(
         (field) => field.name === "completionContext",
