@@ -23,7 +23,7 @@ export function systemNoticeText(
 ): string {
 	if (notice === "model-and-runtime-error")
 		return `${systemNoticeText("model-unavailable", agentName)}\n---\n${systemNoticeText("runtime-error", agentName)}`;
-	const subject = agentName?.trim() || "This agent";
+	const subject = agentName || "This agent";
 	return notice === "model-unavailable"
 		? `${subject} cannot respond yet. Configure a model provider on the connected host in Settings.`
 		: `${subject} needs attention. Check the connected host's diagnostics before trying again.`;
