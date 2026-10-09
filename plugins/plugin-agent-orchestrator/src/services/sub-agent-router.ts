@@ -1003,8 +1003,8 @@ export class SubAgentRouter extends Service {
 
   /**
    * Relay a stop the swarm coordinator found genuine (no handoff, no
-   * administrative or after-turn close, nothing relayed since the user's
-   * last input) as facts for the parent model to phrase, like a failure.
+   * administrative or after-turn close) as facts for the parent model to
+   * phrase, like a failure.
    * The router does not inject raw `stopped` events: the coordinator owns
    * telling a real stop from teardown plumbing.
    */
