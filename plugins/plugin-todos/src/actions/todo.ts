@@ -14,11 +14,7 @@ import type {
   Memory,
   State,
 } from "@elizaos/core";
-import {
-  findActiveOwnerItems,
-  isAffirmativeConfirmationReply,
-  validateUuid,
-} from "@elizaos/core";
+import { isAffirmativeConfirmationReply, validateUuid } from "@elizaos/core";
 
 import {
   type CreateTodoInput,
@@ -410,40 +406,17 @@ function missingLocator(action: string): ActionResult {
  * the next planner turn) can select one even if the list changes meanwhile.
  */
 async function missResult(
-  runtime: IAgentRuntime,
   action: TodoMutationAction,
   locator: TodoLocator,
   miss: TodoTargetMiss | undefined,
   entityId: string,
 ): Promise<ActionResult> {
   if (miss?.kind !== "ambiguous") {
-    // A todo miss says nothing about reminders, alarms or routines kept by an
-    // OWNER_* family. Naming the family that holds the name lets the planner
-    // switch to it in the same turn.
-    const ownerItems =
-      locator.match === undefined
-        ? []
-        : await findActiveOwnerItems(runtime, entityId, locator.match);
-    const held = ownerItems
-      .map((item) => `${item.family} item ${quotedContent(item.title)}`)
-      .join(", ");
-    // Nothing was changed by a miss, so the failure never outranks a later
-    // successful call's reply (readOnlyOperation), same as a TRIGGER miss:
-    // the planner keys failures by tool and arguments, so an OWNER_* success
-    // cannot resolve a TODO miss and the turn otherwise ends as failed.
+    // Nothing was changed by a miss, so it never outranks a later successful call.
     return {
-      ...failure(
-        "not_found",
-        held
-          ? `${notFoundMessage(locator)}. That name is this user's active ${held}, kept by a separate family that TODO operations cannot change; use that family's operations (load it by name when it is not loaded).`
-          : notFoundMessage(locator),
-      ),
+      ...failure("not_found", notFoundMessage(locator)),
       modelReplyRequired: true,
-      data: {
-        actionName: "TODO",
-        readOnlyOperation: true,
-        ...(ownerItems.length > 0 ? { ownerItems } : {}),
-      },
+      data: { actionName: "TODO", readOnlyOperation: true },
     };
   }
   const candidates = await Promise.all(
@@ -481,7 +454,6 @@ async function missResult(
 }
 
 interface ActionHandlerArgs {
-  runtime: IAgentRuntime;
   service: TodoStore;
   scope: ScopeContext;
   params: TodoActionParameters;
@@ -641,7 +613,6 @@ async function actionCreate({
 }
 
 async function actionUpdate({
-  runtime,
   service,
   scope,
   params,
@@ -694,13 +665,7 @@ async function actionUpdate({
   }
   const todo = execution.result.todo;
   if (!todo) {
-    return missResult(
-      runtime,
-      "update",
-      locator,
-      execution.result.miss,
-      scope.entityId,
-    );
+    return missResult("update", locator, execution.result.miss, scope.entityId);
   }
   const text = updatedConfirmation(todo);
   return appliedMutationResult({
@@ -726,7 +691,7 @@ async function actionSetStatus(
   args: MutationActionHandlerArgs,
   action: "complete" | "cancel",
 ): Promise<ActionResult> {
-  const { runtime, service, scope, params, callback, idempotencyKey } = args;
+  const { service, scope, params, callback, idempotencyKey } = args;
   const locator = readLocator(params, action);
   if (!locator) return missingLocator(action);
   const execution = await service.applyMutation({
@@ -739,13 +704,7 @@ async function actionSetStatus(
   }
   const todo = execution.result.todo;
   if (!todo) {
-    return missResult(
-      runtime,
-      action,
-      locator,
-      execution.result.miss,
-      scope.entityId,
-    );
+    return missResult(action, locator, execution.result.miss, scope.entityId);
   }
   const text = settledConfirmation(action, todo);
   return appliedMutationResult({
@@ -763,7 +722,6 @@ async function actionSetStatus(
 }
 
 async function actionDelete({
-  runtime,
   service,
   scope,
   params,
@@ -782,13 +740,7 @@ async function actionDelete({
   }
   const existing = execution.result.deleted;
   if (!existing) {
-    return missResult(
-      runtime,
-      "delete",
-      locator,
-      execution.result.miss,
-      scope.entityId,
-    );
+    return missResult("delete", locator, execution.result.miss, scope.entityId);
   }
   const text = `Deleted ${quotedContent(existing.content)} from your list.`;
   return appliedMutationResult({
@@ -1109,7 +1061,6 @@ export function createTodoAction(options: TodoActionOptions = {}): Action {
           );
         }
         const args: ActionHandlerArgs = {
-          runtime,
           service,
           scope,
           params,
