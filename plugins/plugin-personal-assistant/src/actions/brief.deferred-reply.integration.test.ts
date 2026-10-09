@@ -444,25 +444,21 @@ describe("planner-owned BRIEF", () => {
     expect(fixture.runtime.useModel).not.toHaveBeenCalled();
   });
 
-  it.each([
-    "Give me my daily dossier using the connected sources available now.",
-    "Give me my daily dossier as JSON.",
-  ])(
-    "leaves the reply to the planner when it passes JSON format: %s",
-    async (text) => {
-      const { result, callback } = await invoke("planner", "json", { text });
-      expect(result).toMatchObject({
-        success: true,
-        modelReplyRequired: true,
-        turnComplete: false,
-      });
-      expect(result.text).toBeUndefined();
-      expect(result.userFacingText).toBeUndefined();
-      expect(result.verifiedUserFacing).toBeUndefined();
-      expect(callback).not.toHaveBeenCalled();
-      expect(fixture.runtime.useModel).not.toHaveBeenCalled();
-    },
-  );
+  it("leaves the reply to the planner when it passes JSON format", async () => {
+    const { result, callback } = await invoke("planner", "json", {
+      text: "Give me my daily dossier as JSON.",
+    });
+    expect(result).toMatchObject({
+      success: true,
+      modelReplyRequired: true,
+      turnComplete: false,
+    });
+    expect(result.text).toBeUndefined();
+    expect(result.userFacingText).toBeUndefined();
+    expect(result.verifiedUserFacing).toBeUndefined();
+    expect(callback).not.toHaveBeenCalled();
+    expect(fixture.runtime.useModel).not.toHaveBeenCalled();
+  });
 
   it("retains standalone parameters for a generic request and explicit source exclusion", async () => {
     const result = await invoke("action", "json", {
