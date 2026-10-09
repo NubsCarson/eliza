@@ -341,16 +341,11 @@ export function viewActionAffinityMap(
   return Object.fromEntries(map);
 }
 
-function upperNameSet(names: Iterable<string>): Set<string> {
-  return new Set(Array.from(names, (name) => name.toUpperCase()));
-}
-
 /**
  * Resolve the set of action names to keep at full param detail for the active
- * view — its declared `relatedActions` that this runtime registers. Returns an
- * empty set when no view is active or the view declares none (control still
- * works through agent-surface capabilities and, for gated named actions, the
- * view-scoped action registry).
+ * view — its declared `relatedActions`. Returns an empty set when no view is
+ * active or the view declares none (control still works through agent-surface
+ * capabilities and, for gated named actions, the view-scoped action registry).
  */
 export function viewScopedActionNames(
   runtime: IAgentRuntime,
@@ -359,15 +354,10 @@ export function viewScopedActionNames(
 ): Set<string> {
   if (!viewId) return new Set();
   const entry = getView(runtime, viewId, { viewType });
-  if (entry?.viewType !== viewType) return new Set();
-  // relatedActions are platform-neutral declarations; the host decides which
-  // actions register (OWNER_SCREENTIME is Darwin-only). Never ask the planner
-  // to prefer an action this runtime cannot run.
-  const registered = upperNameSet(runtime.actions.map((action) => action.name));
   return new Set(
-    normalizeRelatedActions(entry.relatedActions).filter((name) =>
-      registered.has(name.toUpperCase()),
-    ),
+    entry?.viewType === viewType
+      ? normalizeRelatedActions(entry.relatedActions)
+      : [],
   );
 }
 
@@ -406,7 +396,7 @@ export function validateViewActionMap(
   registeredActions: string[],
   logger?: { warn: (msg: string) => void; debug?: (msg: string) => void },
 ): void {
-  const registered = upperNameSet(registeredActions);
+  const registered = new Set(registeredActions.map((a) => a.toUpperCase()));
   const missingByView = new Map<string, string[]>();
   for (const [viewId, actions] of Object.entries(
     viewActionAffinityMap(runtime),

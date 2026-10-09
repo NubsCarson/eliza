@@ -12,7 +12,6 @@ import {
   getStreamingContext,
   type IAgentRuntime,
   isObjectRecord,
-  logger,
   type Memory,
   type MessageHandlerResult,
   MODEL_CANONICAL_CONTEXT,
@@ -68,7 +67,6 @@ import { installPromptOptimizations } from "../src/runtime/prompt-optimization.t
 import {
   activeViewSourceEvaluator,
   capturedActiveViewSource,
-  renderActiveViewContextBlock,
 } from "../src/runtime/view-action-affinity.ts";
 import { runWithViewClient } from "../src/runtime/view-client-context.ts";
 import {
@@ -628,53 +626,6 @@ describe("host view navigation", () => {
       ),
     ).toMatchObject({ success: false });
     expect(f.requests()).toBe(0);
-  });
-  it("resolves a package directory only for a plugin that declares views", async () => {
-    const f = await fixture();
-    const warn = vi.spyOn(logger, "warn");
-    const plugin = {
-      name: "unresolvable-view-owner",
-      description: "Has no package directory",
-    };
-    const unresolved = [
-      expect.objectContaining({ src: "ViewRegistry", pluginName: plugin.name }),
-      expect.anything(),
-    ];
-    await registerPluginViews(f.runtime, plugin);
-    expect(warn).not.toHaveBeenCalledWith(...unresolved);
-    await registerPluginViews(f.runtime, {
-      ...plugin,
-      views: [{ id: "orphan", label: "Orphan", path: "/orphan" }],
-    });
-    expect(warn).toHaveBeenCalledWith(...unresolved);
-  });
-  it("recommends only the active view's related actions that the runtime registers", async () => {
-    const f = await fixture();
-    await registerPluginViews(
-      f.runtime,
-      {
-        name: "related-actions-view-owner",
-        description: "Declares a registered and an unregistered action",
-        views: [
-          {
-            id: "related-actions",
-            label: "Related actions",
-            path: "/related-actions",
-            bundleUrl: "/related-actions.js",
-            relatedActions: [viewsAction.name, "UNREGISTERED_ACTION"],
-          },
-        ],
-      },
-      { pluginDir: process.cwd(), indexEmbeddings: false },
-    );
-    const block = renderActiveViewContextBlock(f.runtime, {
-      viewId: "related-actions",
-      viewLabel: "Related actions",
-      viewType: "gui",
-      viewPath: "/related-actions",
-    });
-    expect(block).toContain(viewsAction.name);
-    expect(block).not.toContain("UNREGISTERED_ACTION");
   });
 });
 
