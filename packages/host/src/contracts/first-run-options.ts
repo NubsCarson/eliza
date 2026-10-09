@@ -37,6 +37,8 @@ export interface CharacterFailureTemplates {
   authFailedReply?: string;
   /** Provider is out of credits or quota; waiting will not clear it. */
   insufficientCreditsReply?: string;
+  /** The request needs more context than the model takes in one call. */
+  contextOverflowFailureReply?: string;
   /** No LLM provider plugin is registered at all. */
   noModelProviderReply?: string;
   /** A required capability is not registered in this runtime. */
