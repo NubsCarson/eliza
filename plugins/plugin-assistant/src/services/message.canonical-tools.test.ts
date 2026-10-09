@@ -8,7 +8,6 @@ import type { Action } from "@elizaos/core";
 import {
   AgentRuntime,
   actionToJsonSchema,
-  CORE_PLANNER_TERMINALS,
   composedPromotedSubactionDescription,
   createContextObject,
   type JsonSchema,
@@ -85,10 +84,9 @@ describe("canonical promoted-family planner surface", () => {
     const tools = collectPlannerTools(context, undefined, {
       canonicalFamilies: true,
     });
-    expect(tools.map((tool) => tool.name)).toEqual([
-      ...CORE_PLANNER_TERMINALS.map((tool) => tool.name),
-      "RECORDS",
-    ]);
+    expect(tools.map((tool) => tool.name)).toEqual(
+      ["RECORDS", "REPLY", "IGNORE", "STOP"].sort(),
+    );
     const wire = JSON.parse(
       JSON.stringify(tools.find((tool) => tool.name === "RECORDS")),
     );
@@ -131,10 +129,9 @@ describe("canonical promoted-family planner surface", () => {
     const tools = collectPlannerTools(context, undefined, {
       canonicalFamilies: true,
     });
-    expect(tools.map((tool) => tool.name)).toEqual([
-      ...CORE_PLANNER_TERMINALS.map((tool) => tool.name),
-      "RECORDS",
-    ]);
+    expect(tools.map((tool) => tool.name)).toEqual(
+      ["RECORDS", "REPLY", "IGNORE", "STOP"].sort(),
+    );
     expect(
       tools.find((tool) => tool.name === "RECORDS")?.description,
     ).toContain('"name":"RECORDS_CREATE"');

@@ -32,7 +32,6 @@ import {
   emitStreamingHook,
   executePlannedToolCall,
   getStreamingContext,
-  isDiscoveryActionName,
   mergeEffectReceipts,
   normalizeActionJsonSchema,
   pinnedDiscriminatorDescription,
@@ -894,18 +893,14 @@ export function collectPlannerTools(
   // these protocol terminals, so keep its canonical definitions exactly once;
   // duplicate native tool names waste schema tokens and are ambiguous to model
   // providers that preserve both entries.
-  const turnTools = actionTools.filter(
-    (tool) => !terminalNames.has(normalizeActionIdentifier(tool.name)),
-  );
-  // Providers cache the tool list as a prefix, and the planner names the
-  // first offered tool in every later shared parameter description. The
-  // protocol tools every turn offers lead; turn tools follow in their
-  // canonical build order.
   return [
+    ...actionTools.filter(
+      (tool) => !terminalNames.has(normalizeActionIdentifier(tool.name)),
+    ),
     ...CORE_PLANNER_TERMINALS,
-    ...turnTools.filter((tool) => isDiscoveryActionName(tool.name)),
-    ...turnTools.filter((tool) => !isDiscoveryActionName(tool.name)),
-  ];
+  ].sort((left, right) =>
+    left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
+  );
 }
 
 /** Word-boundary common lead of two or more texts when it is long enough to be worth stating once. */

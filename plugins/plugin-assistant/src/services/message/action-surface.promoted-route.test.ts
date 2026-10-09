@@ -3,7 +3,6 @@ import { mkdir, writeFile } from "node:fs/promises";
 import {
   type Action,
   AgentRuntime,
-  CORE_PLANNER_TERMINALS,
   type ContextObject,
   ContextRegistry,
   type Memory,
@@ -134,9 +133,11 @@ describe("promoted direct-route family coverage", () => {
       ),
     );
     expect(tools.map((tool) => tool.name)).toEqual([
-      ...CORE_PLANNER_TERMINALS.map((tool) => tool.name),
-      "DISCOVER_ACTIONS",
       "BRIEF",
+      "DISCOVER_ACTIONS",
+      "IGNORE",
+      "REPLY",
+      "STOP",
     ]);
   });
 

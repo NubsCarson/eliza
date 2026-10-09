@@ -2,7 +2,6 @@
 import {
   type Action,
   AgentRuntime,
-  CORE_PLANNER_TERMINALS,
   type ContextObject,
   ContextRegistry,
   type Memory,
@@ -129,9 +128,11 @@ describe("registered owner distinguishes reminder payload from phone work", () =
       "OWNER_REMINDERS_CREATE",
     ]);
     expect(result.tools.map((tool) => tool.name)).toEqual([
-      ...CORE_PLANNER_TERMINALS.map((tool) => tool.name),
       "DISCOVER_ACTIONS",
+      "IGNORE",
       "OWNER_REMINDERS_CREATE",
+      "REPLY",
+      "STOP",
     ]);
     expect(
       result.tools.find((tool) => tool.name === "OWNER_REMINDERS_CREATE"),

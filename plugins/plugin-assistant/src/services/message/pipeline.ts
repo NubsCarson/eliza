@@ -231,25 +231,6 @@ export function actionOwnsResponseHandlerEarlyReply(
   return resolvedCandidates.values().next().value?.suppressEarlyReply === true;
 }
 
-/**
- * The tool list after a mid-turn discovery: tools already offered keep their
- * positions (with their current definitions) and newly loaded tools are
- * appended. Providers cache the tool list as a prefix, so a reordered list
- * discards the cache.
- */
-function plannerToolsAfterDiscovery<T extends { name: string }>(
-  current: readonly T[],
-  expanded: readonly T[],
-): T[] {
-  const byName = new Map(expanded.map((tool) => [tool.name, tool]));
-  const kept = current.flatMap((tool) => {
-    const next = byName.get(tool.name);
-    return next ? [next] : [];
-  });
-  const keptNames = new Set(kept.map((tool) => tool.name));
-  return [...kept, ...expanded.filter((tool) => !keptNames.has(tool.name))];
-}
-
 export async function runV5MessageRuntimeStage1(
   args: V5MessageRuntimeInput,
 ): Promise<V5MessageRuntimeStage1Result> {
@@ -1497,11 +1478,7 @@ export async function runV5MessageRuntimeStage1(
                 directActionNames: directPlannerActionNames,
               },
             );
-            plannerTools.splice(
-              0,
-              plannerTools.length,
-              ...plannerToolsAfterDiscovery(plannerTools, expandedTools),
-            );
+            plannerTools.splice(0, plannerTools.length, ...expandedTools);
           },
           // [] is a fresh full-catalog admission, not a Stage-1 hint list.
           async (names) =>
