@@ -36,7 +36,6 @@ export function discoveryHarness(
     },
   );
   return {
-    discovery,
     loads,
     call: (parameters: ActionParameters) =>
       discovery.handler?.({} as IAgentRuntime, turn, undefined, { parameters }),
