@@ -59,8 +59,6 @@ import { OrchestratorTaskService } from "../services/orchestrator-task-service.j
 import {
   IN_FLIGHT_TASK_STATUSES,
   type OrchestratorTaskStatus,
-  resolveMaxSpawnsPerOrigin,
-  spawnOriginKey,
 } from "../services/orchestrator-task-types.js";
 import { resolveTaskSpawnWorkdir } from "../services/project-binding.js";
 import { recordedPromptDurationMs } from "../services/prompt-duration.js";
@@ -490,7 +488,7 @@ export function spawnOriginKeyFor(
   agentType: string,
 ): string | undefined {
   const root = spawnRootIdFor(message, content);
-  return root ? spawnOriginKey(root, agentType) : undefined;
+  return root ? `${root}\0${agentType}` : undefined;
 }
 
 export function subscriptionAuthorizationForMessage(
@@ -953,7 +951,6 @@ async function runCreateLegacy(
    *  completion. */
   lane?: { countedSpawnOrigins: Set<string> },
 ): Promise<ActionResult> {
-  const countedSpawnOrigins = lane?.countedSpawnOrigins ?? new Set<string>();
   const service = getAcpService(runtime);
   if (!service) {
     // Planner-facing only: the install boilerplate is dev tool-speak in chat
@@ -1222,8 +1219,6 @@ async function runCreateLegacy(
     return errorResult("SMITHERS_DURABLE_TASK_UNAVAILABLE", textOut);
   }
 
-  const spawnCapRouter = resolveSpawnCapRouter(runtime);
-
   const settled = await Promise.allSettled(
     tasks.map(async (part, index) => {
       const parsed = parsePart(part);
@@ -1308,26 +1303,6 @@ async function runCreateLegacy(
           [ORIGIN_SENDER_ROLE_METADATA_KEY]: originRole,
         },
       });
-      // Per-root-origin spawn budget (ELIZA_MAX_SPAWNS_PER_ORIGIN), the one
-      // spawn_agent's re-spawn gate and the router's verify-retries spend. A
-      // create counts once per origin key: its parts (or the lanes of one
-      // plan) are one attempt at the request, not serial re-spawns. Counted
-      // before the first prompt: the session's task_complete (and a router
-      // verify-retry it triggers) can land while that prompt runs. Keyed on
-      // the spawned type, the type the router keys this session by.
-      const spawnOriginKey = spawnOriginKeyFor(
-        message,
-        content,
-        session.agentType,
-      );
-      if (
-        spawnCapRouter &&
-        spawnOriginKey &&
-        !countedSpawnOrigins.has(spawnOriginKey)
-      ) {
-        countedSpawnOrigins.add(spawnOriginKey);
-        spawnCapRouter.noteSpawnForOrigin(spawnOriginKey);
-      }
 
       // Link the already-durable ACP record to its task before the first
       // prompt. If this write fails on the Smithers path, do not execute: boot
@@ -1949,14 +1924,16 @@ function isSpawnCapRouter(service: unknown): service is SpawnCapRouter {
   );
 }
 
-/** The registered SubAgentRouter's spawn-cap surface, or undefined when the
- *  router is absent (or a test double lacks the cap API). Shared by every TASKS
- *  path that spawns, so they all spend the one per-origin budget. */
-function resolveSpawnCapRouter(
-  runtime: IAgentRuntime,
-): SpawnCapRouter | undefined {
-  const service = runtime.getService?.("ACPX_SUB_AGENT_ROUTER");
-  return isSpawnCapRouter(service) ? service : undefined;
+/** Max sub-agent spawns per root user message before the orchestrator relays
+ *  the best already-captured result instead of re-spawning — bounds the
+ *  weak-model re-spawn loop. Default 3 (a legitimate spawn + a retry or two);
+ *  override with ELIZA_MAX_SPAWNS_PER_ORIGIN. */
+function maxSpawnsPerOrigin(runtime: IAgentRuntime): number {
+  const raw =
+    runtime.getSetting?.("ELIZA_MAX_SPAWNS_PER_ORIGIN") ??
+    process.env.ELIZA_MAX_SPAWNS_PER_ORIGIN;
+  const n = Number.parseInt(String(raw ?? ""), 10);
+  return Number.isFinite(n) && n > 0 ? n : 3;
 }
 
 /** The registered project's localPath for a durable task, or null when the task
@@ -2214,7 +2191,10 @@ async function runSpawnAgent(
     // Only treat the resolved service as a spawn-cap router when it actually
     // exposes the cap API (calling a missing method would throw and abort the
     // spawn — test doubles return one mock for every service id).
-    const spawnCapRouter = resolveSpawnCapRouter(runtime);
+    const spawnCapRouterService = runtime.getService?.("ACPX_SUB_AGENT_ROUTER");
+    const spawnCapRouter = isSpawnCapRouter(spawnCapRouterService)
+      ? spawnCapRouterService
+      : undefined;
     // The stable per-request root id + cap key (see spawnRootIdFor). Anchored to
     // ONE user request across the whole re-spawn loop on EVERY transport,
     // closing the dashboard/web no-op where `originConnectorMessageId` is absent
@@ -2222,7 +2202,7 @@ async function runSpawnAgent(
     const spawnRootMessageId = spawnRootIdFor(message, content);
     const spawnOriginKey = spawnOriginKeyFor(message, content, agentType);
     if (spawnCapRouter && spawnOriginKey) {
-      const cap = resolveMaxSpawnsPerOrigin(runtime);
+      const cap = maxSpawnsPerOrigin(runtime);
       if (spawnCapRouter.spawnCountForOrigin(spawnOriginKey) >= cap) {
         const best = spawnCapRouter.bestResultFor(spawnOriginKey);
         // Relay the captured deliverable when we have one (the router records
