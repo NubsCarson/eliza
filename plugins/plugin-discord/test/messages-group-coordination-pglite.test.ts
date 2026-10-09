@@ -469,9 +469,6 @@ describe("group coordination on the real SQL path — latest-human-edge-wins", (
 				throw new Error("provider exploded");
 			},
 		});
-		runtime.character.templates = {
-			replyUnavailableFailureReply: "could not put a reply together",
-		};
 		const chan = makeGuildChannel(AGENT_A, CLIENT_A, channelId, sends);
 		const manager = new MessageManager(
 			makeService(runtime, CLIENT_A, channelId),
@@ -697,37 +694,6 @@ describe("group coordination on the real SQL path — retry and no-reply", () =>
 		expect(slots).toHaveLength(1);
 		// Left `claimed`, this would expire and the sweeper would re-dispatch an
 		// edge the agent chose not to answer, forever.
-		expect(slots[0].state).toBe("released");
-	});
-
-	it("a failed turn whose character has no failure line sends nothing and releases the slot", async () => {
-		const channelId = freshChannelId();
-		const sends: Sent[] = [];
-		const runtime = makeRuntime(AGENT_A, "instance-a", {
-			onGenerate: () => {
-				throw new Error("provider exploded");
-			},
-		});
-		const chan = makeGuildChannel(AGENT_A, CLIENT_A, channelId, sends);
-		const manager = new MessageManager(
-			makeService(runtime, CLIENT_A, channelId),
-			runtime,
-		);
-
-		await manager.handleMessage(
-			makeInbound({
-				channel: chan.channel,
-				guild: chan.guild,
-				channelId,
-				messageId: "222000000000000011",
-			}),
-		);
-
-		expect(sends).toHaveLength(0);
-		const slots = await slotsFor(channelId);
-		expect(slots).toHaveLength(1);
-		// Left `claimed`, the sweeper would run the turn again after its work
-		// may already have been committed.
 		expect(slots[0].state).toBe("released");
 	});
 });

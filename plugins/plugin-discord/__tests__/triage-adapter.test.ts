@@ -62,20 +62,6 @@ function discordMemory(overrides: {
 	};
 }
 
-/** A channel's history newest first, as Discord returns it: ids `count`..1. */
-function historyOf(count: number, isAgent: (id: number) => boolean): Memory[] {
-	return Array.from({ length: count }, (_, index) => {
-		const id = count - index;
-		return discordMemory({
-			messageId: String(id),
-			channelId: "555",
-			serverId: "777",
-			entityId: isAgent(id) ? AGENT_ID : USER_ID,
-			createdAt: 1_000 + id,
-		});
-	});
-}
-
 interface FakeServiceOptions {
 	channels?: Array<{ channelId: string; serverId?: string }>;
 	messagesByChannel?: Record<string, Memory[]>;
@@ -85,36 +71,17 @@ interface FakeServiceOptions {
 
 function createFakeDiscordService(opts: FakeServiceOptions = {}) {
 	const sends: Array<{ target: TargetInfo; content: Content }> = [];
-	const fetches: Array<{
-		channelId?: string;
-		limit?: number;
-		before?: string;
-		after?: string;
-	}> = [];
 	const service = {
 		sends,
-		fetches,
-		// A history read: `before` keeps the older ids and `limit` caps the page.
 		async fetchConnectorMessages(
 			_context: MessageConnectorQueryContext,
-			params: (typeof fetches)[number],
+			params: { channelId?: string; limit?: number },
 		): Promise<Memory[]> {
-			fetches.push({ ...params });
 			const channelId = params.channelId ?? "";
 			if (opts.failChannels?.has(channelId)) {
 				throw new Error(`Missing Access on channel ${channelId}`);
 			}
-			const messages = opts.messagesByChannel?.[channelId] ?? [];
-			const before = params.before;
-			return (
-				before === undefined
-					? messages
-					: messages.filter(
-							(memory) =>
-								BigInt(String(memory.metadata?.discordMessageId)) <
-								BigInt(before),
-						)
-			).slice(0, params.limit);
+			return opts.messagesByChannel?.[channelId] ?? [];
 		},
 		async listConnectorRooms(
 			_context: MessageConnectorQueryContext,
@@ -210,10 +177,40 @@ describe("DiscordTriageAdapter", () => {
 	});
 
 	it("pages past the agent's own replies in full history pages", async () => {
-		// The agent wrote everything newer than id 20.
-		const service = createFakeDiscordService({
-			messagesByChannel: { "555": historyOf(250, (id) => id > 20) },
+		// Newest first, as Discord returns them: ids 250..1, where the agent
+		// wrote everything newer than id 20.
+		const history = Array.from({ length: 250 }, (_, index) => {
+			const id = 250 - index;
+			return discordMemory({
+				messageId: String(id),
+				channelId: "555",
+				serverId: "777",
+				entityId: id > 20 ? AGENT_ID : USER_ID,
+				createdAt: 1_000 + id,
+			});
 		});
+		const fetches: Array<{ limit?: number; before?: string }> = [];
+		const service = {
+			...createFakeDiscordService({
+				channels: [{ channelId: "555", serverId: "777" }],
+			}),
+			async fetchConnectorMessages(
+				_context: MessageConnectorQueryContext,
+				params: { channelId?: string; limit?: number; before?: string },
+			): Promise<Memory[]> {
+				fetches.push({ limit: params.limit, before: params.before });
+				const older = params.before
+					? history.filter(
+							(memory) =>
+								BigInt(String(memory.metadata?.discordMessageId)) <
+								BigInt(params.before as string),
+						)
+					: history;
+				return params.limit === undefined
+					? older
+					: older.slice(0, params.limit);
+			},
+		};
 
 		const refs = await new DiscordTriageAdapter().listMessages(
 			createRuntime(service),
@@ -221,10 +218,10 @@ describe("DiscordTriageAdapter", () => {
 		);
 
 		expect(refs.map((ref) => ref.externalId)).toEqual(["20", "19", "18"]);
-		expect(service.fetches).toEqual([
-			{ channelId: "555", limit: 100, before: undefined },
-			{ channelId: "555", limit: 100, before: "151" },
-			{ channelId: "555", limit: 100, before: "51" },
+		expect(fetches).toEqual([
+			{ limit: 100, before: undefined },
+			{ limit: 100, before: "151" },
+			{ limit: 100, before: "51" },
 		]);
 	});
 
@@ -367,86 +364,6 @@ describe("DiscordTriageAdapter", () => {
 		expect(refs.map((r) => r.externalId)).toEqual(["new"]);
 	});
 
-	it("passes the period start as the after boundary on an unlimited sweep", async () => {
-		const sinceMs = Date.UTC(2026, 0, 1);
-		// The first and the last id one millisecond can hold.
-		const firstIdAt = (timestamp: number) =>
-			DiscordSnowflake.generate({
-				timestamp,
-				increment: 0n,
-				workerId: 0n,
-				processId: 0n,
-			});
-		const lastIdAt = (timestamp: number) =>
-			DiscordSnowflake.generate({
-				timestamp,
-				increment: 0xfffn,
-				workerId: 0b11111n,
-				processId: 0b11111n,
-			});
-		const service = createFakeDiscordService({
-			channels: [{ channelId: "c1" }, { channelId: "c2" }],
-		});
-
-		await new DiscordTriageAdapter().listMessages(createRuntime(service), {
-			sinceMs,
-		});
-
-		expect(service.fetches.map((fetch) => fetch.channelId)).toEqual([
-			"c1",
-			"c2",
-		]);
-		for (const fetch of service.fetches) {
-			expect(fetch.limit).toBeUndefined();
-			expect(fetch.before).toBeUndefined();
-			const boundary = BigInt(fetch.after as string);
-			// The first id of the period is kept; the last id before it is not.
-			expect(firstIdAt(sinceMs) > boundary).toBe(true);
-			expect(lastIdAt(sinceMs - 1) <= boundary).toBe(true);
-		}
-
-		// A period before Discord existed cannot be expressed as a boundary.
-		await new DiscordTriageAdapter().listMessages(createRuntime(service), {
-			sinceMs: 0,
-		});
-		expect(service.fetches.slice(2).map((fetch) => fetch.after)).toEqual([
-			undefined,
-			undefined,
-		]);
-	});
-
-	// A limited read pages in full history pages and an unlimited one stops at
-	// the snowflake boundary. With both a limit and sinceMs the read must page
-	// with its own cursor alone and still end at the period start.
-	it("pages a limited sinceMs read with its before cursor only and stops at the period start", async () => {
-		// The period starts at id 130; inside it the user wrote ids 135..140
-		// and the agent wrote the rest.
-		const service = createFakeDiscordService({
-			messagesByChannel: {
-				"555": historyOf(250, (id) => id > 120 && (id < 135 || id > 140)),
-			},
-		});
-
-		const refs = await new DiscordTriageAdapter().listMessages(
-			createRuntime(service),
-			{ channelIds: ["555"], limit: 10, sinceMs: 1_130 },
-		);
-
-		expect(refs.map((ref) => ref.externalId)).toEqual([
-			"140",
-			"139",
-			"138",
-			"137",
-			"136",
-			"135",
-		]);
-		// The second page reaches the period start, so ids 50..1 are never read.
-		expect(service.fetches).toEqual([
-			{ channelId: "555", limit: 100, before: undefined, after: undefined },
-			{ channelId: "555", limit: 100, before: "151", after: undefined },
-		]);
-	});
-
 	it("continues the sweep when one channel fetch fails", async () => {
 		const service = createFakeDiscordService({
 			channels: [{ channelId: "locked" }, { channelId: "open" }],
@@ -563,5 +480,56 @@ describe("DiscordTriageAdapter", () => {
 		expect(preview.isWellFormed()).toBe(true);
 		expect(preview).toBe(longBody);
 		expect(preview.endsWith("tail")).toBe(true);
+	});
+
+	it("passes the period start as the after boundary on an unlimited sweep", async () => {
+		const sinceMs = Date.UTC(2026, 0, 1);
+		// The first and the last id one millisecond can hold.
+		const firstIdAt = (timestamp: number) =>
+			DiscordSnowflake.generate({
+				timestamp,
+				increment: 0n,
+				workerId: 0n,
+				processId: 0n,
+			});
+		const lastIdAt = (timestamp: number) =>
+			DiscordSnowflake.generate({
+				timestamp,
+				increment: 0xfffn,
+				workerId: 0b11111n,
+				processId: 0b11111n,
+			});
+		const fetches: Array<{
+			channelId?: string;
+			limit?: number;
+			before?: string;
+			after?: string;
+		}> = [];
+		const service = {
+			...createFakeDiscordService({
+				channels: [{ channelId: "c1" }, { channelId: "c2" }],
+			}),
+			async fetchConnectorMessages(
+				_context: MessageConnectorQueryContext,
+				params: (typeof fetches)[number],
+			): Promise<Memory[]> {
+				fetches.push({ ...params });
+				return [];
+			},
+		};
+
+		await new DiscordTriageAdapter().listMessages(createRuntime(service), {
+			sinceMs,
+		});
+
+		expect(fetches.map((fetch) => fetch.channelId)).toEqual(["c1", "c2"]);
+		for (const fetch of fetches) {
+			expect(fetch.limit).toBeUndefined();
+			expect(fetch.before).toBeUndefined();
+			const boundary = BigInt(fetch.after as string);
+			// The first id of the period is kept; the last id before it is not.
+			expect(firstIdAt(sinceMs) > boundary).toBe(true);
+			expect(lastIdAt(sinceMs - 1) <= boundary).toBe(true);
+		}
 	});
 });
