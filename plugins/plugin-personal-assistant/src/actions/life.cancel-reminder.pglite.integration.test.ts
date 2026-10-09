@@ -320,6 +320,27 @@ it("does not offer a reminder with nothing left to fire as a cancel candidate un
     ).toBe("archived");
   }));
 
+it("cancels the one reminder that can still fire when a fired one carries the same title", async () => {
+  const fired = await seedOwnerReminder(service, "Stretch break", -3_600_000);
+  const upcoming = await seedOwnerReminder(service, "Stretch break");
+  try {
+    const result = await invoke(
+      { action: "cancel", title: "Stretch break" },
+      "cancel my stretch break reminder",
+    );
+    expect(result.success, JSON.stringify(result)).toBe(true);
+    expect(
+      (await service.getDefinition(upcoming.definition.id)).definition.status,
+    ).toBe("archived");
+    expect(
+      (await service.getDefinition(fired.definition.id)).definition,
+    ).toEqual(fired.definition);
+  } finally {
+    for (const entry of [fired, upcoming])
+      await service.deleteDefinition(entry.definition.id);
+  }
+});
+
 it("hands an ambiguous cancellation to the reply as candidates, not a fixed question", async () => {
   const render = vi
     .spyOn(assistant, "renderGroundedActionReply")
@@ -346,10 +367,12 @@ it("hands an ambiguous cancellation to the reply as candidates, not a fixed ques
       expect.stringContaining("Call Elena before the flight"),
       expect.stringContaining("Call Elena after landing"),
     ]);
+    // Settled: the planner's question ends the turn, with no identical retry.
     expect(result.data).toMatchObject({
       error: "LIFEOPS_TARGET_AMBIGUOUS",
       target: "elena call",
       ambiguousCandidates: candidates,
+      retryable: false,
     });
     expect(render.mock.calls[0]?.[0]).toMatchObject({
       scenario: "reply_only",

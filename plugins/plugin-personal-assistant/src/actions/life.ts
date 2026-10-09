@@ -1348,24 +1348,31 @@ async function resolveDefinitionForMutation(
       ambiguousCandidates: [],
     };
   }
-  if (explicitlyNamed.length > 1) {
-    const byTimeHint = resolveDuplicateByTimeHint(explicitlyNamed, ownerText);
-    if (byTimeHint) {
-      return { match: byTimeHint, ambiguousCandidates: [] };
-    }
-    return {
-      match: null,
-      ambiguousCandidates: explicitlyNamed.map(definitionDisambiguationLabel),
-    };
-  }
-
-  const ownerTokens = new Set(tokenizeTitle(ownerText));
   // A cancel only stops a reminder from firing. One with nothing left to stop
-  // is selected by its ID or an exactly named title, never by word overlap.
+  // is selected by its ID or an exactly named title, never by word overlap,
+  // and never over a named reminder that can still fire.
   const now = Date.now();
   const candidates = archiveOnly
     ? defs.filter((entry) => !definitionHasNothingToCancel(entry, now))
     : defs;
+  if (explicitlyNamed.length > 1) {
+    const cancellable = explicitlyNamed.filter((entry) =>
+      candidates.includes(entry),
+    );
+    const match =
+      resolveDuplicateByTimeHint(explicitlyNamed, ownerText) ??
+      (cancellable.length === 1 ? cancellable[0] : null);
+    return match
+      ? { match, ambiguousCandidates: [] }
+      : {
+          match: null,
+          ambiguousCandidates: explicitlyNamed.map(
+            definitionDisambiguationLabel,
+          ),
+        };
+  }
+
+  const ownerTokens = new Set(tokenizeTitle(ownerText));
   const ownerWordsIn = (entry: LifeOpsDefinitionRecord) =>
     tokenizeTitle(entry.definition.title).filter((token) =>
       ownerTokens.has(token),
@@ -6344,6 +6351,8 @@ async function runLifeOperationHandlerInner(
         error: "LIFEOPS_TARGET_AMBIGUOUS",
         target: targetName ?? null,
         ambiguousCandidates,
+        // A settled ambiguous lookup must not run again with the same arguments.
+        retryable: false,
       },
     });
 
