@@ -532,4 +532,52 @@ describe("DiscordTriageAdapter", () => {
 			expect(lastIdAt(sinceMs - 1) <= boundary).toBe(true);
 		}
 	});
+
+	// The service refuses `before` together with `after`, so a limited read
+	// must page by its own cursor alone.
+	it("pages a limited sinceMs read with its before cursor only", async () => {
+		const sinceMs = Date.UTC(2026, 0, 1);
+		// Newest first, one message a second: the period starts at the 50th,
+		// the user wrote up to the 60th and the agent everything newer.
+		const history = Array.from({ length: 200 }, (_, index) => {
+			const createdAt = sinceMs + (150 - index) * 1_000;
+			return discordMemory({
+				messageId: DiscordSnowflake.generate({
+					timestamp: createdAt,
+				}).toString(),
+				channelId: "555",
+				entityId: index < 140 ? AGENT_ID : USER_ID,
+				createdAt,
+			});
+		});
+		const idOf = (memory: Memory) =>
+			BigInt(String(memory.metadata?.discordMessageId));
+		const service = {
+			...createFakeDiscordService(),
+			async fetchConnectorMessages(
+				_context: MessageConnectorQueryContext,
+				params: { limit?: number; before?: string; after?: string },
+			): Promise<Memory[]> {
+				const { limit, before, after } = params;
+				if (before && after) {
+					throw new RangeError(
+						"Discord message reads cannot combine before/cursor with after",
+					);
+				}
+				return history
+					.filter((memory) => !before || idOf(memory) < BigInt(before))
+					.filter((memory) => !after || idOf(memory) > BigInt(after))
+					.slice(0, limit);
+			},
+		};
+
+		const refs = await new DiscordTriageAdapter().listMessages(
+			createRuntime(service),
+			{ channelIds: ["555"], limit: 5, sinceMs },
+		);
+
+		expect(refs.map((ref) => ref.externalId)).toEqual(
+			history.slice(140, 145).map((memory) => String(idOf(memory))),
+		);
+	});
 });
