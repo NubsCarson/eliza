@@ -267,28 +267,12 @@ function positiveIntentText(intent: string): string {
     : unquoted.trim();
 }
 
-/** Without sub-actions an entry depends only on the fields it indexes; reuse
- * it until one changes (MESSAGE and POST reassign descriptions in validate()). */
+/** An entry is reused while every own value of its action is unchanged;
+ * validate() may reassign a description. */
 const searchEntries = new WeakMap<
   Action,
   { fields: readonly unknown[]; entry: ActionCatalogParent }
 >();
-
-function searchEntryFields(action: Action): readonly unknown[] {
-  return [
-    action.name,
-    action.description,
-    action.descriptionCompressed,
-    action.similes,
-    action.tags,
-    action.examples,
-    action.parameters,
-    action.contexts,
-    action.cacheStable,
-    action.cacheScope,
-    action.routingHint,
-  ];
-}
 
 /** The catalog `buildActionCatalog` makes of `actions` without sub-actions. */
 function flatSearchCatalog(actions: readonly Action[]): ActionCatalog {
@@ -301,9 +285,12 @@ function flatSearchCatalog(actions: readonly Action[]): ActionCatalog {
   );
   const parents = structure.parents.map((parent) => {
     const action = sources.get(parent.source) as Action;
-    const fields = searchEntryFields(action);
+    const fields = Object.values(action);
     const cached = searchEntries.get(action);
-    if (cached?.fields.every((value, index) => Object.is(value, fields[index])))
+    if (
+      cached?.fields.length === fields.length &&
+      cached.fields.every((value, index) => Object.is(value, fields[index]))
+    )
       return cached.entry;
     const [entry] = buildActionCatalog([parent.source]).parents;
     searchEntries.set(action, { fields, entry });
