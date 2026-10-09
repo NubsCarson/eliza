@@ -11,12 +11,12 @@ import { createPlannerToolDiscoveryAction } from "../message/tool-discovery.ts";
 export function discoveryHarness(
   catalog: Action[],
   turn: Memory,
-  options: {
+  options: Omit<
+    NonNullable<Parameters<typeof createPlannerToolDiscoveryAction>[3]>,
+    "exposedToolNames"
+  > & {
     /** The planner's tool list; a load appends the tools it adds. */
     exposed?: string[];
-    catalogIndex?: boolean;
-    deferNameIndex?: boolean;
-    taskIntents?: string[];
   } = {},
 ) {
   const { exposed, ...discoveryOptions } = options;
