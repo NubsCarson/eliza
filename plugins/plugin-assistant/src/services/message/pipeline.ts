@@ -1,4 +1,3 @@
-import { calendarReadBindingsRequireExecution } from "@elizaos/contracts";
 import type {
   Action,
   ActionResult,
@@ -2491,18 +2490,11 @@ export async function runV5MessageRuntimeStage1(
             },
           };
         }
-        // A draft written beside declared work, or before a read Stage 1 bound
-        // as required, describes an operation that never ran. It is not a
-        // completed answer to degrade to; the failure reply reports the stop.
-        const stageOneDraftDescribesDeclaredWork =
-          messageHandler.plan.intents?.some((intent) => intent.trim()) ===
-            true ||
-          calendarReadBindingsRequireExecution(
-            messageHandler.plan.calendarReadBindings,
-          );
+        // A draft written beside declared intents describes work that never
+        // ran; it is not a completed answer to degrade to.
         const preservedAnswer =
           prePatchStageOneReplyIsUngroundedAppliedClaim ||
-          stageOneDraftDescribesDeclaredWork
+          messageHandler.plan.intents?.some((intent) => intent.trim())
             ? undefined
             : prePatchStageOneReply?.trim();
         if (
