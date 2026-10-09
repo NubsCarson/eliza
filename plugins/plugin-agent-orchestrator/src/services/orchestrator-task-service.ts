@@ -1160,12 +1160,6 @@ function describeEvent(event: string, data: unknown): string {
   }
 }
 
-/**
- * Minimum time between two automatic corrections to one task, so a provider
- * rate-limit window cannot consume the whole attempt budget.
- */
-const CORRECTION_SPACING_MS = 60_000;
-
 /** Labels of sessions still live on a task — the names a newly spawned sibling
  * must not collide with. Terminal sessions free their name for reuse. */
 function activeSessionNames(
@@ -1272,8 +1266,6 @@ export class OrchestratorTaskService extends Service {
   private admissionDrainLock = Promise.resolve();
   private admissionReconcileTimer: NodeJS.Timeout | undefined;
   private stuckTaskReaperTimer: NodeJS.Timeout | undefined;
-  /** Corrective prompts waiting out {@link CORRECTION_SPACING_MS}. */
-  private readonly correctionTimers = new Set<NodeJS.Timeout>();
   /** Serializes reaper passes — a slow scan must not overlap the next tick. */
   private stuckTaskReapInFlight = false;
   private smithersRecoveryInFlight:
@@ -1434,10 +1426,6 @@ export class OrchestratorTaskService extends Service {
       clearInterval(this.stuckTaskReaperTimer);
       this.stuckTaskReaperTimer = undefined;
     }
-    // A correction still waiting out its spacing is dropped; its task stays
-    // `validating`, which boot recovery reclaims once this process is gone.
-    for (const timer of this.correctionTimers) clearTimeout(timer);
-    this.correctionTimers.clear();
     this.started = false;
     // An admitted event can enqueue verification while its own promise settles.
     // Drain to a fixed point rather than taking a single stale snapshot; an
@@ -5402,9 +5390,6 @@ export class OrchestratorTaskService extends Service {
       ...readAttemptReflections(doc.task.metadata),
       { attempt: attempt + 1, missing, summary },
     ];
-    const lastSentAt = num(doc.task.metadata?.autoCorrectionSentAt);
-    const waitMs =
-      lastSentAt > 0 ? lastSentAt + CORRECTION_SPACING_MS - Date.now() : 0;
     await this.store.updateTask(taskId, {
       metadata: {
         ...doc.task.metadata,
@@ -5418,73 +5403,11 @@ export class OrchestratorTaskService extends Service {
       sessionId,
       eventType,
       summary,
-      data: {
-        verifier,
-        missing,
-        attempt: attempt + 1,
-        ...(waitMs > 0 ? { correctionDelayMs: waitMs } : {}),
-      },
+      data: { verifier, missing, attempt: attempt + 1 },
       timestamp: Date.now(),
       createdAt: nowIso(),
     });
-    if (waitMs > 0) {
-      const timer = setTimeout(() => {
-        this.correctionTimers.delete(timer);
-        void this.trackBackgroundWork(
-          this.withTaskWriteLock(taskId, async () => {
-            const current = await this.store.getTask(taskId);
-            // A human verdict, an archive, or another pass moved it on.
-            if (
-              current?.task.status !== "validating" ||
-              num(current.task.metadata?.autoVerifyAttempts) !== attempt + 1
-            ) {
-              return;
-            }
-            await this.deliverCorrection(
-              taskId,
-              sessionId,
-              correction,
-              verifier,
-              missing,
-            );
-          }),
-        );
-      }, waitMs);
-      timer.unref?.();
-      this.correctionTimers.add(timer);
-      this.emitChange(taskId);
-      return;
-    }
-    await this.deliverCorrection(
-      taskId,
-      sessionId,
-      correction,
-      verifier,
-      missing,
-    );
-  }
-
-  /** Send a verification correction to the kept-alive worker, or park the
-   *  task when it cannot take it. Callers hold the task's write lock. */
-  private async deliverCorrection(
-    taskId: string,
-    sessionId: string,
-    correction: string,
-    verifier: string,
-    missing: string[],
-  ): Promise<void> {
     try {
-      // Stamped before the send: the send can run the whole corrective turn,
-      // and the spacing is measured from when the correction was issued.
-      const issuing = await this.store.getTask(taskId);
-      if (issuing) {
-        await this.store.updateTask(taskId, {
-          metadata: {
-            ...issuing.task.metadata,
-            autoCorrectionSentAt: Date.now(),
-          },
-        });
-      }
       // Reactivate the kept-alive session so the corrective turn lands on a
       // non-terminal record, then re-dispatch through the goal envelope.
       await this.store.updateSession(sessionId, {
