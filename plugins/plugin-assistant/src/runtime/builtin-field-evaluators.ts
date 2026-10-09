@@ -223,20 +223,18 @@ export const candidateActionNamesFieldEvaluator: ResponseHandlerFieldEvaluator<
 // an acknowledgement or a held navigation confirmation, never an early effect claim.
 // ---------------------------------------------------------------------------
 
+const REPLY_TEXT_DESCRIPTION =
+  ACKNOWLEDGMENT_RULE +
+  " Complete answer for simple; brief acknowledgment for planned work, without unsupported completion. Never state that a capability is unavailable; the planner checks availability. IGNORE is empty. Navigation-only replies confirm the destination is open, held until success; keep navigation intents pending. They never prove record reads or writes. Exact quotations preserve every character.";
+
 export const replyTextFieldEvaluator: ResponseHandlerFieldEvaluator<string> = {
   name: "replyText",
-  description:
-    ACKNOWLEDGMENT_RULE +
-    " Complete answer for simple; brief acknowledgment for planned work, without unsupported completion. Never state that a capability is unavailable; the planner checks availability. IGNORE is empty. Navigation-only replies confirm the destination is open, held until success; keep navigation intents pending. They never prove record reads or writes. Exact quotations preserve every character.",
-  descriptionCompressed:
-    ACKNOWLEDGMENT_RULE +
-    " Complete answer for simple; brief acknowledgment for planned work, without unsupported completion. Never state that a capability is unavailable; the planner checks availability. IGNORE is empty. Navigation-only replies confirm the destination is open, held until success; keep navigation intents pending. They never prove record reads or writes. Exact quotations preserve every character.",
+  description: REPLY_TEXT_DESCRIPTION,
+  descriptionCompressed: REPLY_TEXT_DESCRIPTION,
   priority: 20,
   schema: {
     type: "string",
-    description:
-      ACKNOWLEDGMENT_RULE +
-      " Complete answer for simple; brief acknowledgment for planned work, without unsupported completion. Never state that a capability is unavailable; the planner checks availability. IGNORE is empty. Navigation-only replies confirm the destination is open, held until success; keep navigation intents pending. They never prove record reads or writes. Exact quotations preserve every character.",
+    description: REPLY_TEXT_DESCRIPTION,
   },
   parse(value) {
     if (typeof value !== "string") return "";
