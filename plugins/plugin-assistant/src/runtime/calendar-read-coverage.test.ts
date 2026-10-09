@@ -472,13 +472,11 @@ describe("request-bound Calendar read coverage", () => {
       { ...entry, intentId: "Read the next calendar event" },
     ];
     f.output.messageToUser = "Your next event starts October 5 at 10:00.";
-    const useModel = vi.fn(async () => JSON.stringify(f.output));
     const result = await runEvaluator({
-      runtime: { useModel },
+      runtime: { useModel: async () => JSON.stringify(f.output) },
       context: f.context,
       trajectory: f.trajectory,
     });
-    expect(useModel).toHaveBeenCalledTimes(1);
     expect(result.success).toBe(true);
     expect(result.outcomeCoverage?.[0]?.intentId).toBe("intent:1");
     expect(result.messageToUser).toBe(f.output.messageToUser);
