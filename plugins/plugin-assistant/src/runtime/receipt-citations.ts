@@ -5,8 +5,7 @@
  * as a `<bot id>:<token>` credential and is masked to `abcdef…1234`. A masked
  * ID cannot be cited back, so such a receipt is shown under a stable digest
  * alias carrying none of the matched text, and every citation check resolves
- * that alias (or a masked display copied from a diagnostic surface) to its one
- * exact receipt before validating proof.
+ * that alias to its one exact receipt before validating proof.
  */
 
 import {
@@ -31,12 +30,7 @@ export function withReceiptCitationIds<T extends EffectBearingResult>(
   result: T,
   redactText: ToolDiagnosticTextRedactor,
 ): T {
-  let changed = false;
-  const cite = (id: string) => {
-    const cited = receiptCitationId(id, redactText);
-    if (cited !== id) changed = true;
-    return cited;
-  };
+  const cite = (id: string) => receiptCitationId(id, redactText);
   const effectReceipts = result.effectReceipts?.map((receipt) => ({
     ...receipt,
     receiptId: cite(receipt.receiptId),
@@ -52,7 +46,6 @@ export function withReceiptCitationIds<T extends EffectBearingResult>(
   }));
   const userFacingEffectReceiptIds =
     result.userFacingEffectReceiptIds?.map(cite);
-  if (!changed) return result;
   return {
     ...result,
     ...(effectReceipts ? { effectReceipts } : {}),
@@ -61,24 +54,20 @@ export function withReceiptCitationIds<T extends EffectBearingResult>(
 }
 
 /**
- * Resolve cited receipt IDs to exact IDs. An alias or masked display resolves
- * only when exactly one receipt renders that way; anything else stays as cited
- * so the caller's existing proof check rejects it.
+ * Resolve cited receipt IDs to exact IDs. An alias resolves to the one receipt
+ * it renders; anything else stays as cited so the caller's existing proof
+ * check rejects it.
  */
 export function resolveReceiptCitations(
   cited: readonly string[],
   receipts: readonly EffectReceipt[],
   redactText: ToolDiagnosticTextRedactor,
 ): string[] {
-  const ids = [...new Set(receipts.map((receipt) => receipt.receiptId))];
-  const resolved = cited.map((id) => {
-    if (ids.includes(id)) return id;
-    const matches = ids.filter(
-      (receiptId) =>
-        receiptCitationId(receiptId, redactText) === id ||
-        redactText(receiptId) === id,
-    );
-    return matches.length === 1 ? matches[0] : id;
-  });
-  return [...new Set(resolved)];
+  const exact = new Map(
+    receipts.map((receipt) => [
+      receiptCitationId(receipt.receiptId, redactText),
+      receipt.receiptId,
+    ]),
+  );
+  return [...new Set(cited.map((id) => exact.get(id) ?? id))];
 }

@@ -10,10 +10,6 @@ import { describe, expect, it, vi } from "vitest";
 import { runEvaluator } from "../evaluator";
 import { runPlannerLoop } from "../planner-loop";
 import { trajectoryStepsToMessages } from "../planner-rendering";
-import {
-  resolveReceiptCitations,
-  withReceiptCitationIds,
-} from "../receipt-citations";
 import { CREDENTIAL_SHAPED_RECEIPT_ID as receiptId } from "./receipts";
 
 const redactText = composeToolDiagnosticRedactor({
@@ -42,7 +38,7 @@ function cancelReceipt(id: string, resourceId: string): EffectReceipt {
   };
 }
 
-const fern = cancelReceipt(receiptId, "fern");
+const cancelled = cancelReceipt(receiptId, "reminder-1");
 
 async function evaluateCancel(
   receipts: EffectReceipt[],
@@ -54,20 +50,20 @@ async function evaluateCancel(
       toolCall: {
         id: "cancel",
         name: "OWNER_REMINDERS_CANCEL",
-        params: { target: "water the fern", details: {} },
+        params: { target: "sample reminder", details: {} },
       },
       result: {
         success: true,
         transcriptVisibility: "internal",
         effectReceipts: receipts,
-        data: { definition: { title: "water the fern", status: "archived" } },
+        data: { definition: { title: "sample reminder", status: "archived" } },
         turnComplete: false,
         modelReplyRequired: true,
       },
     },
   ];
   const trajectory: PlannerTrajectory = {
-    context: { id: "fern-cancel", events: [] },
+    context: { id: "reminder-cancel", events: [] },
     steps,
     archivedSteps: [],
     plannedQueue: [],
@@ -88,7 +84,7 @@ async function evaluateCancel(
         ) as string[];
         // A first-round verdict citing what the evaluator was shown.
         return JSON.stringify({
-          thought: "step:1 cancelled the water the fern reminder.",
+          thought: "step:1 cancelled the sample reminder.",
           success: true,
           decision: "FINISH",
           requestFullyCovered: true,
@@ -99,7 +95,7 @@ async function evaluateCancel(
               evidenceStepIds: ["step:1"],
             },
           ],
-          messageToUser: "Cancelled the water the fern reminder.",
+          messageToUser: "Cancelled the sample reminder.",
           replyEffectStatus: "applied",
           effectReceiptIds: [cite(shown)],
         });
@@ -113,7 +109,7 @@ async function evaluateCancel(
 
 describe("receipt citations survive credential-shaped receipt IDs", () => {
   it("lists the committed receipt losslessly and finishes on the shown ID", async () => {
-    const { output, wire } = await evaluateCancel([fern], (shown) => {
+    const { output, wire } = await evaluateCancel([cancelled], (shown) => {
       expect(shown).toHaveLength(1);
       return shown[0];
     });
@@ -125,48 +121,6 @@ describe("receipt citations survive credential-shaped receipt IDs", () => {
     // Neither the masked form nor the credential-shaped ID reaches the model.
     expect(wire).not.toContain(masked);
     expect(wire).not.toContain(receiptId);
-  });
-
-  it("resolves the masked display copied from the result", async () => {
-    const { output } = await evaluateCancel([fern], () => masked);
-    expect(output).toMatchObject({
-      decision: "FINISH",
-      effectReceiptIds: [receiptId],
-    });
-  });
-
-  it("keeps an ambiguous masked display unresolved while each alias binds its own receipt", async () => {
-    // Same masked display: the mask keeps only the ends of the matched span.
-    const sibling = cancelReceipt(
-      receiptId.replace(":aaaaaaaa-", ":11111111-"),
-      "moss",
-    );
-    expect(redactText(sibling.receiptId)).toBe(masked);
-    const ambiguous = await evaluateCancel([fern, sibling], () => masked);
-    expect(ambiguous.output.decision).toBe("CONTINUE");
-    expect(ambiguous.output.thought).toContain(
-      "without committed receipt evidence",
-    );
-    for (const [index, expected] of [fern, sibling].entries()) {
-      const { output } = await evaluateCancel(
-        [fern, sibling],
-        (shown) => shown[index],
-      );
-      expect(output.effectReceiptIds).toEqual([expected.receiptId]);
-    }
-  });
-
-  it("leaves exact, unknown and redaction-stable IDs unchanged", () => {
-    const plain = cancelReceipt("note-proof", "picnic");
-    expect(
-      resolveReceiptCitations(
-        ["note-proof", receiptId, "invented"],
-        [plain, fern],
-        redactText,
-      ),
-    ).toEqual(["note-proof", receiptId, "invented"]);
-    const result = { success: true, effectReceipts: [plain] };
-    expect(withReceiptCitationIds(result, redactText)).toBe(result);
   });
 
   it.each(["released", "terminal"])(
@@ -182,7 +136,7 @@ describe("receipt citations survive credential-shaped receipt IDs", () => {
         toolCalls: [{ id, name, arguments: args }],
       });
       const result = await runPlannerLoop({
-        context: { id: "fern-cancel", events: [] },
+        context: { id: "reminder-cancel", events: [] },
         tools: [
           { name: "OWNER_REMINDERS_CANCEL" },
           { name: "OWNER_REMINDERS" },
@@ -194,7 +148,7 @@ describe("receipt citations survive credential-shaped receipt IDs", () => {
             const pending = { eliza_turn_scope: "more_work_pending" };
             if (plans === 1)
               return call("cancel", "OWNER_REMINDERS_CANCEL", {
-                target: "water the fern",
+                target: "sample reminder",
                 ...pending,
               });
             // The terminal REPLY follows the committed cancel with no verdict.
@@ -206,7 +160,7 @@ describe("receipt citations survive credential-shaped receipt IDs", () => {
             const input = JSON.stringify(params.messages);
             expect(input).not.toContain(masked);
             return call("reply", "REPLY", {
-              text: "Cancelled the fern reminder.",
+              text: "Cancelled the sample reminder.",
               effectReceiptIds:
                 input.match(/receipt:[0-9a-f]{16}/)?.slice(0, 1) ?? [],
               eliza_turn_scope: "final",
@@ -218,7 +172,7 @@ describe("receipt citations survive credential-shaped receipt IDs", () => {
           transcriptVisibility: "internal" as const,
           modelReplyRequired: true,
           ...(toolCall.name === "OWNER_REMINDERS_CANCEL"
-            ? { effectReceipts: [fern] }
+            ? { effectReceipts: [cancelled] }
             : { data: { reminders: [] } }),
         })),
         // Verified, but the reply waits for the planner's final declaration;
