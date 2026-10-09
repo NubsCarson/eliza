@@ -11,7 +11,6 @@ import type {
 import {
   ChannelType,
   checkSenderRole,
-  getTrajectoryContext,
   getUnresolvedSenderRoleFloor,
   getUserMessageText,
   MESSAGE_SOURCE_CLIENT_CHAT,
@@ -450,19 +449,6 @@ export async function resolveStage1SenderRole(
     });
   }
   return getUnresolvedSenderRoleFloor(message);
-}
-
-/**
- * The role the turn resolved at ingress for its own message. Any other
- * message is a separate authorization and is looked up fresh.
- */
-export async function resolveTurnSenderRole(
-  runtime: IAgentRuntime,
-  message: Memory,
-): Promise<RoleGateRole> {
-  const turn = getTrajectoryContext();
-  if (turn?.userRole && turn.messageId === message.id) return turn.userRole;
-  return resolveStage1SenderRole(runtime, message);
 }
 
 export function listAvailableContextsForRole(
