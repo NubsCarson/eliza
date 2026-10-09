@@ -594,34 +594,22 @@ export class MessageProcessor {
       getTrajectoryContext()?.userRole ??
       (await resolveStage1SenderRole(runtime, message));
     // Only a delivery regrounded before Stage 1 publishes its own capture
-    // reads this pre-Stage-1 view. Redacting and rendering the whole room
-    // transcript on every turn cost more than composing state on long rooms,
-    // so capture it on first use from a snapshot of the current inputs.
-    const recoveryMessage: Memory = {
-      ...message,
-      content: { ...message.content },
-    };
-    const recoveryState: State = { ...state };
+    // reads this view, so it is captured on first use from a snapshot of its
+    // inputs.
+    const recoveryMessage = { ...message, content: { ...message.content } };
+    const recoveryState = { ...state };
     let originalReplyRecovery: Promise<MessageReplyRecoveryContext> | undefined;
-    opts.prepareReplyRecovery = () => {
-      originalReplyRecovery ??= timeInferenceSpan(
-        "message:delivery:reply-recovery",
-        async () =>
-          captureMessageReplyRecovery(
-            runtime,
-            recoveryMessage,
-            await createV5MessageContextObject({
-              runtime,
-              message: recoveryMessage,
-              state: recoveryState,
-              userRoles: [responseRole],
-              includeTools: false,
-              providerPhase: "completion",
-            }),
-          ),
-      );
-      return originalReplyRecovery;
-    };
+    opts.prepareReplyRecovery = () =>
+      (originalReplyRecovery ??= createV5MessageContextObject({
+        runtime,
+        message: recoveryMessage,
+        state: recoveryState,
+        userRoles: [responseRole],
+        includeTools: false,
+        providerPhase: "completion",
+      }).then((context) =>
+        captureMessageReplyRecovery(runtime, recoveryMessage, context),
+      ));
 
     const metadata =
       typeof message.content.metadata === "object" &&
