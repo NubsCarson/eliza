@@ -18,11 +18,10 @@
 import type http from "node:http";
 import {
   type AgentRuntime,
+  createSecretsRedactor,
   getSwarmCoordinatorService,
-  MIN_SECRET_LENGTH,
   ModelType,
   parseCanonicalInteger,
-  redactSensitiveText,
   toWellFormedUnicode,
   truncateWellFormed,
 } from "@elizaos/core";
@@ -113,47 +112,37 @@ interface RuntimeDebugSerializeOptions {
   maxStringLength: number;
 }
 /**
- * Replaces every known secret value in snapshot text with `[REDACTED]`.
+ * Masks every known secret value in snapshot text as `[REDACTED:<source>.<key>]`.
  * Services and clients keep their own copies of credentials, so values are
- * matched wherever they appear, not only in their source field. Sources: all
- * character secrets, plus sensitive-keyed values of the character settings, the
- * runtime's constructor settings (serialized as its own `settings` property)
- * and the process environment, with each key's decrypted runtime setting.
- * Core's credential-pattern sweep then masks values held only at runtime, such
- * as minted Bearer tokens and URL userinfo.
+ * matched wherever they appear, then core's pattern sweep masks credentials
+ * held only at runtime.
  */
 function createRuntimeSecretRedactor(
   runtime: AgentRuntime,
 ): (text: string) => string {
-  const secrets = new Set<string>();
-  const add = (value: unknown) => {
-    if (typeof value === "string" && value.length >= MIN_SECRET_LENGTH)
-      secrets.add(value);
-  };
-  const sources: Array<[source: object | undefined, everyKey: boolean]> = [
-    [runtime.character.secrets, true],
-    [runtime.character.settings?.secrets, true],
-    [runtime.character.settings, false],
-    [Object.getOwnPropertyDescriptor(runtime, "settings")?.value, false],
-    [process.env, false],
+  const secrets: Record<string, string> = {};
+  const sources: Array<
+    [label: string, source: object | undefined, everyKey: boolean]
+  > = [
+    ["character.secrets", runtime.character.secrets, true],
+    ["character.settings.secrets", runtime.character.settings?.secrets, true],
+    ["character.settings", runtime.character.settings, false],
+    [
+      "runtime.settings",
+      Object.getOwnPropertyDescriptor(runtime, "settings")?.value,
+      false,
+    ],
+    ["env", process.env, false],
   ];
-  for (const [source, everyKey] of sources) {
+  for (const [label, source, everyKey] of sources) {
     for (const [key, value] of Object.entries(source ?? {})) {
       if (!everyKey && !isSensitiveConfigKey(key)) continue;
-      add(value);
-      add(runtime.getSetting(key));
+      if (typeof value === "string") secrets[`${label}.${key}`] = value;
+      const setting = runtime.getSetting(key);
+      if (typeof setting === "string") secrets[`setting.${key}`] = setting;
     }
   }
-  // Longest first, so a secret that contains another is replaced whole.
-  const ordered = [...secrets].sort((a, b) => b.length - a.length);
-  return (text) =>
-    redactSensitiveText(
-      ordered.reduce(
-        (redacted, secret) => redacted.replaceAll(secret, "[REDACTED]"),
-        text,
-      ),
-      { mode: "tools" },
-    );
+  return createSecretsRedactor(secrets);
 }
 /**
  * /api/runtime serializes the entire runtime object graph (six deep reflective

@@ -122,8 +122,8 @@ it("redacts every secret copy and keeps non-secret settings", async () => {
 
   const body = await runtimeSnapshot();
   for (const secret of allSecrets) expect(body).not.toContain(secret);
-  expect(body).toContain("Bearer [REDACTED]");
-  expect(body).toContain("401 for key [REDACTED]");
+  expect(body).toContain("Bearer [REDACTED:");
+  expect(body).toContain("401 for key [REDACTED:");
   expect(body).toContain("visible-model-name");
   expect(body).toContain("Redaction agent");
 });
@@ -131,7 +131,7 @@ it("redacts every secret copy and keeps non-secret settings", async () => {
 it("redacts before truncating long strings", async () => {
   const body = await runtimeSnapshot("?maxStringLength=64");
   expect(body).not.toContain(characterSecret.slice(0, 16));
-  expect(body).toContain(`${"x".repeat(40)}[REDACTED]`);
+  expect(body).toContain(`${"x".repeat(40)}[REDACTED:`);
 });
 
 it("masks runtime-minted credentials absent from every configured source", async () => {
