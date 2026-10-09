@@ -44,6 +44,7 @@ import {
   getTrajectoryContext,
   logger,
   ModelType,
+  rejectAtDeadline,
   resolveOptimizedPromptForRuntime,
   runWithTrajectoryPurpose,
   unwrapUserMessageText,
@@ -104,91 +105,18 @@ const ENGAGEMENT_RECENCY_DAYS = 30;
  */
 const BRIEF_SOURCE_TIMEOUT_MS = 10_000;
 
-/**
- * Settle with `work`, or reject with the signal's reason as soon as it aborts.
- * The underlying read is not cancelled (the triage and LifeOps reads take no
- * signal); both of its outcomes stay handled here, so a result or rejection
- * that arrives after the abort is dropped without an unhandled rejection.
- */
-function settleUnlessAborted<T>(
-  work: Promise<T>,
-  signal: AbortSignal | undefined,
-): Promise<T> {
-  if (!signal) return work;
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason);
-    work.then(
-      (value) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(value);
-      },
-      (error) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(error);
-      },
-    );
-    if (signal.aborted) onAbort();
-    else signal.addEventListener("abort", onAbort, { once: true });
-  });
-}
-
-type BoundedSourceOutcome<T> =
-  | { readonly ok: true; readonly value: T }
-  | { readonly ok: false; readonly error: unknown };
-
-/**
- * Run one briefing loader under the per-source bound and log where the time
- * went. At the bound the loader's signal aborts first: a loader that honours
- * it (the inbox) returns what it already has, and only a loader that keeps
- * running is abandoned with a `BRIEF_SOURCE_TIMED_OUT` error. An abandoned
- * loader's late result or rejection is dropped; it can no longer reach the
- * briefing.
- */
-async function runBoundedSource<T>(args: {
-  source: string;
-  collect: (signal: AbortSignal) => Promise<T>;
-}): Promise<BoundedSourceOutcome<T>> {
-  const startedAt = Date.now();
-  const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const expired = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => {
-      const error = new ElizaError(
-        `The briefing ${args.source} source did not answer within ${BRIEF_SOURCE_TIMEOUT_MS}ms.`,
+function withinSourceBound<T>(source: string, work: Promise<T>): Promise<T> {
+  return rejectAtDeadline(work, {
+    timeoutMs: BRIEF_SOURCE_TIMEOUT_MS,
+    onTimeout: () =>
+      new ElizaError(
+        `The briefing ${source} source did not answer within ${BRIEF_SOURCE_TIMEOUT_MS}ms.`,
         {
           code: "BRIEF_SOURCE_TIMED_OUT",
-          context: { source: args.source, timeoutMs: BRIEF_SOURCE_TIMEOUT_MS },
+          context: { source, timeoutMs: BRIEF_SOURCE_TIMEOUT_MS },
         },
-      );
-      controller.abort(error);
-      // A loader that honours the signal settles in the microtasks the abort
-      // queued; one macrotask later only a loader still running is left.
-      timer = setTimeout(() => reject(error), 0);
-    }, BRIEF_SOURCE_TIMEOUT_MS);
+      ),
   });
-  const pending = (async () => args.collect(controller.signal))();
-  let outcome: BoundedSourceOutcome<T>;
-  let label: string;
-  try {
-    outcome = { ok: true, value: await Promise.race([pending, expired]) };
-    label = controller.signal.aborted ? "returned_at_bound" : "ok";
-  } catch (error) {
-    outcome = { ok: false, error };
-    label = error === controller.signal.reason ? "timed_out" : "failed";
-  } finally {
-    clearTimeout(timer);
-  }
-  logger.debug(
-    {
-      src: "action:brief",
-      source: args.source,
-      outcome: label,
-      durationMs: Date.now() - startedAt,
-      boundMs: BRIEF_SOURCE_TIMEOUT_MS,
-    },
-    "[BRIEF] source finished",
-  );
-  return outcome;
 }
 
 function engagementSinceIso(now = new Date()): string {
@@ -424,7 +352,6 @@ async function loadInboxFromTriage(args: {
   runtime: IAgentRuntime;
   period: LifeOpsBriefingPeriod;
   explicit?: boolean;
-  signal?: AbortSignal;
 }): Promise<LifeOpsBriefingInboxCollection | undefined> {
   const triage = getDefaultTriageService();
   const reads: TriageOptions[] = [];
@@ -484,40 +411,16 @@ async function loadInboxFromTriage(args: {
   }
   const { start } = await periodWindow(args.runtime, args.period);
   // Each read is an independent connector or account, so they run together
-  // and one slow inbox costs its own time only. When the briefing's source
-  // bound aborts the signal, the reads that have answered are kept and the
-  // rest are reported as unchecked, which the coverage below carries.
+  // and one slow inbox costs its own time only.
   const batches = await Promise.all(
     reads.map(async (read) => {
-      const startedAt = Date.now();
-      const messageSource = read.sources?.[0] ?? "inbox";
-      const accountId = read.worldIds?.[0];
-      const logRead = (outcome: string, items?: number) =>
-        logger.debug(
-          {
-            src: "action:brief",
-            messageSource,
-            accountId,
-            outcome,
-            durationMs: Date.now() - startedAt,
-            items,
-          },
-          "[BRIEF] inbox read finished",
-        );
       try {
-        const batch = await settleUnlessAborted(
-          triage.triage(args.runtime, { ...read, sinceMs: start.getTime() }),
-          args.signal,
-        );
-        logRead("ok", batch.length);
-        return batch;
+        return await triage.triage(args.runtime, {
+          ...read,
+          sinceMs: start.getTime(),
+        });
       } catch (error) {
-        logRead(
-          args.signal?.aborted && error === args.signal.reason
-            ? "timed_out"
-            : "failed",
-        );
-        reportFailure(error, messageSource, accountId);
+        reportFailure(error, read.sources?.[0] ?? "inbox", read.worldIds?.[0]);
         return undefined;
       }
     }),
@@ -759,8 +662,6 @@ export interface BriefComposers {
     runtime: IAgentRuntime;
     period: LifeOpsBriefingPeriod;
     explicit?: boolean;
-    /** Aborts at the briefing's source bound; return what has been read. */
-    signal?: AbortSignal;
   }) => Promise<
     | readonly LifeOpsBriefingInboxItem[]
     | LifeOpsBriefingInboxCollection
@@ -1225,20 +1126,21 @@ async function assembleBriefing(args: {
   const sourceErrors: NonNullable<LifeOpsBriefing["sourceErrors"]> = {};
   const collectSource = async <T>(
     source: keyof LifeOpsBriefingSections,
-    collect: (signal: AbortSignal) => Promise<T>,
+    collect: () => Promise<T>,
   ): Promise<T | readonly never[]> => {
-    const outcome = await runBoundedSource({ source, collect });
-    if (outcome.ok) return outcome.value;
-    // error-policy:J4 compose the remaining requested sources, while retaining
-    // an explicit unavailable marker and the diagnostic cause. A source that
-    // ran out of time is unchecked, never empty, so it takes the same marker.
-    args.runtime.reportError(
-      `Brief.load${source.charAt(0).toUpperCase()}${source.slice(1)}`,
-      outcome.error,
-      { source },
-    );
-    sourceErrors[source] = "unavailable";
-    return [];
+    try {
+      return await withinSourceBound(source, collect());
+    } catch (error) {
+      // error-policy:J4 compose the remaining requested sources, while retaining
+      // an explicit unavailable marker and the diagnostic cause.
+      args.runtime.reportError(
+        `Brief.load${source.charAt(0).toUpperCase()}${source.slice(1)}`,
+        error,
+        { source },
+      );
+      sourceErrors[source] = "unavailable";
+      return [];
+    }
   };
   const kind = SUBACTION_TO_KIND[args.subaction];
   const [
@@ -1261,12 +1163,11 @@ async function assembleBriefing(args: {
         )
       : Promise.resolve([] as readonly LifeOpsBriefingCalendarItem[]),
     args.include.inbox
-      ? collectSource("inbox", (signal) =>
+      ? collectSource("inbox", () =>
           composers.loadInbox({
             runtime: args.runtime,
             period: args.period,
             explicit: args.include.inboxExplicit,
-            signal,
           }),
         )
       : Promise.resolve([] as readonly LifeOpsBriefingInboxItem[]),
@@ -1292,15 +1193,13 @@ async function assembleBriefing(args: {
               }),
         )
       : Promise.resolve([] as readonly LifeOpsBriefingLifeItem[]),
-    runBoundedSource({
-      source: "engagement",
-      collect: () =>
-        composers.loadEngagementSummaries({ runtime: args.runtime }),
-    }).then((outcome) => {
-      if (outcome.ok) return outcome.value;
+    withinSourceBound(
+      "engagement",
+      composers.loadEngagementSummaries({ runtime: args.runtime }),
+    ).catch((error) => {
       // error-policy:J4 engagement history only ranks the items; a brief
       // without it is still complete, so it must not wait on or fail with it.
-      args.runtime.reportError("Brief.loadEngagementSummaries", outcome.error, {
+      args.runtime.reportError("Brief.loadEngagementSummaries", error, {
         surface: "brief-editorial-engagement",
       });
       return [] as readonly LifeOpsBriefItemEngagementSummary[];
