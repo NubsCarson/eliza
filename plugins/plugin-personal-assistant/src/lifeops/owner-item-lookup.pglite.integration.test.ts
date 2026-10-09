@@ -79,12 +79,7 @@ it("names the owner reminder that a TRIGGER_DELETE miss was looking for", async 
   expect(result).toMatchObject({
     success: false,
     error: "TRIGGER_NOT_FOUND",
-    data: {
-      readOnlyOperation: true,
-      ownerItems: [
-        { family: "OWNER_REMINDERS", title: "Pay the electric bill" },
-      ],
-    },
+    data: { readOnlyOperation: true },
   });
   expect(result?.text).toContain(
     'OWNER_REMINDERS item "Pay the electric bill"',

@@ -22,7 +22,6 @@ import {
   type ActionExample,
   type ActionResult,
   type EffectReceipt,
-  findActiveOwnerItems,
   getOwnerItemLookupService,
   type HandlerCallback,
   type HandlerOptions,
@@ -521,32 +520,31 @@ async function resolveTriggerRef(
   // Nothing was changed by a miss, so the failure never outranks a later
   // successful call's reply (readOnlyOperation), and a call with no target
   // at all is a malformed call, not a lookup miss.
-  const separateOwnerItems = getOwnerItemLookupService(runtime) !== undefined;
+  const ownerLookup = getOwnerItemLookupService(runtime);
+  const noTriggers = ownerLookup
+    ? `No triggers exist. ${TRIGGER_SCOPE_NOTE}`
+    : "No triggers exist.";
+  const noReminders = ownerLookup
+    ? undefined
+    : "You don't have any reminders set right now.";
   if (!query && !rawId) {
     return failed(
       op,
-      all.length
-        ? `taskId or displayName is required. Active triggers: ${names}.`
-        : separateOwnerItems
-          ? `taskId or displayName is required. No triggers exist. ${TRIGGER_SCOPE_NOTE}`
-          : "taskId or displayName is required. No triggers exist.",
+      `taskId or displayName is required. ${all.length ? `Active triggers: ${names}.` : noTriggers}`,
       "TRIGGER_MISSING_TARGET",
       { readOnlyOperation: true },
       all.length
         ? `Which reminder do you mean? The ones set are: ${names}.`
-        : separateOwnerItems
-          ? undefined
-          : "You don't have any reminders set right now.",
+        : noReminders,
     );
   }
-  // A miss says nothing about items another family keeps, so it carries no
-  // user-facing claim; naming the family that holds the name lets the planner
-  // switch to it.
-  const ownerItems =
-    query && message
-      ? await findActiveOwnerItems(runtime, message.entityId, query)
-      : [];
-  const held = ownerItems
+  // A miss says nothing about items another family keeps; naming the family
+  // that holds the name lets the planner switch to it.
+  const held = (
+    ownerLookup && query && message
+      ? await ownerLookup.findActiveOwnerItems(message.entityId, query)
+      : []
+  )
     .map((item) => `${item.family} item "${item.title}"`)
     .join(", ");
   return failed(
@@ -555,19 +553,12 @@ async function resolveTriggerRef(
       ? `No trigger matched. That name is the owner's active ${held}, kept by a separate family that TRIGGER operations cannot change; use that family's operations (load it by name when it is not loaded).`
       : all.length
         ? `No trigger matched. Active triggers: ${names}. Pass taskId or a displayName fragment.`
-        : separateOwnerItems
-          ? `No triggers exist. ${TRIGGER_SCOPE_NOTE}`
-          : "No triggers exist.",
+        : noTriggers,
     "TRIGGER_NOT_FOUND",
-    {
-      readOnlyOperation: true,
-      ...(ownerItems.length > 0 ? { ownerItems } : {}),
-    },
-    separateOwnerItems
-      ? undefined
-      : all.length
-        ? `I couldn't find a reminder matching that — it may have already gone off. The ones still set are: ${names}.`
-        : "You don't have any reminders set right now.",
+    { readOnlyOperation: true },
+    all.length && !ownerLookup
+      ? `I couldn't find a reminder matching that — it may have already gone off. The ones still set are: ${names}.`
+      : noReminders,
   );
 }
 
@@ -1151,7 +1142,7 @@ async function opList(
     );
   }
   const scopeNote = getOwnerItemLookupService(runtime)
-    ? ` ${TRIGGER_SCOPE_NOTE}`
+    ? `\n${TRIGGER_SCOPE_NOTE}`
     : "";
   if (lines.length === 0) {
     return ok(
@@ -1170,7 +1161,7 @@ async function opList(
       : ` (${unreadable} more tagged trigger task${unreadable === 1 ? "" : "s"} could not be read and are not listed)`;
   return ok(
     "list",
-    `${lines.length} scheduled item${lines.length === 1 ? "" : "s"}${skippedNote}:\n${lines.join("\n")}${scopeNote ? `\n${scopeNote.trim()}` : ""}`,
+    `${lines.length} scheduled item${lines.length === 1 ? "" : "s"}${skippedNote}:\n${lines.join("\n")}${scopeNote}`,
     { count: lines.length, unreadable },
   );
 }
