@@ -239,7 +239,6 @@ import {
   TASK_SUPERVISOR_SERVICE_TYPE,
   type TaskSupervisorService,
 } from "./task-supervisor-service.js";
-import { boundedExcerpt } from "./transcript-sanitizer.js";
 import {
   AdmissionQueueFullError,
   type ApprovalPreset,
@@ -1007,32 +1006,6 @@ function parseUsage(data: unknown): ParsedUsage | null {
     state,
     sourceEventId: str(data.sourceEventId),
   };
-}
-
-const STOPPED_EVENT_HEAD_CHARS = 4_000;
-const STOPPED_EVENT_TAIL_CHARS = 16_000;
-
-/**
- * The event data the task timeline stores. A stopped/cancelled event carries
- * the session's whole accumulated output; the timeline keeps a bounded excerpt
- * since each turn's reply is on its task_complete event.
- */
-function storedEventData(
-  event: string,
-  data: Record<string, unknown>,
-): Record<string, unknown> {
-  if (event !== "stopped" && event !== "cancelled") return data;
-  const stored = { ...data };
-  for (const key of ["response", "finalText"]) {
-    const value = stored[key];
-    if (typeof value !== "string") continue;
-    stored[key] = boundedExcerpt(value, {
-      headChars: STOPPED_EVENT_HEAD_CHARS,
-      tailChars: STOPPED_EVENT_TAIL_CHARS,
-      reference: "this session's task_complete events",
-    });
-  }
-  return stored;
 }
 
 /** Streamed sub-agent text arrives a few tokens per event. It is buffered per
@@ -1942,10 +1915,7 @@ export class OrchestratorTaskService extends Service {
       // The write spacing is per turn; dropping it when the turn ends keeps
       // the map from holding an entry for every session that ever streamed.
       if (isChildTerminalEvent(event)) this.streamLastWriteAt.delete(sessionId);
-      const rawData = storedEventData(
-        event,
-        isRecord(data) ? data : { value: data },
-      );
+      const rawData = isRecord(data) ? data : { value: data };
       // Only a terminal event derives a child result; a streamed chunk must
       // not re-read the whole task document.
       const taskDoc = isChildTerminalEvent(event)
