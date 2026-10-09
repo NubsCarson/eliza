@@ -84,10 +84,6 @@ import {
 } from "./ssrf-guard.js";
 import { sharedSubAgentEntityId } from "./sub-agent-entity.js";
 import {
-  isSubscriptionCodingAdapter,
-  SUBSCRIPTION_CODING_ADAPTERS,
-} from "./subscription-coding-adapters.js";
-import {
   lastUserInputAt,
   relayedSinceUserInput,
   SESSION_RESULT_RELAYED_AT_KEY,
@@ -3608,23 +3604,6 @@ export function extractToolDeliverables(data: unknown): string | undefined {
   return bodies.length > 0 ? bodies.join("\n") : undefined;
 }
 
-/** The host command that restores a backend's login: codex device auth for a
- *  headless host, or the device login a subscription adapter declares. */
-function ownerLoginCommand(agentType: string): string | undefined {
-  if (agentType === "codex") return "codex login --device-auth";
-  if (!isSubscriptionCodingAdapter(agentType)) return undefined;
-  const commands = SUBSCRIPTION_CODING_ADAPTERS[agentType].loginCommands;
-  return (commands.find((entry) => entry.mode === "device") ?? commands[0])
-    ?.command;
-}
-
-/** Facts for the model about an auth failure: it is the host's login, it is
- *  terminal for the backend, and the owner's step that clears it. */
-function authFailureFacts(agentType: string): string {
-  const command = ownerLoginCommand(agentType);
-  return `Auth failure: the ${agentType} login on this host was rejected. Every ${agentType} sub-agent fails the same way, so a retry or another ${agentType} spawn cannot succeed until the owner signs in again on the host${command ? ` by running \`${command}\`` : ""}.`;
-}
-
 function composeNarration(
   event: SessionEventName,
   label: string,
@@ -3679,11 +3658,7 @@ function composeNarration(
   if (event === "error") {
     const message =
       pickPayloadString(data, "message") ?? "sub-agent reported an error";
-    const authFacts =
-      pickPayloadString(data, "failureKind") === "auth"
-        ? `\n${authFailureFacts(session.agentType)}`
-        : "";
-    return `${header}\n${stripRoutingKindBanner(message)}${authFacts}`;
+    return `${header}\n${stripRoutingKindBanner(message)}`;
   }
   if (event === "blocked") {
     const message =
