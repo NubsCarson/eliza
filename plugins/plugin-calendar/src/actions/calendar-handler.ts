@@ -87,9 +87,8 @@ import {
 } from "../internal/format.js";
 import { GOOGLE_CONNECTOR_ACCOUNT_GRANT_PREFIX } from "../internal/google-delegates.js";
 import {
-  admitPlannerCalendarNoteSource,
-  notesReadSourceReferences,
   parseCalendarNoteSource,
+  plannerNoteSourceHasOrigin,
 } from "../internal/note-source.js";
 import {
   describeRecurrence,
@@ -1182,8 +1181,6 @@ export function rejectedArgumentForCalendarServiceError(
       return "target";
     case "CALENDAR_ATTENDEE_ARGUMENT_INVALID":
       return "details.attendees";
-    case "CALENDAR_NOTE_SOURCE_UNGROUNDED":
-      return "details.sourceNote";
     case "ELIZA_CALENDAR_ATTENDEE_NOTIFICATIONS_UNSUPPORTED":
       return "details.notifyAttendees";
     case "ELIZA_CALENDAR_RECURRENCE_UNSUPPORTED":
@@ -1201,8 +1198,7 @@ function buildCalendarServiceErrorFallback(
     error.code === "CALENDAR_SEARCH_QUERY_REQUIRED" ||
     error.code === "CALENDAR_ATTENDEE_ARGUMENT_INVALID" ||
     error.code === "CALENDAR_ATTENDEE_IDENTITY_REQUIRED" ||
-    error.code === "CALENDAR_TARGET_SELECTOR_INVALID" ||
-    error.code === "CALENDAR_NOTE_SOURCE_UNGROUNDED"
+    error.code === "CALENDAR_TARGET_SELECTOR_INVALID"
   ) {
     return error.message;
   }
@@ -5631,22 +5627,13 @@ const calendarAction: CalendarHandlerAction = {
         );
         // Note provenance is copied from a Notes read, never authored by the
         // planner.
-        const sourceNoteAdmission = admitPlannerCalendarNoteSource({
-          value: details?.sourceNote,
-          notesReadReferences: notesReadSourceReferences(
-            (options as HandlerOptions | undefined)?.actionContext
-              ?.previousResults,
-          ),
+        const sourceNoteHasOrigin = plannerNoteSourceHasOrigin(
+          details?.sourceNote,
+          (options as HandlerOptions | undefined)?.actionContext
+            ?.previousResults,
           authorizingUserTexts,
-        });
-        if (sourceNoteAdmission === "ungrounded") {
-          throw new CalendarServiceError(
-            400,
-            "details.sourceNote does not match a sourceNote returned by this turn's Notes read. Copy the complete sourceNote object from the Notes result for the note being scheduled, or omit sourceNote when the event is not created from a saved note. No calendar read or change occurred.",
-            "CALENDAR_NOTE_SOURCE_UNGROUNDED",
-          );
-        }
-        if (sourceNoteAdmission === "omitted" && details?.sourceNote != null) {
+        );
+        if (details?.sourceNote != null && !sourceNoteHasOrigin) {
           // Nothing read or named a note, so this is not the user's
           // provenance; omit it exactly as the update path omits planner fields.
           runtime.logger.warn(
@@ -5719,10 +5706,7 @@ const calendarAction: CalendarHandlerAction = {
         const createEventBuild = buildCreateEventRequest({
           details: {
             ...details,
-            sourceNote:
-              sourceNoteAdmission === "admitted"
-                ? details?.sourceNote
-                : undefined,
+            sourceNote: sourceNoteHasOrigin ? details?.sourceNote : undefined,
             grantId: destination.key.grantId,
             calendarId: destination.key.calendarId,
             side: destination.key.side,
@@ -7233,8 +7217,7 @@ const calendarAction: CalendarHandlerAction = {
           // escalating repeated missing guest details into a second reply.
           diagnosticOnly:
             error.code === "CALENDAR_ATTENDEE_IDENTITY_REQUIRED" ||
-            error.code === "CALENDAR_ATTENDEE_ARGUMENT_INVALID" ||
-            error.code === "CALENDAR_NOTE_SOURCE_UNGROUNDED",
+            error.code === "CALENDAR_ATTENDEE_ARGUMENT_INVALID",
           subaction: subaction ?? "none",
           status: error.status,
           code: error.code ?? `CALENDAR_SERVICE_${error.status}`,
@@ -7271,7 +7254,6 @@ const calendarAction: CalendarHandlerAction = {
             // its receipt and evaluation while allowing a corrected plan to finish.
             ...(error.code === "CALENDAR_TARGET_SELECTOR_INVALID" ||
             error.code === "CALENDAR_ATTENDEE_ARGUMENT_INVALID" ||
-            error.code === "CALENDAR_NOTE_SOURCE_UNGROUNDED" ||
             (error.code === "CALENDAR_SEARCH_QUERY_REQUIRED" &&
               explicitSubaction === "search_events" &&
               searchQueries.length === 0) ||
@@ -7309,7 +7291,6 @@ const calendarAction: CalendarHandlerAction = {
               error.code !== "CALENDAR_TARGET_SELECTOR_INVALID" &&
               error.code !== "CALENDAR_ATTENDEE_ARGUMENT_INVALID" &&
               error.code !== "CALENDAR_ATTENDEE_IDENTITY_REQUIRED" &&
-              error.code !== "CALENDAR_NOTE_SOURCE_UNGROUNDED" &&
               (subaction === "create_event" ||
                 subaction === "update_event" ||
                 subaction === "delete_event")
