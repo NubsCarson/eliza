@@ -79,7 +79,7 @@ function plannerDomainOwnership(action: Action, domain: string): number {
   if (domains.has(domain)) return 2 + 1 / domains.size;
   const contexts = actionDiscoveryContexts(action)
     .map(normalizeContextId)
-    .filter((context) => !isRoutingTierContext(context));
+    .filter((context) => context !== "general" && context !== "simple");
   return domains.size === 0 && contexts.length === 1 && contexts[0] === domain
     ? 3
     : 0;
@@ -117,7 +117,8 @@ export function inferActionSearchContexts(
   ].filter((context) => {
     const normalized = normalizeContextId(context);
     return (
-      !isRoutingTierContext(normalized) &&
+      normalized !== "general" &&
+      normalized !== "simple" &&
       [normalized, ...(aliases?.(normalized) ?? [])].some((name) =>
         containsDomainPhrase(query, name),
       )
@@ -364,7 +365,7 @@ export function retrieveContextualPlannerActions(args: {
   const declaredDomains = new Set(
     (args.contexts ?? [])
       .map(normalizeContextId)
-      .filter((context) => !isRoutingTierContext(context)),
+      .filter((context) => context !== "general" && context !== "simple"),
   );
   const queryDomains = new Set(
     (args.queryContexts ?? [])
