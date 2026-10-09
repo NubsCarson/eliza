@@ -6,7 +6,6 @@
  */
 
 import { type IAgentRuntime, ModelType } from "@elizaos/core";
-import { escapeRegExp } from "./interruption-decider.js";
 import { parseJsonObjectResponse } from "./json-model-output.js";
 import { stripInventedArtifactCriteria } from "./producible-evidence.js";
 import type { WorkdirRouteUrlMapping } from "./task-agent-routing.js";
@@ -105,42 +104,9 @@ export function detectTaskType(goal: string): OrchestratorTaskType {
   if (text.length === 0) return "coding";
   // View creation is the most specific signal — check it first.
   if (VIEW_RE.test(text)) return "view-create";
-  // "build a web app and deploy it" is an app build whose deliverable is the
-  // served app; the deploy template (rollback docs, deploy logs) fits none of
-  // it, so the build phrasing outranks the deploy verb.
-  if (APP_BUILD_RE.test(text)) return "app-build";
   if (DEPLOY_RE.test(text)) return "deploy";
+  if (APP_BUILD_RE.test(text)) return "app-build";
   return "coding";
-}
-
-/**
- * Rewrite every page URL under a served route prefix to its trailing-slash
- * form. A route serves an app directory at its trailing-slash URL; a criterion
- * naming the slash-less form cannot be met inside the workdir. A path whose
- * last segment has a file extension is a file URL and stays as written.
- */
-function canonicalizeServedUrls(
-  criterion: string,
-  urlMappings: readonly WorkdirRouteUrlMapping[],
-): string {
-  let out = criterion;
-  for (const { urlPrefix } of urlMappings) {
-    const prefix = urlPrefix.endsWith("/") ? urlPrefix : `${urlPrefix}/`;
-    const hostAndPath = prefix.replace(/^https?:\/\//i, "");
-    const pattern = new RegExp(
-      `(?:https?://)?${escapeRegExp(hostAndPath)}[\\w.~-]+(?:/[\\w.~-]+)*/?`,
-      "gi",
-    );
-    out = out.replace(pattern, (match) => {
-      if (match.endsWith("/")) return match;
-      // Sentence punctuation is not part of the URL.
-      const url = match.replace(/\.+$/, "");
-      const trailing = match.slice(url.length);
-      const last = url.slice(url.lastIndexOf("/") + 1);
-      return /\.[a-z0-9]+$/i.test(last) ? match : `${url}/${trailing}`;
-    });
-  }
-  return out;
 }
 
 /** Whether a goal is substantive enough to warrant generated criteria. A blank
@@ -199,14 +165,14 @@ function buildRefinePrompt(
 ): string {
   const servedAt = (urlMappings ?? []).map(
     (mapping) =>
-      `- files under ${mapping.localPath} in the workdir are served at ${mapping.urlPrefix}; a directory is served at its URL WITH a trailing slash (e.g. ${mapping.urlPrefix}<name>/), and the slash-less form redirects there by design`,
+      `- files under ${mapping.localPath} in the workdir are served at ${mapping.urlPrefix}; a directory's page URL ends with a slash (e.g. ${mapping.urlPrefix}<name>/)`,
   );
   return [
     "You are setting the acceptance criteria a coding sub-agent must PROVE before its task is accepted.",
     "Turn the goal below into 3-5 concrete, measurable, independently-verifiable criteria.",
     "Each criterion must be checkable from concrete evidence (a passing build/test/typecheck line, a diff hunk, a reachable URL, a screenshot) — never a vague aspiration.",
     "NEVER invent concrete file paths, filenames, or directory names the goal does not state verbatim — the worker legitimately chooses its own layout. When the goal names no path, express the criterion as an observable outcome (a file exists in the workdir, a URL serves the requested content).",
-    "NEVER add a constraint the goal does not state: no redirect bans, layout or file-inlining rules, or numeric interaction thresholds. NEVER write a criterion that could only be met by changing servers, proxies, ingress, system services, or anything outside the workdir.",
+    "NEVER add a constraint the goal does not state: no redirect bans, layout or file-inlining rules, or numeric interaction thresholds. NEVER write a criterion that can only be met by changing something outside the workdir.",
     ...(servedAt.length > 0
       ? [
           "",
@@ -255,9 +221,7 @@ function extractCriteriaArray(parsed: Record<string, unknown>): string[] {
  * Always returns ≥{@link MIN_CRITERIA} criteria for a non-trivial goal.
  *
  * `urlMappings` are the URL mappings of the workdir route the task runs in:
- * the refinement is told how the workdir is served, and every served page URL
- * in a refined criterion is rewritten to its canonical form
- * ({@link canonicalizeServedUrls}).
+ * the refinement is told where the workdir is served.
  */
 export async function generateDefaultAcceptanceCriteria(
   goal: string,
@@ -285,12 +249,7 @@ export async function generateDefaultAcceptanceCriteria(
     // a criterion pinning a path the goal never named is unsatisfiable by
     // design (#20794), so it is dropped and the template tops the set back up.
     const producible = stripInventedArtifactCriteria(candidates, goal).kept;
-    const canonical = urlMappings
-      ? producible.map((criterion) =>
-          canonicalizeServedUrls(criterion, urlMappings),
-        )
-      : producible;
-    const refined = normalizeCriteria(canonical, fallback);
+    const refined = normalizeCriteria(producible, fallback);
     return refined.length >= MIN_CRITERIA ? refined : fallback;
   } catch {
     // error-policy:J4 optional model refinement of an external dep; any failure degrades to the designed deterministic static template

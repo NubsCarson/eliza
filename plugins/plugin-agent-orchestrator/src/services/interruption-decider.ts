@@ -92,7 +92,7 @@ function isAddressed(text: string, agentLabel?: string): boolean {
   return new RegExp(`\\b${escapeRegExp(agentLabel)}\\b`, "i").test(text);
 }
 
-export function escapeRegExp(value: string): string {
+function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
