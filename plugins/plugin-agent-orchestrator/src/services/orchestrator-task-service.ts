@@ -1029,12 +1029,9 @@ function liveSessionWrite(
   sessionId: string,
   event: string,
   data: unknown,
-): Pick<TaskEventWrite, "session" | "statusTrigger"> {
+): Pick<TaskEventWrite, "session"> {
   if (event === "ready" || event === "reconnected") {
-    return {
-      session: { sessionId, patch: { status: "ready" } },
-      statusTrigger: "session_active",
-    };
+    return { session: { sessionId, patch: { status: "ready" } } };
   }
   if (event !== "tool_running") return {};
   const record = isRecord(data) ? data : {};
@@ -1047,7 +1044,6 @@ function liveSessionWrite(
         activeTool: str(toolCall.title) ?? str(toolCall.kind),
       },
     },
-    statusTrigger: "session_active",
   };
 }
 

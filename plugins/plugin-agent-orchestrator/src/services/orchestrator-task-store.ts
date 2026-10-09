@@ -706,12 +706,12 @@ export class InMemoryTaskStore {
       doc.events.push(...write.events);
       doc.messages.push(...(write.messages ?? []));
       const target = write.session;
-      const session = target
-        ? doc.sessions.find((s) => s.sessionId === target.sessionId)
-        : undefined;
-      if (target && session) applySessionPatch(session, target.patch);
-      if (write.statusTrigger) {
-        const next = sessionEventTaskStatus(doc.task, write.statusTrigger);
+      if (target) {
+        const session = doc.sessions.find(
+          (s) => s.sessionId === target.sessionId,
+        );
+        if (session) applySessionPatch(session, target.patch);
+        const next = sessionEventTaskStatus(doc.task, "session_active");
         if (next !== null) doc.task.status = next;
       }
     });

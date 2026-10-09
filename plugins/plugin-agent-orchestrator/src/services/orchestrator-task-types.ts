@@ -503,13 +503,12 @@ export interface TaskEventWrite {
   taskId: string;
   events: readonly OrchestratorTaskEvent[];
   messages?: readonly OrchestratorTaskMessage[];
-  /** Skipped when the task has no such session. */
+  /** A liveness event's session state, which also promotes the task through
+   *  {@link sessionEventTaskStatus}. Skipped when the task has no such session. */
   session?: {
     sessionId: string;
     patch: Partial<OrchestratorTaskSession>;
   };
-  /** Applied through {@link sessionEventTaskStatus}. */
-  statusTrigger?: TaskLifecycleTrigger;
 }
 
 export interface CreateTaskInput {
