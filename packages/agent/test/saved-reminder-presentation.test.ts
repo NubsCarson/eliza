@@ -120,7 +120,7 @@ it("delivers saved facts through chat voice boundary and notification store with
       }
       return notify(input);
     };
-    const due = "2025-01-01T14:26:00.000Z";
+    const due = "2026-09-29T14:26:01.193Z";
     const attempt = await domain.dispatchReminderAttempt({
       plan,
       ownerType: "occurrence",
@@ -135,7 +135,7 @@ it("delivers saved facts through chat voice boundary and notification store with
       urgency: "medium",
       quietHours: {},
       acknowledged: false,
-      attemptedAt: "2025-01-01T14:26:36Z",
+      attemptedAt: "2026-09-29T14:26:37Z",
       timezone: "America/Los_Angeles",
       definition: {
         kind: "habit",
@@ -219,7 +219,7 @@ it("delivers saved facts through chat voice boundary and notification store with
       urgency: "medium",
       quietHours: {},
       acknowledged: false,
-      attemptedAt: "2025-01-01T14:26:36Z",
+      attemptedAt: "2026-09-29T14:26:37Z",
       timezone: "UTC",
       definition: {
         kind: "habit",
@@ -260,7 +260,7 @@ it("delivers saved facts through chat voice boundary and notification store with
       urgency: "medium",
       quietHours: {},
       acknowledged: false,
-      attemptedAt: "2025-01-01T14:26:36Z",
+      attemptedAt: "2026-09-29T14:26:37Z",
       timezone: "UTC",
       definition: {
         kind: "habit",
@@ -293,7 +293,7 @@ it("delivers saved facts through chat voice boundary and notification store with
       urgency: "medium",
       quietHours: {},
       acknowledged: false,
-      attemptedAt: "2025-01-01T14:26:36Z",
+      attemptedAt: "2026-09-29T14:26:37Z",
       timezone: "UTC",
       definition: {
         kind: "habit",
@@ -348,7 +348,7 @@ it("delivers saved facts through chat voice boundary and notification store with
       ensureAgentVoice(
         runtime,
         {
-          text: "Hey, just a nudge: time to check that in-app notification. You're all clear otherwise until Monday.",
+          text: "Hey Nubs, just a nudge: time to check that in-app notification. You're all clear otherwise until Monday.",
           reminderPresentation: marker,
         },
         { source: "reminder" },
