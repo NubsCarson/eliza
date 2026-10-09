@@ -1614,7 +1614,7 @@ async function runLanePlan(
   const reuseTaskId =
     pickString(params, content, "taskId") ??
     pickString(params, content, "threadId");
-  const launch =(lane: (typeof plan.lanes)[number], index: number) => {
+  const launch = (lane: (typeof plan.lanes)[number], index: number) => {
     const run = (async () => {
       if (workspaceService && reuseTaskId) {
         const activeSession = await workspaceService.findActiveSessionForTask({
