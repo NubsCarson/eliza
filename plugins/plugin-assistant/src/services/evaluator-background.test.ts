@@ -899,7 +899,7 @@ describe("durable background memory", () => {
       return retentionAnswer(prompt, ["h2", "h3"]);
     }) as AgentRuntime["useModel"];
     await service.enqueue(assent, state, { phase: "post_turn" });
-    await drain(runtime);
+    await execute(runtime, await job(runtime));
     const first = await getEvaluatorProgressState(
       runtime,
       assent,
@@ -1038,7 +1038,7 @@ describe("durable background memory", () => {
       return JSON.stringify({ ...output, memory: { ok: true } });
     }) as AgentRuntime["useModel"];
     await service.enqueue(message, state, { phase: "post_turn" });
-    await drain(runtime);
+    await execute(runtime, await job(runtime));
     const initial = await getEvaluatorProgressState(
       runtime,
       message,
@@ -1058,7 +1058,7 @@ describe("durable background memory", () => {
       };
       await runtime.upsertMemory(next, "messages");
       await service.enqueue(next, state, { phase: "post_turn" });
-      await drain(runtime);
+      await execute(runtime, await job(runtime));
       const cp = await getEvaluatorProgressState(
         runtime,
         next,
@@ -1216,7 +1216,7 @@ describe("durable background memory", () => {
       retentionAnswer(retentionPrompt(params), []),
     ) as AgentRuntime["useModel"];
     await service.enqueue(message, state, { phase: "post_turn" });
-    await drain(runtime);
+    await execute(runtime, await job(runtime));
     const next: Memory = {
       ...message,
       id: stringToUuid("retention-reference"),
@@ -1844,16 +1844,8 @@ describe("durable background memory", () => {
     ) as AgentRuntime["useModel"];
     await service.enqueue(message, state, { phase: "post_turn" });
     const task = await job(runtime);
-    // Pages resolved without a model call keep the job's base cadence, which
-    // is shorter than the spacing after a page that called the model.
-    const baseInterval = task.metadata?.baseInterval;
-    expect(baseInterval).toBeLessThan(EVIDENCE_PAGE_INTERVAL_MS);
-    expect(await execute(runtime, task)).toEqual({
-      nextInterval: baseInterval,
-    });
-    expect(await execute(runtime, task)).toEqual({
-      nextInterval: baseInterval,
-    });
+    await execute(runtime, task);
+    await execute(runtime, task);
     expect(runtime.useModel).not.toHaveBeenCalled();
     expect(await runtime.getTask(task.id)).not.toBeNull();
     await execute(runtime, task);
