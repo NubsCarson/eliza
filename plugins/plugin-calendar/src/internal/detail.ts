@@ -33,24 +33,6 @@ export function messageText(message: Memory): string {
   return typeof text === "string" ? text : "";
 }
 
-/**
- * The lowercase words the user wrote. An address or an identifier stays one
- * word; punctuation around it is dropped.
- */
-export function userTextTokens(
-  texts: ReadonlyArray<string | null | undefined>,
-): Set<string> {
-  return new Set(
-    texts
-      .filter((text): text is string => typeof text === "string")
-      .join("\n")
-      .toLowerCase()
-      .split(/[^\p{L}\p{N}@._+-]+/u)
-      .map((token) => token.replace(/^[._+-]+|[._+-]+$/g, ""))
-      .filter((token) => token.length > 0),
-  );
-}
-
 export function detailString(
   details: Record<string, unknown> | undefined,
   key: string,

@@ -71,7 +71,6 @@ import {
   sanitizeCalendarId,
   sanitizeWindowPreset,
   toActionData,
-  userTextTokens,
 } from "../internal/detail.js";
 import {
   ELIZA_CALENDAR_GRANT_ID,
@@ -88,10 +87,7 @@ import {
   formatNextEventContextForUser,
 } from "../internal/format.js";
 import { GOOGLE_CONNECTOR_ACCOUNT_GRANT_PREFIX } from "../internal/google-delegates.js";
-import {
-  parseCalendarNoteSource,
-  plannerNoteSourceHasOrigin,
-} from "../internal/note-source.js";
+import { parseCalendarNoteSource } from "../internal/note-source.js";
 import {
   describeRecurrence,
   normalizeRecurrenceScope,
@@ -4683,7 +4679,16 @@ export function userAuthorizedCalendarAttendees(
 } {
   const notAdded: string[] = [];
   if (!attendees?.length) return { attendees: undefined, notAdded };
-  const words = userTextTokens(userTexts);
+  const spoken = userTexts
+    .filter((text): text is string => typeof text === "string")
+    .join("\n")
+    .toLowerCase();
+  const words = new Set(
+    spoken
+      .split(/[^\p{L}\p{N}@._+-]+/u)
+      .map((token) => token.replace(/^[._+-]+|[._+-]+$/g, ""))
+      .filter((token) => token.length > 0),
+  );
   const kept: CreateLifeOpsCalendarEventAttendee[] = [];
   for (const attendee of attendees) {
     const email = attendee.email.trim().toLowerCase();
@@ -5592,36 +5597,6 @@ const calendarAction: CalendarHandlerAction = {
       if (subaction === "create_event") {
         // Reject malformed generated arguments before any lookup or model extraction.
         normalizeCalendarAttendees(details);
-        const authorizingUserTexts = calendarAuthorizingUserTexts(
-          state,
-          message,
-        );
-        // Note provenance is copied from a Notes read, never authored by the
-        // planner.
-        const sourceNoteHasOrigin = plannerNoteSourceHasOrigin(
-          details?.sourceNote,
-          (options as HandlerOptions | undefined)?.actionContext
-            ?.previousResults,
-          authorizingUserTexts,
-        );
-        if (details?.sourceNote != null && !sourceNoteHasOrigin) {
-          // Nothing read or named a note, so this is not the user's
-          // provenance; omit it exactly as the update path omits planner fields.
-          runtime.logger.warn(
-            {
-              src: "action:calendar",
-              messageId: message.id,
-              roomId: message.roomId,
-              noteId: userReferenceLogView(
-                JSON.stringify(
-                  (details?.sourceNote as { noteId?: unknown } | undefined)
-                    ?.noteId ?? null,
-                ),
-              ),
-            },
-            "Ignoring planner-authored calendar sourceNote: no Notes read or user-named note grounds it",
-          );
-        }
         const calendarContext = await loadCreateEventCalendarContext(
           service,
           details,
@@ -5679,7 +5654,6 @@ const calendarAction: CalendarHandlerAction = {
         const createEventBuild = buildCreateEventRequest({
           details: {
             ...details,
-            sourceNote: sourceNoteHasOrigin ? details?.sourceNote : undefined,
             grantId: destination.key.grantId,
             calendarId: destination.key.calendarId,
             side: destination.key.side,
@@ -5687,7 +5661,7 @@ const calendarAction: CalendarHandlerAction = {
           extractedDetails,
           explicitTitle,
           inferredTitle,
-          authorizingUserTexts,
+          authorizingUserTexts: calendarAuthorizingUserTexts(state, message),
           // The outer planner identifies CALENDAR and supplies hints; this
           // domain-specific extraction has the authoritative calendar context,
           // timezone, and local-date anchors needed to normalize wall time.

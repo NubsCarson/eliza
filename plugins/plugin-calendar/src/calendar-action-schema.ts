@@ -207,8 +207,6 @@ export const CALENDAR_DETAILS_PARAMETER_SCHEMA: ActionParameterSchema = {
       type: "array",
       items: { type: "string" },
     },
-    // Shape only: the create handler grounds the reference before the service
-    // validates it strictly.
     sourceNote: {
       type: "object",
       description:
@@ -216,8 +214,9 @@ export const CALENDAR_DETAILS_PARAMETER_SCHEMA: ActionParameterSchema = {
       properties: {
         agentId: { type: "string" },
         noteId: { type: "string" },
-        contentHash: { type: "string" },
+        contentHash: { type: "string", pattern: "^[a-f0-9]{64}$" },
       },
+      required: ["agentId", "noteId", "contentHash"],
       additionalProperties: false,
     },
     attendees: {
