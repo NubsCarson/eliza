@@ -53,8 +53,7 @@ export interface MessageProcessingOptions {
 	/**
 	 * Called at most once when Stage 1 commits the turn to a response; never
 	 * for IGNORE/STOP or gated turns. Presence only: it carries no content and
-	 * persists nothing. Hosts may start a typing indicator; callback failures
-	 * are diagnostic-only.
+	 * persists nothing. Hosts may start a typing indicator.
 	 */
 	onResponseDecision?: () => void;
 	/**
