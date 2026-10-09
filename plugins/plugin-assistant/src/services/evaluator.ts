@@ -797,6 +797,9 @@ export class EvaluatorService extends BaseService {
   ): Promise<EvaluatorRunResult> {
     if (options.phase !== "post_turn") return this.run(message, state, options);
     await this.enqueueBackground(message, state, options);
+    // The run waits for the evaluators below, so a plain turn queues only the
+    // durable job and adds no model call after delivery.
+    if (options.semanticSignal === false) return this.skippedResult();
     return this.runSelected(
       this.runtime.evaluators.filter((entry) => !this.isBackground(entry)),
       message,

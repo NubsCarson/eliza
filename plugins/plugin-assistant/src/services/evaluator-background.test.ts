@@ -803,10 +803,16 @@ describe("durable background memory", () => {
     async (channelType, enabled) => {
       const { runtime, service, message } = await setup();
       await runtime.registerPlugin(createAdvancedMemoryPlugin());
-      // With the reflection and experience lanes live, a plain turn must leave
-      // the history review as the job's only model section.
+      // With the reflection, experience and an always-ready non-background lane
+      // live, a plain turn must leave the history review as its only model section.
       runtime.services.set("EXPERIENCE", [new ExperienceService(runtime)]);
       for (const entry of advancedEvaluators) runtime.registerEvaluator(entry);
+      runtime.registerEvaluator({
+        ...evaluator(),
+        name: "afterDelivery",
+        background: false,
+        incremental: false,
+      });
       const source = {
         ...message,
         content: { ...message.content, channelType },
