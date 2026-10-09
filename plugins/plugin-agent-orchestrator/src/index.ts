@@ -58,10 +58,6 @@ import { TaskSupervisorService } from "./services/task-supervisor-service.js";
 import { TaskWatchdogService } from "./services/task-watchdog-service.js";
 import { detectOrchestratorTerminalSupport } from "./services/terminal-capabilities.js";
 import {
-  boundedExcerpt,
-  boundedTranscriptExcerpt,
-} from "./services/transcript-sanitizer.js";
-import {
   type AcpToolCall,
   TERMINAL_SESSION_STATUSES,
 } from "./services/types.js";
@@ -828,13 +824,13 @@ export function extractCompletionSummary(raw: string): string {
 }
 /**
  * Prompt for the LLM-driven progress heartbeat. The model gets the
- * bounded captured session output and must reply with one short sentence
+ * complete captured session output and must reply with one short sentence
  * describing what the sub-agent is doing right now — the same kind of
  * concise status the parent agent would give the user when asked "where
  * are you?".
  */
 const HEARTBEAT_SUMMARY_PROMPT = `Thin progress reporter for an autonomous coding sub-agent.
-Below is the captured activity, newest last; a cut is marked with what it omitted. It may include:
+Below is the complete captured activity. It may include:
 - prose narration the sub-agent wrote ("Now let me build...")
 - a list of CONCRETE tool calls with args (in source order), e.g. \`Read(…/site/index.html)\`, \`Bash(wrangler pages deploy)\`, \`Edit(…/styles.css)\`, \`Grep("color-accent")\`
 
@@ -847,20 +843,8 @@ Rules:
 - NEVER say "no narration provided", "cannot assess", "investigating", "running terminal commands" (too generic) — the tool list always has specifics.
 - No prefix, no markdown, no quotes. Just the sentence.
 
-Captured activity:
+Complete captured activity:
 {tail}`;
-/**
- * Heartbeat summarizer input bounds. The line says what the sub-agent is doing
- * now, so the prompt carries the newest activity: tool-output bodies as short
- * excerpts and the activity and tool list kept mostly from their ends, each cut
- * stating what it omitted.
- */
-const HEARTBEAT_TOOL_OUTPUT_CHARS = 400;
-const HEARTBEAT_ACTIVITY_HEAD_CHARS = 1_000;
-const HEARTBEAT_ACTIVITY_TAIL_CHARS = 8_000;
-const HEARTBEAT_TOOLS_HEAD_CHARS = 500;
-const HEARTBEAT_TOOLS_TAIL_CHARS = 2_500;
-
 /**
  * Normalize a raw ACP `title` into either an informative noun or the empty
  * string. The upstream `stringifyMaybe` serializer turns a missing title
@@ -984,8 +968,6 @@ function registerProgressHook(runtime: IAgentRuntime): () => void {
   const heartbeatTimers = new Map<string, NodeJS.Timeout>();
   const lastHeartbeatPostAt = new Map<string, number>();
   const lastHeartbeatSummary = new Map<string, string>();
-  // The activity each session's last heartbeat summary was written from.
-  const lastHeartbeatPrompt = new Map<string, string>();
   // Track tool invocation history per session. claude-agent-sdk fires
   // `tool_running` events with a title (Bash/Read/Edit/...) but the
   // session output buffer stays empty until each tool reaches a terminal
@@ -1056,7 +1038,7 @@ function registerProgressHook(runtime: IAgentRuntime): () => void {
   // Last "ack"-mode spawn ACK time per ROOM (`${source}::${roomId}`). One user
   // turn frequently fans out into several sub-agent sessions — a re-spawn, or a
   // multi-file build that spawns more than once — and ackedSessions is per
-  // SESSION, so each would post its own spawn ack.
+  // SESSION, so each would post its own spawn ack (the duplicate-ack nubs saw).
   // Suppressing a sibling session's ACK when the room already acked
   // within this window collapses one turn to a single ACK; a genuinely new
   // request after the window still gets its own.
@@ -1225,20 +1207,6 @@ function registerProgressHook(runtime: IAgentRuntime): () => void {
   // fires a few hundred ms early (timer drift) still considers the
   // window elapsed.
   const HEARTBEAT_DEBOUNCE_MS = 500;
-  // A progress line for an existing session is discarded in two cases, so a
-  // heartbeat tick checks this before it pays for a model call.
-  const progressLineWouldBeDiscarded = (sessionId: string): boolean => {
-    // "ack" mode: the spawn ACK posts once and is never edited afterward, so
-    // the completion-evaluator synthesis is the separate final message.
-    if (progressPolicy.mode === "ack" && ackedSessions.has(sessionId)) {
-      return true;
-    }
-    // A target with neither threads nor edits (SMS, plain stdio) would get a
-    // fresh message per line; after the spawn ack, narration stays
-    // off-channel until the final completion or failure message.
-    const state = progressBySession.get(sessionId);
-    return state !== undefined && !state.thread && !state.canEdit;
-  };
   const startHeartbeat = (
     sessionId: string,
     label: string,
@@ -1268,10 +1236,9 @@ function registerProgressHook(runtime: IAgentRuntime): () => void {
         const now = Date.now();
         if (lastPost && now - lastPost < intervalMs - HEARTBEAT_DEBOUNCE_MS)
           return;
-        if (progressLineWouldBeDiscarded(sessionId)) return;
-        // LLM-summarized heartbeat. Read the session output, bound it to
-        // its newest activity, and ask the small text model for one short
-        // progress sentence.
+        // LLM-summarized heartbeat. Read recent session output, strip
+        // raw tool transcript bodies (keeping `[Tool: NAME]` headers),
+        // ask the small text model for one short progress sentence.
         // CRITICAL: if there is no useful content to summarize, SKIP
         // the post entirely. A repeating "still working" line is more
         // annoying than silence — the user can always invoke
@@ -1282,12 +1249,7 @@ function registerProgressHook(runtime: IAgentRuntime): () => void {
               // to "" so the tick is skipped rather than posting a false status.
               await acp.getSessionOutput(sessionId).catch(() => "")
             : "";
-        const cleaned = boundedTranscriptExcerpt(raw, {
-          maxBodyChars: HEARTBEAT_TOOL_OUTPUT_CHARS,
-          headChars: HEARTBEAT_ACTIVITY_HEAD_CHARS,
-          tailChars: HEARTBEAT_ACTIVITY_TAIL_CHARS,
-          reference: `session ${sessionId} output`,
-        });
+        const cleaned = raw;
         const tools = toolHistory.get(sessionId) ?? [];
         // Skip if we genuinely have nothing — neither narration nor any
         // recorded tool call. That happens in the very first seconds
@@ -1296,24 +1258,13 @@ function registerProgressHook(runtime: IAgentRuntime): () => void {
         if (cleaned.trim().length === 0 && tools.length === 0) return;
         const toolsLine =
           tools.length > 0
-            ? `\nTools the sub-agent has called (in source order): ${boundedExcerpt(
-                tools.map((t) => t.formatted).join(", "),
-                {
-                  headChars: HEARTBEAT_TOOLS_HEAD_CHARS,
-                  tailChars: HEARTBEAT_TOOLS_TAIL_CHARS,
-                  reference: `session ${sessionId} tool_running events`,
-                },
-              )}`
+            ? `\nTools the sub-agent has called (in source order): ${tools.map((t) => t.formatted).join(", ")}`
             : "";
         const filledPrompt = HEARTBEAT_SUMMARY_PROMPT.replace(
           "{tail}",
           () =>
             `${cleaned}${toolsLine}`.trim() || "(no narration captured yet)",
         );
-        // No new output or tool call since the last summary: the model could
-        // only restate it, and an identical line is dropped below anyway.
-        // Quiet stretches (a long think) cost one call, not one per tick.
-        if (lastHeartbeatPrompt.get(sessionId) === filledPrompt) return;
         const summary = await runtime
           .useModel(ModelType.TEXT_SMALL, {
             prompt: filledPrompt,
@@ -1323,7 +1274,6 @@ function registerProgressHook(runtime: IAgentRuntime): () => void {
           .catch(() => "");
         const trimmedSummary = summary.trim().replace(/\s+/g, " ");
         if (trimmedSummary.length === 0) return;
-        lastHeartbeatPrompt.set(sessionId, filledPrompt);
         // Dedupe: if the LLM produced the same line as last tick (modulo
         // case/punctuation), skip the post — silence beats a stream of
         // identical lines.
@@ -1354,7 +1304,6 @@ function registerProgressHook(runtime: IAgentRuntime): () => void {
     }
     lastHeartbeatPostAt.delete(sessionId);
     lastHeartbeatSummary.delete(sessionId);
-    lastHeartbeatPrompt.delete(sessionId);
   };
   // Generate the one-line "ack"-mode spawn acknowledgement via the small text
   // model — in the character's own voice and the user's language (see
@@ -1532,7 +1481,11 @@ function registerProgressHook(runtime: IAgentRuntime): () => void {
     if (progressPolicy.mode === "silent") return;
     const text = sanitizePlannerText(rawText);
     const state = progressBySession.get(sessionId);
-    if (progressLineWouldBeDiscarded(sessionId)) {
+    // "ack" mode: the spawn ACK posts once (first emit); never edit it
+    // afterward. Once the main message exists, suppress every subsequent progress
+    // emit so the ACK stays untouched and the completion-evaluator synthesis is
+    // the separate final message — no in-place editing of the channel message.
+    if (progressPolicy.mode === "ack" && ackedSessions.has(sessionId)) {
       if (state) state.lastText = text;
       return;
     }
@@ -1564,6 +1517,17 @@ function registerProgressHook(runtime: IAgentRuntime): () => void {
     }
     const displayText =
       progressPolicy.mode === "threaded" ? text : compactProgressText(text);
+    // Silent-narration mode for capability-poor surfaces. When the target
+    // supports neither threads nor edits (Twitter/X DM, SMS, plain stdio),
+    // every emitProgress would otherwise produce a fresh message. After
+    // the initial 🚀 spawn ack there is nothing useful to say mid-task
+    // without spamming the user — suppress the post and keep narration
+    // off-channel. The user still sees the spawn ack and the final ✅/❌
+    // message from markTaskComplete / markTaskFailed.
+    if (state && !state.thread && !state.canEdit) {
+      state.lastText = text;
+      return;
+    }
     try {
       // Resolve the outbound connector target (channelId/serverId) up front so
       // every send below routes the same way the swarm-synthesis completion
@@ -2322,7 +2286,6 @@ function registerProgressHook(runtime: IAgentRuntime): () => void {
     delayedProgressFirstSeenAt.clear();
     lastHeartbeatPostAt.clear();
     lastHeartbeatSummary.clear();
-    lastHeartbeatPrompt.clear();
     toolHistory.clear();
     progressBySession.clear();
     threadCacheByKey.clear();
