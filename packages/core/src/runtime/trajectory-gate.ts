@@ -1,7 +1,5 @@
 /** Shared trajectory-persistence policy. Production, tests, and protected profiles default off; explicit operator settings control persistence. */
 
-import { parseNonNegativeInteger } from "../utils/number-parsing.ts";
-
 const TRUTHY = new Set(["1", "true", "yes", "on"]);
 
 /**
@@ -69,19 +67,4 @@ export function resolveTrajectoryGate(
 	}
 
 	return { enabled: true, reason: "dev-default-on" };
-}
-
-const DEFAULT_TRAJECTORY_WRITE_DELAY_MS = 5_000;
-
-/**
- * How long a queued trajectory write waits for the turn's later records to
- * join it (`ELIZA_TRAJECTORY_WRITE_DELAY_MS`; 0 writes each record at once).
- * The database capture queue and the file recorder both read it here, so the
- * two stores share one default and one parse.
- */
-export function resolveTrajectoryWriteDelayMs(): number {
-	return parseNonNegativeInteger(
-		process.env.ELIZA_TRAJECTORY_WRITE_DELAY_MS,
-		DEFAULT_TRAJECTORY_WRITE_DELAY_MS,
-	);
 }

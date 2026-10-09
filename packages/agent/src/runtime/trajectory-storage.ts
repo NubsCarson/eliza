@@ -826,11 +826,11 @@ const pendingCaptureBatches = new WeakMap<
 
 /**
  * Captures leave the reply path as one load and one write per batch rather
- * than a transaction per record. A batch waits at its owner's queue tail
- * (ELIZA_TRAJECTORY_WRITE_DELAY_MS, default 5 s); any other write on that
- * owner, a flush, a detail read, terminalization or shutdown starts it at once.
- * List, statistics, export and step-page reads do not start it, so they can
- * trail an active trajectory by that delay.
+ * than a transaction per record. A batch waits at its owner's queue tail for
+ * the deferred-write delay; any other write on that owner, a flush, a detail
+ * read, terminalization or shutdown starts it at once. List, statistics,
+ * export and step-page reads do not start it, so they can trail an active
+ * trajectory by that delay.
  */
 function enqueueTrajectoryCapture(
   runtime: IAgentRuntime,
