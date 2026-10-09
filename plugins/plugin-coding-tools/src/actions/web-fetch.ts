@@ -124,123 +124,36 @@ const WEB_FETCH_MAX_BYTES = 256 * 1024;
  * gets a larger ceiling; a larger body is refused.
  */
 const WEB_FETCH_MAX_JSON_BYTES = 8 * 1024 * 1024;
-/** Characters an extract built from several paths may hold. */
-const MAX_JSON_EXTRACT_RESULT_CHARS = 8_388_608;
 /**
  * Paths one extract list is read for. Each miss is reported in the result, so
  * the list is bounded.
  */
 const MAX_JSON_EXTRACT_PATHS = 32;
 
-/** Index of the quote closing the JSON string literal opened at `open`. */
-function closingQuoteIndex(path: string, open: number): number {
-  for (let index = open + 1; index < path.length; index++) {
-    if (path[index] === "\\") index++;
-    else if (path[index] === '"') return index;
-  }
-  return -1;
-}
-
 /**
- * A bare `*` segment: every item of an array, or every value of an object.
- * A key that is literally "*" is spelled as the string literal `"*"`.
+ * Splits an extract path into property keys: dotted keys, with `$`, `[n]` and
+ * `[*]` read as their dotted form (`$.items[2].name` is `items.2.name`). A `*`
+ * key maps over every array item or object value.
  */
-const ANY_SEGMENT: unique symbol = Symbol("*");
-type PathSegment = string | typeof ANY_SEGMENT;
-
-/**
- * Splits an extract path into property keys. A segment is bare text up to the
- * next "." or, with `quotedSegments`, a JSON string literal: the spelling
- * jsonOutline gives a key outside [\w$-] (`reactions."+1"`, `"a.b"`,
- * `"say \"hi\""`), so every outline path resolves exactly as written. A
- * segment that opens a quote but is not one whole literal stays bare text.
- */
-function splitExtractPath(
-  path: string,
-  quotedSegments: boolean,
-): PathSegment[] | undefined {
-  if (path.length === 0 || path.length > MAX_JSON_EXTRACT_PATH_LENGTH)
+function splitExtractPath(path: string): string[] | undefined {
+  const dotted = path
+    .replace(/^\$(?=\.|\[|$)/, "")
+    .replace(/\[(\d+|\*)\]/g, ".$1")
+    .replace(/^\./, "");
+  if (dotted.length === 0 || dotted.length > MAX_JSON_EXTRACT_PATH_LENGTH)
     return undefined;
-  const keys: PathSegment[] = [];
-  let start = 0;
-  for (;;) {
-    let key: PathSegment | undefined;
-    let end = -1;
-    const close =
-      quotedSegments && path[start] === '"'
-        ? closingQuoteIndex(path, start)
-        : -1;
-    if (
-      close !== -1 &&
-      (close + 1 === path.length || path[close + 1] === ".")
-    ) {
-      try {
-        key = JSON.parse(path.slice(start, close + 1)) as string;
-        end = close + 1;
-      } catch {
-        // error-policy:J3 not a JSON string literal (e.g. a bad escape), so
-        // the segment is read as bare text like any other.
-        key = undefined;
-      }
-    }
-    if (key === undefined) {
-      const dot = path.indexOf(".", start);
-      end = dot === -1 ? path.length : dot;
-      key = path.slice(start, end);
-      if (key.length === 0) return undefined;
-      if (key === "*") key = ANY_SEGMENT;
-    }
-    if (typeof key === "string" && key.length > MAX_JSON_EXTRACT_SEGMENT_LENGTH)
-      return undefined;
-    keys.push(key);
-    if (keys.length > MAX_JSON_EXTRACT_DEPTH) return undefined;
-    if (end === path.length) return keys;
-    start = end + 1;
-  }
-}
-
-/** The extract path that names `keys`; the inverse of splitExtractPath. */
-function formatExtractPath(keys: readonly PathSegment[]): string {
-  return keys
-    .map((key) =>
-      key === ANY_SEGMENT
-        ? "*"
-        : /^[\w$-]+$/.test(key)
-          ? key
-          : JSON.stringify(key),
+  const keys = dotted.split(".");
+  if (
+    keys.length > MAX_JSON_EXTRACT_DEPTH ||
+    keys.some(
+      (key) => key.length === 0 || key.length > MAX_JSON_EXTRACT_SEGMENT_LENGTH,
     )
-    .join(".");
+  )
+    return undefined;
+  return keys;
 }
 
-/**
- * Splits `extract` on the commas that separate paths, leaving a comma inside
- * a quoted segment (`"a,b".c`) to that segment.
- */
-function splitExtractList(extract: string): string[] {
-  const paths: string[] = [];
-  let start = 0;
-  let segmentStart = true;
-  for (let index = 0; index < extract.length; index++) {
-    const char = extract[index];
-    if (char === '"' && segmentStart) {
-      const close = closingQuoteIndex(extract, index);
-      if (close !== -1) {
-        index = close;
-        segmentStart = false;
-        continue;
-      }
-    }
-    if (char === ",") {
-      paths.push(extract.slice(start, index));
-      start = index + 1;
-    }
-    if (char !== " ") segmentStart = char === "," || char === ".";
-  }
-  paths.push(extract.slice(start));
-  return paths.map((path) => path.trim()).filter((path) => path.length > 0);
-}
-
-type PathResolution = { value: unknown } | { miss: string; depth: number };
+type PathResolution = { value: unknown } | { miss: string };
 
 /**
  * Walks `keys` from `root`. `*` maps the rest of the path over every item of
@@ -250,33 +163,31 @@ type PathResolution = { value: unknown } | { miss: string; depth: number };
  */
 function resolveJsonKeys(
   root: unknown,
-  keys: readonly PathSegment[],
+  keys: readonly string[],
 ): PathResolution {
   const missAt = (at: number, current: unknown): PathResolution => {
-    const key = keys[at] as PathSegment;
-    const where =
-      at === 0 ? "the response root" : formatExtractPath(keys.slice(0, at));
+    const key = keys[at] as string;
+    const where = at === 0 ? "the response root" : keys.slice(0, at).join(".");
     const wanted =
-      key === ANY_SEGMENT
+      key === "*"
         ? "items"
         : Array.isArray(current) && /^\d+$/.test(key)
           ? `index ${key}`
           : JSON.stringify(key);
     const mapped =
-      Array.isArray(current) && key !== ANY_SEGMENT && !/^\d+$/.test(key)
-        ? `; ${formatExtractPath([...keys.slice(0, at), ANY_SEGMENT, ...keys.slice(at)])} reads it from every item`
+      Array.isArray(current) && key !== "*" && !/^\d+$/.test(key)
+        ? `; ${[...keys.slice(0, at), "*", ...keys.slice(at)].join(".")} reads it from every item`
         : "";
     return {
       miss: `${where} is ${describeJsonValue(current)} with no ${wanted}${mapped}`,
-      depth: at,
     };
   };
   const walk = (current: unknown, at: number): PathResolution => {
     if (at === keys.length) return { value: current };
     if (current === null || typeof current !== "object")
       return missAt(at, current);
-    const key = keys[at] as PathSegment;
-    if (key === ANY_SEGMENT) {
+    const key = keys[at] as string;
+    if (key === "*") {
       const entries: [string, unknown][] = Array.isArray(current)
         ? current.map((item, index) => [String(index), item])
         : Object.entries(current as Record<string, unknown>);
@@ -310,47 +221,26 @@ function resolveJsonKeys(
   return walk(root, 0);
 }
 
-/**
- * Resolves an extract path in the outline's own syntax first. A path that
- * misses is then read with every "." as a separator (a key that really begins
- * with a quote keeps its literal meaning), and last as a JSONPath spelling of
- * array items (`current_condition[0]`, `$.items[2].name`, `$[*].name`), so a
- * key that really contains brackets is never reinterpreted while it exists.
- * A miss reports the reading that got furthest.
- */
+/** Resolves one extract path, or says where it stopped. */
 function resolveExtractPath(
   root: unknown,
   path: string,
-): { value: unknown; keys: PathSegment[] } | { miss: string; depth: number } {
-  const dotted = path
-    .replace(/^\$(?=\.|\[|$)/, "")
-    .replace(/\[(\d+|\*)\]/g, ".$1")
-    .replace(/^\./, "");
-  const candidates = [
-    splitExtractPath(path, true),
-    path.includes('"') ? splitExtractPath(path, false) : undefined,
-    dotted !== path ? splitExtractPath(dotted, true) : undefined,
-  ];
-  let furthest: { miss: string; depth: number } | undefined;
-  for (const keys of candidates) {
-    if (!keys) continue;
-    const resolved = resolveJsonKeys(root, keys);
-    if ("value" in resolved) return { value: resolved.value, keys };
-    if (!furthest || resolved.depth > furthest.depth) furthest = resolved;
-  }
-  return (
-    furthest ?? {
+): { value: unknown; keys: string[] } | { miss: string } {
+  const keys = splitExtractPath(path);
+  if (!keys) {
+    return {
       miss: `not a valid path (an empty segment, over ${MAX_JSON_EXTRACT_DEPTH} segments, a segment over ${MAX_JSON_EXTRACT_SEGMENT_LENGTH} characters, or over ${MAX_JSON_EXTRACT_PATH_LENGTH} characters)`,
-      depth: -1,
-    }
-  );
+    };
+  }
+  const resolved = resolveJsonKeys(root, keys);
+  return "value" in resolved ? { value: resolved.value, keys } : resolved;
 }
 
 interface ExtractedBody {
   value: string;
   kind: "html" | "json" | "text";
   extractResolved?: boolean;
-  /** Outline-syntax path of the single JSON value `value` holds. */
+  /** Extract path of the single JSON value `value` holds. */
   extractPath?: string;
   /** `value` was built by extract: a `*` mapping or several paths. */
   extractBuilt?: boolean;
@@ -361,55 +251,52 @@ interface ExtractedBody {
 }
 
 /**
- * Applies `extract` to parsed JSON. One path (tried whole first, so a key
- * that really contains a comma keeps its meaning) yields its value; several
- * comma-separated paths yield an object keyed by path as written. The built
- * object is held to MAX_JSON_EXTRACT_RESULT_CHARS so repeated paths cannot
- * multiply the body; a path that would pass it is reported, not dropped.
- * Only the first MAX_JSON_EXTRACT_PATHS paths are read; the rest are reported
- * as one entry, so the misses stay as small as the list allowed.
+ * Applies `extract` to parsed JSON. One path yields its value; several
+ * comma-separated paths yield an object keyed by path as written. Only the
+ * first MAX_JSON_EXTRACT_PATHS paths are read; the rest are reported as one
+ * entry, so the misses stay as small as the list allowed.
  */
 function extractJson(parsed: unknown, extract: string): ExtractedBody {
-  const whole = resolveExtractPath(parsed, extract);
-  if ("value" in whole) {
-    const extractPath = formatExtractPath(whole.keys);
+  const listed = [
+    ...new Set(
+      extract
+        .split(",")
+        .map((path) => path.trim())
+        .filter(Boolean),
+    ),
+  ];
+  if (listed.length < 2) {
+    const path = listed[0] ?? extract;
+    const resolved = resolveExtractPath(parsed, path);
+    if ("miss" in resolved) {
+      return {
+        value: JSON.stringify(parsed),
+        kind: "json",
+        extractResolved: false,
+        extractMisses: { [path]: resolved.miss },
+        outline: jsonOutline(parsed, ""),
+      };
+    }
+    const extractPath = resolved.keys.join(".");
     return {
-      value: JSON.stringify(whole.value),
+      value: JSON.stringify(resolved.value),
       kind: "json",
       extractResolved: true,
-      ...(whole.keys.includes(ANY_SEGMENT)
+      ...(resolved.keys.includes("*")
         ? { extractBuilt: true }
-        : { extractPath, outline: jsonOutline(whole.value, extractPath) }),
+        : { extractPath, outline: jsonOutline(resolved.value, extractPath) }),
     };
-  }
-  const listed = [...new Set(splitExtractList(extract))];
-  // One path with stray commas ("tag_name,") reads as that path.
-  if (listed.length === 1 && listed[0] !== extract) {
-    return extractJson(parsed, listed[0] as string);
   }
   const paths = listed.slice(0, MAX_JSON_EXTRACT_PATHS);
   const misses = new Map<string, string>();
   const entries: string[] = [];
-  if (paths.length < 2) misses.set(extract, whole.miss);
-  else {
-    let chars = 2;
-    for (const path of paths) {
-      const resolved = resolveExtractPath(parsed, path);
-      if ("miss" in resolved) {
-        misses.set(path, resolved.miss);
-        continue;
-      }
-      const entry = `${JSON.stringify(path)}:${JSON.stringify(resolved.value)}`;
-      if (chars + entry.length + 1 > MAX_JSON_EXTRACT_RESULT_CHARS) {
-        misses.set(
-          path,
-          `not included: with it the extract result would pass ${MAX_JSON_EXTRACT_RESULT_CHARS} characters; ask for it in a call of its own`,
-        );
-        continue;
-      }
-      entries.push(entry);
-      chars += entry.length + 1;
+  for (const path of paths) {
+    const resolved = resolveExtractPath(parsed, path);
+    if ("miss" in resolved) {
+      misses.set(path, resolved.miss);
+      continue;
     }
+    entries.push(`${JSON.stringify(path)}:${JSON.stringify(resolved.value)}`);
   }
   const unread = listed.length - paths.length;
   if (unread > 0) {
@@ -585,12 +472,16 @@ function jsonOutline(value: unknown, basePath: string): string {
         : []
       : Object.entries(value as Record<string, unknown>);
     for (const [key, child] of children) {
-      if (lines.length > JSON_OUTLINE_MAX_PATHS) {
+      // A key extract cannot address is counted, not listed.
+      if (
+        lines.length > JSON_OUTLINE_MAX_PATHS ||
+        key === "" ||
+        /[.,]/.test(key)
+      ) {
         unlisted++;
         continue;
       }
-      const segment = formatExtractPath([key]);
-      const childPath = path ? `${path}.${segment}` : segment;
+      const childPath = path ? `${path}.${key}` : key;
       lines.push(`${childPath}: ${describeJsonValue(child)}`);
       queue.push({ path: childPath, value: child, depth: depth + 1 });
     }
@@ -677,7 +568,7 @@ function pagedBodyResult(body: FetchedBody, offset: number): ActionResult {
         ? ` This body is what extract ${JSON.stringify(body.extract)} built; to shorten it, ask for fewer or deeper paths, or an index in place of *.`
         : body.extractPath
           ? ` This body is the JSON value at extract path ${body.extractPath}. To read one field of it whole instead, pass extract with the field's full path from the response root (${body.extractPath}.<field path>, array indexes as numbers).`
-          : ' To read only the fields you need instead, pass extract: a dotted path (array indexes as numbers, e.g. "0.name"), * for every item ("*.name"), or several paths comma-separated ("*.name, *.id").';
+          : "";
   const cutNote = body.cut
     ? ` The response body is larger than the ${WEB_FETCH_MAX_BYTES}-byte read ceiling for HTML and text: only its first ${total} characters were kept for paging; nothing after them was read. To get the rest, request a more specific URL.`
     : "";
@@ -754,7 +645,7 @@ export const webFetchAction: Action = {
     {
       name: "extract",
       description:
-        'Optional JSON fields to return instead of the whole JSON body. A dotted path, array indexes as numbers (0.name); * maps over every array item or object value (*.tag_name), so never list indexes one by one; several paths comma-separated return an object keyed by path ("*.tag_name, *.prerelease"). Quote a key with "." or "," as a JSON string ("a.b").',
+        'Optional JSON fields to return instead of the whole JSON body. A dotted path, array indexes as numbers (0.name); * maps over every array item or object value (*.tag_name), so never list indexes one by one; several paths comma-separated return an object keyed by path ("*.tag_name, *.prerelease").',
       required: false,
       schema: { type: "string" },
     },
