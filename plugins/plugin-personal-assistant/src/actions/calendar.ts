@@ -1836,7 +1836,7 @@ export const calendarAction: Action & {
     {
       name: "queries",
       description:
-        "Additional event-content filters for search_events, combined with query; never dates.",
+        "Optional event-content filters for search_events. Combined/deduped. Do not use dates as keywords; an unfiltered agenda uses feed with time bounds.",
       required: false,
       subactions: ["search_events", "trip_window"],
       schema: { type: "array" as const, items: { type: "string" as const } },
@@ -1844,6 +1844,7 @@ export const calendarAction: Action & {
     {
       name: "details",
       description:
+        "For feed/search_events: use details.date and optional inclusive endDate for whole dates; use timeMin/timeMax for partial days. " +
         "Read-window and event fields; title and the check_availability/propose_times/update_preferences fields stay top-level. " +
         "For a move or reschedule the time the user names ('to 6pm') is the new start (e.g. 2026-09-10T18:00:00 with timeZone); keep the event's previous duration for end unless the user gives a new end.",
       descriptionCompressed:
@@ -1863,7 +1864,7 @@ export const calendarAction: Action & {
     {
       name: "durationMinutes",
       description:
-        "Top-level requested length in minutes. check_availability: the user's duration with startAt, omitting endAt; code calculates the end. propose_times: each suggested slot's length (legacy callers).",
+        "Requested length in minutes. For check_availability, supply the user's duration directly with startAt and omit endAt; code calculates the end. For propose_times, this is each suggested slot's length for legacy callers. Top-level field, not inside details.",
       required: false,
       subactions: ["propose_times", "check_availability"],
       schema: { type: "number" },
@@ -1871,7 +1872,7 @@ export const calendarAction: Action & {
     {
       name: "duration",
       description:
-        "Proposes slots without changing events. For a new event, supply minutes only. Use existingEventQuery only to reschedule an event already on the calendar, never for a new event's title, plus minutes when changing its duration.",
+        "For a new event, supply minutes only. Use existingEventQuery only to reschedule an event already on the calendar, never for a new event's title. Also supply minutes when changing that existing event's duration. This proposes slots without changing events.",
       required: false,
       subactions: ["propose_times"],
       schema: {
@@ -1928,7 +1929,7 @@ export const calendarAction: Action & {
     {
       name: "windowEnd",
       description:
-        "propose_times latest local clock, in the same format as windowStart.",
+        "propose_times latest local clock, YYYY-MM-DDTHH:mm:ss without offset or Z. Code applies timeZone; do not convert to UTC.",
       required: false,
       subactions: ["propose_times"],
       schema: { type: "string" as const },
@@ -1953,7 +1954,7 @@ export const calendarAction: Action & {
     {
       name: "endAt",
       description:
-        "Explicit check_availability end, ISO-8601; top-level. Omit when supplying durationMinutes; if both are supplied they must agree.",
+        "TOP-LEVEL flat. Explicit check_availability end, ISO-8601. Omit when supplying durationMinutes. If both are supplied they must agree.",
       required: false,
       subactions: ["check_availability"],
       schema: { type: "string" as const, minLength: 1 },
@@ -1976,7 +1977,8 @@ export const calendarAction: Action & {
     },
     {
       name: "preferredEndLocal",
-      description: "update_preferences latest end, local HH:MM 24h; top-level.",
+      description:
+        "TOP-LEVEL flat for update_preferences. Latest end local HH:MM 24h. See `preferredStartLocal`.",
       required: false,
       subactions: ["update_preferences"],
       schema: { type: "string" as const },

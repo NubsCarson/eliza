@@ -121,35 +121,34 @@ const stringSchema: ActionParameterSchema = { type: "string" };
 // UTC instant) and day bounds as "2026-09-08T00:00:00Z".."23:59:59Z" for a
 // Pacific owner; the runtime applies the owner's zone to offset-less values.
 const LOCAL_WALL_TIME_FORMAT =
-  "local wall-clock YYYY-MM-DDTHH:mm:ss with NO trailing Z or UTC offset, paired with the intended IANA timeZone (normally the user's configured one); never fabricate a UTC instant";
-// Each field is described once, on the spelling the planner should use. The
-// historical aliases stay declared (bare) so validation still accepts them;
-// repeating the text on every alias multiplied the tool's prompt weight.
+  "local wall-clock time formatted YYYY-MM-DDTHH:mm:ss with NO trailing Z and NO UTC offset, paired with the intended IANA timeZone (normally the user's configured timezone); never fabricate a UTC instant";
+// Each field is described once, on one spelling; alias spellings stay
+// declared without text so validation accepts them.
 const CALENDAR_DETAIL_STRING_DESCRIPTIONS: Partial<
   Record<(typeof CALENDAR_DETAIL_STRING_KEYS)[number], string>
 > = {
   grantId:
-    "Exact grantId from a Calendar result for the user-selected connected account; omit only for the built-in Eliza calendar. If the user requests Google or another connected provider, resolve its accounts from the Calendar feed first and ask which one when several match, before creating an event. Never substitute the built-in calendar for an explicitly requested provider.",
+    "Exact grantId from a Calendar result for the user-selected connected account. Omit only when using the default built-in Eliza calendar. If the user requests Google or another connected provider, read the Calendar feed to resolve its accounts first; ask which account when more than one matches, before creating an event. Never substitute the built-in calendar for an explicitly requested provider.",
   calendarId:
-    "Omit unless selecting an exact calendarId from a Calendar result; new events use the built-in calendar by default. Never invent one or derive it from an event title.",
+    "Optional; omit unless selecting an exact calendarId from a Calendar result. New events use the built-in calendar by default. Never invent a calendar ID or derive one from an event title.",
   description:
-    "Event description; for updates only when the user changes it (remove via clearFields, never an empty string).",
+    "New description only when the user changes it. For updates, omit unchanged fields; to remove the description explicitly, use clearFields instead of an empty string.",
   location:
-    "Event location; for updates only when the user changes it (remove via clearFields, never an empty string).",
+    "New location only when the user changes it. For updates, omit unchanged fields; to remove the location explicitly, use clearFields instead of an empty string.",
   start: `Event start as ${LOCAL_WALL_TIME_FORMAT}.`,
-  end: "Event end in the same format as start; omit it to use durationMinutes.",
+  end: "Event end in the same local wall-clock format as start; omit it to use durationMinutes.",
   timeMin: `Window start as ${LOCAL_WALL_TIME_FORMAT}, or RFC 3339 with an explicit numeric offset.`,
   timeMax:
-    "Exclusive window end in the same format as timeMin; a full day or month ends at the following day's or month's midnight in the requested timezone, not at its last day's midnight.",
+    "Window end (exclusive) in the same format as timeMin. For a full day or month, use midnight at the start of the following day or month in the requested timezone, not midnight at the start of its last day.",
   timeZone:
-    "IANA timezone for the supplied wall-clock times: the user's configured timezone unless they name another. Include it for updates so an existing event's different timezone does not reinterpret the requested new time.",
+    "IANA timezone for the supplied wall-clock times (e.g. America/New_York): use the user's configured timezone unless they name another. Include it for updates so an existing event's different timezone does not reinterpret the requested new time.",
   endDate:
-    "Final included YYYY-MM-DD day of a feed/search_events whole-day range that starts at date; not a mutation timestamp.",
-  date: "Local YYYY-MM-DD. feed/search_events: the first whole day (partial days use timeMin/timeMax). update_event/delete_event: the day the TARGET event is on NOW, only when the user named it; never the destination day of a move (the new time belongs in start/end). A bare weekday name means its next upcoming occurrence, never a past date; otherwise omit date and let query locate the event. create_event uses start, not date.",
+    "Final included YYYY-MM-DD date for feed/search_events whole-day reads, used with date as the first day. Not a mutation timestamp.",
+  date: "Local calendar date YYYY-MM-DD that the TARGET event is on NOW, for update_event/delete_event lookups when the user named that current day. Never the destination day of a move or reschedule: the new time belongs in start/startAt (and end/endAt). A bare weekday name means its next upcoming occurrence from today, never a past date; when the user did not name the target's current day, omit date and let query locate the event. Use start/startAt, not date, for create_event.",
   oldTitle:
     "Existing event title to locate for update_event; keep separate from the replacement title in newTitle.",
   newTitle:
-    "Replacement event title for update_event, never a lookup selector.",
+    "Replacement event title for update_event, never a lookup selector. Identify the existing event with query, oldTitle, or eventId.",
   eventId:
     "For update_event/delete_event only: the exact externalId from a Calendar feed/search result, not the row's composite id; takes precedence over title/query lookup. Never invent it or derive it from a title; when unknown, use query and date.",
 };
@@ -157,7 +156,7 @@ const CALENDAR_DETAIL_BOOLEAN_DESCRIPTIONS: Partial<
   Record<(typeof CALENDAR_DETAIL_BOOLEAN_KEYS)[number], string>
 > = {
   includeHiddenCalendars:
-    "Feed reads default to the calendars selected in the Calendar view; set true only when explicitly asked to include hidden or all connected calendars. Searches include hidden calendars by default; set false to search only the selected feed. Hidden search results may not be visible in the Calendar view.",
+    "Agenda/feed reads default to the calendars selected in the Calendar view. Set true only when explicitly asked to include hidden or all connected calendars. Event searches include hidden calendars by default; set false to search only the selected feed. Hidden search results are not necessarily visible in the Calendar view.",
   allowPast:
     "Set true only when the user explicitly wants an event at a time that has already passed (recording a past event, or confirming the past time after being asked); otherwise omit it and the action asks before creating in the past.",
 };
@@ -178,7 +177,7 @@ export const CALENDAR_DETAILS_PARAMETER_SCHEMA: ActionParameterSchema = {
       type: "array",
       items: { type: "string", enum: ["description", "location"] },
       description:
-        "For update_event only: fields the user explicitly requests to remove. Omit for unchanged or unknown fields; never include a field that also has a replacement value.",
+        "For update_event only: fields the user explicitly requests to remove. Omit for unchanged or unknown fields. Do not include a field that also has a replacement value. Title, timing and recurrence cannot be cleared this way.",
     },
     ...Object.fromEntries(
       CALENDAR_DETAIL_STRING_KEYS.map((key) => {
@@ -213,7 +212,7 @@ export const CALENDAR_DETAILS_PARAMETER_SCHEMA: ActionParameterSchema = {
     sourceNote: {
       type: "object",
       description:
-        "Only for an event created from a saved note: the complete sourceNote reference copied from the exact Notes read, retained through confirmation. Otherwise omit the whole field; never use unknown, empty, or placeholder values, and never invent it or refresh only its hash.",
+        "Only when the user is creating an event from a saved note, copy the complete sourceNote reference from the exact Notes read. Otherwise omit this entire optional field. Never use unknown, empty, or placeholder values. Retain a real reference through confirmation; never invent or refresh only its hash.",
       properties: {
         agentId: { type: "string" },
         noteId: { type: "string" },
