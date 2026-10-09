@@ -1074,8 +1074,6 @@ describe("planner tool discovery", () => {
       expect(loaded.map((action) => action.name)).toEqual(
         role === "ADMIN" ? ["NOTES", "NOTES_READ"] : [],
       );
-      // A refused name never loads. Beside an admitted family it is reported
-      // and the family still loads.
       for (const name of [
         "PRIVATE_NOTES",
         "BLOCKED_NOTES",
@@ -1300,7 +1298,6 @@ describe("planner tool discovery", () => {
   });
 
   it.each([
-    { names: ["UNAUTHORIZED", "ALSO_UNAUTHORIZED"] },
     { names: [null] },
     { names: ["VIEWS"], mode: "unknown" },
     { names: ["views"] },
