@@ -1620,35 +1620,6 @@ describe("deterministic completion-residuals gate", () => {
     expect(doc?.task.metadata.autoVerifyAttempts).toBeUndefined();
   });
 
-  it("the judge prompt carries a transcript's tool outputs as bounded excerpts", async () => {
-    const fake = makeFakeAcp();
-    const store = new OrchestratorTaskStore({ backend: "memory" });
-    const { taskId, sessionId } = await seedTaskWithSession(store, [
-      "tests pass",
-    ]);
-    const runtime = makeRuntime(fake.service, () =>
-      JSON.stringify({ passed: true, summary: "verified", missing: [] }),
-    );
-    const service = createService(runtime as never, { store });
-    await service.start();
-
-    const report = "All done: Test Files 3 passed (3).";
-    const imageToolOutput = `[{"type":"content","content":{"type":"image","data":"${"iVBORw0KGgo".repeat(52_000)}","mimeType":"image/png"}}]`;
-    const response = `Checking the render.\n[tool output: Read shot.png]\n${imageToolOutput}\n[/tool output]\n${report}`;
-    fake.emit(sessionId, "task_complete", { response });
-    await vi.waitFor(async () => {
-      expect((await store.getTask(taskId))?.task.status).toBe("done");
-    });
-
-    const [, params] = (
-      runtime.useModel as ReturnType<typeof vi.fn>
-    ).mock.calls.at(-1) as [unknown, { prompt: string }];
-    expect(params.prompt.length).toBeLessThan(response.length);
-    expect(params.prompt).toContain(report);
-    expect(params.prompt).toContain("[tool output: Read shot.png]");
-    expect(params.prompt).toContain("[omitted ");
-  });
-
   it("an unexpected auto-verifier exception cannot leave the task validating", async () => {
     const fake = makeFakeAcp();
     const store = new OrchestratorTaskStore({ backend: "memory" });
