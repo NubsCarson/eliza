@@ -745,13 +745,6 @@ async function runPlannerLoopIterations(
   // seed an extra evaluation before ordinary action planning.
   const canEvaluatePlannerTerminal =
     !codingMode && requiresIntentEvaluation && requireNonTerminalToolCall;
-  // Judging the draft in place of the first planner call is a shortcut for
-  // previews and confirmation questions. A draft written before a required
-  // read is judged only after the work ran; a planner REPLY proposal is still
-  // judged by the same evaluation.
-  const stageOneDraftAwaitsExecution = calendarReadBindingsRequireExecution(
-    plannerContext.metadata?.calendarReadBindings,
-  );
   // Per-turn required-tool miss budget (see
   // PlannerLoopParams.requiredToolMissBudgetOverride). Honored ONLY when a
   // shape-guarded Stage-1 answer is available to finish with: the reduced
@@ -1278,7 +1271,10 @@ async function runPlannerLoopIterations(
         !postToolReplySeed &&
         requireNonTerminalToolCall &&
         canEvaluateUnexecutedReply &&
-        !stageOneDraftAwaitsExecution &&
+        // A required read must run before its draft is judged.
+        !calendarReadBindingsRequireExecution(
+          plannerContext.metadata?.calendarReadBindings,
+        ) &&
         isPlainObject(stageOnePlan)
           ? getNonEmptyString(stageOnePlan.reply)
           : undefined;
