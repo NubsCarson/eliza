@@ -67,15 +67,14 @@ export const GIT_ALLOWED_PROTOCOLS = "http:https:ssh";
 // Highest-precedence config that a helper-writable repository cannot override.
 // Only `-c` outranks repo-local config, so these neutralise a hostile
 // core.fsmonitor (status/diff), core.hooksPath (commit and push hooks),
-// core.sshCommand (a push over ssh still needs ssh itself), commit and push
-// signing, and the auto-gc hook.
+// core.sshCommand (a push over ssh still needs ssh itself), and commit and
+// push signing.
 const HARDENED_GIT_CONFIG = [
   "core.fsmonitor=false",
   "core.hooksPath=/dev/null",
   "core.sshCommand=ssh",
   "commit.gpgSign=false",
   "push.gpgSign=false",
-  "gc.auto=0",
 ].flatMap((override) => ["-c", override]);
 
 /**
@@ -110,7 +109,6 @@ export function hardenedGitSpawn(args: readonly string[]): {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     LC_ALL: "C",
-    GIT_OPTIONAL_LOCKS: "0",
     GIT_TERMINAL_PROMPT: "0",
     GIT_ALLOW_PROTOCOL: GIT_ALLOWED_PROTOCOLS,
     GIT_NO_LAZY_FETCH: "1",

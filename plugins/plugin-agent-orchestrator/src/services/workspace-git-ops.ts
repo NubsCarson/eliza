@@ -87,14 +87,7 @@ export async function commit(
     execFileSync("git", add.args, { cwd: workspacePath, env: add.env });
   }
 
-  // --no-verify is the belt beside core.hooksPath=/dev/null: a helper-written
-  // pre-commit/commit-msg hook never runs when the runtime makes this commit.
-  const commitSpawn = hardenedGitSpawn([
-    "commit",
-    "--no-verify",
-    "-m",
-    options.message,
-  ]);
+  const commitSpawn = hardenedGitSpawn(["commit", "-m", options.message]);
   execFileSync("git", commitSpawn.args, {
     cwd: workspacePath,
     env: commitSpawn.env,
