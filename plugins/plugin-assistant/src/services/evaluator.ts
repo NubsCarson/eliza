@@ -12,7 +12,6 @@ import {
   Service as BaseService,
   ChannelType,
   CONVERSATION_MESSAGES_HEADER_PREFIX,
-  classifyModelFailureCode,
   composeToolDiagnosticRedactor,
   computePrefixHashes,
   ElizaError,
@@ -22,7 +21,8 @@ import {
   EventType,
   hashStableJson,
   type IAgentRuntime,
-  isOperatorActionFailure,
+  isAuthError,
+  isInsufficientCreditsError,
   isObjectRecord as isRecord,
   type JSONSchema,
   type JsonValue,
@@ -113,26 +113,13 @@ const BACKGROUND_JOB_INTERVAL_MS = 1000;
 export const EVIDENCE_PAGE_INTERVAL_MS = 15_000;
 /** Poll cadence while the provider rejects credits or credentials. */
 const PROVIDER_UNAVAILABLE_INTERVAL_MS = 900_000;
-/** Spacing between context-index continuation rounds. Each round may be one
- * bounded review call; pacing keeps a backlog catch-up from issuing reviews
- * back to back against the provider budget that foreground turns share. */
-export const CONTEXT_INDEX_CONTINUATION_INTERVAL_MS = 30_000;
-/** Continuation rounds one room owner's context index may take before a run
- * finds it caught up. Past this, later turns advance the index as before. */
-export const CONTEXT_INDEX_CONTINUATION_LIMIT = 16;
-const CONTEXT_INDEX_CONTINUATION_KEYS = 1024;
 const EVIDENCE_FRONTIER_CAS_ATTEMPTS = 8;
 /** Newest source createdAt any background capture of a room has observed.
  * Journals stage only captured sources, so a later source is in none of them. */
 function evidenceFrontierKey(agentId: UUID, roomId: UUID): string {
   return `evaluator-evidence-frontier:${agentId}:${roomId}`;
 }
-/** Service-internal run facts that drive bounded context-index continuation. */
 type ServiceRunResult = EvaluatorRunResult & {
-  /** A context-index lane was offered evidence or a continuation round. */
-  contextIndexOffered?: boolean;
-  /** A context-index lane committed a model review in this run. */
-  contextIndexAdvanced?: boolean;
   /** This run sent an evaluator model request. */
   inferred?: boolean;
 };
@@ -304,13 +291,9 @@ function buildPrompt(params: {
     incremental &&
     params.roomTranscript !== null &&
     !selectedSourceIds.has(message.id);
-  const latestMessage = !triggerDeferred
-    ? (message.content.text ?? "")
-    : params.roomTranscript?.length
-      ? "(Job trigger is in a later evidence page. Its complete text and turn receipts remain deferred; extract only the selected source records below.)"
-      : // Index continuation: every source, the trigger included, was
-        // already acknowledged by these lanes' journals.
-        "(No new evidence records: the job trigger and its turn receipts were already processed.)";
+  const latestMessage = triggerDeferred
+    ? "(Job trigger is in a later evidence page. Its complete text and turn receipts remain deferred; extract only the selected source records below.)"
+    : (message.content.text ?? "");
   const responseTexts = (triggerDeferred ? [] : (options.responses ?? []))
     .map((response) => response.content.text)
     .filter(
@@ -805,21 +788,12 @@ export class EvaluatorService extends BaseService {
     return service;
   }
   private backgroundRunning = false;
-  /** Continuation rounds granted per room owner since its index last caught up. */
-  private readonly indexContinuations = new Map<string, number>();
   private isBackground(evaluator: RegisteredEvaluator): boolean {
     return (
       evaluator.background === true &&
       (typeof evaluator.incremental === "function"
         ? evaluator.incremental(this.runtime)
         : evaluator.incremental === true)
-    );
-  }
-  /** Background lanes; an index-only job runs only the context-index ones. */
-  private backgroundLanes(indexOnly: boolean): RegisteredEvaluator[] {
-    return this.runtime.evaluators.filter(
-      (entry) =>
-        this.isBackground(entry) && (!indexOnly || entry.contextIndex === true),
     );
   }
   /** Persist before the delivery barrier releases. No model inference runs here. */
@@ -830,8 +804,6 @@ export class EvaluatorService extends BaseService {
   ): Promise<EvaluatorRunResult> {
     if (options.phase !== "post_turn") return this.run(message, state, options);
     await this.enqueueBackground(message, state, options);
-    // Context indexing only: legacy evaluators never ran on such turns.
-    if (options.contextIndexOnly === true) return this.skippedResult();
     return this.runSelected(
       this.runtime.evaluators.filter((entry) => !this.isBackground(entry)),
       message,
@@ -858,8 +830,10 @@ export class EvaluatorService extends BaseService {
     state: State | undefined,
     options: EvaluatorRunOptions,
   ): Promise<void> {
-    const contextIndexOnly = options.contextIndexOnly === true;
-    if (this.backgroundLanes(contextIndexOnly).length) {
+    const background = this.runtime.evaluators.filter((entry) =>
+      this.isBackground(entry),
+    );
+    if (background.length) {
       if (!message.id)
         throw new ElizaError(
           "Background extraction requires a persisted message",
@@ -870,9 +844,6 @@ export class EvaluatorService extends BaseService {
       );
       {
         const existing = await this.runtime.getTask(id);
-        // Any pending job for this source already runs the index lanes. An
-        // index-only request must never narrow pending semantic extraction.
-        if (existing && contextIndexOnly) return;
         const task: Task = {
           id,
           name: "POST_TURN_MEMORY",
@@ -886,10 +857,7 @@ export class EvaluatorService extends BaseService {
               .map((response) => response.id)
               .filter(Boolean),
             didRespond: options.didRespond === true,
-            semanticSignal:
-              !contextIndexOnly && options.semanticSignal !== false,
-            // Explicit so a coalesced full job replaces an index-only one.
-            contextIndexOnly,
+            semanticSignal: options.semanticSignal !== false,
             // Server-owned durable receipts only; provider/private prompt state is recomposed.
             actionResults: projectCompleteToolValueForModel(
               state?.data.actionResults ?? [],
@@ -1037,8 +1005,6 @@ export class EvaluatorService extends BaseService {
                 reconciliationRevision: uuidv4(),
                 messageId: trigger.id,
                 semanticSignal: true,
-                // Changed sources re-extract every lane, never only the index.
-                contextIndexOnly: false,
               },
             };
             const existing = await this.runtime.getTask(id);
@@ -1164,14 +1130,6 @@ export class EvaluatorService extends BaseService {
                 }
               }
             }
-            // An index-only continuation anchors on its trigger turn. Once that
-            // is deleted, nothing is left to anchor; later turns continue.
-            if (
-              !message &&
-              task.metadata?.contextIndexContinuation === true &&
-              task.metadata?.contextIndexOnly === true
-            )
-              return this.finishBackgroundTask(task);
             if (
               !message ||
               message.agentId !== task.agentId ||
@@ -1198,12 +1156,10 @@ export class EvaluatorService extends BaseService {
                 )
                   responses.push(response);
               }
-            // An index-only job runs only context-index lanes; memory
-            // extraction keeps its own pending evidence for a semantic turn.
-            const indexContinuation =
-              task.metadata?.contextIndexContinuation === true;
             const result = await this.runSelected(
-              this.backgroundLanes(task.metadata?.contextIndexOnly === true),
+              this.runtime.evaluators.filter((entry) =>
+                this.isBackground(entry),
+              ),
               message,
               {
                 ...EMPTY_STATE,
@@ -1220,7 +1176,6 @@ export class EvaluatorService extends BaseService {
                 responses,
               },
               true,
-              indexContinuation,
             );
             // Exhausted credits or rejected credentials outlast exponential
             // backoff and would auto-pause the job, dropping its extraction.
@@ -1248,7 +1203,6 @@ export class EvaluatorService extends BaseService {
                   ...result.errors.map((entry) => entry.retryAt ?? 0),
                 ),
               });
-            const continueIndex = await this.continueContextIndex(task, result);
             // Name the cadence: a provider wait cleared the scheduler's base interval.
             if (result.hasMoreEvidence)
               return {
@@ -1256,8 +1210,6 @@ export class EvaluatorService extends BaseService {
                   ? EVIDENCE_PAGE_INTERVAL_MS
                   : BACKGROUND_JOB_INTERVAL_MS,
               };
-            if (continueIndex)
-              return { nextInterval: CONTEXT_INDEX_CONTINUATION_INTERVAL_MS };
             return this.finishBackgroundTask(task);
           },
         ),
@@ -1287,83 +1239,6 @@ export class EvaluatorService extends BaseService {
         )
           await this.runtime.deleteTask(task.id as UUID);
         return { preserveTask: true };
-      },
-    );
-  }
-  /** A context index reviews at most one bounded window per run, while its
-   * journal may already have acknowledged far more history (a rejected
-   * checkpoint, a large backfill page). After a lane commits a model review,
-   * this job re-offers context-index lanes without new evidence in its later
-   * rounds; each lane's shouldRun decides whether a window remains. While
-   * other lanes still have pages, the index rides along in their merged
-   * calls. Otherwise the job becomes index-only and continues in paced
-   * rounds, capped per room owner (one checkpoint scope); past the cap,
-   * later turns advance the index one window each, as before. */
-  private async continueContextIndex(
-    task: Task,
-    result: ServiceRunResult,
-  ): Promise<boolean> {
-    const key = `${task.roomId}:${task.entityId}`;
-    if (!result.contextIndexAdvanced) {
-      // Offered work and declined or resolved it: this owner's index caught up.
-      if (result.contextIndexOffered) this.indexContinuations.delete(key);
-      return false;
-    }
-    // Rounds kept alive by other lanes' pages cost no continuation budget.
-    const paced = !result.hasMoreEvidence;
-    const granted = this.indexContinuations.get(key) ?? 0;
-    if (paced && granted >= CONTEXT_INDEX_CONTINUATION_LIMIT) {
-      // Warn once per exhausted owner; the count stays past the limit until a
-      // run finds the index caught up. Default host log filters drop info.
-      if (granted === CONTEXT_INDEX_CONTINUATION_LIMIT) {
-        this.indexContinuations.set(key, granted + 1);
-        this.runtime.logger.warn(
-          {
-            src: "service:evaluator",
-            roomId: task.roomId,
-            limit: CONTEXT_INDEX_CONTINUATION_LIMIT,
-          },
-          "Context index continuation limit reached; later turns continue the review",
-        );
-      }
-      return false;
-    }
-    return this.runtime.roomHandlerQueue.withLease(
-      task.roomId as UUID,
-      async () => {
-        const current = await this.runtime.getTask(task.id as UUID);
-        // A source reconciliation revised this job during inference. That
-        // revision remains the wakeup and re-runs every lane.
-        if (
-          !current ||
-          current.metadata?.reconciliationRevision !==
-            task.metadata?.reconciliationRevision
-        )
-          return false;
-        if (
-          current.metadata?.contextIndexContinuation !== true ||
-          (paced && current.metadata?.contextIndexOnly !== true)
-        )
-          await this.runtime.updateTask(task.id as UUID, {
-            metadata: {
-              ...current.metadata,
-              contextIndexContinuation: true,
-              // Every other lane's evidence for this trigger is committed;
-              // later rounds run only the index.
-              ...(paced ? { contextIndexOnly: true } : {}),
-            },
-          });
-        if (paced) {
-          if (
-            !this.indexContinuations.has(key) &&
-            this.indexContinuations.size >= CONTEXT_INDEX_CONTINUATION_KEYS
-          ) {
-            const oldest = this.indexContinuations.keys().next().value;
-            if (oldest !== undefined) this.indexContinuations.delete(oldest);
-          }
-          this.indexContinuations.set(key, granted + 1);
-        }
-        return true;
       },
     );
   }
@@ -1415,7 +1290,7 @@ export class EvaluatorService extends BaseService {
       : fn();
   }
   async stop(): Promise<void> {
-    this.indexContinuations.clear();
+    // Stateless service.
   }
   list(): RegisteredEvaluator[] {
     return [...this.runtime.evaluators];
@@ -1654,7 +1529,7 @@ export class EvaluatorService extends BaseService {
         error: messageText,
         retryAt,
         providerUnavailable:
-          isOperatorActionFailure(classifyModelFailureCode(error)) || undefined,
+          isInsufficientCreditsError(error) || isAuthError(error) || undefined,
       };
     }
   }
@@ -1926,7 +1801,6 @@ export class EvaluatorService extends BaseService {
     state: State | undefined,
     options: EvaluatorRunOptions,
     background = false,
-    indexContinuation = false,
   ): Promise<ServiceRunResult> {
     const candidates = this.sortEvaluators(selected);
     const incremental =
@@ -1962,14 +1836,11 @@ export class EvaluatorService extends BaseService {
         state,
         options,
         background,
-        indexContinuation,
       );
       return {
         skipped: scopedResult.skipped && regularResult.skipped,
         hasMoreEvidence: regularResult.hasMoreEvidence,
         inferred: scopedResult.inferred || regularResult.inferred,
-        contextIndexOffered: regularResult.contextIndexOffered,
-        contextIndexAdvanced: regularResult.contextIndexAdvanced,
         activeEvaluators: [
           ...scopedResult.activeEvaluators,
           ...regularResult.activeEvaluators,
@@ -2070,11 +1941,7 @@ export class EvaluatorService extends BaseService {
         snapshot &&
         (snapshot.messages.length > 0 ||
           snapshot.removedMessageIds.length > 0 ||
-          snapshot.pendingOutput !== undefined ||
-          // A continuation round re-offers a context index with no new
-          // evidence; its shouldRun decides whether acknowledged history
-          // still awaits a review window.
-          (indexContinuation && entry.contextIndex === true))
+          snapshot.pendingOutput !== undefined)
       );
     });
     const results = [
@@ -2096,10 +1963,6 @@ export class EvaluatorService extends BaseService {
     return {
       skipped: results.every((result) => result.skipped),
       inferred: results.some((result) => result.inferred),
-      contextIndexOffered: pending.some((entry) => entry.contextIndex === true),
-      contextIndexAdvanced: results.some(
-        (result) => result.contextIndexAdvanced,
-      ),
       hasMoreEvidence: results.some(
         (result) =>
           result.hasMoreEvidence ||
@@ -2269,12 +2132,7 @@ export class EvaluatorService extends BaseService {
         )
       : legacyRoomTranscript;
     const schema = buildMergedSchema(freshEntries);
-    // A restoration cursor must be a visible evidence record. A round with no
-    // new evidence (index continuation) has none, so it offers no request.
-    const restoration = Boolean(
-      background && freshEntries.length && roomTranscript?.length,
-    );
-    if (restoration)
+    if (background && freshEntries.length)
       schema.properties = {
         ...schema.properties,
         restoreContextBefore: {
@@ -2293,16 +2151,12 @@ export class EvaluatorService extends BaseService {
     const hasEarlier = freshEntries.some(
       (entry) => entry.progress?.hasEarlierEvidence,
     );
-    const pagination = `Historical context is available through explicit ordered pagination. Selected evidence is one complete pending page per evaluator; later pages remain durable work: ${JSON.stringify(Object.fromEntries(freshEntries.map((entry) => [entry.evaluator.name, entry.progress?.remainingSourceCount ?? 0])))}. Earlier history available: ${hasEarlier}.`;
-    // The restoration protocol is described only when the schema offers it.
     const referenceContext = () =>
-      !background
-        ? ""
-        : restoration
-          ? `${pagination} If a pronoun, correction, or claim needs earlier evidence, request restoreContextBefore using a visible message ID immediately after the missing historical range; all output sections will be ignored until those complete records are restored. Never guess missing context or treat reference records as new personal statements. Restored ranges: ${JSON.stringify(restoredRanges)}.
+      background
+        ? `Historical context is available through explicit ordered pagination. Selected evidence is one complete pending page per evaluator; later pages remain durable work: ${JSON.stringify(Object.fromEntries(freshEntries.map((entry) => [entry.evaluator.name, entry.progress?.remainingSourceCount ?? 0])))}. Earlier history available: ${hasEarlier}. If a pronoun, correction, or claim needs earlier evidence, request restoreContextBefore using a visible message ID immediately after the missing historical range; all output sections will be ignored until those complete records are restored. Never guess missing context or treat reference records as new personal statements. Restored ranges: ${JSON.stringify(restoredRanges)}.
 Historical reference records (context only; do not cite as newly selected evidence):
 ${JSON.stringify(references.map(evaluatorEvidenceRecord))}`
-          : `${pagination} Never guess missing context.`;
+        : "";
     let rendered =
       freshEntries.length > 0
         ? buildPrompt({
@@ -2345,29 +2199,6 @@ ${JSON.stringify(references.map(evaluatorEvidenceRecord))}`
           retryAt: undefined,
           providerUnavailable: undefined,
         };
-    // A JSON-object fallback does not enforce the schema, so a model may emit a
-    // cursor this call never offered. With no visible record to page before,
-    // it is not a request: drop it and judge the sections on their own. Failing
-    // the job would re-run the same review on every retry until it pauses.
-    if (
-      background &&
-      !restoration &&
-      output &&
-      Object.hasOwn(output, "restoreContextBefore")
-    ) {
-      const cursor = output.restoreContextBefore;
-      delete output.restoreContextBefore;
-      if (cursor !== "" && cursor !== null)
-        this.runtime.logger.warn(
-          {
-            src: "service:evaluator",
-            agentId: this.runtime.agentId,
-            roomId: message.roomId,
-            evaluators: freshEntries.map((entry) => entry.evaluator.name),
-          },
-          "Ignored a context restoration request this evaluator call did not offer",
-        );
-    }
     while (
       background &&
       output &&
@@ -2565,14 +2396,6 @@ ${JSON.stringify(references.map(evaluatorEvidenceRecord))}`
       skipped: false,
       hasMoreEvidence: hasDeferredEvidence,
       inferred: freshEntries.length > 0,
-      // A committed model review (fresh or staged) advanced a context index.
-      // A runtime-resolved section reviewed nothing new.
-      contextIndexAdvanced: preparedEntries.some(
-        ({ evaluator, resolvedOutput }) =>
-          evaluator.contextIndex === true &&
-          resolvedOutput === undefined &&
-          processedEvaluators.includes(evaluator.name),
-      ),
       activeEvaluators: preparedEntries.map(({ evaluator }) => evaluator.name),
       processedEvaluators,
       results,
