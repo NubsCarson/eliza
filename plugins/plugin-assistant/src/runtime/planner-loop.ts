@@ -6205,18 +6205,6 @@ export function isTerminalPlannerToolName(name: string): boolean {
   return ["REPLY", "IGNORE", "STOP", "NONE"].includes(name.toUpperCase());
 }
 
-/**
- * A tool the planner loop offers itself: a terminal, the discovery tool or
- * the context read. None is a catalog entry a discovery call can load.
- */
-export function isPlannerProtocolToolName(name: string): boolean {
-  return (
-    isTerminalPlannerToolName(name) ||
-    isDiscoveryActionName(name) ||
-    name.toUpperCase() === RESTORE_CONTEXT_TOOL.name
-  );
-}
-
 function isTerminalToolCall(toolCall: PlannerToolCall): boolean {
   return isTerminalPlannerToolName(toolCall.name);
 }
