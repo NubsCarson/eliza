@@ -997,11 +997,6 @@ export class AcpService extends Service {
     }
   >();
   private readonly reclaimingSessionIds = new Set<string>();
-  // Task sessions a prompt reopened after they were closed (a verifier
-  // re-engage, a follow-up send) or resumed after a restart. The process
-  // lives only for that work: the last such turn closes the session again
-  // (see closeReopenedTaskSessionAfterTurn).
-  private readonly reopenedTaskSessionIds = new Set<string>();
   private readonly acpCallbacks: AcpEventCallback[] = [];
   private readonly activeProcesses = new Map<string, ProcessRecord>();
   private readonly nativeClients = new Map<string, NativeAcpClient>();
@@ -2554,12 +2549,9 @@ export class AcpService extends Service {
       resolveCancellationRequested,
     };
     this.promptTurns.set(sessionId, turn);
-    if (
+    const reopened =
       TERMINAL_SESSION_STATUSES.has(session.status) &&
-      closesAfterTaskWork(session)
-    ) {
-      this.reopenedTaskSessionIds.add(sessionId);
-    }
+      closesAfterTaskWork(session);
     try {
       if (!opts.internal) {
         await this.updateSessionMetadata(sessionId, {
@@ -2572,25 +2564,13 @@ export class AcpService extends Service {
       if (this.promptTurns.get(sessionId)?.id === turn.id) {
         this.promptTurns.delete(sessionId);
       }
-      await this.closeReopenedTaskSessionAfterTurn(sessionId);
+      if (reopened) await this.closeTaskSessionAfterTurn(sessionId);
     }
   }
 
-  /**
-   * A task session reopened by a later prompt (verifier re-engage, follow-up,
-   * restart resume) is closed again when that turn ends; a turn in flight
-   * keeps it open.
-   */
-  private async closeReopenedTaskSessionAfterTurn(
-    sessionId: string,
-  ): Promise<void> {
-    if (
-      !this.reopenedTaskSessionIds.has(sessionId) ||
-      this.promptTurns.has(sessionId)
-    ) {
-      return;
-    }
-    this.reopenedTaskSessionIds.delete(sessionId);
+  /** Close a task session whose process a later prompt started again
+   *  (verifier re-engage, follow-up, restart resume). */
+  private async closeTaskSessionAfterTurn(sessionId: string): Promise<void> {
     await this.stopPromptableSession(sessionId).catch((err: unknown) => {
       // error-policy:J6 best-effort teardown after a finished turn; a close
       // failure must not turn the completed prompt into an error.
@@ -3110,22 +3090,25 @@ export class AcpService extends Service {
             ? session.metadata.label
             : undefined,
       });
-      // The resumed turn continues the interrupted one, whose own close died
-      // with the old process, and it answers whatever that turn answered, not
-      // a new user input.
-      if (closesAfterTaskWork(session)) {
-        this.reopenedTaskSessionIds.add(session.id);
-      }
+      // The resumed turn continues the interrupted one: it answers what that
+      // turn answered, not a new user input, and that turn's own close died
+      // with the old process.
       // error-policy:J5 fire-and-forget resume; the real failure is surfaced by
       // sendPrompt (errored status + error event), this only logs the rejection.
       void this.sendPrompt(session.id, ORPHAN_RESUME_PROMPT, {
         internal: true,
-      }).catch((err: unknown) =>
-        this.log("warn", "orphan resume sendPrompt failed", {
-          sessionId: session.id,
-          err: err instanceof Error ? err.message : String(err),
-        }),
-      );
+      })
+        .catch((err: unknown) =>
+          this.log("warn", "orphan resume sendPrompt failed", {
+            sessionId: session.id,
+            err: err instanceof Error ? err.message : String(err),
+          }),
+        )
+        .finally(() =>
+          closesAfterTaskWork(session)
+            ? this.closeTaskSessionAfterTurn(session.id)
+            : undefined,
+        );
       resumed += 1;
     }
     if (resumed > 0 || skipped > 0) {
