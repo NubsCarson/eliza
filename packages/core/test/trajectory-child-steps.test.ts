@@ -15,7 +15,6 @@ import type { IAgentRuntime } from "../src/types/runtime";
 function fixture() {
 	const started: Array<{ parentStepId?: string; kind?: string }> = [];
 	const logged: string[] = [];
-	const flushed: string[] = [];
 	const logger = {
 		isEnabled: () => true,
 		startTrajectory: async () => "trajectory-1",
@@ -27,9 +26,6 @@ function fixture() {
 		logLlmCall: (call: { stepId: string }) => {
 			logged.push(call.stepId);
 		},
-		flushWriteQueue: async (trajectoryId: string) => {
-			flushed.push(trajectoryId);
-		},
 		completeStep: () => {},
 	};
 	const runtime = {
@@ -39,7 +35,7 @@ function fixture() {
 			type === "trajectories" ? [logger] : [],
 		reportError: () => {},
 	} as unknown as IAgentRuntime;
-	return { runtime, started, logged, flushed };
+	return { runtime, started, logged };
 }
 
 const call = {
