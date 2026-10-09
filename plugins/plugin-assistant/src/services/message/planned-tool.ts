@@ -362,8 +362,8 @@ export async function executeV5PlannedToolCall(
       trajectoryId: args.trajectoryId,
     });
     const subPlannerResult = subPlannerResultToPlannerToolResult(subResult);
-    // The loop holds tool definitions, not actions, and a tool loaded mid-turn
-    // has no context event: only the executor can say what kind of action ran.
+    // The loop holds tool definitions, not actions: only the executor knows
+    // an async handoff ran.
     if (action.asyncHandoff === true) subPlannerResult.asyncHandoff = true;
     return subPlannerResult;
   }
