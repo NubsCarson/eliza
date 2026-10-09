@@ -41,7 +41,6 @@ import {
   promotedSubactionParent,
   type RecordedStage,
   readEnv,
-  recordInferenceSpan,
   runResponseHandlerEvaluators,
   sanitizeUserVisibleModelOutput,
   type TrajectoryRecorder,
@@ -1177,24 +1176,19 @@ export async function runV5MessageRuntimeStage1(
             }),
         )
       : undefined;
-    // The actions:* spans below attribute planner preparation between Stage 1
-    // and the first planner call. actions:candidates encloses the gate pass
-    // that collection reports as actions:discovery.
     const plannerCandidateActions = authorizedCodingActions
       ? applyCodingActionProfile(authorizedCodingActions, codingActionProfile)
-      : await timeInferenceSpan("actions:candidates", () =>
-          collectV5PlannerCandidateActions({
-            runtime: args.runtime,
-            actions: scopedTurnActions,
-            message: args.message,
-            state: plannerState,
-            selectedContexts,
-            candidateActions: getMessageHandlerCandidateActions(messageHandler),
-            intents: messageHandler.plan.intents,
-            userRoles: [senderRole],
-            diagnostics: candidateGateDiagnostics,
-          }),
-        );
+      : await collectV5PlannerCandidateActions({
+          runtime: args.runtime,
+          actions: scopedTurnActions,
+          message: args.message,
+          state: plannerState,
+          selectedContexts,
+          candidateActions: getMessageHandlerCandidateActions(messageHandler),
+          intents: messageHandler.plan.intents,
+          userRoles: [senderRole],
+          diagnostics: candidateGateDiagnostics,
+        });
     // Surface-privacy short-circuit: stage-1 named a capability that EXISTS
     // but its owner-exclusive disclosure gate rejected this destination, and
     // no named candidate survived into the collected set. Planning anyway
@@ -1293,11 +1287,9 @@ export async function runV5MessageRuntimeStage1(
       args.runtime,
     );
     const localizedExamples = localizedExamplesProvider
-      ? await timeInferenceSpan("actions:localized-examples", () =>
-          localizedExamplesProvider({
-            recentMessage: getUserMessageText(args.message),
-          }),
-        )
+      ? await localizedExamplesProvider({
+          recentMessage: getUserMessageText(args.message),
+        })
       : null;
     // A deterministic tool call executes exactly one pre-selected action and
     // never dispatches the outer planner, so the planner surface (and the
@@ -1328,7 +1320,6 @@ export async function runV5MessageRuntimeStage1(
     const verifyReplyWithoutActionHints =
       prePatchStageOneReplyIsUngroundedAppliedClaim &&
       stageOneCandidates.length === 0;
-    const selectionStartedAt = performance.now();
     let selectedActionFamilies =
       args.codingMode === true || deterministicPlanSelection
         ? []
@@ -1391,10 +1382,6 @@ export async function runV5MessageRuntimeStage1(
       if (proposal && !selectedActionFamilies.includes(proposal))
         selectedActionFamilies.push(proposal);
     }
-    recordInferenceSpan(
-      "actions:selection",
-      performance.now() - selectionStartedAt,
-    );
     // Discovery is planner protocol, registered below rather than in
     // runtime.actions. An explicit request must keep it even when no domain
     // hint resolved, or when every admitted domain action was selected.
@@ -1409,7 +1396,6 @@ export async function runV5MessageRuntimeStage1(
         stageOneCandidates.length > 0 ||
         discoverWithoutActionHints ||
         verifyReplyWithoutActionHints);
-    const discoveryCatalogStartedAt = performance.now();
     const discoveryCatalogActions = canUseProgressiveActions
       ? collectDiscoveryCatalogActions({
           actions: scopedTurnActions,
@@ -1502,10 +1488,6 @@ export async function runV5MessageRuntimeStage1(
         ),
       );
     }
-    recordInferenceSpan(
-      "actions:discovery-catalog",
-      performance.now() - discoveryCatalogStartedAt,
-    );
     const actionSurface = buildV5PlannerActionSurface({
       actions: deterministicSurfaceAction
         ? [deterministicSurfaceAction]

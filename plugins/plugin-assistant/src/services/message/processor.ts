@@ -513,33 +513,27 @@ export class MessageProcessor {
         "message:ingress:attachments",
         () => this.host.processAttachments(runtime, attachments),
       );
-      const messageId = message.id;
-      if (messageId) {
+      if (message.id) {
         // API chat can pass a prompt-only clone whose text includes language
         // or document guidance while the canonical user memory already exists.
         // Attachment enrichment must update only the durable attachment view,
         // not overwrite the stored user's words with those internal prompt
         // instructions. Preserve the canonical persisted text when available.
-        await timeInferenceSpan(
-          "message:ingress:attachment-persistence",
-          async () => {
-            const canonicalMessage = await runtime.getMemoryById(messageId);
-            const canonicalText = canonicalMessage?.content?.text;
-            const canonicalTextSource =
-              canonicalMessage?.content?.messageTextSource;
-            await replaceStoredMessageContent(runtime, messageId, {
-              ...message.content,
-              ...(typeof canonicalText === "string"
-                ? { text: canonicalText }
-                : canonicalTextSource
-                  ? { text: undefined, messageTextSource: canonicalTextSource }
-                  : {}),
-              attachments: sanitizeAttachmentsForStorage(
-                message.content.attachments,
-              ),
-            });
-          },
-        );
+        const canonicalMessage = await runtime.getMemoryById(message.id);
+        const canonicalText = canonicalMessage?.content?.text;
+        const canonicalTextSource =
+          canonicalMessage?.content?.messageTextSource;
+        await replaceStoredMessageContent(runtime, message.id, {
+          ...message.content,
+          ...(typeof canonicalText === "string"
+            ? { text: canonicalText }
+            : canonicalTextSource
+              ? { text: undefined, messageTextSource: canonicalTextSource }
+              : {}),
+          attachments: sanitizeAttachmentsForStorage(
+            message.content.attachments,
+          ),
+        });
       }
     }
 
@@ -583,35 +577,18 @@ export class MessageProcessor {
           aliasText: postIncomingHookText,
         });
       }
-      const messageId = message.id;
-      if (messageId) {
-        // Stays ahead of composition: this turn's RECENT_MESSAGES reads the
-        // stored row, and its rendered history feeds prompts that must see
-        // the envelope and storage scrub, not the raw ingress text.
-        await timeInferenceSpan(
-          "message:ingress:rewrite-persistence",
-          async () => {
-            await replaceStoredMessageContent(
-              runtime,
-              messageId,
-              message.content,
-            );
-            await runtime.queueEmbeddingGeneration(
-              { ...message, id: messageId },
-              "normal",
-            );
-          },
+      if (message.id) {
+        await replaceStoredMessageContent(runtime, message.id, message.content);
+        await runtime.queueEmbeddingGeneration(
+          { ...message, id: message.id },
+          "normal",
         );
       }
     }
 
     // Compose initial state (after incoming hooks so providers/actions text matches this turn)
-    let state = await timeInferenceSpan("message:ingress:compose", async () =>
-      attachAvailableContexts(
-        await composeResponseState(runtime, message),
-        runtime,
-      ),
-    );
+    let state = await composeResponseState(runtime, message);
+    state = attachAvailableContexts(state, runtime);
     const responseRole = await resolveTurnSenderRole(runtime, message);
     // Only a delivery regrounded before Stage 1 publishes its own capture
     // reads this pre-Stage-1 view. Redacting and rendering the whole room

@@ -40,7 +40,6 @@ import {
   ownerExclusiveDisclosureWasUsed,
   parseBooleanFromText,
   RunTerminalOwner,
-  recordInferenceSpan,
   resolveTraceCorrelationFromEnv,
   runWithInferenceTiming,
   runWithStreamingContext,
@@ -167,9 +166,6 @@ export class MessageTurnLifetime {
     callback?: HandlerCallback,
     options?: MessageProcessingOptions,
   ): Promise<MessageProcessingResult> {
-    // A connector turn opens its timer only after the pre-run work below.
-    const handleStartedAt = Date.now();
-    const preRunTiming: Record<string, number> = {};
     // Validate trusted host policy before touching the message, runtime events,
     // action hooks, or callbacks. A profile is meaningful only on the explicit
     // direct coding path; accepting it elsewhere would make telemetry claim a
@@ -254,7 +250,6 @@ export class MessageTurnLifetime {
     if (
       !(typeof trajectoryStepId === "string" && trajectoryStepId.trim() !== "")
     ) {
-      const receivedEventStartedAt = Date.now();
       try {
         await runtime.emitEvent(EventType.MESSAGE_RECEIVED, {
           runtime,
@@ -280,14 +275,11 @@ export class MessageTurnLifetime {
           roomId: message.roomId,
         });
       }
-      preRunTiming.receivedEventMs = Date.now() - receivedEventStartedAt;
       // ALWAYS_BEFORE (blocking): hooks run for every message before
       // any pipeline work. Use for cheap heuristic preprocessing
       // (identity extraction, dispute detection) whose results may
       // influence Stage 1 routing.
-      const alwaysBeforeStartedAt = Date.now();
       await runtime.runActionsByMode("ALWAYS_BEFORE", message);
-      preRunTiming.alwaysBeforeMs = Date.now() - alwaysBeforeStartedAt;
       // ALWAYS_DURING begins alongside the response pipeline, but actions may
       // mutate room state. The room owner therefore remains live until this
       // tracked work settles even if the visible response finishes first.
@@ -335,12 +327,9 @@ export class MessageTurnLifetime {
           }
         : trajectoryContextBase,
       async (): Promise<MessageProcessingResult> => {
-        const senderRoleStartedAt = Date.now();
-        const senderRole = await resolveStage1SenderRole(runtime, message);
-        preRunTiming.senderRoleMs = Date.now() - senderRoleStartedAt;
-        recordInferenceSpan(
+        const senderRole = await timeInferenceSpan(
           "message:ingress:sender-role",
-          preRunTiming.senderRoleMs,
+          () => resolveStage1SenderRole(runtime, message),
         );
         const trajectoryContext = getTrajectoryContext();
         if (trajectoryContext) trajectoryContext.userRole = senderRole;
@@ -635,15 +624,6 @@ export class MessageTurnLifetime {
               roomId: message.roomId,
               t0EpochMs: startTime,
             });
-          if (ownsInferenceTimer) {
-            // Attestation, MESSAGE_RECEIVED, ALWAYS_BEFORE and the sender-role
-            // read already ran; keep that wait visible without moving t0.
-            inferenceTimer.recordSpan(
-              "message:lifecycle:pre-run",
-              Date.now() - handleStartedAt,
-              preRunTiming,
-            );
-          }
 
           runTerminalOwner = new RunTerminalOwner(
             runtime,
