@@ -169,7 +169,6 @@ import {
   type OrchestratorRoomRosterOverview,
   type OrchestratorTaskDocument,
   type OrchestratorTaskEvent,
-  type OrchestratorTaskHeader,
   type OrchestratorTaskMessage,
   type OrchestratorTaskPriority,
   type OrchestratorTaskRecord,
@@ -3955,14 +3954,6 @@ export class OrchestratorTaskService extends Service {
 
   async listTasks(filter: TaskListFilter = {}): Promise<TaskThreadDto[]> {
     return (await this.store.listTaskDocuments(filter)).map(toTaskThread);
-  }
-
-  /** Header rows only, never the event/message timeline: for per-turn status
-   * lines and duplicate checks that would otherwise parse every document. */
-  async listTaskHeaders(
-    filter: TaskListFilter = {},
-  ): Promise<OrchestratorTaskHeader[]> {
-    return this.store.listTaskHeaders(filter);
   }
 
   async listTaskDetails(

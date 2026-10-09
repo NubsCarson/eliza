@@ -29,7 +29,6 @@ import {
   type OrchestratorTaskDecision,
   type OrchestratorTaskDocument,
   type OrchestratorTaskEvent,
-  type OrchestratorTaskHeader,
   type OrchestratorTaskMessage,
   type OrchestratorTaskPlanRevision,
   type OrchestratorTaskRecord,
@@ -388,23 +387,6 @@ function omitUndefined<T extends object>(value: T): Partial<T> {
   ) as Partial<T>;
 }
 
-function taskHeader(doc: OrchestratorTaskDocument): OrchestratorTaskHeader {
-  return {
-    id: doc.task.id,
-    title: doc.task.title,
-    status: doc.task.status,
-    originalRequest: doc.task.originalRequest,
-    archived: doc.task.archived,
-    ...(doc.task.roomId ? { roomId: doc.task.roomId } : {}),
-    ...(doc.task.taskRoomId ? { taskRoomId: doc.task.taskRoomId } : {}),
-    updatedAt: doc.task.updatedAt,
-    lastActivityAt: doc.task.lastActivityAt,
-    activeSessionCount: doc.sessions.filter(
-      (session) => !TERMINAL_TASK_SESSION_STATUSES.has(session.status),
-    ).length,
-  };
-}
-
 function matchesFilter(
   task: OrchestratorTaskRecord,
   filter: TaskListFilter,
@@ -421,10 +403,10 @@ function matchesFilter(
     if (needle && !searchText.includes(needle)) {
       // Token-AND fallback, mirroring the action-layer taskMatchesSearch: a
       // planner-composed search is a noun phrase in the planner's word order
-      // ("todo app") while the stored text carries the user's ("personal app
-      // for todos"). A whole-phrase miss here silently pre-filters the task
-      // out before ANY downstream matcher runs, so history answers "no task
-      // exists" against a store that holds it.
+      // ("nubs website") while the stored text carries the user's ("personal
+      // website for nubs"). A whole-phrase miss here silently pre-filters the
+      // task out before ANY downstream matcher runs, so history answers "no
+      // task exists" against a store that holds it (observed live).
       const tokens = needle.split(/\s+/).filter((token) => token.length > 0);
       if (
         tokens.length < 2 ||
@@ -544,24 +526,14 @@ export class InMemoryTaskStore {
   async listTaskDocuments(
     filter: TaskListFilter = {},
   ): Promise<OrchestratorTaskDocument[]> {
-    return this.matchingDocuments(filter).map(cloneDocument);
-  }
-
-  async listTaskHeaders(
-    filter: TaskListFilter = {},
-  ): Promise<OrchestratorTaskHeader[]> {
-    return this.matchingDocuments(filter).map(taskHeader);
-  }
-
-  private matchingDocuments(
-    filter: TaskListFilter,
-  ): OrchestratorTaskDocument[] {
     const matches = [...this.docs.values()]
       .filter((doc) => matchesFilter(doc.task, filter, buildSearchText(doc)))
       .sort((a, b) => b.task.lastActivityAt - a.task.lastActivityAt);
-    return filter.limit && filter.limit > 0
-      ? matches.slice(0, filter.limit)
-      : matches;
+    const limited =
+      filter.limit && filter.limit > 0
+        ? matches.slice(0, filter.limit)
+        : matches;
+    return limited.map(cloneDocument);
   }
 
   async updateTask(
@@ -863,10 +835,6 @@ export class FileTaskStore extends InMemoryTaskStore {
     await this.ensureLoaded();
     return super.listTaskDocuments(filter);
   }
-  override async listTaskHeaders(filter?: TaskListFilter) {
-    await this.ensureLoaded();
-    return super.listTaskHeaders(filter);
-  }
   override async updateTask(
     id: string,
     patch: Partial<OrchestratorTaskRecord>,
@@ -1138,52 +1106,6 @@ const TASK_MIGRATION_SQL = [
   "ALTER TABLE orchestrator_tasks ADD COLUMN project_id TEXT",
 ];
 
-/** WHERE/LIMIT for a task list filter, or null when it can match no row. */
-function listQuery(
-  filter: TaskListFilter,
-): { where: string; params: unknown[]; limit: string } | null {
-  const clauses: string[] = [];
-  const params: unknown[] = [];
-  if (!filter.includeArchived) clauses.push("archived = 0");
-  if (filter.status && filter.status !== "all") {
-    clauses.push("status = ?");
-    params.push(filter.status);
-  }
-  if (filter.statuses) {
-    if (filter.statuses.length === 0) return null;
-    clauses.push(`status IN (${filter.statuses.map(() => "?").join(", ")})`);
-    params.push(...filter.statuses);
-  }
-  const projectId = filter.projectId?.trim();
-  if (projectId) {
-    clauses.push("project_id = ?");
-    params.push(projectId);
-  }
-  if (filter.search?.trim()) {
-    // Token-AND, matching the in-memory backend: a whole-phrase `%needle%`
-    // misses planner-composed word orders ("todo app" vs "app for todos")
-    // and silently answers "no task exists" against a store that holds it.
-    // Each whitespace token gets its own LIKE clause, ANDed.
-    const tokens = filter.search
-      .trim()
-      .toLowerCase()
-      .split(/\s+/)
-      .filter((token) => token.length > 0);
-    for (const token of tokens) {
-      clauses.push("search_text LIKE ?");
-      params.push(`%${token}%`);
-    }
-  }
-  return {
-    where: clauses.length ? `WHERE ${clauses.join(" AND ")}` : "",
-    params,
-    limit:
-      filter.limit && filter.limit > 0
-        ? `LIMIT ${Math.floor(filter.limit)}`
-        : "",
-  };
-}
-
 /** SQL backend. Stores the whole document as a JSON column with indexed
  * columns for the list query, so all reads/writes are single-row operations.
  *
@@ -1193,10 +1115,6 @@ function listQuery(
  * so it's portable across postgres, pglite, and sqlite ≥3.24. */
 export class RuntimeDbTaskStore {
   private readonly cache = new InMemoryTaskStore();
-  // Headers of documents this store last read or wrote, each valid while the
-  // row's `updated_at` still matches, so a header listing reads only indexed
-  // columns and re-reads a document only after another writer changed it.
-  private readonly headers = new Map<string, OrchestratorTaskHeader>();
   private initPromise: Promise<void> | undefined;
   private executor: SqlExecutor | undefined;
   private tail = Promise.resolve();
@@ -1274,14 +1192,6 @@ export class RuntimeDbTaskStore {
     }
   }
 
-  private rememberHeader(
-    doc: OrchestratorTaskDocument,
-  ): OrchestratorTaskHeader {
-    const header = taskHeader(doc);
-    this.headers.set(header.id, header);
-    return header;
-  }
-
   private async persist(doc: OrchestratorTaskDocument): Promise<void> {
     const searchText = buildSearchText(doc);
     // Portable upsert. Postgres/pglite need ON CONFLICT DO UPDATE; sqlite
@@ -1314,7 +1224,6 @@ export class RuntimeDbTaskStore {
         JSON.stringify(doc),
       ],
     );
-    this.rememberHeader(doc);
   }
 
   private async persistIfDocumentMatches(
@@ -1391,49 +1300,50 @@ export class RuntimeDbTaskStore {
     filter: TaskListFilter = {},
   ): Promise<OrchestratorTaskDocument[]> {
     await this.ensureInitialized();
-    const query = listQuery(filter);
-    if (!query) return [];
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+    if (!filter.includeArchived) clauses.push("archived = 0");
+    if (filter.status && filter.status !== "all") {
+      clauses.push("status = ?");
+      params.push(filter.status);
+    }
+    if (filter.statuses) {
+      if (filter.statuses.length === 0) return [];
+      clauses.push(`status IN (${filter.statuses.map(() => "?").join(", ")})`);
+      params.push(...filter.statuses);
+    }
+    const projectId = filter.projectId?.trim();
+    if (projectId) {
+      clauses.push("project_id = ?");
+      params.push(projectId);
+    }
+    if (filter.search?.trim()) {
+      // Token-AND, matching the in-memory backend: a whole-phrase `%needle%`
+      // misses planner-composed word orders ("nubs website" vs "website for
+      // nubs") and silently answers "no task exists" against a store that
+      // holds it. Each whitespace token gets its own LIKE clause, ANDed.
+      const tokens = filter.search
+        .trim()
+        .toLowerCase()
+        .split(/\s+/)
+        .filter((token) => token.length > 0);
+      for (const token of tokens) {
+        clauses.push("search_text LIKE ?");
+        params.push(`%${token}%`);
+      }
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+    const limit =
+      filter.limit && filter.limit > 0
+        ? `LIMIT ${Math.floor(filter.limit)}`
+        : "";
     const rows = await this.exec().all(
-      `SELECT document FROM orchestrator_tasks ${query.where} ORDER BY last_activity_at DESC ${query.limit}`,
-      query.params,
+      `SELECT document FROM orchestrator_tasks ${where} ORDER BY last_activity_at DESC ${limit}`,
+      params,
     );
     return rows
       .map((row) => this.parseDoc(row))
       .filter((doc): doc is OrchestratorTaskDocument => doc !== null);
-  }
-
-  /** Same filter as {@link listTaskDocuments}, reading only the indexed
-   * columns; a document is read only when its header is not yet known at the
-   * row's current `updated_at`, status and title. */
-  async listTaskHeaders(
-    filter: TaskListFilter = {},
-  ): Promise<OrchestratorTaskHeader[]> {
-    await this.ensureInitialized();
-    const query = listQuery(filter);
-    if (!query) return [];
-    const rows = await this.exec().all(
-      `SELECT id, status, title, updated_at FROM orchestrator_tasks ${query.where} ORDER BY last_activity_at DESC ${query.limit}`,
-      query.params,
-    );
-    const headers: OrchestratorTaskHeader[] = [];
-    for (const row of rows) {
-      if (!isRecord(row) || typeof row.id !== "string") continue;
-      const known = this.headers.get(row.id);
-      // updated_at has millisecond resolution: another writer's change in the
-      // same millisecond still shows in the row's status or title.
-      if (
-        known &&
-        known.updatedAt === row.updated_at &&
-        known.status === row.status &&
-        known.title === row.title
-      ) {
-        headers.push({ ...known });
-        continue;
-      }
-      const doc = await this.loadOne(row.id);
-      if (doc) headers.push({ ...this.rememberHeader(doc) });
-    }
-    return headers;
   }
 
   /** Run a mutation against the freshest stored document, then persist it. */
@@ -1470,7 +1380,6 @@ export class RuntimeDbTaskStore {
       await this.exec().run("DELETE FROM orchestrator_tasks WHERE id = ?", [
         id,
       ]);
-      this.headers.delete(id);
       return true;
     });
   }
@@ -1685,9 +1594,6 @@ export class OrchestratorTaskStore {
   }
   listTaskDocuments(filter?: TaskListFilter) {
     return this.delegate.listTaskDocuments(filter);
-  }
-  listTaskHeaders(filter?: TaskListFilter) {
-    return this.delegate.listTaskHeaders(filter);
   }
   updateTask(id: string, patch: Partial<OrchestratorTaskRecord>) {
     return this.delegate.updateTask(id, patch);

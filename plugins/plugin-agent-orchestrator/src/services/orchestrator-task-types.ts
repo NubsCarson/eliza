@@ -496,21 +496,6 @@ export interface TaskListFilter {
   projectId?: string;
 }
 
-/** A task's list fields and live-session count, read without its timeline:
- * what a status line or a duplicate-spawn check needs. */
-export interface OrchestratorTaskHeader {
-  id: string;
-  title: string;
-  status: OrchestratorTaskStatus;
-  originalRequest: string;
-  archived: boolean;
-  roomId?: string;
-  taskRoomId?: string;
-  updatedAt: string;
-  lastActivityAt: number;
-  activeSessionCount: number;
-}
-
 /** One durable write for a session event: its timeline rows plus the session
  * patch and liveness promotion it implies, applied to a single read of the
  * task document instead of one read-and-rewrite per piece. */
