@@ -296,30 +296,6 @@ it("does not take the planner's exact title over an item the owner's words name 
     [180, -2],
   ));
 
-it("does not offer a reminder with nothing left to fire as a cancel candidate unless it is named", () =>
-  withThreeOneOffReminders(async ({ plants, trash, dentist }) => {
-    const result = await invoke(
-      { action: "cancel", target: "dentist reminder" },
-      "pls cancel the dentist reminder",
-    );
-    expect(result.success, JSON.stringify(result)).toBe(true);
-    expect(
-      (await service.getDefinition(dentist.definition.id)).definition.status,
-    ).toBe("archived");
-    expect(
-      (await service.getDefinition(trash.definition.id)).definition,
-    ).toEqual(trash.definition);
-    // Named, an already-fired one-off can still be cancelled.
-    const named = await invoke(
-      { action: "cancel", title: "water the plants" },
-      "actually cancel the plants one too",
-    );
-    expect(named.success, JSON.stringify(named)).toBe(true);
-    expect(
-      (await service.getDefinition(plants.definition.id)).definition.status,
-    ).toBe("archived");
-  }));
-
 /** A one-off reminder that was due an hour ago and has since been cancelled. */
 const seedCancelledReminder = async (title: string) =>
   service.updateDefinition(

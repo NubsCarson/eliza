@@ -1249,18 +1249,21 @@ async function resolveEnumeratedDeleteTargets(
   return targets.length > 1 ? targets : [];
 }
 
-/** An archived or completed reminder, or a one-off whose time has passed, has
- * nothing left to stop firing. */
-function definitionHasNothingToCancel(
-  entry: LifeOpsDefinitionRecord,
-  now: number,
-): boolean {
-  const { status, cadence } = entry.definition;
-  return (
-    status === "archived" ||
-    status === "completed" ||
-    (cadence.kind === "once" && Date.parse(cadence.dueAt) <= now)
+/** Among records sharing one title, the single reminder not yet archived or completed. */
+function onlyOpenReminder(
+  entries: LifeOpsDefinitionRecord[],
+): LifeOpsDefinitionRecord | null {
+  const title = normalizeTitle(entries[0]?.definition.title ?? "");
+  if (entries.some((entry) => normalizeTitle(entry.definition.title) !== title))
+    return null;
+  const open = entries.filter(
+    ({ definition }) =>
+      definition.status !== "archived" && definition.status !== "completed",
   );
+  return open.length === 1 &&
+    resolveOwnerDefinitionSurface(open[0].definition) === "OWNER_REMINDERS"
+    ? open[0]
+    : null;
 }
 
 async function resolveDefinitionForMutation(
@@ -1351,22 +1354,9 @@ async function resolveDefinitionForMutation(
   if (explicitlyNamed.length > 1) {
     // Archived or completed records sharing a title are already stopped, so a
     // cancel with no clock time to choose by means the one reminder left open.
-    const open = explicitlyNamed.filter(
-      ({ definition }) =>
-        definition.status !== "archived" && definition.status !== "completed",
-    );
     const match =
       resolveDuplicateByTimeHint(explicitlyNamed, ownerText) ??
-      (archiveOnly &&
-      open.length === 1 &&
-      resolveOwnerDefinitionSurface(open[0].definition) === "OWNER_REMINDERS" &&
-      explicitlyNamed.every(
-        (entry) =>
-          normalizeTitle(entry.definition.title) ===
-          normalizeTitle(open[0].definition.title),
-      )
-        ? open[0]
-        : null);
+      (archiveOnly ? onlyOpenReminder(explicitlyNamed) : null);
     return match
       ? { match, ambiguousCandidates: [] }
       : {
@@ -1378,12 +1368,6 @@ async function resolveDefinitionForMutation(
   }
 
   const ownerTokens = new Set(tokenizeTitle(ownerText));
-  // A cancel only stops a reminder from firing. One with nothing left to stop
-  // is selected by its ID or an exactly named title, never by word overlap.
-  const now = Date.now();
-  const candidates = archiveOnly
-    ? defs.filter((entry) => !definitionHasNothingToCancel(entry, now))
-    : defs;
   const ownerWordsIn = (entry: LifeOpsDefinitionRecord) =>
     tokenizeTitle(entry.definition.title).filter((token) =>
       ownerTokens.has(token),
@@ -1401,7 +1385,7 @@ async function resolveDefinitionForMutation(
     const support = ownerWordsIn(exactTarget);
     if (
       support.length > 0 &&
-      candidates.every((entry) => {
+      defs.every((entry) => {
         if (entry === exactTarget) return true;
         const words = ownerWordsIn(entry);
         return (
@@ -1412,7 +1396,7 @@ async function resolveDefinitionForMutation(
     )
       return { match: exactTarget, ambiguousCandidates: [] };
   }
-  const scored = candidates
+  const scored = defs
     .map((entry) => ({ entry, score: ownerWordsIn(entry).length }))
     .filter(({ score }) => score > 0);
   const bestScore = Math.max(0, ...scored.map(({ score }) => score));
@@ -1430,14 +1414,15 @@ async function resolveDefinitionForMutation(
     };
   }
   if (bestMatches.length >= 1) {
-    const byTimeHint = resolveDuplicateByTimeHint(bestMatches, ownerText);
-    if (byTimeHint) {
-      return { match: byTimeHint, ambiguousCandidates: [] };
-    }
-    return {
-      match: null,
-      ambiguousCandidates: bestMatches.map(definitionDisambiguationLabel),
-    };
+    const match =
+      resolveDuplicateByTimeHint(bestMatches, ownerText) ??
+      (archiveOnly ? onlyOpenReminder(bestMatches) : null);
+    return match
+      ? { match, ambiguousCandidates: [] }
+      : {
+          match: null,
+          ambiguousCandidates: bestMatches.map(definitionDisambiguationLabel),
+        };
   }
   return target
     ? resolveDefinitionInRecords(defs, target, destructive)
