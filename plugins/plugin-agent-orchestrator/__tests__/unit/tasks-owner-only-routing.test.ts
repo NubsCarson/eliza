@@ -92,13 +92,9 @@ async function create(entityId: string, parameters: Record<string, unknown>) {
 
 describe("TASKS create: owner-only backends", () => {
   it("runs the owner's explicit ask, and the owner default otherwise", async () => {
-    const asked = await create(OWNER, {
-      requestedBackend: "codex",
-      model: "gpt-5.6-sol",
-    });
+    const asked = await create(OWNER, { requestedBackend: "codex" });
     expect(spawnedWith(asked.svc)).toMatchObject({
       agentType: "codex",
-      model: "gpt-5.6-sol",
       metadata: expect.objectContaining({ originSenderRole: "OWNER" }),
     });
 
@@ -119,22 +115,6 @@ describe("TASKS create: owner-only backends", () => {
       metadata: expect.objectContaining({ originSenderRole: role }),
     });
     expect(result?.success).toBe(true);
-  });
-
-  it("drops a non-owner's model, which was picked for the refused backend", async () => {
-    const { svc, result } = await create(STRANGER, {
-      requestedBackend: "claude",
-      model: "claude-opus-5-5",
-    });
-    expect(spawnedWith(svc)).toMatchObject({ agentType: "elizaos" });
-    expect(spawnedWith(svc).model).toBeUndefined();
-    expect(svc.sendPrompt).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      expect.objectContaining({ model: undefined }),
-    );
-    // The planner reads which model the fallback did not use.
-    expect(result?.text).toContain("claude-opus-5-5");
   });
 
   it("holds a per-part `claude:` prefix to the same rule", async () => {
@@ -183,18 +163,14 @@ describe("TASKS spawn_agent: owner-only backends", () => {
     });
   });
 
-  it("runs a guest's explicit claude ask on elizaos, without the model picked for claude", async () => {
-    const { svc, result } = await spawn(
+  it("runs a guest's explicit claude ask on elizaos", async () => {
+    const { svc } = await spawn(
       discordMessage(STRANGER, {
         task: "build a dice roller",
         requestedBackend: "claude",
-        model: "claude-fable-5-1",
       }),
     );
     expect(spawnedWith(svc).agentType).toBe("elizaos");
-    expect(spawnedWith(svc).model).toBeUndefined();
-    // The planner reads which model the fallback did not use.
-    expect(result?.text).toContain("claude-fable-5-1");
   });
 
   function reinjection(entityId: string, predecessorId: string): Memory {

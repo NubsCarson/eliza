@@ -558,16 +558,8 @@ async function resolveOriginSenderRole(
 }
 
 /** The fact a planner reads when an owner-only backend ask was not honoured. */
-function ownerOnlyFallbackNote(
-  requested: string,
-  used: string,
-  droppedModel: string | undefined,
-): string {
-  return ` The requested ${requested} backend runs only tasks the owner asks for, so this one runs on ${used}${
-    droppedModel
-      ? ` with its default model instead of the requested ${droppedModel}`
-      : ""
-  }.`;
+function ownerOnlyFallbackNote(requested: string, used: string): string {
+  return ` The requested ${requested} backend runs only tasks the owner asks for, so this one runs on ${used}.`;
 }
 
 function pickRoutingString(
@@ -1011,11 +1003,6 @@ async function runCreateLegacy(
   const explicitWorkdir = pickString(params, content, "workdir");
   const fallbackWorkdir = explicitWorkdir ?? process.cwd();
   const model = pickString(params, content, "model");
-  // A model picked for a refused owner-only backend does not apply to the
-  // backend that runs instead. The ACP boundary drops it only when it makes
-  // that downgrade itself; here routing already made it.
-  const modelFor = (part: { ownerOnlyDenied?: string }) =>
-    routedBase?.ownerOnlyDenied || part.ownerOnlyDenied ? undefined : model;
   const memoryContent = pickString(params, content, "memoryContent");
   const approvalPreset = parseApproval(
     pickString(params, content, "approvalPreset"),
@@ -1221,7 +1208,6 @@ async function runCreateLegacy(
       const parsed = parsePart(part);
       const task = parsed.task;
       const agentType = parsed.agentType as AgentType;
-      const partModel = modelFor(parsed);
       const label = baseLabel ?? labelFrom(task, index);
       // A matching workdir route outranks a planner-guessed workdir; a
       // scaffold-aware caller opts out with lockWorkdir — see runSpawnAgent.
@@ -1255,7 +1241,7 @@ async function runCreateLegacy(
               state: "pending",
               keepAliveAfterComplete,
               ...(timeoutMs === undefined ? {} : { timeoutMs }),
-              ...(partModel === undefined ? {} : { model: partModel }),
+              ...(model === undefined ? {} : { model }),
               ...(approvalPreset === undefined ? {} : { approvalPreset }),
               ...(maxSmithersTurns === undefined
                 ? {}
@@ -1272,7 +1258,7 @@ async function runCreateLegacy(
         isolateWorkdir,
         memoryContent,
         approvalPreset,
-        model: partModel,
+        model,
         timeoutMs,
         metadata: {
           ...extraMetadata,
@@ -1319,7 +1305,7 @@ async function runCreateLegacy(
             ...(session.metadata ? { metadata: session.metadata } : {}),
             label,
             originalTask: taskWithRouteHints,
-            ...(partModel ? { model: partModel } : {}),
+            ...(model ? { model } : {}),
             ...(durableRun ? { durableRun } : {}),
           });
           if (!attached && durableRun) {
@@ -1385,7 +1371,7 @@ async function runCreateLegacy(
             taskWithRouteHints,
             runningRun,
             timeoutMs,
-            partModel,
+            model,
             keepAliveAfterComplete,
           ).then(async () => {
             const completedRun: SmithersDurableRunLink = {
@@ -1416,7 +1402,7 @@ async function runCreateLegacy(
             session,
             taskWithRouteHints,
             timeoutMs,
-            partModel,
+            model,
             keepAliveAfterComplete,
           );
       if (awaitFirstPrompt) {
@@ -1509,7 +1495,6 @@ async function runCreateLegacy(
         ? ownerOnlyFallbackNote(
             ownerOnlyDenied,
             String(results[0]?.agentType ?? baseAgentType),
-            model,
           )
         : ""
     }`,
@@ -2001,10 +1986,6 @@ async function runSpawnAgent(
         workdir: pickString(params, content, "workdir"),
       })) ??
       "codex") as AgentType;
-    // A model picked for a refused owner-only backend does not apply to the
-    // backend that runs instead (see runCreateLegacy).
-    const requestedModel = pickString(params, content, "model");
-    const droppedModel = routed?.ownerOnlyDenied ? requestedModel : undefined;
     // Resolve the spawn workdir. A matching `TASK_AGENT_WORKDIR_ROUTES`
     // route outranks the planner-supplied workdir — the planner just
     // guesses a path-shaped string from context, while a route is
@@ -2224,7 +2205,6 @@ async function runSpawnAgent(
       monetized: pickBoolean(params, content, "appMonetized") === true,
       memoryContent,
       approvalPreset,
-      model: droppedModel ? undefined : requestedModel,
       metadata: {
         ...extraMetadata,
         ...(originConnectorMessageId ? { originConnectorMessageId } : {}),
@@ -2360,11 +2340,7 @@ async function runSpawnAgent(
       success: true,
       text: `Spawned coding sub-agent "${label}" (${session.agentType}). It is working asynchronously — its result is not available yet and will arrive as a follow-up message.${
         routed?.ownerOnlyDenied
-          ? ownerOnlyFallbackNote(
-              routed.ownerOnlyDenied,
-              session.agentType,
-              droppedModel,
-            )
+          ? ownerOnlyFallbackNote(routed.ownerOnlyDenied, session.agentType)
           : ""
       }`,
       // Terminate the planner loop after the first spawn fires.
@@ -5465,13 +5441,6 @@ export const tasksAction: Action & {
         type: "string" as const,
         enum: ["elizaos", "pi-agent", "codex", "claude"],
       },
-    },
-    {
-      name: "model",
-      description:
-        "Set ONLY when the user explicitly names a model for THIS task (e.g. 'use fable 5.1' -> claude-fable-5-1, 'use opus' -> claude-opus-5-5, 'use sonnet' -> claude-sonnet-5-5, or a codex model id), and set requestedBackend to the backend that runs it (claude for claude-*, codex for a codex model). Leave unset otherwise; the configured model applies.",
-      required: false,
-      schema: { type: "string" as const },
     },
     {
       name: "taskComplexity",

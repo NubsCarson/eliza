@@ -8,7 +8,6 @@ const sessionCreation = [
   "agentType",
   "appMonetized",
   "requestedBackend",
-  "model",
   "taskComplexity",
   "workdir",
   "memoryContent",
