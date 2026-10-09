@@ -10,8 +10,7 @@ import { describe, expect, it } from "vitest";
 import { runPlannerLoop } from "../planner-loop";
 import { stageOneEvent } from "./planner-fixtures";
 
-const DRAFT =
-  "Already handled. It is not coming up, so there is nothing to cancel.";
+const DRAFT = "There is nothing to cancel.";
 
 function stageOneContext(
   plan: Record<string, JsonValue>,
@@ -102,22 +101,25 @@ async function runDraftTurn(
 
 // A judge that accepts the unexecuted draft while no step has run and
 // confirms the recorded outcome after one has.
-const acceptDraftWithoutWork =
-  (draft: string) =>
-  ({ trajectory }: { trajectory: PlannerTrajectory }): EvaluatorOutput =>
-    trajectory.steps.some((step) => step.toolCall && step.result)
-      ? {
-          success: true,
-          decision: "FINISH",
-          thought: "The reminder was cancelled.",
-          messageToUser: "Cancelled the bill reminder.",
-        }
-      : {
-          success: true,
-          decision: "FINISH",
-          thought: "Stage 1 already answered.",
-          messageToUser: draft,
-        };
+function acceptDraftWithoutWork({
+  trajectory,
+}: {
+  trajectory: PlannerTrajectory;
+}): EvaluatorOutput {
+  return trajectory.steps.some((step) => step.toolCall && step.result)
+    ? {
+        success: true,
+        decision: "FINISH",
+        thought: "The reminder was cancelled.",
+        messageToUser: "Cancelled the bill reminder.",
+      }
+    : {
+        success: true,
+        decision: "FINISH",
+        thought: "Stage 1 already answered.",
+        messageToUser: DRAFT,
+      };
+}
 
 describe("unexecuted Stage-1 draft", () => {
   it("plans a Calendar read Stage 1 bound as required", async () => {
@@ -134,7 +136,7 @@ describe("unexecuted Stage-1 draft", () => {
           ],
         },
       ),
-      acceptDraftWithoutWork(DRAFT),
+      acceptDraftWithoutWork,
     );
     expect(order[0]).toBe("planner");
     expect(result.finalMessage).not.toBe(DRAFT);
@@ -153,7 +155,7 @@ describe("unexecuted Stage-1 draft", () => {
             "Structured output stopped making JSON progress; the incomplete request was aborted.",
             { code: "STRUCTURED_OUTPUT_STALLED" },
           );
-        return acceptDraftWithoutWork(DRAFT)(args);
+        return acceptDraftWithoutWork(args);
       },
     );
     expect(order.slice(0, 3)).toEqual(["evaluate", "planner", "tool"]);
