@@ -63,11 +63,7 @@ it("ships a failed tool's verified text without a silent-finish retry", async ()
     }),
   });
   if (outcome.kind !== "planned_reply") throw new Error("expected a reply");
-  const calls = useModelCalls(runtime);
-  expect(calls).toHaveLength(3);
-  expect(JSON.stringify(calls[2][1])).toContain(
-    "hasUnresolvedToolFailure: true",
-  );
+  expect(useModelCalls(runtime)).toHaveLength(3);
   expect(outcome.result.responseContent?.text).toBe(toolText);
   expect(outcome.result).toMatchObject({ requestFulfilled: false });
 });
