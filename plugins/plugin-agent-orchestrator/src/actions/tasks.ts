@@ -763,19 +763,6 @@ function looksLikePersonalLifeOpsTask(text: string): boolean {
   return !SPECIALIZED_CODING_TASK_TYPES.has(detectTaskType(text));
 }
 
-/**
- * The durable task kind, which picks its acceptance-criteria template. A
- * workdir route whose urlMappings serve its files at URLs is an app build:
- * a served static app cannot meet the coding template's typecheck, lint and
- * PR criteria. Otherwise the goal text decides.
- */
-function durableTaskKind(
-  route: ResolvedWorkdirRoute | undefined,
-  goal: string,
-): OrchestratorTaskType {
-  return route?.urlMappings?.length ? "app-build" : detectTaskType(goal);
-}
-
 // Durable variant of runPromptAndClose: drives the spawned session through the
 // Smithers engine (a persisted, crash-resumable run) instead of a single direct
 // prompt. Single-turn by default, so behaviour matches; enabled by default (see
@@ -1097,16 +1084,15 @@ async function runCreateLegacy(
       const first = tasks[0]
         ? parseAgentPrefix(tasks[0], baseAgentType).task
         : undefined;
-      const bound = first
+      const boundWorkdir = first
         ? resolveSpawnWorkdir(runtime, first, routingRequest, explicitWorkdir, {
             lockWorkdir: pickBoolean(params, content, "lockWorkdir") === true,
-          })
-        : undefined;
-      const boundWorkdir = bound ? bound.workdir : explicitWorkdir;
+          }).workdir
+        : explicitWorkdir;
       const detail = await taskService.createTask({
         title: taskTitle,
         goal: taskGoal,
-        kind: durableTaskKind(bound?.route, taskGoal),
+        kind: "coding",
         priority: taskPriority,
         originalRequest: requestText(message),
         ...(explicitProjectId ? { projectId: explicitProjectId } : {}),
@@ -2223,7 +2209,7 @@ async function runSpawnAgent(
           const detail = await spawnDurableService.createTask({
             title: label,
             goal: task,
-            kind: durableTaskKind(effectiveRoute, task),
+            kind: "coding",
             priority: "normal",
             originalRequest: requestText(message),
             ...(session.workdir ? { workdir: session.workdir } : {}),

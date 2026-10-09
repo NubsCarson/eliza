@@ -3909,7 +3909,9 @@ export class OrchestratorTaskService extends Service {
     if (!shouldRequireGoalContract()) return input;
     if (!isNonTrivialGoal(input.goal)) return input;
 
-    const hint = this.taskTypeHintFor(input);
+    const hint = urlMappings?.length
+      ? "app-build"
+      : this.taskTypeHintFor(input);
     const generated = await generateDefaultAcceptanceCriteria(
       input.goal,
       hint,
