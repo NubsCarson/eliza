@@ -62,7 +62,6 @@ import {
   type EvaluatorProgressSnapshot,
   evaluatorSourceRevision,
   hasEvaluatorSourceProgress,
-  isRoomEvidenceLane,
   prepareEvaluatorProgress,
   prepareEvaluatorProgressForTranscript,
   stageEvaluatorOutput,
@@ -977,7 +976,7 @@ export class EvaluatorService extends BaseService {
                   .filter(
                     (entry) =>
                       this.isBackground(entry) &&
-                      !isRoomEvidenceLane(entry.name),
+                      entry.evidenceScope !== "room",
                   )
                   .map((entry) => entry.name),
                 roomChanged.map((row) => row.id as UUID),

@@ -468,6 +468,7 @@ export const experiencePatternEvaluator: Evaluator<
   reconcileEvidence: reconcileExperienceEvidence,
   incremental: true,
   background: true,
+  evidenceScope: "room",
   description:
     "Extracts reusable agent lessons from validated conversation events.",
   priority: EvaluatorPriority.EXPERIENCE,

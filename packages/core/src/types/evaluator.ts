@@ -145,6 +145,8 @@ export interface Evaluator<TOutput = JsonValue, TPrepared = unknown> {
 	 * declared providers still recompose normally. Existing evaluators default to
 	 * the complete turn context. Incremental evaluators use their evidence contract. */
 	inputScope?: "current_message";
+	/** One journal per room: the lane reads every speaker's records. */
+	evidenceScope?: "room";
 	shouldRun(context: EvaluatorRunContext): Promise<boolean>;
 	prepare?(context: EvaluatorRunContext & { state: State }): Promise<TPrepared>;
 	/**

@@ -1917,9 +1917,14 @@ describe("durable background memory", () => {
       phase: "post_turn",
       didRespond: true,
     });
+    // A room with no journal yet pages its stored history once through
+    // relationships; success judges only the page holding its trigger.
     await drain(runtime);
-    expect(runtime.useModel).toHaveBeenCalledTimes(1);
-    expect(prompts[0]).toContain("### success");
+    expect(prompts).toHaveLength(5);
+    expect(prompts.slice(0, 4).every((p) => !p.includes("### success"))).toBe(
+      true,
+    );
+    expect(prompts[4]).toContain("### success");
     expect(await reflections()).toHaveLength(1);
 
     // Records the room journal has not read page through relationships at the
@@ -1945,11 +1950,11 @@ describe("durable background memory", () => {
       { nextInterval: EVIDENCE_PAGE_INTERVAL_MS },
       { nextInterval: EVIDENCE_PAGE_INTERVAL_MS },
     ]);
-    expect(prompts).toHaveLength(4);
-    expect(prompts.slice(1, 3).every((p) => !p.includes("### success"))).toBe(
+    expect(prompts).toHaveLength(8);
+    expect(prompts.slice(5, 7).every((p) => !p.includes("### success"))).toBe(
       true,
     );
-    expect(prompts[3]).toContain("### success");
+    expect(prompts[7]).toContain("### success");
     expect(await reflections()).toHaveLength(2);
   });
 

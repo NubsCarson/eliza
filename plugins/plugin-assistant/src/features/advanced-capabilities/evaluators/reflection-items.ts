@@ -1667,6 +1667,7 @@ export const relationshipEvaluator: Evaluator<
   name: "relationships",
   incremental: true,
   background: true,
+  evidenceScope: "room",
   reconcileEvidence: reconcileRelationshipEvidence,
   description: "Extracts relationship updates between known room participants.",
   priority: EvaluatorPriority.REFLECTION_RELATIONSHIPS,
@@ -1756,6 +1757,7 @@ export const identityEvaluator: Evaluator<
   name: "identities",
   incremental: true,
   background: true,
+  evidenceScope: "room",
   reconcileEvidence: reconcileIdentityEvidence,
   description: "Extracts platform identities for known room participants.",
   priority: EvaluatorPriority.REFLECTION_IDENTITY,
@@ -1864,6 +1866,7 @@ export const successEvaluator: Evaluator<SuccessOutput, SuccessPrepared> = {
   name: "success",
   incremental: true,
   background: true,
+  evidenceScope: "room",
   // History pages hold no verdict for this turn.
   resolveOutputWhen: triggerOutsideEvidence,
   resolveOutput: () => ({ completed: false, reason: "" }),
