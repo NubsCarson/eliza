@@ -372,14 +372,6 @@ it.each([
     ],
   ],
   [
-    "the only one still open is past due",
-    "Water the ferns",
-    async () => [
-      await seedOwnerReminder(service, "Water the ferns", -60_000),
-      await seedCancelledReminder("Water the ferns"),
-    ],
-  ],
-  [
     "a past-due one is snoozed",
     "Stretch break",
     async () => {

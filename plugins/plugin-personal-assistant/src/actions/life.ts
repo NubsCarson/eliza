@@ -1348,15 +1348,9 @@ async function resolveDefinitionForMutation(
       ambiguousCandidates: [],
     };
   }
-  // A cancel only stops a reminder from firing. One with nothing left to stop
-  // is selected by its ID or an exactly named title, never by word overlap.
-  const now = Date.now();
-  const candidates = archiveOnly
-    ? defs.filter((entry) => !definitionHasNothingToCancel(entry, now))
-    : defs;
   if (explicitlyNamed.length > 1) {
-    // Archived or completed records sharing a title cannot fire, so a cancel
-    // with no clock time to choose by means the one reminder that still can.
+    // Archived or completed records sharing a title are already stopped, so a
+    // cancel with no clock time to choose by means the one reminder left open.
     const open = explicitlyNamed.filter(
       ({ definition }) =>
         definition.status !== "archived" && definition.status !== "completed",
@@ -1365,7 +1359,6 @@ async function resolveDefinitionForMutation(
       resolveDuplicateByTimeHint(explicitlyNamed, ownerText) ??
       (archiveOnly &&
       open.length === 1 &&
-      candidates.includes(open[0]) &&
       resolveOwnerDefinitionSurface(open[0].definition) === "OWNER_REMINDERS" &&
       explicitlyNamed.every(
         (entry) =>
@@ -1385,6 +1378,12 @@ async function resolveDefinitionForMutation(
   }
 
   const ownerTokens = new Set(tokenizeTitle(ownerText));
+  // A cancel only stops a reminder from firing. One with nothing left to stop
+  // is selected by its ID or an exactly named title, never by word overlap.
+  const now = Date.now();
+  const candidates = archiveOnly
+    ? defs.filter((entry) => !definitionHasNothingToCancel(entry, now))
+    : defs;
   const ownerWordsIn = (entry: LifeOpsDefinitionRecord) =>
     tokenizeTitle(entry.definition.title).filter((token) =>
       ownerTokens.has(token),
