@@ -15,7 +15,7 @@ function action(name: string, description: string): Action {
   };
 }
 
-describe("planner search catalog reuse", () => {
+describe("planner search catalog freshness", () => {
   it("reindexes an action whose description was reassigned", () => {
     const relay = action("RELAY", "Send a message through a connector.");
     const actions = [relay, action("EVENT_CREATE", "Create a calendar event.")];
