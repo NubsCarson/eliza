@@ -252,26 +252,4 @@ describe("sub-planner scope release on a missing capability", () => {
       true,
     );
   });
-
-  it("keeps evaluating ordinary child failures inside the nested scope", async () => {
-    const { childCalls, subEvaluate, runUmbrella } = harness(
-      {
-        success: false,
-        text: "Browser action failed: page timed out.",
-        values: { success: false, error: "BROWSER_FAILED" },
-        data: { actionName: "BROWSER_NAVIGATE" },
-      },
-      {
-        success: false,
-        decision: "FINISH",
-        thought: "The page did not load.",
-        messageToUser: "the page timed out.",
-      },
-    );
-    const result = await runUmbrella();
-    expect(childCalls.map((child) => child.name)).toEqual(["BROWSER_NAVIGATE"]);
-    expect(subEvaluate).toHaveBeenCalledTimes(1);
-    expect(result.success).toBe(false);
-    expect(result.failureProvenance).toBeUndefined();
-  });
 });

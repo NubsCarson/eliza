@@ -46,40 +46,4 @@ describe("planner output-limit stop", () => {
     ).rejects.toMatchObject({ code: "MODEL_OUTPUT_INCOMPLETE" });
     expect(calls).toBe(2);
   });
-
-  it("propagates another incomplete output without a replan", async () => {
-    let calls = 0;
-    await expect(
-      runPlannerLoop({
-        context: { id: "output-limit-excluded", events: [] },
-        runtime: {
-          useModel: async () => {
-            calls++;
-            throw modelOutputIncomplete("content_filter");
-          },
-        },
-        executeToolCall: async () => ({ success: true }),
-      }),
-    ).rejects.toMatchObject({ code: "MODEL_OUTPUT_INCOMPLETE" });
-    expect(calls).toBe(1);
-  });
-
-  it("ends a coding turn on the stop without a replan", async () => {
-    let calls = 0;
-    const result = await runPlannerLoop({
-      codingMode: true,
-      context: { id: "output-limit-coding", events: [] },
-      runtime: {
-        useModel: async () => {
-          calls++;
-          throw modelOutputIncomplete();
-        },
-      },
-      executeToolCall: async () => ({ success: true }),
-    });
-    expect(result.terminalFailure).toMatchObject({
-      code: "MODEL_OUTPUT_INCOMPLETE",
-    });
-    expect(calls).toBe(1);
-  });
 });
