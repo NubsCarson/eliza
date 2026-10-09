@@ -10,7 +10,6 @@ import {
   type ResponseHandlerEvaluator,
   type ResponseHandlerFieldEvaluator,
 } from "@elizaos/core";
-import { SIMPLE_CONTEXT_ID } from "@elizaos/plugin-assistant";
 
 type RequestedRead = Pick<
   CalendarReadBinding,
@@ -69,52 +68,27 @@ export const calendarReadBindingField: ResponseHandlerFieldEvaluator<
     }
     return value as RequestedRead[];
   },
-  handle({ runtime, value, parsed, message, turnSignal }) {
+  handle({ value, parsed, message, turnSignal }) {
     turnSignal.throwIfAborted();
     const intents = Array.isArray(parsed.intents) ? parsed.intents : [];
     const valid = value.every((binding) =>
       Boolean(intents[Number(binding.intentId.slice("intent:".length)) - 1]),
     );
-    // Stage 1's own domain routing outranks a read binding that no selected
-    // domain serves.
-    const domains = (Array.isArray(parsed.contexts) ? parsed.contexts : [])
-      .map(String)
-      .filter(
-        (context) => context !== "general" && context !== SIMPLE_CONTEXT_ID,
-      );
-    const readContexts = runtime.actions
-      .filter((action) =>
-        value.some(
-          (binding) => action.name === CALENDAR_READ_ACTIONS[binding.operation],
-        ),
-      )
-      .flatMap((action) => action.contexts ?? []);
-    const routed =
-      domains.length === 0 ||
-      readContexts.length === 0 ||
-      domains.some((context) => readContexts.includes(context));
     return {
       mutateResult(result) {
-        result.calendarReadBindings =
-          valid && routed
-            ? value.map((binding) => ({
-                ...binding,
-                sourceMessageId: String(message.id),
-                roomId: message.roomId,
-                actorId: message.entityId,
-                requestedAt: Number(message.createdAt),
-              }))
-            : [];
+        result.calendarReadBindings = valid
+          ? value.map((binding) => ({
+              ...binding,
+              sourceMessageId: String(message.id),
+              roomId: message.roomId,
+              actorId: message.entityId,
+              requestedAt: Number(message.createdAt),
+            }))
+          : [];
       },
       ...(!valid
         ? { debug: ["Calendar read binding did not name a current intent"] }
-        : !routed
-          ? {
-              debug: [
-                `Calendar read binding ignored: Stage-1 contexts ${JSON.stringify(domains)} do not include a context the bound read serves`,
-              ],
-            }
-          : {}),
+        : {}),
     };
   },
 };
