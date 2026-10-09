@@ -57,7 +57,6 @@ import { v4 } from "uuid";
 import z from "zod";
 import { getEntityDetails } from "../../../entities.ts";
 import { renderActionResultsForModel } from "../../../runtime/planner-rendering.ts";
-import { boundEvaluatorActionResults } from "../../../services/evaluator-action-results.ts";
 import { EvaluatorPriority } from "../../../services/evaluator-priorities.ts";
 import {
   assertExtractionSourcesUnchanged,
@@ -1826,15 +1825,13 @@ function renderSuccessPromptSegments({
   prepared,
   options,
   shared,
-  message,
 }: {
   prepared: SuccessPrepared;
   options: EvaluatorRunOptions;
   shared?: EvaluatorSharedPromptContext;
-  message: Memory;
 }): PromptSegment[] {
   const actionResultsText = renderActionResultsForModel(
-    boundEvaluatorActionResults(prepared.actionResults, message.id),
+    prepared.actionResults,
   ).text;
   const actionResultsSection =
     shared?.actionResultsText === actionResultsText
