@@ -58,7 +58,6 @@ import type { TaskThreadDto } from "../services/orchestrator-task-mapper.js";
 import { OrchestratorTaskService } from "../services/orchestrator-task-service.js";
 import {
   IN_FLIGHT_TASK_STATUSES,
-  type OrchestratorTaskHeader,
   type OrchestratorTaskStatus,
   resolveMaxSpawnsPerOrigin,
   spawnOriginKey,
@@ -3052,63 +3051,12 @@ function taskMatchesHistoryFilters(
   windowFilters: ReturnType<typeof buildWindowFilters>,
   search: string | undefined,
 ): boolean {
-  if (search && !taskMatchesSearch(task, search)) return false;
-  return statusAndActivityMatchHistoryFilters(
-    task.status,
-    task.latestActivityAt ?? Date.parse(task.updatedAt),
-    statuses,
-    windowFilters,
-  );
-}
-
-/** Header rows a history count covers. The status filter also goes into the
- * store query, so a cold header cache reads only matching task documents. */
-async function historyCountHeaders(
-  taskService: OrchestratorTaskService,
-  filter: {
-    includeArchived: boolean;
-    projectId: string | undefined;
-    statuses: readonly OrchestratorTaskStatus[];
-    windowFilters: ReturnType<typeof buildWindowFilters>;
-    taskId: string | undefined;
-  },
-): Promise<OrchestratorTaskHeader[]> {
-  const { statuses, windowFilters } = filter;
-  const storeStatuses =
-    statuses.length > 0
-      ? statuses.filter((status) => windowFilters.statuses?.has(status) ?? true)
-      : windowFilters.statuses
-        ? [...windowFilters.statuses]
-        : undefined;
-  const headers = await taskService.listTaskHeaders({
-    includeArchived: filter.includeArchived,
-    ...(filter.projectId ? { projectId: filter.projectId } : {}),
-    ...(storeStatuses ? { statuses: storeStatuses } : {}),
-  });
-  return headers.filter(
-    (task) =>
-      statusAndActivityMatchHistoryFilters(
-        task.status,
-        task.lastActivityAt,
-        statuses,
-        windowFilters,
-      ) &&
-      (!filter.taskId || task.id === filter.taskId),
-  );
-}
-
-/** The status and activity-window part of the history filter, which reads
- * only task header fields. */
-function statusAndActivityMatchHistoryFilters(
-  status: OrchestratorTaskStatus,
-  latest: number,
-  statuses: readonly OrchestratorTaskStatus[],
-  windowFilters: ReturnType<typeof buildWindowFilters>,
-): boolean {
-  if (statuses.length > 0 && !statuses.includes(status)) return false;
-  if (windowFilters.statuses && !windowFilters.statuses.has(status)) {
+  if (statuses.length > 0 && !statuses.includes(task.status)) return false;
+  if (windowFilters.statuses && !windowFilters.statuses.has(task.status)) {
     return false;
   }
+  if (search && !taskMatchesSearch(task, search)) return false;
+  const latest = task.latestActivityAt ?? Date.parse(task.updatedAt);
   if (windowFilters.latestActivityAfter !== undefined) {
     if (
       !Number.isFinite(latest) ||
@@ -3445,26 +3393,8 @@ async function runHistory(
       const sessionTask = sessionId
         ? await taskService.getTaskForSession(sessionId)
         : undefined;
-      // A count renders no document field, and without a search its filter
-      // reads only status and activity time, so it counts header rows instead
-      // of parsing every unarchived task document. A search also matches
-      // summary and session fields, so it still reads documents.
-      const countedHeaders =
-        metric === "count" &&
-        !search &&
-        typeof taskService.listTaskHeaders === "function"
-          ? sessionId && !sessionTask
-            ? []
-            : await historyCountHeaders(taskService, {
-                includeArchived,
-                projectId,
-                statuses,
-                windowFilters,
-                taskId: sessionTask?.id,
-              })
-          : undefined;
       const taskCandidates =
-        (sessionId && !sessionTask) || countedHeaders
+        sessionId && !sessionTask
           ? []
           : await taskService.listTasks({
               includeArchived,
@@ -3476,7 +3406,7 @@ async function runHistory(
           taskMatchesHistoryFilters(task, statuses, windowFilters, search) &&
           (!sessionTask || task.id === sessionTask.id),
       );
-      const count = countedHeaders?.length ?? allTasks.length;
+      const count = allTasks.length;
       const tasks = allTasks.slice(0, limit);
       const filterParts = [
         windowFilters.label ? `window ${windowFilters.label}` : undefined,
@@ -3548,9 +3478,7 @@ async function runHistory(
         data: {
           actionName: "TASKS:history",
           count,
-          taskIds: (countedHeaders?.slice(0, limit) ?? tasks).map(
-            (task) => task.id,
-          ),
+          taskIds: tasks.map((task) => task.id),
           ...(inFlight
             ? {
                 inFlight: {
