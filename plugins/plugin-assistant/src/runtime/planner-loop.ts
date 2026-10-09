@@ -124,7 +124,6 @@ import {
   withGuidedDecodeProviderOptions,
   withModelInputBudgetProviderOptions,
 } from "@elizaos/core";
-import type { EvaluatorRestorableContext } from "../prompts/evaluator.ts";
 import {
   buildPlannerTemplate,
   plannerBatchScopeDescription,
@@ -3267,9 +3266,7 @@ const RESTORE_CONTEXT_TOOL: ToolDefinition = {
  * source is restorable (see callPlanner): that restoration is inserted by the
  * runtime, not chosen by the model, so it is not part of the offered enum.
  */
-function restorableContextScopes(
-  original: ContextObject,
-): EvaluatorRestorableContext {
+function restorableContextScopes(original: ContextObject) {
   const restorable = evaluatorRestorableContext(original);
   return {
     ...restorable,
