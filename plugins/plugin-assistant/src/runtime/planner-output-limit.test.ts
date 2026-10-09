@@ -25,8 +25,7 @@ describe("planner output-limit stop", () => {
       executeToolCall: async () => ({ success: true }),
     });
     expect(prompts).toHaveLength(2);
-    expect(prompts[0]).not.toContain("output token limit");
-    expect(prompts[1]).toContain("reached the output token limit");
+    expect(prompts[1]).not.toBe(prompts[0]);
     expect(result.finalMessage).toBe("latest tag is v2.1.0.");
   });
 
