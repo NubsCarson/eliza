@@ -50,37 +50,7 @@ const TEXT_MEDIUM_MODEL_TYPE = ModelType.TEXT_MEDIUM as string;
 const TEXT_MEGA_MODEL_TYPE = ModelType.TEXT_MEGA as string;
 const RESPONSE_HANDLER_MODEL_TYPE = ModelType.RESPONSE_HANDLER as string;
 const ACTION_PLANNER_MODEL_TYPE = ModelType.ACTION_PLANNER as string;
-
-/**
- * Input window of the configured text models, from
- * `OPENAI_CONTEXT_WINDOW_TOKENS`, declared on every text registration so the
- * runtime, planner and evaluator budget requests against the served model.
- * Registration metadata carries no runtime, so the environment is read when a
- * request is budgeted. One value covers every text slot and the
- * `OPENAI_FALLBACK_MODEL` that serves a slot's request during a rate-limit
- * hold; set the smallest of their windows. Unset, or not a positive integer,
- * declares none and the runtime keeps its default.
- */
-function configuredContextWindowTokens(): number | undefined {
-  const raw = env.OPENAI_CONTEXT_WINDOW_TOKENS?.trim();
-  if (!raw) return undefined;
-  const tokens = Number(raw);
-  return Number.isSafeInteger(tokens) && tokens > 0 ? tokens : undefined;
-}
-
-function withConfiguredContextWindow<T extends NonNullable<Plugin["modelMetadata"]>>(
-  entries: T
-): T {
-  for (const metadata of Object.values(entries)) {
-    Object.defineProperty(metadata, "contextWindowTokens", {
-      enumerable: true,
-      get: configuredContextWindowTokens,
-    });
-  }
-  return entries;
-}
-
-const openaiTextModelMetadata = withConfiguredContextWindow({
+const openaiTextModelMetadata = {
   [TEXT_NANO_MODEL_TYPE]: {
     displayModelSettings: [
       "OPENAI_NANO_MODEL",
@@ -165,7 +135,7 @@ const openaiTextModelMetadata = withConfiguredContextWindow({
     ],
     displayModelDefault: "gpt-5.6-luna",
   },
-} satisfies NonNullable<Plugin["modelMetadata"]>);
+} satisfies NonNullable<Plugin["modelMetadata"]>;
 
 function hasExplicitCapabilityOverride(
   runtime: IAgentRuntime,
