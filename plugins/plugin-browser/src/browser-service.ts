@@ -69,17 +69,6 @@ import type {
 
 export const BROWSER_SERVICE_TYPE = "browser";
 
-/** Subactions that start or move a browser session. */
-const NAVIGATION_SUBACTIONS = ["open", "navigate"] as const;
-
-/**
- * Exposure gates ask once per BROWSER family member (the umbrella and each
- * promoted subaction) on every planner surface build, and some targets check
- * availability over the network. Those asks share one probe for this window;
- * registry changes discard it.
- */
-const NAVIGATION_PROBE_REUSE_MS = 2_000;
-
 export type BrowserTargetKind = "app" | "stagehand" | "external";
 
 export interface BrowserTargetResolutionContext {
@@ -159,18 +148,6 @@ export interface BrowserTarget {
   }>;
 }
 
-/** Unpinned selection: the highest-ranked candidate that accepts the command. */
-function firstSupportingTarget(
-  candidates: readonly BrowserTarget[],
-  command: BrowserWorkspaceCommand,
-): BrowserTarget | null {
-  return (
-    candidates.find(
-      (candidate) => !candidate.supports || candidate.supports(command),
-    ) ?? null
-  );
-}
-
 function findBlockedGenericCommand(
   command: BrowserWorkspaceCommand,
 ): "eval" | "upload" | "realistic-upload" | null {
@@ -232,8 +209,6 @@ export class BrowserService extends Service {
   private readonly targetOrder: string[] = [];
   private nativeClientTransport: NativeBrowserClientTransport | null = null;
   private nativeSocketTarget: NativeSocketBrowserTarget | null = null;
-  private navigationProbe: { at: number; result: Promise<boolean> } | null =
-    null;
 
   setNativeClientTransport(
     transport: NativeBrowserClientTransport | null,
@@ -271,7 +246,6 @@ export class BrowserService extends Service {
     this.nativeClientTransport = null;
     this.targets.clear();
     this.targetOrder.length = 0;
-    this.navigationProbe = null;
   }
 
   static override async start(runtime: IAgentRuntime): Promise<BrowserService> {
@@ -326,7 +300,6 @@ export class BrowserService extends Service {
       this.targetOrder.push(target.id);
     }
     this.targets.set(target.id, target);
-    this.navigationProbe = null;
     logger.debug(
       `[BrowserService] registered target "${target.id}" (${target.name})`,
     );
@@ -337,38 +310,8 @@ export class BrowserService extends Service {
     if (removed) {
       const idx = this.targetOrder.indexOf(id);
       if (idx >= 0) this.targetOrder.splice(idx, 1);
-      this.navigationProbe = null;
     }
     return removed;
-  }
-
-  /**
-   * Whether an unpinned dispatch could open or navigate a page right now: an
-   * available target that automatic routing would consider and that supports
-   * the subaction, exactly as `executeSelected` selects one. A registered
-   * target is not enough; the app workspace needs its desktop bridge and the
-   * device Chromium needs a connected profile.
-   */
-  hasNavigationTarget(): Promise<boolean> {
-    const now = Date.now();
-    if (
-      this.navigationProbe &&
-      now - this.navigationProbe.at < NAVIGATION_PROBE_REUSE_MS
-    ) {
-      return this.navigationProbe.result;
-    }
-    const result = this.probeNavigationTargets();
-    this.navigationProbe = { at: now, result };
-    return result;
-  }
-
-  private async probeNavigationTargets(): Promise<boolean> {
-    const candidates = await this.resolveTargets(undefined, {
-      subaction: "open",
-    });
-    return NAVIGATION_SUBACTIONS.some(
-      (subaction) => firstSupportingTarget(candidates, { subaction }) !== null,
-    );
   }
 
   listTargets(): BrowserTarget[] {
@@ -744,7 +687,12 @@ export class BrowserService extends Service {
         }
       }
     } else {
-      selected = firstSupportingTarget(candidates, command);
+      for (const candidate of candidates) {
+        if (!candidate.supports || candidate.supports(command)) {
+          selected = candidate;
+          break;
+        }
+      }
       if (!selected) {
         // Every available target declined this subaction.
         throw new BrowserDispatchFailure(

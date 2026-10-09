@@ -841,13 +841,12 @@ export const browserAction: Action = {
   // Stage-1 acknowledgement would race the result and duplicate text/voice.
   suppressEarlyReply: true,
   // Offered only when a browser can act: the requesting native Browser is its
-  // own target; otherwise some target must be able to open or navigate a page.
-  // Without the service the handler drives the workspace directly.
+  // own target; otherwise a registered target must be available. Without the
+  // service the handler drives the workspace directly.
   validate: async (runtime, message) => {
     if (isNativeBrowserRequest(message)) return true;
-    const browserService =
-      runtime.getService<BrowserService>(BROWSER_SERVICE_TYPE);
-    return browserService ? browserService.hasNavigationTarget() : true;
+    const service = runtime.getService<BrowserService>(BROWSER_SERVICE_TYPE);
+    return !service || (await service.resolveTarget()) !== null;
   },
   handler: async (
     runtime,
@@ -1042,20 +1041,6 @@ export const browserAction: Action = {
       return {
         text: `Browser action failed: ${errorText}`,
         success: false,
-        // UNAVAILABLE means no browser can act now and nothing ran. Typed as a
-        // missing capability it returns a nested BROWSER planner to its
-        // parent, whose other tools can still answer. UNSUPPORTED declines one
-        // operation only, so the planner may still pick another.
-        ...(dispatchFailure?.kind === "UNAVAILABLE"
-          ? {
-              failureProvenance: {
-                kind: "missing_capability" as const,
-                boundary: "capability" as const,
-                code: `BROWSER_${dispatchFailure.kind}`,
-                retryable: false as const,
-              },
-            }
-          : {}),
         values: {
           success: false,
           error: dispatchFailure?.kind ?? "BROWSER_FAILED",
