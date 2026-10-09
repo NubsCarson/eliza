@@ -235,12 +235,9 @@ export class SessionCapError extends Error {
  * stopped without string-matching the message.
  */
 export class SessionNotFoundError extends Error {
-  readonly code = "SESSION_NOT_FOUND" as const;
-  readonly sessionId: string;
   constructor(sessionId: string) {
     super(`acpx session not found: ${sessionId}`);
     this.name = "SessionNotFoundError";
-    this.sessionId = sessionId;
   }
 }
 
