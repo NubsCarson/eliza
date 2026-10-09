@@ -365,9 +365,6 @@ describe("auto goal verification on task_complete", () => {
     expect(lastSent?.text).toMatch(/did not confirm the task is complete/);
     expect(lastSent?.text).toMatch(/Evidence checklist/i);
     expect(lastSent?.text).not.toMatch(/FINAL ATTEMPT/);
-    // A correction goes out as a validation follow-up, which ends with the
-    // boundary section.
-    expect(lastSent?.text).toContain("--- Boundary ---");
     const doc = await store.getTask(taskId);
     expect(doc?.task.status).toBe("active");
     expect(doc?.task.metadata.autoVerifyAttempts).toBe(1);
@@ -498,44 +495,6 @@ describe("auto goal verification on task_complete", () => {
     const doc = await store.getTask(taskId);
     expect(doc?.task.status).toBe("validating");
     expect(useModel).not.toHaveBeenCalled();
-  });
-
-  it("a blocker the worker reported parks the task instead of re-prompting it", async () => {
-    const fake = makeFakeAcp();
-    const store = new OrchestratorTaskStore({ backend: "memory" });
-    const { taskId, sessionId } = await seedTaskWithSession(store, [
-      "served without redirect",
-    ]);
-    const runtime = makeRuntime(fake.service, () =>
-      JSON.stringify({
-        passed: false,
-        summary: "the slash-less URL still redirects",
-        missing: ["served without redirect"],
-        blocker:
-          "the shared server redirects the slash-less URL; removing it needs an ingress change",
-      }),
-    );
-    const service = createService(runtime as never, { store });
-    await service.start();
-
-    fake.emit(sessionId, "task_complete", {
-      response:
-        "I can't remove the redirect from inside the workdir — it is the shared server's ingress.",
-    });
-    await vi.waitFor(async () => {
-      expect((await store.getTask(taskId))?.task.status).toBe(
-        "waiting_on_user",
-      );
-    });
-    const doc = await store.getTask(taskId);
-    expect(
-      doc?.events.find((event) => event.eventType === "auto_verify_blocked")
-        ?.data.blocker,
-    ).toBe(
-      "the shared server redirects the slash-less URL; removing it needs an ingress change",
-    );
-    expect(doc?.task.metadata.autoVerifyAttempts).toBeUndefined();
-    expect(fake.sent).toHaveLength(0);
   });
 
   it("holds a correction until 60 s after the previous one, then sends it", async () => {

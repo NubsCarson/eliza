@@ -265,14 +265,6 @@ export function buildGoalPrompt(input: GoalPromptInput): string {
   return sections.join("\n");
 }
 
-/**
- * A correction that only demands proof pushes a worker to satisfy a criterion
- * by any means; a criterion that needs a change outside the workdir is a
- * blocker.
- */
-const VERIFICATION_BOUNDARY =
-  "Never change infrastructure (servers, reverse proxy or ingress, Kubernetes, system services), use sudo, or write outside your workdir to satisfy a criterion. If a criterion can only be met that way, stop, change nothing more, and report it as a blocker; the task is then parked for the owner.";
-
 const FOLLOW_UP_FRAMING: Record<GoalFollowUpReason, string> = {
   user_message:
     "The task creator sent a follow-up while you work the goal below. Fold it into the ongoing work — do not treat it as a brand-new task.",
@@ -319,9 +311,6 @@ export function buildGoalFollowUp(input: GoalFollowUpInput): string {
     "--- Message ---",
     input.message.trim(),
   );
-  if (reason === "validation_failed") {
-    sections.push("--- Boundary ---", VERIFICATION_BOUNDARY);
-  }
 
   return sections.join("\n");
 }

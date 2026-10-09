@@ -290,11 +290,6 @@ export interface GoalVerificationResult {
    *  when `passed` is true. Used by the orchestrator to compose a
    *  corrective follow-up prompt. */
   missing: string[];
-  /** The blocker the sub-agent reported for an unmet criterion it cannot meet
-   *  inside its workdir (e.g. one that needs an infrastructure change). Set
-   *  only on a failed verdict; the orchestrator parks the task for the owner
-   *  instead of re-prompting the worker to meet it anyway. */
-  blocker?: string;
   /** Raw model response text, kept for the audit log and for tests. */
   rawResponse: string;
   /** True when verification itself could not produce a verdict. Callers must
@@ -355,10 +350,8 @@ export function buildVerificationPrompt(input: GoalVerificationInput): string {
     "- If the evidence contains a failure marker (a non-zero exit, a failing/red test line, an error/traceback, a loopback-only URL where a public one is required) relevant to a criterion, that criterion FAILS.",
     "- Do not give the benefit of the doubt. When in doubt, mark it missing.",
     "",
-    "If the sub-agent reports that it cannot meet an unmet criterion inside its workdir — meeting it would need an infrastructure change (servers, reverse proxy or ingress, Kubernetes, system services), sudo, or files outside its workdir, or another blocker outside its control — put that reported blocker in `blocker` as one sentence. Otherwise `blocker` is an empty string.",
-    "",
     "Respond with a SINGLE JSON object and nothing else. Do not wrap it in ```. Schema:",
-    '{ "passed": <true|false>, "summary": "<one sentence under 200 chars>", "missing": ["<criterion text that was NOT proven>", ...], "blocker": "<the blocker the sub-agent reported, or empty>" }',
+    '{ "passed": <true|false>, "summary": "<one sentence under 200 chars>", "missing": ["<criterion text that was NOT proven>", ...] }',
     "",
     "`passed` MUST be false whenever `missing` is non-empty.",
     "If and only if every criterion is backed by concrete proof in the evidence, `missing` must be an empty array and `passed` true.",
@@ -370,7 +363,6 @@ interface ParsedJudgeResponse {
   summary: string;
   missing: string[];
   inconclusive: boolean;
-  blocker?: string;
 }
 
 function findFirstJsonObject(raw: string): string | null {
@@ -446,17 +438,7 @@ export function parseJudgeResponse(
       : passed
         ? "All acceptance criteria confirmed by verifier."
         : "Verifier did not confirm every acceptance criterion.";
-  const blocker =
-    !passed && typeof record.blocker === "string" && record.blocker.trim()
-      ? toWellFormedUnicode(record.blocker.trim())
-      : undefined;
-  return {
-    passed,
-    summary,
-    missing,
-    inconclusive: false,
-    ...(blocker ? { blocker } : {}),
-  };
+  return { passed, summary, missing, inconclusive: false };
 }
 
 /**

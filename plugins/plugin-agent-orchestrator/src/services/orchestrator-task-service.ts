@@ -5270,25 +5270,6 @@ export class OrchestratorTaskService extends Service {
         return;
       }
 
-      if (verdict.blocker) {
-        // The worker reported it cannot meet a criterion inside its workdir.
-        // Re-prompting it to meet the criterion anyway pushes it to act
-        // outside the workdir; park for the owner instead, with no corrective
-        // attempt charged.
-        await this.parkForOwner(
-          taskId,
-          sessionId,
-          "auto_verify_blocked",
-          verdict.summary,
-          {
-            verifier: LLM_GOAL_VERIFIER_NAME,
-            blocker: verdict.blocker,
-            missing: verdict.missing,
-          },
-        );
-        return;
-      }
-
       await this.reEngageOrEscalate({
         taskId,
         sessionId,
