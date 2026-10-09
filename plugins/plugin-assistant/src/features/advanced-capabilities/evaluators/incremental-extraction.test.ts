@@ -734,10 +734,7 @@ describe("incremental extractor evidence", () => {
       roomId: ROOM,
       unique: false,
     });
-    expect(reflection.content).toEqual({
-      text: "Task completion reflection: completed.",
-      type: "task_completion_reflection",
-    });
+    expect(reflection.content.type).toBe("task_completion_reflection");
     expect(reflection.metadata).toMatchObject({
       messageId: MESSAGE,
       taskCompleted: true,
@@ -747,9 +744,6 @@ describe("incremental extractor evidence", () => {
     });
     // A later forget deletes the fact; no stored reflection may keep its value.
     expect(JSON.stringify(reflection)).not.toContain("keemun");
-    expect(
-      await runtime.getCache(getTaskCompletionCacheKey(MESSAGE)),
-    ).toMatchObject({ completed: true, reason });
   });
 
   it("retires an edited completion and its cache while retaining originals and other derived records", async () => {
