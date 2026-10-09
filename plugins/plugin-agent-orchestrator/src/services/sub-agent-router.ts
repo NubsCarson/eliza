@@ -2088,18 +2088,30 @@ export class SubAgentRouter extends Service {
         const text =
           typeof response.text === "string" ? response.text.trim() : "";
         if (!text) return [];
-        return this.persistReplyInOriginRoom(
-          origin,
-          sessionId,
-          { text, source: ACPX_ROUTER_SOURCE },
-          "nested sub-agent reply persistence failed",
-        );
+        return this.persistReplyInOriginRoom(origin, sessionId, {
+          text,
+          source: ACPX_ROUTER_SOURCE,
+        });
       };
     }
     return async (response: Content): Promise<Memory[]> => {
       const text =
         typeof response.text === "string" ? response.text.trim() : "";
       if (!text) return [];
+      // An API room answers each turn in its HTTP response and no connector
+      // can push to it later: keep the reply in the room for the next turn.
+      if (
+        (await this.runtime.getRoom(origin.roomId as UUID))?.type ===
+        ChannelType.API
+      ) {
+        return this.persistReplyInOriginRoom(origin, sessionId, {
+          text,
+          source: "sub_agent_complete",
+          ...(response.attachments?.length
+            ? { attachments: response.attachments }
+            : {}),
+        });
+      }
       const originReplyTarget =
         origin.parentConnectorMessageId ?? origin.parentMessageId;
       const threadedResponse = originReplyTarget
@@ -2109,50 +2121,24 @@ export class SubAgentRouter extends Service {
             inReplyTo: originReplyTarget,
           }
         : { ...response, source: "sub_agent_complete" };
-      let delivered: Awaited<SendHandlerResult>;
-      try {
-        delivered = await sendToTarget(
-          { source, roomId: origin.roomId },
-          threadedResponse,
-        );
-      } catch (error) {
-        // error-policy:J1 reply-delivery boundary; a failed send returns an
-        // empty delivered list (honest "0 delivered").
-        //
-        // An API-channel origin (POST /api/agents/:id/message and the compat
-        // chat endpoints) is request/response: its HTTP reply was already
-        // sent, and no connector can push a later message to that caller, so
-        // the send can only fail. Keep the delegated result in the origin
-        // room instead, where the requester's next turn reads it from the
-        // room history.
-        if (await this.isRequestResponseRoom(origin.roomId)) {
-          this.log(
-            "info",
-            "API-channel origin has no push delivery; storing sub-agent reply in its room",
-            { sessionId, source, roomId: origin.roomId },
-          );
-          return this.persistReplyInOriginRoom(
-            origin,
-            sessionId,
-            {
-              text,
-              source: "sub_agent_complete",
-              ...(response.attachments?.length
-                ? { attachments: response.attachments }
-                : {}),
-            },
-            "sub-agent reply persistence to API origin room failed",
-          );
-        }
+      const delivered = await sendToTarget(
+        {
+          source,
+          roomId: origin.roomId,
+        },
+        threadedResponse,
+      ).catch((err) => {
+        // error-policy:J1 reply-delivery boundary; warns and returns an empty
+        // delivered list on failure (honest "0 delivered").
         this.log("warn", "sub-agent reply delivery failed", {
           sessionId,
           source,
           roomId: origin.roomId,
           targetRoomId: target.roomId,
-          error: error instanceof Error ? error.message : String(error),
+          error: err instanceof Error ? err.message : String(err),
         });
-        return [];
-      }
+        return undefined;
+      });
       if (!delivered) return [];
       const disposition = inspectSendHandlerResult(delivered);
       if (disposition.kind !== "delivered") {
@@ -2208,13 +2194,12 @@ export class SubAgentRouter extends Service {
   /**
    * Persist an agent reply into the origin room as an ordinary agent message.
    * Used where no connector can deliver it: a nested swarm child's synthetic
-   * task room, and a request/response API room after its send failed.
+   * task room, and a request/response API room.
    */
   private async persistReplyInOriginRoom(
     origin: OriginInfo,
     sessionId: string,
     content: Content,
-    failureLog: string,
   ): Promise<Memory[]> {
     const memory: Memory = {
       id: randomUUID() as UUID,
@@ -2235,34 +2220,12 @@ export class SubAgentRouter extends Service {
     } catch (err) {
       // error-policy:J1 internal reply-delivery boundary: warns and
       // returns an honest empty delivery, mirroring the connector leg.
-      this.log("warn", failureLog, {
+      this.log("warn", "sub-agent reply persistence in origin room failed", {
         sessionId,
         roomId: origin.roomId,
         error: err instanceof Error ? err.message : String(err),
       });
       return [];
-    }
-  }
-
-  /**
-   * True for an API-channel room (`ChannelType.API`, minted per caller by the
-   * REST message and compat chat endpoints): its turns are answered in the
-   * HTTP response, so nothing can push a later message to it. A failed room
-   * read is not proof of that and reads as false (the send failure is then
-   * reported as before).
-   */
-  private async isRequestResponseRoom(roomId: string): Promise<boolean> {
-    try {
-      const room = await this.runtime.getRoom(roomId as UUID);
-      return room?.type === ChannelType.API;
-    } catch (err) {
-      // error-policy:J3 optional channel classification; an unreadable room
-      // keeps the original delivery-failure report.
-      this.log("debug", "origin room read failed during reply delivery", {
-        roomId,
-        error: err instanceof Error ? err.message : String(err),
-      });
-      return false;
     }
   }
 
