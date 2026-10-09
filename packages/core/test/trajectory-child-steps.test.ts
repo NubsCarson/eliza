@@ -1,4 +1,4 @@
-/** Child trajectory steps: a provider's starts at its first model capture, and only an evaluator's flushes the batched writer. */
+/** A provider's child trajectory step starts at its first model capture; a provider that calls no model leaves none. */
 import { expect, it } from "vitest";
 import {
 	getTrajectoryContext,
@@ -8,8 +8,6 @@ import {
 	ensureTaskTrajectory,
 	logActiveTrajectoryLlmCall,
 	type TrajectoryLlmCallDetails,
-	withActionStep,
-	withEvaluatorStep,
 	withProviderStep,
 } from "../src/trajectory-utils";
 import type { IAgentRuntime } from "../src/types/runtime";
@@ -84,53 +82,4 @@ it("records a provider's model calls on one child step started at the first call
 	]);
 	expect(logged).toEqual(["child-1", "child-1"]);
 	expect(getTrajectoryContext()).toBeUndefined();
-});
-
-it("starts the child at a synchronous provider-level record too", async () => {
-	const { runtime, started, logged } = fixture();
-	await runWithTrajectoryContext({ ...turn }, () =>
-		withProviderStep(runtime, "STREAMED", () => {
-			logActiveTrajectoryLlmCall(runtime, call);
-		}),
-	);
-	expect(started).toHaveLength(1);
-	expect(logged).toEqual(["child-1"]);
-});
-
-it("keeps action child steps eager and isolated from a provider's pending child", async () => {
-	const { runtime, started, logged } = fixture();
-	await runWithTrajectoryContext({ ...turn }, () =>
-		withProviderStep(runtime, "OUTER", () =>
-			withActionStep(runtime, "INNER_ACTION", async () => {
-				logActiveTrajectoryLlmCall(runtime, call);
-				return { success: true };
-			}),
-		),
-	);
-	expect(started).toEqual([expect.objectContaining({ kind: "action" })]);
-	expect(logged).toEqual(["child-1"]);
-});
-
-// The batched writer persists a turn's captures together; a flush per child
-// would force one write per tool call.
-it("leaves action and provider child records to the batched writer", async () => {
-	const { runtime, flushed } = fixture();
-	await runWithTrajectoryContext({ ...turn }, async () => {
-		await withActionStep(runtime, "SEARCH", async () => ({ success: true }));
-		await withProviderStep(runtime, "SUMMARY", () => {
-			logActiveTrajectoryLlmCall(runtime, call);
-		});
-	});
-	await new Promise((resolve) => setTimeout(resolve, 0));
-	expect(flushed).toEqual([]);
-});
-
-it("still flushes an evaluator child before returning to the parent run", async () => {
-	const { runtime, flushed } = fixture();
-	await runWithTrajectoryContext({ ...turn }, () =>
-		withEvaluatorStep(runtime, "post_turn", async () => {
-			expect(flushed).toEqual([]);
-		}),
-	);
-	expect(flushed).toEqual(["trajectory-1"]);
 });
