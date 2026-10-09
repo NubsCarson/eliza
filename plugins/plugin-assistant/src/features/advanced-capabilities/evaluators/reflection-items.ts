@@ -1668,12 +1668,6 @@ export const relationshipEvaluator: Evaluator<
   name: "relationships",
   incremental: true,
   background: true,
-  // Edges join two room participants and agent edges come from addressing,
-  // so a room whose only person is the sender has nothing to ask the model.
-  resolveOutputWhen: ({ runtime, prepared }) =>
-    prepared.entities.filter((entity) => entity.id !== runtime.agentId).length <
-    2,
-  resolveOutput: () => ({ relationships: [] }),
   reconcileEvidence: reconcileRelationshipEvidence,
   description: "Extracts relationship updates between known room participants.",
   priority: EvaluatorPriority.REFLECTION_RELATIONSHIPS,
