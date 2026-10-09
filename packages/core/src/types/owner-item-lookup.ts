@@ -1,7 +1,7 @@
 /**
  * Contract for a plugin that keeps owner reminders, todos or alarms outside
- * the trigger tasks and the todo store, so a lookup miss in either can say
- * which family holds the name instead of reading as "nothing is set".
+ * the trigger tasks, so a trigger lookup miss can say which family holds the
+ * name instead of reading as "nothing is set".
  */
 import type { IAgentRuntime } from "./runtime.js";
 import type { Service } from "./service.js";
@@ -28,19 +28,5 @@ export function getOwnerItemLookupService(
 	return (
 		runtime.getService<Service & OwnerItemLookup>(OWNER_ITEM_LOOKUP_SERVICE) ??
 		undefined
-	);
-}
-
-/** The owner's active items named `name`; none when no family is registered. */
-export async function findActiveOwnerItems(
-	runtime: IAgentRuntime,
-	ownerEntityId: string,
-	name: string,
-): Promise<OwnerItemMatch[]> {
-	return (
-		(await getOwnerItemLookupService(runtime)?.findActiveOwnerItems(
-			ownerEntityId,
-			name,
-		)) ?? []
 	);
 }
