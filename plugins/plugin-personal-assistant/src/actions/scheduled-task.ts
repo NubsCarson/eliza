@@ -1075,9 +1075,6 @@ async function handleList(
     text: `${filtered.length} scheduled item${filtered.length === 1 ? "" : "s"} match${windowNote}.`,
     data: {
       subaction: "list",
-      // Owner reminders, todos and routines are not stored as scheduled tasks.
-      scope:
-        "Agent scheduled tasks only. The owner's saved reminders, todos and routines are separate records listed by OWNER_REMINDERS, OWNER_TODOS and OWNER_ROUTINES.",
       tasks: filtered,
       ...(dueWindow ? { dueWindow } : {}),
     },
