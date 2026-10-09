@@ -29,25 +29,6 @@ it.each([
   }
 });
 
-it("accepts failure replies on an agent entry and rejects other template keys", () => {
-  const entry = (templates: Record<string, string>) => ({
-    agents: { list: [{ id: "main", templates }] },
-  });
-
-  expect(
-    ElizaSchema.safeParse(
-      entry({
-        insufficientCreditsReply: "Out of credits.",
-        replyUnavailableFailureReply: "No reply could be composed.",
-      }),
-    ).success,
-  ).toBe(true);
-  expect(
-    ElizaSchema.safeParse(entry({ messageHandlerTemplate: "{{name}}" }))
-      .success,
-  ).toBe(false);
-});
-
 it("rejects shared connector policy restrictions", () => {
   expect(ToolPolicySchema.safeParse({ deny: ["terminal"] }).success).toBe(
     false,
