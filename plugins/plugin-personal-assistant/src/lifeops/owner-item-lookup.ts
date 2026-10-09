@@ -1,7 +1,7 @@
 /**
- * Answers a trigger or todo lookup miss with the owner's active items of the
- * same name and the family that manages each, so the planner can switch from
- * TRIGGER or TODO to OWNER_REMINDERS/OWNER_TODOS/OWNER_ALARMS in the same turn.
+ * Answers a trigger lookup miss with the owner's active items of the same name
+ * and the family that manages each, so the planner can switch from TRIGGER to
+ * OWNER_REMINDERS/OWNER_TODOS/OWNER_ALARMS in the same turn.
  */
 import {
   type IAgentRuntime,
