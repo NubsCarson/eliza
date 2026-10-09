@@ -15,10 +15,6 @@ import {
 import { parseJSONObjectFromText } from "@elizaos/core/protocol";
 import { z } from "zod";
 import { getV5ModelText } from "./generate-text-result";
-import {
-  extractMessageHandlerUsage,
-  recordReplyRecoveryStage,
-} from "./trajectory-stages.ts";
 
 const verdictSchema = z.union([
   z
@@ -57,7 +53,6 @@ export async function reviewRecoveredReply(args: {
     `Selected effect receipt IDs: ${JSON.stringify(args.effectReceiptIds)}`,
     `Complete turn evidence: ${args.evidenceJson}`,
   ].join("\n");
-  const startedAt = Date.now();
   try {
     const raw = await runWithSuppressedModelStream(() =>
       args.runtime.useModel(ModelType.TEXT_SMALL, {
@@ -65,19 +60,6 @@ export async function reviewRecoveredReply(args: {
         providerOptions: { eliza: { thinking: "on" } },
       }),
     );
-    recordReplyRecoveryStage(args.runtime, {
-      stageId: `stage-reply-recovery-review-${startedAt}`,
-      startedAt,
-      endedAt: Date.now(),
-      model: {
-        modelType: ModelType.TEXT_SMALL,
-        prompt,
-        response: getV5ModelText(raw),
-        ...(typeof raw === "string"
-          ? {}
-          : { usage: extractMessageHandlerUsage(raw) }),
-      },
-    });
     getStreamingContext()?.abortSignal?.throwIfAborted();
     const verdict = verdictSchema.parse(
       parseJSONObjectFromText(getV5ModelText(raw)),

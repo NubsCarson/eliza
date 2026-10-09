@@ -46,10 +46,6 @@ import {
   enforceTrustedDeliveryAudienceAtEgress,
 } from "./egress-policy.ts";
 import { getV5ModelText } from "./generate-text-result.ts";
-import {
-  extractMessageHandlerUsage,
-  recordReplyRecoveryStage,
-} from "./trajectory-stages.ts";
 
 export const INTERMEDIATE_CALLBACK_METADATA_KEYS = new Set([
   "actions",
@@ -554,27 +550,12 @@ export async function rewriteActionCallbackInCharacter(args: {
   ].join("\n");
 
   try {
-    const startedAt = Date.now();
     const raw = (await runWithSuppressedModelStream(() =>
       args.runtime.useModel(ModelType.TEXT_SMALL, {
         prompt,
         providerOptions: { eliza: { thinking: "off" } },
       }),
     )) as string | GenerateTextResult;
-    if (args.groundingFailure !== undefined)
-      recordReplyRecoveryStage(args.runtime, {
-        stageId: `stage-reply-recovery-${args.groundingFailure}-${startedAt}`,
-        startedAt,
-        endedAt: Date.now(),
-        model: {
-          modelType: ModelType.TEXT_SMALL,
-          prompt,
-          response: getV5ModelText(raw),
-          ...(typeof raw === "string"
-            ? {}
-            : { usage: extractMessageHandlerUsage(raw) }),
-        },
-      });
     const cleaned = stripReasoningBlocks(getV5ModelText(raw)).trim();
     // A complete envelope followed by stray output is still the model's
     // reply; the receipt and grounding checks downstream judge its content.

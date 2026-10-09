@@ -5,7 +5,6 @@ import type {
   GenerateTextResult,
   IAgentRuntime,
   MessageHandlerResult,
-  RecordedStage,
   State,
   ToolDefinition,
   TrajectoryRecorder,
@@ -15,7 +14,6 @@ import {
   composeToolDiagnosticRedactor,
   flattenTrajectoryMessages,
   ModelType,
-  mirrorStageToTrajectoryStep,
 } from "@elizaos/core";
 import type { FactsAndRelationshipsRunResult } from "../../runtime/facts-and-relationships";
 import { getStage1FinishReason } from "./stage1-completion.js";
@@ -193,21 +191,6 @@ export async function recordFactsAndRelationshipsStage(args: {
       { trajectoryId: args.trajectoryId },
     );
   }
-}
-
-/**
- * Record one reply-recovery model call on the turn's database trajectory step.
- * These calls run outside the planner recorder, so nothing else records them.
- */
-export function recordReplyRecoveryStage(
-  runtime: IAgentRuntime,
-  stage: Omit<RecordedStage, "kind" | "latencyMs">,
-): void {
-  mirrorStageToTrajectoryStep(runtime, {
-    ...stage,
-    kind: "replyRecovery",
-    latencyMs: stage.endedAt - stage.startedAt,
-  });
 }
 
 export function extractCandidatesForRecording(
