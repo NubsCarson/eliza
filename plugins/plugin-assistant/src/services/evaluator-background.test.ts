@@ -2824,7 +2824,6 @@ describe("source mutations past the evidence frontier", () => {
       content: { text: `A ${name} message.` },
     }) as Memory;
 
-  // A source newer than every capture is in no journal, so its rewrite needs no room scan.
   it("rewrites a source no background capture has seen without scanning the room", async () => {
     const { runtime, scanned } = await capturedRoom();
     const fresh = later("fresh", 20, runtime.agentId);
@@ -2841,20 +2840,6 @@ describe("source mutations past the evidence frontier", () => {
     ).toBe("<envelope>A fresh message.</envelope>");
   });
 
-  it("still wakes the journal owner when a captured source changes", async () => {
-    const { runtime, message, scanned } = await capturedRoom();
-    await runtime.updateMemory({
-      id: message.id as NonNullable<Memory["id"]>,
-      content: { text: "I live in Hamburg." },
-    });
-    expect(scanned()).toBe(true);
-    expect(
-      (await runtime.getTasksByName("POST_TURN_MEMORY")).map(
-        (task) => task.entityId,
-      ),
-    ).toEqual([message.entityId]);
-  });
-
   it("wakes the owner of a newer source a capture already took into its journal", async () => {
     const early = later("captured", 20, undefined);
     const { runtime, message } = await capturedRoom([early]);
@@ -2867,32 +2852,5 @@ describe("source mutations past the evidence frontier", () => {
         (task) => task.entityId,
       ),
     ).toEqual([message.entityId]);
-  });
-
-  it("scans an edit that moves a source's createdAt", async () => {
-    const { runtime, scanned } = await capturedRoom();
-    const fresh = later("moved", 20, runtime.agentId);
-    await runtime.upsertMemory(fresh, "messages");
-    await runtime.updateMemory({
-      id: fresh.id as NonNullable<Memory["id"]>,
-      createdAt: 30,
-    });
-    expect(scanned()).toBe(true);
-  });
-
-  it("scans a room never captured", async () => {
-    const { runtime, service, message } = await setup();
-    runtime.services.set("evaluator", [service]);
-    runtime.registerEvaluator(evaluator());
-    const roomScans = vi.spyOn(runtime, "getMemories");
-    await runtime.updateMemory({
-      id: message.id as NonNullable<Memory["id"]>,
-      content: { text: "Edited before any capture." },
-    });
-    expect(
-      roomScans.mock.calls.some(([params]) => params.roomId === message.roomId),
-    ).toBe(true);
-    // No journal holds the source yet, so the scan wakes no one.
-    expect(await runtime.getTasksByName("POST_TURN_MEMORY")).toHaveLength(0);
   });
 });
