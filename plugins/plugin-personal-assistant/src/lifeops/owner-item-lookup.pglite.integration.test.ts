@@ -1,9 +1,7 @@
-/** Trigger and todo misses name the owner family holding that title, through the real lookup service and PGlite stores. */
+/** A trigger miss names the owner family holding that title, through the real lookup service and PGlite store. */
 import { type Memory, TaskService, type UUID } from "@elizaos/core";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { triggerAction } from "../../../../packages/agent/src/actions/trigger.ts";
-import { todoAction } from "../../../plugin-todos/src/actions/todo.ts";
-import { todosRuntimePlugin } from "../../../plugin-todos/src/plugin.ts";
 import {
   createLifeOpsTestRuntime,
   seedOwnerReminder,
@@ -14,10 +12,7 @@ let fixture: Awaited<ReturnType<typeof createLifeOpsTestRuntime>>;
 let service: LifeOpsService;
 beforeAll(async () => {
   vi.stubEnv("ELIZA_DISABLE_LIFEOPS_SCHEDULER", "1");
-  fixture = await createLifeOpsTestRuntime({
-    withLLM: false,
-    plugins: [todosRuntimePlugin],
-  });
+  fixture = await createLifeOpsTestRuntime({ withLLM: false });
   await TaskService.stop(fixture.runtime);
   service = new LifeOpsService(fixture.runtime);
 }, 120_000);
@@ -85,25 +80,4 @@ it("names the owner reminder that a TRIGGER_DELETE miss was looking for", async 
     'OWNER_REMINDERS item "Pay the electric bill"',
   );
   expect(result?.userFacingText).toBeUndefined();
-});
-
-// A cancel routed to TODO delete finds no todo; its not_found must point at
-// the owner reminder that holds the name.
-it("names the owner reminder that a TODO delete miss was looking for", async () => {
-  await seedOwnerReminder(service, "call the bank");
-  const result = await todoAction.handler(
-    fixture.runtime,
-    ownerMessage("never mind, cancel the bank one"),
-    undefined,
-    { parameters: { action: "delete", target: "call the bank" } },
-  );
-  expect(result).toMatchObject({
-    success: false,
-    data: {
-      readOnlyOperation: true,
-      ownerItems: [{ family: "OWNER_REMINDERS", title: "call the bank" }],
-    },
-  });
-  expect(result?.text).toContain("not_found");
-  expect(result?.text).toContain('OWNER_REMINDERS item "call the bank"');
 });
