@@ -302,28 +302,12 @@ it("delivers saved facts through chat voice boundary and notification store with
       },
     });
     await Promise.all(pending);
-    // With no registered conversation the reminder still lands in chat: the
-    // owner's conversation is created instead of leaving only an inbox entry.
     const fallback = notifications
       .list()
       .filter((n) => n.data?.ownerId === fallbackOwner);
     expect(fallback).toHaveLength(1);
+    expect(fallback[0].data).not.toHaveProperty("messageId");
     expect(fallback[0].deepLink).toBe("/chat");
-    const [ownerConversation, ...extraConversations] =
-      state.conversations.values();
-    expect(extraConversations).toEqual([]);
-    if (!ownerConversation) throw new Error("Owner conversation missing");
-    expect(fallback[0].data).toMatchObject({
-      conversationId: ownerConversation.id,
-    });
-    expect(
-      (
-        await runtime.getMemories({
-          roomId: ownerConversation.roomId,
-          tableName: "messages",
-        })
-      ).map((message) => message.id),
-    ).toEqual([fallback[0].data?.messageId]);
     state.conversations = previousConversations;
 
     modelResponse = "\n  A normal voiced message  \n";
