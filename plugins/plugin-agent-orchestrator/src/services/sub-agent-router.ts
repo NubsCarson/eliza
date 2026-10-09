@@ -1946,11 +1946,26 @@ export class SubAgentRouter extends Service {
       };
       const replyCallback = this.buildReplyCallback(origin, sessionId, target);
       const relayCallback: HandlerCallback | undefined =
-        replyCallback && isStatusRelay
+        replyCallback &&
+        isStatusRelay &&
+        event === "task_complete" &&
+        deadUrls.length === 0
           ? async (...args) => {
               const delivered = await replyCallback(...args);
               if (delivered.length > 0) {
-                await this.noteResultRelayed(sessionId, eventAt);
+                await acp
+                  .updateSessionMetadata(sessionId, {
+                    [SESSION_RESULT_RELAYED_AT_KEY]: eventAt,
+                  })
+                  .catch((err: unknown) => {
+                    // error-policy:J7 the stamp only prevents a later duplicate
+                    // relay; the delivered reply stands, so the failure is
+                    // warned, not thrown.
+                    this.log("warn", "failed to stamp relayed result", {
+                      sessionId,
+                      error: err instanceof Error ? err.message : String(err),
+                    });
+                  });
               }
               return delivered;
             }
@@ -2170,25 +2185,6 @@ export class SubAgentRouter extends Service {
       }
       return [...disposition.memories];
     };
-  }
-
-  /** Stamp the event time a session's result reached the user. */
-  private async noteResultRelayed(
-    sessionId: string,
-    relayedAt: number,
-  ): Promise<void> {
-    await this.acp
-      ?.updateSessionMetadata(sessionId, {
-        [SESSION_RESULT_RELAYED_AT_KEY]: relayedAt,
-      })
-      .catch((err: unknown) => {
-        // error-policy:J7 the stamp only prevents a later duplicate relay;
-        // the delivered reply stands, so the failure is warned, not thrown.
-        this.log("warn", "failed to stamp relayed result", {
-          sessionId,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      });
   }
 
   /**

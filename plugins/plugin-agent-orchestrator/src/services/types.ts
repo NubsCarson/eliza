@@ -346,8 +346,8 @@ export interface SendOptions {
 /**
  * Session-metadata stamps behind the router's one-relay-per-input rule.
  * AcpService stamps the last-user-input time on every prompt that is not
- * `internal`; the router stamps the relayed time when a completion or failure
- * reply reaches the user. A later relay needs user input after it.
+ * `internal`; the router stamps the relayed time when a clean completion reply
+ * reaches the user. A later relay needs user input after it.
  */
 export const SESSION_LAST_USER_INPUT_AT_KEY = "lastUserInputAt";
 export const SESSION_RESULT_RELAYED_AT_KEY = "resultRelayedAt";
