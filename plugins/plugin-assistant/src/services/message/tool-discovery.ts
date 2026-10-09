@@ -193,7 +193,8 @@ export function createPlannerToolDiscoveryAction(
         ? callOptions.parameters.contexts
         : undefined;
       // Exact names win over query/contexts; empty arrays count as omitted.
-      if (Array.isArray(contexts) && contexts.length === 0) contexts = undefined;
+      if (Array.isArray(contexts) && contexts.length === 0)
+        contexts = undefined;
       if (
         Array.isArray(names) &&
         (query !== undefined || contexts !== undefined)

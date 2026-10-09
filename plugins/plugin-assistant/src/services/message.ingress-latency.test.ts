@@ -39,7 +39,11 @@ describe("message ingress latency", () => {
     // This fixture keeps claiming the effect, so regrounding cannot settle;
     // only what the recovery captured matters here.
     await expect(
-      h.service.handleMessage(h.runtime, h.makeMessage(QUESTION), async () => []),
+      h.service.handleMessage(
+        h.runtime,
+        h.makeMessage(QUESTION),
+        async () => [],
+      ),
     ).rejects.toMatchObject({ code: "REPLY_GROUNDING_FAILED" });
     // After the failure reply's own prompt, the regrounding prompt carries
     // the captured view.
