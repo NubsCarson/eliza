@@ -11,15 +11,13 @@ import { runSubPlanner } from "../sub-planner";
 import { stageOneEvent } from "./planner-fixtures";
 import { ACCEPTED_SPAWN_RECEIPT } from "./receipts";
 
-const DRAFT =
-  "on it. popping some bubbles at https://example.test/apps/bubble-pop, will ping you when it's up.";
-const SYNTHESIZED =
-  "Started the bubble pop build in the background; the link follows when it is live.";
+const DRAFT = "Starting the build now; the link follows when it is ready.";
+const SYNTHESIZED = "The build is running in the background.";
 
 const spawnResult = {
   success: true,
   asyncHandoff: true,
-  text: 'Spawned coding sub-agent "bubble pop toy web app" (claude). It is working asynchronously — its result is not available yet and will arrive as a follow-up message.',
+  text: 'Spawned coding sub-agent "demo page" (claude). It is working asynchronously — its result is not available yet and will arrive as a follow-up message.',
   effectReceipts: [ACCEPTED_SPAWN_RECEIPT],
   data: { actionName: "TASKS_SPAWN_AGENT" },
   continueChain: false,
@@ -27,10 +25,7 @@ const spawnResult = {
 
 async function runSpawnTurn(options: {
   replyEffectStatus?: string;
-  draft?: string;
-  synthesized?: string;
   result?: PlannerToolResult;
-  evaluate?: Parameters<typeof runPlannerLoop>[0]["evaluate"];
   nested?: true;
 }) {
   const calls: string[] = [];
@@ -46,7 +41,7 @@ async function runSpawnTurn(options: {
                 id: "spawn",
                 name: "TASKS_SPAWN_AGENT",
                 arguments: {
-                  task: "Build a tiny bubble pop toy.",
+                  task: "Build a small demo page.",
                   eliza_turn_scope: "final",
                 },
               },
@@ -56,7 +51,7 @@ async function runSpawnTurn(options: {
           // The forced no-tools synthesis pass.
           return JSON.stringify({
             toolCalls: [],
-            messageToUser: options.synthesized ?? SYNTHESIZED,
+            messageToUser: SYNTHESIZED,
             completed: true,
           });
         // Last-resort rescue: nothing usable comes back.
@@ -64,18 +59,18 @@ async function runSpawnTurn(options: {
       },
     } as never,
     context: {
-      id: "bubble-pop",
+      id: "handoff-turn",
       // No tool event: a tool that discovery loads mid-turn never gets one.
       events: [
         stageOneEvent({
           undeliveredDraft: {
-            replyText: options.draft ?? DRAFT,
+            replyText: DRAFT,
             instruction: "This Stage-1 draft was not delivered.",
           },
           plan: {
             contexts: ["general"],
             replyEffectStatus: options.replyEffectStatus ?? "pending",
-            intents: ["build the bubble pop toy"],
+            intents: ["build the demo page"],
             candidateActions: ["TASKS"],
             reply: "",
           },
@@ -105,7 +100,6 @@ async function runSpawnTurn(options: {
           },
         ],
         executeToolCall: async () => options.result ?? spawnResult,
-        evaluate: options.evaluate,
       });
   return { result, calls };
 }
@@ -125,10 +119,6 @@ describe("held async handoff acknowledgement", () => {
       { result: { ...spawnResult, asyncHandoff: undefined } },
     ],
     ["the draft was for applied work", { replyEffectStatus: "applied" }],
-    [
-      "the draft is not a progress acknowledgement",
-      { draft: "The bubble pop page is a field of clickable bubbles." },
-    ],
     [
       "the handoff has no applied receipt",
       { result: { ...spawnResult, effectReceipts: [] } },

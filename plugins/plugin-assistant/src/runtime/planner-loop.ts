@@ -637,22 +637,12 @@ async function runPlannerLoopIterations(
   // gate on (when real coding tools are exposed) so such a turn is re-prompted
   // into actually acting instead of being accepted as the final answer. A
   // genuinely blocking question still surfaces after the miss budget.
-  let stageOnePlan: unknown;
-  let undeliveredStageOneDraft: string | undefined;
-  for (let index = plannerContext.events.length - 1; index >= 0; index--) {
-    const event = plannerContext.events[index];
-    if (
-      event.type === "message_handler" &&
-      event.source === "message-service"
-    ) {
-      stageOnePlan = event.metadata?.plan;
-      const draft = event.metadata?.undeliveredDraft;
-      if (isPlainObject(draft)) {
-        undeliveredStageOneDraft = getNonEmptyString(draft.replyText);
-      }
-      break;
-    }
-  }
+  const stageOneMetadata = stageOneEventMetadata(plannerContext.events);
+  const stageOnePlan = stageOneMetadata?.plan;
+  const undeliveredDraft = stageOneMetadata?.undeliveredDraft;
+  const undeliveredStageOneDraft = isPlainObject(undeliveredDraft)
+    ? getNonEmptyString(undeliveredDraft.replyText)
+    : undefined;
   const discoveryWasRequested =
     !codingMode &&
     isPlainObject(stageOnePlan) &&
@@ -8415,18 +8405,25 @@ function hasSuccessfulNonTerminalToolStep(
   );
 }
 
+/** Metadata of Stage 1's latest message-handler event: its plan and held draft. */
+function stageOneEventMetadata(events: readonly ContextEvent[]) {
+  return events.findLast(
+    (event) =>
+      event.type === "message_handler" && event.source === "message-service",
+  )?.metadata;
+}
+
 /**
  * Stage 1's held acknowledgement when every executed operation is an accepted
  * async handoff: a successful call to an `asyncHandoff` action whose receipts
  * are all applied. The handoff action held the draft until the launch was
  * accepted; its result arrives later as a follow-up. Anything else (a read, a
- * failed or previewed effect, a draft for applied work or one that is not a
- * progress acknowledgement) returns undefined and keeps the ordinary path.
+ * failed or previewed effect or a draft for applied work) returns undefined
+ * and keeps the ordinary path.
  */
 function heldAsyncHandoffAck(
   trajectory: PlannerTrajectory,
 ): string | undefined {
-  const events = trajectory.context.events ?? [];
   const work = [...trajectory.archivedSteps, ...trajectory.steps].filter(
     (step) =>
       step.toolCall !== undefined &&
@@ -8442,31 +8439,16 @@ function heldAsyncHandoffAck(
         receipt.outcome === "applied" && receipt.commit.id.trim().length > 0,
     ) === true;
   if (work.length === 0 || !work.every(accepted)) return undefined;
-  let plan: unknown;
-  let held: unknown;
-  for (let index = events.length - 1; index >= 0; index--) {
-    const event = events[index];
-    if (event.type !== "message_handler" || event.source !== "message-service")
-      continue;
-    plan = event.metadata?.plan;
-    held = event.metadata?.undeliveredDraft;
-    break;
-  }
+  const metadata = stageOneEventMetadata(trajectory.context.events ?? []);
+  const plan = metadata?.plan;
+  const held = metadata?.undeliveredDraft;
   if (!isPlainObject(plan) || plan.replyEffectStatus !== "pending")
     return undefined;
   const draft = sanitizePlannerMessage(
     (isPlainObject(held) ? getNonEmptyString(held.replyText) : undefined) ??
       getNonEmptyString(plan.reply),
   );
-  if (
-    !draft ||
-    draft === HANDLED_STEP_FALLBACK_MESSAGE ||
-    draft === FAILED_TOOL_FALLBACK_MESSAGE ||
-    isUnsafeUserVisibleText(draft) ||
-    // Only a progress acknowledgement fits work that has just been accepted.
-    !(hasInFlightActionClaim(draft) || PROGRESS_ONLY_ANSWER_REJECT.test(draft))
-  )
-    return undefined;
+  if (!draft || isUnsafeUserVisibleText(draft)) return undefined;
   return draft;
 }
 
