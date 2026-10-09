@@ -179,6 +179,7 @@ import {
   type SessionStore,
   type SpawnOptions,
   type SpawnResult,
+  STOPPED_AFTER_REPORTED_TURN_KEY,
   SUBSCRIPTION_EXECUTION_AUTHORIZATION_METADATA_KEY,
   subscriptionExecutionAuthorizationFromMetadata,
   TERMINAL_SESSION_STATUSES,
@@ -997,6 +998,10 @@ export class AcpService extends Service {
     }
   >();
   private readonly reclaimingSessionIds = new Set<string>();
+  // Sessions whose latest prompt turn already reported its outcome (a
+  // task_complete or error event). Closing one between turns is teardown, and
+  // its `stopped` event says so (STOPPED_AFTER_REPORTED_TURN_KEY).
+  private readonly reportedTurnSessionIds = new Set<string>();
   private readonly acpCallbacks: AcpEventCallback[] = [];
   private readonly activeProcesses = new Map<string, ProcessRecord>();
   private readonly nativeClients = new Map<string, NativeAcpClient>();
@@ -2549,6 +2554,7 @@ export class AcpService extends Service {
       resolveCancellationRequested,
     };
     this.promptTurns.set(sessionId, turn);
+    this.reportedTurnSessionIds.delete(sessionId);
     const reopened =
       TERMINAL_SESSION_STATUSES.has(session.status) &&
       closesAfterTaskWork(session);
@@ -2558,7 +2564,16 @@ export class AcpService extends Service {
           [SESSION_LAST_USER_INPUT_AT_KEY]: Date.now(),
         });
       }
-      return await this.sendPromptTurn(session, text, opts);
+      const result = await this.sendPromptTurn(session, text, opts);
+      // The turn emitted its own task_complete or error.
+      if (
+        !isIncompletePromptStopReason(result.stopReason) &&
+        result.stopReason !== "cancelled" &&
+        result.stopReason !== "stopped"
+      ) {
+        this.reportedTurnSessionIds.add(sessionId);
+      }
+      return result;
     } finally {
       turn.resolveSettled();
       if (this.promptTurns.get(sessionId)?.id === turn.id) {
@@ -2908,6 +2923,17 @@ export class AcpService extends Service {
 
   async closeSession(sessionId: string): Promise<void> {
     const session = await this.requireSession(sessionId);
+    // Read before teardown, while an in-flight turn still counts: closing a
+    // session between turns after its last turn reported its outcome (the
+    // close after a task's turn) ends no work, and the event says so.
+    const afterReportedTurn =
+      !this.promptTurns.has(sessionId) &&
+      this.reportedTurnSessionIds.has(sessionId);
+    const stoppedData = (): Record<string, unknown> => ({
+      sessionId,
+      response: this.lastOutput(sessionId),
+      ...(afterReportedTurn ? { [STOPPED_AFTER_REPORTED_TURN_KEY]: true } : {}),
+    });
     const transportMode = sessionTransportMode(session, this.transportMode);
     if (transportMode === "native") {
       this.nativeStoppingSessionIds.add(sessionId);
@@ -2919,10 +2945,7 @@ export class AcpService extends Service {
         // leased model credential is still live; the event-side revoke then
         // becomes an idempotent no-op.
         await this.revokeModelLease(sessionId, "closeSession:native");
-        this.emitSessionEvent(sessionId, "stopped", {
-          sessionId,
-          response: this.lastOutput(sessionId),
-        });
+        this.emitSessionEvent(sessionId, "stopped", stoppedData());
       } finally {
         if (!this.nativePromptSessionIds.has(sessionId)) {
           this.nativeStoppingSessionIds.delete(sessionId);
@@ -2972,10 +2995,7 @@ export class AcpService extends Service {
     await this.store.updateStatus(sessionId, "stopped");
     // Keep CLI close parity with the native awaited teardown contract.
     await this.revokeModelLease(sessionId, "closeSession:cli");
-    this.emitSessionEvent(sessionId, "stopped", {
-      sessionId,
-      response: this.lastOutput(sessionId),
-    });
+    this.emitSessionEvent(sessionId, "stopped", stoppedData());
     await this.removeOwnedScratchWorkdir(session);
     await this.removeOwnedGitIndex(session);
   }
@@ -2994,6 +3014,7 @@ export class AcpService extends Service {
     await this.removeOwnedGitIndex(session);
     await this.store.delete(sessionId);
     this.promptTurns.delete(sessionId);
+    this.reportedTurnSessionIds.delete(sessionId);
     this.outputBuffers.delete(sessionId);
     this.turnOutputBuffers.delete(sessionId);
     this.eventTrails.delete(sessionId);
