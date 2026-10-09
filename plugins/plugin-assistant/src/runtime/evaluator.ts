@@ -419,12 +419,6 @@ function renderEvaluatorDecisionState(state: EvaluatorDecisionState): string {
     ...state.evidenceSteps.map(
       (step) => `${step.id}: ${step.tool}; success=${step.success}`,
     ),
-    // A failed lookup proves absence only in that tool's own store.
-    ...(state.evidenceSteps.some((step) => !step.success)
-      ? [
-          "A failed or not-found result proves absence only in that tool's own store. It never shows that an item another tool owns (a reminder, event, todo or note) is missing, cancelled or will not happen; when another planner tool owns such an item, CONTINUE so it is checked, otherwise say it could not be confirmed.",
-        ]
-      : []),
     ...(state.calendarReview?.length ? ["", ...state.calendarReview] : []),
   ].join("\n");
 }
