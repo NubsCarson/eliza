@@ -6,44 +6,40 @@ import type {
   PlannerTrajectory,
 } from "@elizaos/core";
 import { composeToolDiagnosticRedactor } from "@elizaos/core";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { runEvaluator } from "../evaluator";
 import { runPlannerLoop } from "../planner-loop";
 import { trajectoryStepsToMessages } from "../planner-rendering";
-import { CREDENTIAL_SHAPED_RECEIPT_ID as receiptId } from "./receipts";
+
+/** An all-digit UUID tail joined to a UUID reads as a credential to the diagnostic redactor. */
+const receiptId =
+  "OWNER_LIFE:lifeops.owner.update:00000000-0000-4000-8000-123456789012:aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 
 const redactText = composeToolDiagnosticRedactor({
   redactSecrets: (text) => text,
 });
 const masked = redactText(receiptId);
 
-function cancelReceipt(id: string, resourceId: string): EffectReceipt {
-  return {
-    receiptId: id,
-    operation: "lifeops.definition.update",
-    resource: {
-      kind: "lifeops.definition",
-      id: resourceId,
-      version: "2026-01-01T00:00:00.000Z",
-    },
-    artifacts: [],
-    idempotency: { key: null, replayed: false },
-    observedAt: "2026-01-01T00:00:00.000Z",
-    outcome: "applied",
-    commit: {
-      kind: "durable",
-      id: "commit-1",
-      committedAt: "2026-01-01T00:00:00.000Z",
-    },
-  };
-}
+const cancelled: EffectReceipt = {
+  receiptId,
+  operation: "lifeops.definition.update",
+  resource: {
+    kind: "lifeops.definition",
+    id: "reminder-1",
+    version: "2026-01-01T00:00:00.000Z",
+  },
+  artifacts: [],
+  idempotency: { key: null, replayed: false },
+  observedAt: "2026-01-01T00:00:00.000Z",
+  outcome: "applied",
+  commit: {
+    kind: "durable",
+    id: "commit-1",
+    committedAt: "2026-01-01T00:00:00.000Z",
+  },
+};
 
-const cancelled = cancelReceipt(receiptId, "reminder-1");
-
-async function evaluateCancel(
-  receipts: EffectReceipt[],
-  cite: (shownReceiptIds: string[]) => string,
-) {
+async function evaluateCancel() {
   const steps: PlannerStep[] = [
     {
       iteration: 1,
@@ -55,7 +51,7 @@ async function evaluateCancel(
       result: {
         success: true,
         transcriptVisibility: "internal",
-        effectReceipts: receipts,
+        effectReceipts: [cancelled],
         data: { definition: { title: "sample reminder", status: "archived" } },
         turnComplete: false,
         modelReplyRequired: true,
@@ -82,6 +78,7 @@ async function evaluateCancel(
         const shown = JSON.parse(
           state.match(/^Committed effect receipt IDs: (.*)$/m)?.[1] ?? "[]",
         ) as string[];
+        expect(shown).toHaveLength(1);
         // A first-round verdict citing what the evaluator was shown.
         return JSON.stringify({
           thought: "step:1 cancelled the sample reminder.",
@@ -97,7 +94,7 @@ async function evaluateCancel(
           ],
           messageToUser: "Cancelled the sample reminder.",
           replyEffectStatus: "applied",
-          effectReceiptIds: [cite(shown)],
+          effectReceiptIds: [shown[0]],
         });
       },
     },
@@ -109,10 +106,7 @@ async function evaluateCancel(
 
 describe("receipt citations survive credential-shaped receipt IDs", () => {
   it("lists the committed receipt losslessly and finishes on the shown ID", async () => {
-    const { output, wire } = await evaluateCancel([cancelled], (shown) => {
-      expect(shown).toHaveLength(1);
-      return shown[0];
-    });
+    const { output, wire } = await evaluateCancel();
     expect(output).toMatchObject({
       decision: "FINISH",
       success: true,
@@ -167,23 +161,23 @@ describe("receipt citations survive credential-shaped receipt IDs", () => {
             });
           },
         },
-        executeToolCall: vi.fn(async (toolCall) => ({
+        executeToolCall: async (toolCall) => ({
           success: true,
           transcriptVisibility: "internal" as const,
           modelReplyRequired: true,
           ...(toolCall.name === "OWNER_REMINDERS_CANCEL"
             ? { effectReceipts: [cancelled] }
             : { data: { reminders: [] } }),
-        })),
+        }),
         // Verified, but the reply waits for the planner's final declaration;
         // the rejected verdict's receipt also reaches the planner as feedback.
-        evaluate: vi.fn(async () => ({
+        evaluate: async () => ({
           thought: "The cancel is committed.",
           decision: "FINISH" as const,
           success: true,
           messageToUser: "",
           effectReceiptIds: [receiptId],
-        })),
+        }),
       });
       expect(plans).toBe(kind === "released" ? 3 : 2);
       expect(result.evaluator).toMatchObject({
