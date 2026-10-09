@@ -87,7 +87,7 @@ Object.defineProperty(ElizaError.prototype, ELIZA_ERROR_BRAND, {
 export interface ReportedError {
 	/** Reporting subsystem — the `[scope]` log prefix. */
 	scope: string;
-	/** Machine-classifiable key (from `ElizaError.code`, else a model-failure code or `UNCLASSIFIED`). */
+	/** Machine-classifiable key (from `ElizaError.code`, else `UNCLASSIFIED`). */
 	code: string;
 	/** Human-readable failure message. */
 	message: string;

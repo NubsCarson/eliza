@@ -261,59 +261,6 @@ export function isAuthError(error: unknown): boolean {
 	);
 }
 
-/** Machine code for a model-call failure, as reported by `runtime.reportError`. */
-export type ModelFailureCode =
-	| "MODEL_INSUFFICIENT_CREDITS"
-	| "MODEL_AUTH_FAILED"
-	| "MODEL_RATE_LIMITED"
-	| "UNCLASSIFIED";
-
-/**
- * Classify a thrown model-call failure into a {@link ModelFailureCode}. Credit
- * exhaustion is checked first because a 429 with billing context means "top
- * up", not "wait".
- */
-export function classifyModelFailureCode(error: unknown): ModelFailureCode {
-	if (isInsufficientCreditsError(error)) return "MODEL_INSUFFICIENT_CREDITS";
-	if (isAuthError(error)) return "MODEL_AUTH_FAILED";
-	if (isRateLimitError(error)) return "MODEL_RATE_LIMITED";
-	return "UNCLASSIFIED";
-}
-
-/** Credits or credentials: a retry cannot help until the operator acts. */
-export function isOperatorActionFailure(code: ModelFailureCode): boolean {
-	return code === "MODEL_INSUFFICIENT_CREDITS" || code === "MODEL_AUTH_FAILED";
-}
-
-const modelCallFailures = new WeakSet<object>();
-
-/** Brands an error a model handler threw during `useModel` dispatch. */
-export function markModelCallFailure(error: unknown): void {
-	if (typeof error === "object" && error !== null) modelCallFailures.add(error);
-}
-
-/**
- * Code for an error at the runtime's diagnostic boundary. Only a failure that
- * model dispatch branded, on the error or its `cause` chain, is classified;
- * connector, route and filesystem errors with similar statuses or wording stay
- * UNCLASSIFIED.
- */
-export function reportedModelFailureCode(error: unknown): ModelFailureCode {
-	const seen = new Set<object>();
-	let current = error;
-	while (
-		typeof current === "object" &&
-		current !== null &&
-		!seen.has(current)
-	) {
-		if (modelCallFailures.has(current))
-			return classifyModelFailureCode(current);
-		seen.add(current);
-		current = (current as { cause?: unknown }).cause;
-	}
-	return "UNCLASSIFIED";
-}
-
 /**
  * Detect failures where another model provider is worth trying before giving up.
  * This intentionally includes {@link isRateLimitError} so subscription-credit
