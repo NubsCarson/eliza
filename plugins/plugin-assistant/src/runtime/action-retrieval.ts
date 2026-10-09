@@ -810,7 +810,10 @@ export function preferredOperationNames(
     list: ["list", "enumerate", "count"],
     search: ["search", "find", "lookup"],
     create: ["create", "add", "write", "save"],
-    update: ["update", "edit", "change", "modify", "replace"],
+    update: ["update", "edit", "change", "modify", "replace", "move"],
+    // Moving a record updates it, so the word names both: a family with its
+    // own MOVE operation keeps it, the rest resolve to their update.
+    move: ["move"],
     delete: ["delete", "remove", "erase"],
     cancel: ["cancel"],
     get: ["get", "read", "retrieve"],

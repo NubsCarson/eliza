@@ -141,6 +141,7 @@ const GENERIC_OPERATION_WORDS = new Set([
   "change",
   "modify",
   "replace",
+  "move",
   "patch",
   "delete",
   "remove",

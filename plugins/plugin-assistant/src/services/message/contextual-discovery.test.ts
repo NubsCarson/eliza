@@ -439,6 +439,16 @@ describe("contextual native discovery", () => {
       ["OWNER_ALARMS_DELETE", "OWNER_ALARMS_SKIP"],
     ],
     [["general"], "delete the dentist appointment", ["CALENDAR_DELETE_EVENT"]],
+    [
+      ["general"],
+      "move the dentist appointment to noon",
+      ["CALENDAR_UPDATE_EVENT"],
+    ],
+    [
+      ["general"],
+      "move the stretch reminder to 4pm",
+      ["OWNER_REMINDERS_UPDATE"],
+    ],
     [["general"], "list tomorrow's events", ["CALENDAR_SEARCH_EVENTS"]],
     // CONTACT owns people, not stored facts, so it stays out of memory work.
     [
