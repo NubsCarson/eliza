@@ -5192,56 +5192,6 @@ async function recordPlannerStage(args: {
   }
 }
 
-/** The rescue synthesis runs outside every other recorded stage. It goes
- * through the turn's recorder rather than recordReplyRecoveryStage, which
- * reaches only the database step and not the trajectory file. */
-async function recordRescueSynthesisStage(args: {
-  runtime: PlannerRuntime;
-  recorder?: TrajectoryRecorder;
-  trajectoryId?: string;
-  parentStageId?: string;
-  messages: ChatMessage[];
-  raw: string | GenerateTextResult;
-  startedAt: number;
-  endedAt: number;
-}): Promise<void> {
-  if (!args.recorder || !args.trajectoryId) return;
-  try {
-    const usage = extractUsage(args.raw);
-    const modelName = extractModelName(args.raw);
-    const stage: RecordedStage = {
-      stageId: `stage-reply-recovery-rescue-${args.startedAt}`,
-      kind: "replyRecovery",
-      parentStageId: args.parentStageId,
-      startedAt: args.startedAt,
-      endedAt: args.endedAt,
-      latencyMs: args.endedAt - args.startedAt,
-      model: {
-        modelType: String(ModelType.TEXT_LARGE),
-        modelName,
-        provider: extractProviderName(args.raw),
-        messages: args.messages,
-        response:
-          typeof args.raw === "string" ? args.raw : (args.raw.text ?? ""),
-        usage,
-        finishReason: extractFinishReason(args.raw),
-        costUsd: usage ? computeCallCostUsd(modelName, usage) : undefined,
-      },
-    };
-    await args.recorder.recordStage(args.trajectoryId, stage);
-  } catch (err) {
-    // error-policy:J7 Trajectory persistence is diagnostic and cannot alter
-    // the rescue it records.
-    args.runtime.logger?.warn?.(
-      { err: (err as Error).message, trajectoryId: args.trajectoryId },
-      "[TrajectoryRecorder] failed to record reply recovery stage",
-    );
-    args.runtime.reportError?.("PlannerLoop.recordRescueSynthesis", err, {
-      trajectoryId: args.trajectoryId,
-    });
-  }
-}
-
 function extractUsage(
   raw: string | GenerateTextResult,
 ): RecordedUsage | undefined {
@@ -8823,34 +8773,22 @@ async function rescueReplyFromSuccessfulResults(
     );
   }
   try {
-    const messages = buildStageChatMessages({
-      contextSegments: renderContextObject(
-        trajectory.modelBaseContext ?? params.context,
-      ).promptSegments,
-      stageLabel: "reply_recovery",
-      instructions: instructions.join("\n"),
-      dynamicBlocks: [],
-      stepMessages:
-        trajectory.modelHistory ??
-        trajectoryStepsToMessages(completeSteps, {
-          redactText: redactDiagnosticText,
-        }),
-    });
-    const startedAt = Date.now();
     const raw = await params.runtime.useModel(ModelType.TEXT_LARGE, {
-      messages,
+      messages: buildStageChatMessages({
+        contextSegments: renderContextObject(
+          trajectory.modelBaseContext ?? params.context,
+        ).promptSegments,
+        stageLabel: "reply_recovery",
+        instructions: instructions.join("\n"),
+        dynamicBlocks: [],
+        stepMessages:
+          trajectory.modelHistory ??
+          trajectoryStepsToMessages(completeSteps, {
+            redactText: redactDiagnosticText,
+          }),
+      }),
     });
     const usage = extractUsage(raw);
-    await recordRescueSynthesisStage({
-      runtime: params.runtime,
-      recorder: params.recorder,
-      trajectoryId: params.trajectoryId,
-      parentStageId: params.parentStageId,
-      messages,
-      raw,
-      startedAt,
-      endedAt: Date.now(),
-    });
     if (
       usage?.promptTokens !== undefined &&
       usage.completionTokens !== undefined
