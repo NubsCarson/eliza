@@ -492,7 +492,7 @@ function jsonOutline(value: unknown, basePath: string): string {
 
 function extractNote(body: FetchedBody): string {
   if (body.kind !== "json") {
-    return `extract "${body.extract}" did not resolve (the response is ${body.kind}, not JSON); the whole response body is returned instead of that field`;
+    return `extract "${body.extract}" did not resolve (the ${body.kind} response is not parseable JSON); the whole response body is returned instead of that field`;
   }
   return body.extractBuilt
     ? "some extract paths did not resolve (each is in extract_unresolved with where it stopped); the body holds only the paths that did"
