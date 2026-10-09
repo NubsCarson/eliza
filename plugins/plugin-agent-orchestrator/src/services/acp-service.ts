@@ -5663,11 +5663,9 @@ export class AcpService extends Service {
     ) {
       // A Codex ChatGPT subscription login lives in the injected CODEX_HOME,
       // or in the ambient one (`codex login` → ~/.codex/auth.json).
-      if (env.OPENAI_BASE_URL) {
-        // The parent's OpenAI-compatible endpoint is not where a ChatGPT
-        // login authenticates.
-        delete env.OPENAI_BASE_URL;
-      }
+      // The parent's OpenAI-compatible endpoint is not where a ChatGPT
+      // login authenticates.
+      delete env.OPENAI_BASE_URL;
       if (env.OPENAI_API_KEY) {
         // Codex treats a present env OPENAI_API_KEY as api-key mode, which
         // OVERRIDES that subscription login — silently defeating multi-account
