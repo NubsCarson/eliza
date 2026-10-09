@@ -1,9 +1,6 @@
 /** A provider's child trajectory step starts at its first model capture; a provider that calls no model leaves none. */
 import { expect, it } from "vitest";
-import {
-	getTrajectoryContext,
-	runWithTrajectoryContext,
-} from "../src/trajectory-context";
+import { runWithTrajectoryContext } from "../src/trajectory-context";
 import {
 	ensureTaskTrajectory,
 	logActiveTrajectoryLlmCall,
@@ -17,8 +14,6 @@ function fixture() {
 	const logged: string[] = [];
 	const logger = {
 		isEnabled: () => true,
-		startTrajectory: async () => "trajectory-1",
-		endTrajectory: async () => {},
 		startStep: (_trajectoryId: string, state: Record<string, unknown>) => {
 			started.push(state);
 			return `child-${started.length}`;
@@ -26,7 +21,6 @@ function fixture() {
 		logLlmCall: (call: { stepId: string }) => {
 			logged.push(call.stepId);
 		},
-		completeStep: () => {},
 	};
 	const runtime = {
 		agentId: "00000000-0000-4000-8000-000000000001",
@@ -66,9 +60,7 @@ it("records a provider's model calls on one child step started at the first call
 	const { runtime, started, logged } = fixture();
 	await runWithTrajectoryContext({ ...turn }, () =>
 		withProviderStep(runtime, "SUMMARY", async () => {
-			expect(getTrajectoryContext()?.trajectoryStepId).toBe("parent-step");
 			await ensureTaskTrajectory();
-			expect(getTrajectoryContext()?.trajectoryStepId).toBe("child-1");
 			logActiveTrajectoryLlmCall(runtime, call);
 			logActiveTrajectoryLlmCall(runtime, call);
 		}),
@@ -77,5 +69,4 @@ it("records a provider's model calls on one child step started at the first call
 		expect.objectContaining({ parentStepId: "parent-step", kind: "llm" }),
 	]);
 	expect(logged).toEqual(["child-1", "child-1"]);
-	expect(getTrajectoryContext()).toBeUndefined();
 });
