@@ -28,7 +28,7 @@ import {
 import { decodeHTML } from "entities";
 import {
   failureToActionResult,
-  readParam,
+  readNumberParam,
   readStringParam,
   successActionResult,
 } from "../lib/format.js";
@@ -482,8 +482,6 @@ function extractBody(
 
 /** Characters of extracted body one WEB_FETCH result carries into the model. */
 const WEB_FETCH_PAGE_CHARS = 16_000;
-const CONTINUATION_TTL_MS = 15 * 60_000;
-const CONTINUATION_MAX_ENTRIES = 8;
 /**
  * Characters all retained bodies may hold together (two bodies at the JSON
  * ceiling); the most recent body is always kept.
@@ -491,7 +489,6 @@ const CONTINUATION_MAX_ENTRIES = 8;
 const CONTINUATION_MAX_CHARS = 2 * WEB_FETCH_MAX_JSON_BYTES;
 const JSON_OUTLINE_MAX_PATHS = 48;
 const JSON_OUTLINE_MAX_DEPTH = 3;
-const REVISION_PATTERN = /^[0-9a-f]{64}$/;
 
 interface FetchedBody extends ExtractedBody {
   /** The URL and extract the model asked for; continuations must repeat them. */
@@ -515,10 +512,7 @@ interface FetchedBody extends ExtractedBody {
  * Entries belong to the agent and room that fetched them; any other reader
  * gets a fresh fetch that must hash to the same revision.
  */
-const continuationBodies = new Map<
-  string,
-  { body: FetchedBody; expiresAt: number }
->();
+const continuationBodies = new Map<string, FetchedBody>();
 
 function continuationKey(
   scope: string,
@@ -532,23 +526,16 @@ function continuationKey(
 function rememberBody(scope: string, body: FetchedBody): void {
   const key = continuationKey(scope, body.revision, body.url, body.extract);
   continuationBodies.delete(key);
-  continuationBodies.set(key, {
-    body,
-    expiresAt: Date.now() + CONTINUATION_TTL_MS,
-  });
+  continuationBodies.set(key, body);
   let chars = 0;
   for (const entry of continuationBodies.values()) {
-    chars += entry.body.value.length;
+    chars += entry.value.length;
   }
-  while (
-    continuationBodies.size > 1 &&
-    (continuationBodies.size > CONTINUATION_MAX_ENTRIES ||
-      chars > CONTINUATION_MAX_CHARS)
-  ) {
+  while (continuationBodies.size > 1 && chars > CONTINUATION_MAX_CHARS) {
     const [oldest, entry] = continuationBodies.entries().next().value ?? [];
     if (oldest === undefined || entry === undefined) break;
     continuationBodies.delete(oldest);
-    chars -= entry.body.value.length;
+    chars -= entry.value.length;
   }
 }
 
@@ -558,34 +545,12 @@ function recallBody(
   url: string,
   extract: string | undefined,
 ): FetchedBody | undefined {
-  const now = Date.now();
-  for (const [key, entry] of continuationBodies) {
-    if (entry.expiresAt <= now) continuationBodies.delete(key);
-  }
   const key = continuationKey(scope, revision, url, extract);
-  const entry = continuationBodies.get(key);
-  if (!entry) return undefined;
+  const body = continuationBodies.get(key);
+  if (!body) return undefined;
   continuationBodies.delete(key);
-  continuationBodies.set(key, {
-    body: entry.body,
-    expiresAt: now + CONTINUATION_TTL_MS,
-  });
-  return entry.body;
-}
-
-export function __resetWebFetchContinuationsForTests(): void {
-  continuationBodies.clear();
-}
-
-/** End of the page starting at `start`: a line boundary in its final quarter
- * when one exists, never between the halves of a surrogate pair. */
-function pageEnd(text: string, start: number): number {
-  const end = normalizePageEnd(text, start, WEB_FETCH_PAGE_CHARS);
-  if (end === text.length) return end;
-  const newline = text.lastIndexOf("\n", end - 1);
-  return newline >= start + Math.floor(WEB_FETCH_PAGE_CHARS * 0.75)
-    ? newline + 1
-    : end;
+  continuationBodies.set(key, body);
+  return body;
 }
 
 function describeJsonValue(value: unknown): string {
@@ -648,12 +613,10 @@ function extractNote(body: FetchedBody): string {
  * partial-recoverable: characters after this text exist and are not shown.
  * `response_truncated` is the separate fact that reading stopped at the byte
  * ceiling, so nothing past the kept window exists to page.
- * `supersededRevision` is the stale revision an offset-0 read replaced.
  */
 function bodyResultData(
   body: FetchedBody,
   truncated: boolean,
-  supersededRevision?: string,
 ): Record<string, unknown> {
   return {
     action: "WEB_FETCH",
@@ -664,7 +627,6 @@ function bodyResultData(
     kind: body.kind,
     truncated,
     ...(body.cut ? { response_truncated: true } : {}),
-    ...(supersededRevision ? { superseded_revision: supersededRevision } : {}),
     ...(body.extract !== undefined && body.extractResolved !== undefined
       ? {
           extract_resolved: body.extractResolved,
@@ -682,11 +644,7 @@ function bodyResultData(
  * omitted ranges and the exact call that reads on; nothing is dropped
  * without the model being told where it is.
  */
-function pagedBodyResult(
-  body: FetchedBody,
-  offset: number,
-  supersededRevision?: string,
-): ActionResult {
+function pagedBodyResult(body: FetchedBody, offset: number): ActionResult {
   const total = body.value.length;
   if (offset >= total) {
     return failureToActionResult(
@@ -698,7 +656,7 @@ function pagedBodyResult(
     );
   }
   const start = normalizePageStart(body.value, offset);
-  const end = pageEnd(body.value, start);
+  const end = normalizePageEnd(body.value, start, WEB_FETCH_PAGE_CHARS);
   const hasMore = end < total;
   const page = body.value.slice(start, end);
   const shown = `characters ${start}-${end} of ${total} (${body.kind})`;
@@ -712,9 +670,6 @@ function pagedBodyResult(
     start > 0
       ? ` Characters 0-${start} are on the earlier pages of this revision.`
       : "";
-  const superseded = supersededRevision
-    ? ` The body changed since revision ${supersededRevision.slice(0, 12)}, so this is a fresh read at a new revision; do not join it with pages of the old one.`
-    : "";
   const jsonHint =
     body.kind !== "json"
       ? ""
@@ -727,9 +682,9 @@ function pagedBodyResult(
     ? ` The response body is larger than the ${WEB_FETCH_MAX_BYTES}-byte read ceiling for HTML and text: only its first ${total} characters were kept for paging; nothing after them was read. To get the rest, request a more specific URL.`
     : "";
   const header = hasMore
-    ? `[WEB_FETCH partial body: ${shown}.${earlier}${superseded}${cutNote} The remaining ${total - end} characters are not shown here; they are kept exactly for continuation. Read the next page with WEB_FETCH ${nextCall}.${jsonHint}]`
+    ? `[WEB_FETCH partial body: ${shown}.${earlier}${cutNote} The remaining ${total - end} characters are not shown here; they are kept exactly for continuation. Read the next page with WEB_FETCH ${nextCall}.${jsonHint}]`
     : body.cut
-      ? `[WEB_FETCH partial body: ${shown}; last page that was read.${earlier}${superseded}${cutNote}]`
+      ? `[WEB_FETCH partial body: ${shown}; last page that was read.${earlier}${cutNote}]`
       : start > 0
         ? `[WEB_FETCH partial body: ${shown}; final page.${earlier}]`
         : `[WEB_FETCH body: ${shown}; complete.]`;
@@ -769,7 +724,7 @@ function pagedBodyResult(
     `[WEB_FETCH] paged ${body.url} ${start}-${end}/${total} revision=${body.revision.slice(0, 12)}`,
   );
   return successActionResult(`${header}\n${outline}\n${page}`, {
-    ...bodyResultData(body, hasMore, supersededRevision),
+    ...bodyResultData(body, hasMore),
     readView,
   });
 }
@@ -840,15 +795,7 @@ export const webFetchAction: Action = {
         message: "url is required",
       });
     }
-    const rawOffset = readParam<unknown>(options, "offset");
-    const offset =
-      rawOffset === undefined || rawOffset === null
-        ? 0
-        : typeof rawOffset === "number"
-          ? rawOffset
-          : typeof rawOffset === "string" && rawOffset.trim() !== ""
-            ? Number(rawOffset)
-            : Number.NaN;
+    const offset = readNumberParam(options, "offset") ?? 0;
     if (!Number.isSafeInteger(offset) || offset < 0) {
       return failureToActionResult({
         reason: "invalid_param",
@@ -862,13 +809,6 @@ export const webFetchAction: Action = {
         reason: "missing_param",
         message:
           "expectedRevision is required with a nonzero offset; copy it from the WEB_FETCH page that named this offset, or fetch again without offset",
-      });
-    }
-    if (expectedRevision && !REVISION_PATTERN.test(expectedRevision)) {
-      return failureToActionResult({
-        reason: "invalid_param",
-        message:
-          "expectedRevision must be the 64-character revision named by a previous WEB_FETCH page",
       });
     }
     const scope = `${runtime.agentId}\u0000${message.roomId}`;
@@ -936,20 +876,20 @@ export const webFetchAction: Action = {
       };
       // A changed body cannot continue a read past its start, but page 0 has
       // no earlier pages to disagree with: serve it at the new revision.
-      const supersededRevision =
-        expectedRevision && body.revision !== expectedRevision
-          ? expectedRevision
-          : undefined;
-      if (supersededRevision && offset > 0) {
+      if (
+        expectedRevision &&
+        offset > 0 &&
+        body.revision !== expectedRevision
+      ) {
         return failureToActionResult(
           {
             reason: "stale_read",
-            message: `the body at ${url} changed since revision ${supersededRevision.slice(0, 12)} (now ${body.revision.slice(0, 12)}), so its earlier pages cannot be continued exactly; fetch again without offset and expectedRevision to start a fresh read`,
+            message: `the body at ${url} changed since revision ${expectedRevision.slice(0, 12)} (now ${body.revision.slice(0, 12)}), so its earlier pages cannot be continued exactly; fetch again without offset and expectedRevision to start a fresh read`,
           },
           {
             action: "WEB_FETCH",
             url,
-            expected_revision: supersededRevision,
+            expected_revision: expectedRevision,
             current_revision: body.revision,
           },
         );
@@ -960,13 +900,10 @@ export const webFetchAction: Action = {
         !body.cut &&
         wellFormed.length <= WEB_FETCH_PAGE_CHARS
       ) {
-        return successActionResult(
-          wellFormed,
-          bodyResultData(body, false, supersededRevision),
-        );
+        return successActionResult(wellFormed, bodyResultData(body, false));
       }
       rememberBody(scope, body);
-      return pagedBodyResult(body, offset, supersededRevision);
+      return pagedBodyResult(body, offset);
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       const result = failureToActionResult(
