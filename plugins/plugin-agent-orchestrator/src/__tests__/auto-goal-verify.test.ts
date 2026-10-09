@@ -30,7 +30,6 @@ import { OrchestratorTaskService } from "../services/orchestrator-task-service.j
 import { OrchestratorTaskStore } from "../services/orchestrator-task-store.js";
 import type { AttemptReflection } from "../services/orchestrator-task-types.js";
 import { getVerifierProcessScope } from "../services/verifier-process-owner.js";
-import { oversizedImageToolOutput } from "../test-utils/shared-test-utils.js";
 
 const testServices = new Set<OrchestratorTaskService>();
 function createService(
@@ -1634,7 +1633,8 @@ describe("deterministic completion-residuals gate", () => {
     await service.start();
 
     const report = "All done: Test Files 3 passed (3).";
-    const response = `Checking the render.\n[tool output: Read shot.png]\n${oversizedImageToolOutput()}\n[/tool output]\n${report}`;
+    const imageToolOutput = `[{"type":"content","content":{"type":"image","data":"${"iVBORw0KGgo".repeat(52_000)}","mimeType":"image/png"}}]`;
+    const response = `Checking the render.\n[tool output: Read shot.png]\n${imageToolOutput}\n[/tool output]\n${report}`;
     fake.emit(sessionId, "task_complete", { response });
     await vi.waitFor(async () => {
       expect((await store.getTask(taskId))?.task.status).toBe("done");
