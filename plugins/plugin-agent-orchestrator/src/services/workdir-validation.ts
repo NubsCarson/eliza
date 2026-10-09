@@ -14,15 +14,6 @@ function isInside(parent: string, candidate: string): boolean {
 }
 
 /**
- * True when `candidate` is `root` or lies beneath it, by relative path. Unlike
- * {@link isInside}, a filesystem-root `root` contains every path.
- */
-export function isPathInside(root: string, candidate: string): boolean {
-  const relative = path.relative(root, candidate);
-  return !relative.startsWith("..") && !path.isAbsolute(relative);
-}
-
-/**
  * Default per-task workdir for an auto-spawned coding agent:
  * `~/.eliza/workspaces/<taskId>`, created if missing. Always inside the allowed
  * workspace base (see {@link resolveAllowedWorkdir}), so messaging a task can

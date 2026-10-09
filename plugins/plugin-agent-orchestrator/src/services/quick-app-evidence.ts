@@ -17,7 +17,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { WorkdirRouteUrlMapping } from "./task-agent-routing.js";
-import { isPathInside } from "./workdir-validation.js";
 
 const PROBE_TIMEOUT_MS = 5_000;
 
@@ -69,11 +68,18 @@ export function collectFsObservedFiles(input: FsObservedFilesInput): string[] {
   const observed: string[] = [];
   for (const candidate of input.candidatePaths) {
     const absolute = path.resolve(root, candidate);
-    if (absolute === root || !isPathInside(root, absolute)) continue;
+    const relative = path.relative(root, absolute);
+    if (
+      relative === "" ||
+      relative.startsWith("..") ||
+      path.isAbsolute(relative)
+    ) {
+      continue;
+    }
     const info = stat(absolute);
     if (!info) continue;
     if (info.mtimeMs + 1 < input.sessionStartedAt) continue;
-    observed.push(path.relative(root, absolute));
+    observed.push(relative);
   }
   return [...new Set(observed)].sort();
 }
@@ -204,7 +210,9 @@ export function detectCheckSurfaces(
   const dirs = new Set<string>();
   for (const file of relativeFiles) {
     const dir = path.resolve(root, path.dirname(file));
-    if (isPathInside(root, dir)) dirs.add(dir);
+    const relative = path.relative(root, dir);
+    if (relative.startsWith("..") || path.isAbsolute(relative)) continue;
+    dirs.add(dir);
   }
   const anyMarker = (names: readonly string[]): boolean => {
     for (const dir of dirs) {
@@ -252,11 +260,12 @@ export function readFsVerifiedContents(
   for (const file of relativeFiles) {
     if (!TEXT_CONTENT_RE.test(file)) continue;
     const absolute = path.resolve(root, file);
-    if (!isPathInside(root, absolute)) continue;
+    const relative = path.relative(root, absolute);
+    if (relative.startsWith("..") || path.isAbsolute(relative)) continue;
     const content = read(absolute);
     if (content === undefined) continue;
     out.push({
-      path: path.relative(root, absolute),
+      path: relative,
       content,
     });
   }
