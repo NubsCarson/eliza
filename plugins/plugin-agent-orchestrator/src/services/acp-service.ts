@@ -83,7 +83,7 @@ import {
   selectCodingAccount,
 } from "./coding-account-selection.js";
 import {
-  ORIGIN_SENDER_ROLE_METADATA_KEY,
+  OWNER_REQUESTED_METADATA_KEY,
   ownerOnlySpawnFallback,
 } from "./coding-backend-routing.js";
 import { readConfigEnvKey, readConfigMcpServers } from "./config-env.js";
@@ -2010,8 +2010,8 @@ export class AcpService extends Service {
       this.defaultAgent;
     // Fail closed on owner-only backends (routing.coding.ownerOnly — the owner's
     // own subscription logins): every spawn path ends here, and only the TASKS
-    // paths stamp the origin sender's role, so a spawn without OWNER provenance
-    // runs the declared default instead, or is refused when there is none.
+    // paths stamp an owner request, so a spawn without one runs the declared
+    // default instead, or is refused when there is none.
     const ownerOnlyFallback = ownerOnlySpawnFallback(
       this.runtime,
       requestedAgentType,
@@ -2020,8 +2020,7 @@ export class AcpService extends Service {
     if (ownerOnlyFallback === null) {
       this.log("warn", "refusing owner-only backend without owner provenance", {
         agentType: requestedAgentType,
-        originSenderRole:
-          opts.metadata?.[ORIGIN_SENDER_ROLE_METADATA_KEY] ?? null,
+        ownerRequested: opts.metadata?.[OWNER_REQUESTED_METADATA_KEY] === true,
       });
       throw new ElizaError(
         `The ${requestedAgentType} coding backend runs only tasks the owner asked for, and no other coding backend is configured.`,
@@ -2039,8 +2038,8 @@ export class AcpService extends Service {
         {
           requested: requestedAgentType,
           agentType: ownerOnlyFallback,
-          originSenderRole:
-            opts.metadata?.[ORIGIN_SENDER_ROLE_METADATA_KEY] ?? null,
+          ownerRequested:
+            opts.metadata?.[OWNER_REQUESTED_METADATA_KEY] === true,
         },
       );
     }

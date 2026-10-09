@@ -32,7 +32,7 @@
  * @module services/coding-backend-routing
  */
 
-import type { IAgentRuntime, RoleName } from "@elizaos/core";
+import type { IAgentRuntime } from "@elizaos/core";
 import { logger } from "@elizaos/core";
 import { readConfigEnvKey } from "./config-env.js";
 import {
@@ -69,12 +69,12 @@ export interface BackendAxisRouting {
 }
 
 /**
- * Session metadata key holding the role of the user whose message started the
- * work. Stamped by the TASKS spawn paths after any planner-supplied metadata,
- * so it cannot be forged; successor spawns (verify retries, failover, reattach)
- * inherit it with the rest of the session metadata.
+ * Session metadata key marking work the owner asked for. Stamped by the TASKS
+ * spawn paths after any planner-supplied metadata, so it cannot be forged;
+ * successor spawns (verify retries, failover, reattach) inherit it with the
+ * rest of the session metadata.
  */
-export const ORIGIN_SENDER_ROLE_METADATA_KEY = "originSenderRole";
+export const OWNER_REQUESTED_METADATA_KEY = "ownerRequested";
 
 /** Where a resolved backend came from — surfaced in logs/trajectories. */
 export type CodingBackendSource =
@@ -218,7 +218,7 @@ export function isOwnerOnlyBackend(
 
 /**
  * Fail-closed check for the ACP spawn boundary, where the stamped
- * {@link ORIGIN_SENDER_ROLE_METADATA_KEY} is the only origin evidence. Returns
+ * {@link OWNER_REQUESTED_METADATA_KEY} is the only origin evidence. Returns
  * `undefined` when `agentType` may run; otherwise the backend to run instead
  * (the declared `default`, when it is allowed and not owner-only itself), or
  * `null` when no such backend is declared and the spawn must be refused.
@@ -229,7 +229,7 @@ export function ownerOnlySpawnFallback(
   metadata: Record<string, unknown> | undefined,
 ): string | null | undefined {
   if (
-    metadata?.[ORIGIN_SENDER_ROLE_METADATA_KEY] === "OWNER" ||
+    metadata?.[OWNER_REQUESTED_METADATA_KEY] === true ||
     !isOwnerOnlyBackend(runtime, agentType)
   ) {
     return undefined;
@@ -265,12 +265,12 @@ export function resolveCodingBackend(args: {
   tag?: string;
   /** The planner's heuristic `agentType` guess (lowest precedence). */
   plannerGuess?: string;
-  /** Role of the user whose message started the work. */
-  originRole?: RoleName;
+  /** Whether the owner asked for the work. */
+  ownerRequested?: boolean;
 }): CodingBackendResolution | undefined {
   const codingEntry = readCodingRoutingEntry(args.runtime);
   const coding = codingEntry?.routing;
-  const isOwner = args.originRole === "OWNER";
+  const isOwner = args.ownerRequested === true;
   const ownerOnly = isOwner ? [] : knownAdapters(coding?.ownerOnly);
   const allowed = (backend: string | undefined): string | undefined =>
     backend && passesAllowList(coding, backend) && !ownerOnly.includes(backend)
@@ -338,7 +338,7 @@ export function resolveCodingBackendLogged(args: {
   explicit?: string;
   tag?: string;
   plannerGuess?: string;
-  originRole?: RoleName;
+  ownerRequested?: boolean;
 }): CodingBackendResolution | undefined {
   const resolved = resolveCodingBackend(args);
   if (resolved) {
@@ -349,7 +349,7 @@ export function resolveCodingBackendLogged(args: {
       resolved.source === "character:byTag" && args.tag
         ? `, tag=${args.tag}`
         : "";
-    const originSuffix = args.originRole ? `, origin=${args.originRole}` : "";
+    const originSuffix = args.ownerRequested ? ", owner" : "";
     const deniedSuffix = resolved.ownerOnlyDenied
       ? `, ${resolved.ownerOnlyDenied} is owner-only`
       : "";

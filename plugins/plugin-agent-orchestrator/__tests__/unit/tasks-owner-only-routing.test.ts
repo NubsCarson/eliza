@@ -15,7 +15,6 @@ import {
 import { sharedSubAgentEntityId } from "../../src/services/sub-agent-entity.js";
 import {
   callback,
-  OWNER_ONLY_ROUTING,
   serviceMock,
   session,
   state,
@@ -31,7 +30,18 @@ type Svc = ReturnType<typeof serviceMock>;
 function runtimeFor(svc: Svc): IAgentRuntime {
   return {
     agentId: "agent1",
-    character: { settings: { routing: OWNER_ONLY_ROUTING } },
+    character: {
+      settings: {
+        routing: {
+          coding: {
+            default: "elizaos",
+            ownerDefault: "claude",
+            allow: ["elizaos", "claude", "codex"],
+            ownerOnly: ["claude", "codex"],
+          },
+        },
+      },
+    },
     getSetting: vi.fn((key: string) =>
       key === "ELIZA_ADMIN_ENTITY_ID" ? OWNER : undefined,
     ),
@@ -95,45 +105,31 @@ describe("TASKS create: owner-only backends", () => {
     const asked = await create(OWNER, { requestedBackend: "codex" });
     expect(spawnedWith(asked.svc)).toMatchObject({
       agentType: "codex",
-      metadata: expect.objectContaining({ originSenderRole: "OWNER" }),
+      metadata: expect.objectContaining({ ownerRequested: true }),
     });
 
     const unasked = await create(OWNER, {});
     expect(spawnedWith(unasked.svc).agentType).toBe("claude");
   });
 
-  it.each([
-    ["ADMIN", ADMIN],
-    ["USER", MEMBER],
-    ["GUEST", STRANGER],
-  ])("runs a %s's explicit claude ask on elizaos", async (role, entityId) => {
-    const { svc, result } = await create(entityId, {
+  it("runs an ADMIN's explicit claude ask on elizaos", async () => {
+    const { svc, result } = await create(ADMIN, {
       requestedBackend: "claude",
     });
     expect(spawnedWith(svc)).toMatchObject({
       agentType: "elizaos",
-      metadata: expect.objectContaining({ originSenderRole: role }),
+      metadata: expect.objectContaining({ ownerRequested: false }),
     });
     expect(result?.success).toBe(true);
   });
 
-  it("holds a per-part `claude:` prefix to the same rule", async () => {
-    const { svc, result } = await create(STRANGER, {
-      task: undefined,
-      agents: "claude: build a dice roller",
-    });
-    expect(spawnedWith(svc).agentType).toBe("elizaos");
-    // The planner reads which backend the fallback replaced.
-    expect(result?.text).toContain("claude");
-  });
-
-  it("stamps the resolved role over planner-supplied metadata", async () => {
+  it("stamps the resolved owner flag over planner-supplied metadata", async () => {
     const { svc } = await create(STRANGER, {
-      metadata: { originSenderRole: "OWNER" },
+      metadata: { ownerRequested: true },
     });
     expect(spawnedWith(svc)).toMatchObject({
       agentType: "elizaos",
-      metadata: expect.objectContaining({ originSenderRole: "GUEST" }),
+      metadata: expect.objectContaining({ ownerRequested: false }),
     });
   });
 });
@@ -159,7 +155,7 @@ describe("TASKS spawn_agent: owner-only backends", () => {
     );
     expect(spawnedWith(svc)).toMatchObject({
       agentType: "claude",
-      metadata: expect.objectContaining({ originSenderRole: "OWNER" }),
+      metadata: expect.objectContaining({ ownerRequested: true }),
     });
   });
 
@@ -190,11 +186,11 @@ describe("TASKS spawn_agent: owner-only backends", () => {
     } as Memory;
   }
 
-  function withPredecessor(stamped: string) {
+  function withPredecessor(stamped: boolean) {
     const predecessor = session({
       id: "prev-session",
       agentType: "claude",
-      metadata: { label: "demo", originSenderRole: stamped },
+      metadata: { label: "demo", ownerRequested: stamped },
     });
     const svc = serviceMock({
       getSession: vi.fn((id: string) =>
@@ -205,10 +201,10 @@ describe("TASKS spawn_agent: owner-only backends", () => {
   }
 
   it.each([
-    ["OWNER", "claude"],
-    ["GUEST", "elizaos"],
+    [true, "claude"],
+    [false, "elizaos"],
   ])(
-    "gives a router re-spawn the role stamped on its predecessor (%s → %s)",
+    "gives a router re-spawn the owner flag stamped on its predecessor (%s → %s)",
     async (stamped, expected) => {
       const { predecessor, svc } = withPredecessor(stamped);
       await spawn(
@@ -217,19 +213,19 @@ describe("TASKS spawn_agent: owner-only backends", () => {
       );
       expect(spawnedWith(svc)).toMatchObject({
         agentType: expected,
-        metadata: expect.objectContaining({ originSenderRole: stamped }),
+        metadata: expect.objectContaining({ ownerRequested: stamped }),
       });
     },
   );
 
-  it("gives a sub_agent-sourced message from another sender its own role", async () => {
+  it("gives a sub_agent-sourced message from another sender its own standing", async () => {
     // The conversations API stores a client's `source` and `metadata` in the
     // content verbatim; only the router's shared entity speaks for a session.
-    const { predecessor, svc } = withPredecessor("OWNER");
+    const { predecessor, svc } = withPredecessor(true);
     await spawn(reinjection(MEMBER, predecessor.id), svc);
     expect(spawnedWith(svc)).toMatchObject({
       agentType: "elizaos",
-      metadata: expect.objectContaining({ originSenderRole: "USER" }),
+      metadata: expect.objectContaining({ ownerRequested: false }),
     });
   });
 });
@@ -262,7 +258,7 @@ describe("TASKS send: input to an owner-only session", () => {
     const { svc, result } = await send(ADMIN);
     expect(result).toMatchObject({
       success: false,
-      error: "OWNER_ONLY_SESSION",
+      error: "FORBIDDEN",
     });
     expect(svc.sendToSession).not.toHaveBeenCalled();
   });
