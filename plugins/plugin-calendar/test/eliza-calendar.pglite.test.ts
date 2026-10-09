@@ -578,6 +578,7 @@ describe("built-in Eliza calendar (real PGlite)", { timeout: 30_000 }, () => {
       },
     );
     expect(result?.success, JSON.stringify(result)).toBe(true);
+    expect(JSON.stringify(result)).toContain("Not added as a guest");
     expect(
       (
         await pg.query(
@@ -638,6 +639,7 @@ describe("built-in Eliza calendar (real PGlite)", { timeout: 30_000 }, () => {
       },
     );
     expect(result?.success, JSON.stringify(result)).toBe(true);
+    expect(JSON.stringify(result)).toContain("Not added as a guest");
     expect(reported).not.toHaveBeenCalled();
     expect(result?.data?.awaitingUserInput).toBeUndefined();
     expect(result?.effectReceipts?.[0]).toMatchObject({ outcome: "applied" });

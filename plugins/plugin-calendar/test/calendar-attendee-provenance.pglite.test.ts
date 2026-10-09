@@ -420,6 +420,7 @@ describe("Calendar attendee original-source contract", {
         `${request} on 2050-08-04 at 3 PM UTC for an hour.`,
       );
       expect(result.success, JSON.stringify(result)).toBe(true);
+      expect(JSON.stringify(result)).toContain("Not added as a guest");
       const feed = await service.getCalendarFeed(URL_, WINDOW);
       expect(feed.events).toHaveLength(1);
       expect(feed.events[0].attendees).toEqual([]);
