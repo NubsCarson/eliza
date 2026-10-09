@@ -15,12 +15,10 @@
 import {
   actionGateRejection,
   buildCrossWorldConversationAccessContext,
-  getModelFallbackChain,
   getValidationKeywordTerms,
   type IAgentRuntime,
   type Media,
   type Memory,
-  ModelType,
   markOwnerExclusiveDisclosureUsed,
   OWNER_PRIVATE_DESTINATION_DISCLOSURE_BASIS,
   type Provider,
@@ -61,45 +59,8 @@ function attachmentPromptSummary(attachments: readonly Media[]): string {
     .join(" ");
 }
 
-/** Inline limit when no reachable planner model declares a context window. */
-const DEFAULT_MAX_INLINE_CHARS = 96_000;
-/** Share of the smallest declared planner window the inline history may fill. */
-const INLINE_WINDOW_SHARE = 0.2;
-/** Inverse of core `estimateTokensFromChars` (3.5 chars per estimated token). */
-const CHARS_PER_ESTIMATED_TOKEN = 3.5;
-
-/**
- * Smallest context window declared by every model the planner can reach
- * through its fallback chain, or undefined when any reachable registration
- * leaves its window undeclared (an unknown window must not widen the limit).
- */
-function declaredPlannerWindowTokens(
-  runtime: IAgentRuntime,
-): number | undefined {
-  const chain = new Set(getModelFallbackChain(ModelType.ACTION_PLANNER));
-  const windows = (runtime.getModelRegistrations?.() ?? [])
-    .filter((registration) => chain.has(registration.modelType))
-    .map((registration) => registration.metadata?.contextWindowTokens);
-  if (windows.length === 0) return undefined;
-  const declared = windows.filter(
-    (tokens): tokens is number =>
-      typeof tokens === "number" && Number.isFinite(tokens) && tokens > 0,
-  );
-  return declared.length === windows.length ? Math.min(...declared) : undefined;
-}
-
-/** A share of the declared planner window, else the default. */
-function resolveMaxInlineChars(runtime: IAgentRuntime): number {
-  const windowTokens = declaredPlannerWindowTokens(runtime);
-  return windowTokens === undefined
-    ? DEFAULT_MAX_INLINE_CHARS
-    : Math.max(
-        1,
-        Math.floor(
-          windowTokens * INLINE_WINDOW_SHARE * CHARS_PER_ESTIMATED_TOKEN,
-        ),
-      );
-}
+/** Largest cross-room history rendered inline; above it a permitted reader gets the room manifest. */
+const MAX_INLINE_CHARS = 96_000;
 
 export const recentConversationsProvider: Provider = {
   name: "recent-conversations",
@@ -280,26 +241,9 @@ export const recentConversationsProvider: Provider = {
         );
       }
       const inlineText = lines.join("\n");
-      const maxInlineChars = resolveMaxInlineChars(runtime);
-      const oversize = inlineText.length > maxInlineChars;
-      if (!oversize || !recallCall) {
-        if (oversize) {
-          // No permitted action can read these bodies back, so a manifest
-          // would make them unreachable. Keep them complete; past the real
-          // model boundary the planner rejects with a typed overflow.
-          runtime.logger.warn(
-            {
-              src: "recent-conversations",
-              inlineChars: inlineText.length,
-              maxInlineChars,
-              messageCount: sorted.length,
-              roomCount: rooms.length,
-            },
-            "Cross-room history exceeds the inline limit but no permitted memory-read action exists; keeping every body inline",
-          );
-        }
-        // No `overflowText`: an estimated budget must not swap these bodies
-        // for a body-free index. A genuine model input boundary rejects.
+      // Without a permitted reader a manifest would leave the bodies
+      // unreachable, so they stay inline at any size.
+      if (!recallCall || inlineText.length <= MAX_INLINE_CHARS) {
         return {
           text: inlineText,
           values: {
@@ -327,18 +271,8 @@ export const recentConversationsProvider: Provider = {
             (stats.get(right.id)?.newest ?? 0) -
             (stats.get(left.id)?.newest ?? 0),
         );
-      runtime.logger.debug(
-        {
-          src: "recent-conversations",
-          inlineChars: inlineText.length,
-          maxInlineChars,
-          messageCount: sorted.length,
-          roomCount: indexedRooms.length,
-        },
-        "Cross-room history exceeds the inline limit; providing the complete room manifest with on-demand reads",
-      );
       const manifestText = [
-        `Stored conversation manifest (bodies not inline: the complete authorized cross-room history is ${inlineText.length} characters, above the ${maxInlineChars}-character inline limit):`,
+        `Stored conversation manifest (bodies not inline: the complete authorized cross-room history is ${inlineText.length} characters, above the ${MAX_INLINE_CHARS}-character inline limit):`,
         `${sorted.length} stored message(s) across ${indexedRooms.length} authorized room(s). Every body remains stored and readable on demand. This is a room index, not a summary or a claim about what was said.`,
         "Use current dialogue and relevant recalled evidence for continuity. If an answer needs history not already present, select the memory context and read it before answering; do not guess or treat this index as empty history.",
         `Read with ${recallCall}, author=any, type=messages and an exact roomId below. query optionally narrows by text; an empty or omitted query reads the whole room. Request a limit and follow nextOffset/snapshot with identical filters until the needed range is complete. Never treat a page as all history.`,
