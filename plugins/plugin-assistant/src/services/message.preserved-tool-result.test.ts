@@ -1943,7 +1943,7 @@ describe("planner-loop death after a completed tool", () => {
     },
   );
 
-  it("replans once after an output-limit stop, then voices planner exhaustion", async () => {
+  it("replans once after an output-limit stop, then fails as planner exhaustion", async () => {
     let plans = 0;
     const harness = await createHarness({
       actionResult: { success: true },
@@ -1951,7 +1951,6 @@ describe("planner-loop death after a completed tool", () => {
         plans++;
         throw modelOutputIncomplete();
       },
-      templates: FAILURE_TEMPLATES,
     });
 
     const result = await new DefaultMessageService().handleMessage(
@@ -1962,7 +1961,6 @@ describe("planner-loop death after a completed tool", () => {
 
     expect(plans).toBe(2);
     expect(result.responseContent).toMatchObject({
-      text: FAILURE_TEMPLATES.plannerExhaustionFailureReply,
       failureKind: "planner_exhaustion",
     });
   });
