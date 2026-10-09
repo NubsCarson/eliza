@@ -32,10 +32,7 @@ import {
   toWellFormedUnicode,
 } from "@elizaos/core";
 import { EvaluatorPriority } from "../../../../services/evaluator-priorities.ts";
-import {
-  assertExtractionSourcesUnchanged,
-  triggerOutsideEvidence,
-} from "../../../../services/evaluator-progress.ts";
+import { assertExtractionSourcesUnchanged } from "../../../../services/evaluator-progress.ts";
 import {
   getRoomTranscript,
   recentMessagesSection,
@@ -471,10 +468,6 @@ export const experiencePatternEvaluator: Evaluator<
   reconcileEvidence: reconcileExperienceEvidence,
   incremental: true,
   background: true,
-  // Lessons come from the judged turn's outcomes. A history page carries none
-  // of them and acknowledges without a model call.
-  resolveOutputWhen: triggerOutsideEvidence,
-  resolveOutput: () => ({ experiences: [] }),
   description:
     "Extracts reusable agent lessons from validated conversation events.",
   priority: EvaluatorPriority.EXPERIENCE,
