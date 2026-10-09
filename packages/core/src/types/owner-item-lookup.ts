@@ -31,22 +31,16 @@ export function getOwnerItemLookupService(
 	);
 }
 
-/**
- * The owner's active items named `name`; none when no family is registered.
- * The lookup only enriches a miss, so its own failure is reported and leaves
- * the miss as it was.
- */
+/** The owner's active items named `name`; none when no family is registered. */
 export async function findActiveOwnerItems(
 	runtime: IAgentRuntime,
 	ownerEntityId: string,
 	name: string,
 ): Promise<OwnerItemMatch[]> {
-	const lookup = getOwnerItemLookupService(runtime);
-	if (!lookup) return [];
-	try {
-		return await lookup.findActiveOwnerItems(ownerEntityId, name);
-	} catch (error) {
-		runtime.reportError("OwnerItemLookup", error, { diagnosticOnly: true });
-		return [];
-	}
+	return (
+		(await getOwnerItemLookupService(runtime)?.findActiveOwnerItems(
+			ownerEntityId,
+			name,
+		)) ?? []
+	);
 }
