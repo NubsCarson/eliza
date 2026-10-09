@@ -1,3 +1,8 @@
+import {
+  createOwnerBoundSharedGooglePort,
+  isPersonalGooglePrivateAudience,
+} from "./shared-google-owner-binding";
+import type { OwnerModelCapture } from "./shared-owner-model-capture";
 /**
  * Cache-only shared-tier chat execution for Cloudflare Workers.
  *
@@ -70,6 +75,11 @@ import {
   InferenceAdmissionUnavailableError,
 } from "../organization-inference-admission";
 import { hydrationSettledWithin, SHARED_TURN_HYDRATION_WAIT_MS } from "./bounded-hydration";
+import {
+  formatNetworkSharedTurnForModel,
+  type NetworkSharedTurnObservation,
+  networkSharedTurnMatches,
+} from "./network-shared-context";
 import {
   formatPersonalSharedFallbackAccountContext,
   type PersonalSharedFallbackAccountState,
@@ -278,7 +288,11 @@ function turnActionResults(
     RunSharedAgentTurnResult,
     "actionResults" | "capabilityWall" | "blockedSecondaryCapabilities"
   >,
-  context: { agentId: string; originalIntent: string; clientMessageId?: string },
+  context: {
+    agentId: string;
+    originalIntent: string;
+    clientMessageId?: string;
+  },
 ): unknown[] | undefined {
   const results: unknown[] = [...(turn.actionResults ?? [])];
   if (turn.capabilityWall) {
@@ -340,6 +354,8 @@ export interface SharedTurnClaimStore {
 }
 
 export interface SharedRuntimeChatOptions {
+  /** Server-only capability reserved by the owning Personal Shared DO. */
+  ownerCapture?: OwnerModelCapture;
   /** Standard request trace propagated through the conversation coordinator. */
   traceId?: string;
   abortSignal?: AbortSignal;
@@ -364,6 +380,8 @@ export interface SharedRuntimeChatOptions {
    * agent-scoped facts that converge with Dedicated memory.
    */
   trustedAccountState?: PersonalSharedFallbackAccountState;
+  /** Server-resolved Network observation; RPC params cannot supply it. */
+  trustedNetworkContext?: NetworkSharedTurnObservation;
   mobilePushDispatch?: NonNullable<
     NonNullable<RunSharedAgentTurnInput["execution"]>["mobilePush"]
   >["dispatch"];
@@ -586,13 +604,13 @@ function personalSharedMediaPort(
   };
 }
 
-function sharedElizaRuntimeExecution(
+export function sharedElizaRuntimeExecution(
   agent: SharedRuntimeAgent,
   roomId: string,
   turnKey: string | undefined,
   params: Record<string, unknown>,
   funding: SharedRuntimeChatOptions["funding"],
-  executionCtx: BridgeExecutionContext | undefined,
+  _executionCtx: BridgeExecutionContext | undefined,
   mobilePushDispatch?: SharedRuntimeChatOptions["mobilePushDispatch"],
   channel?: NonNullable<RunSharedAgentTurnInput["execution"]>["channel"],
 ): NonNullable<RunSharedAgentTurnInput["execution"]> {
@@ -610,6 +628,14 @@ function sharedElizaRuntimeExecution(
     // Personal funding is selected by the server-owned coordinator only after
     // account/tenant resolution; RPC params cannot grant this attestation.
     ...(personalShared ? { authenticatedPersonalSharedUser: true as const } : {}),
+    ...(personalShared && runtimeChannel.type === ChannelType.DM && agent.owner_name
+      ? { participantName: agent.owner_name }
+      : {}),
+    ...(personalShared &&
+    isPersonalGooglePrivateAudience(agent, runtimeChannel, params) &&
+    roomId === sharedRuntimeRoomKey(agent.id, agent.id)
+      ? { google: () => createOwnerBoundSharedGooglePort(agent, runtimeChannel, params) }
+      : {}),
     todos: {
       scope: sharedTodoStorageScope({
         sourceAgentId: agent.id,
@@ -783,7 +809,7 @@ function stableUuid(raw: string): string {
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
 }
 
-/** Content identity for conflict detection: same key + different text is rejected. */
+/** Client content identity; server observations can change between retries. */
 function sharedTurnPayloadHash(text: string): string {
   return crypto.createHash("sha256").update(text).digest("hex");
 }
@@ -976,6 +1002,25 @@ async function characterFor(
     throw new SharedRuntimeCacheWarmingError("Character cache is warming. Retry shortly.");
   }
   return projectSharedAgentCharacter(agent, linked);
+}
+
+/** Adds the complete approved self-context only to its account/app/room character. */
+function networkContextCharacter(
+  agent: SharedRuntimeAgent,
+  params: Record<string, unknown>,
+  character: SharedAgentCharacter,
+  network: SharedRuntimeChatOptions["trustedNetworkContext"],
+): SharedAgentCharacter {
+  if (!network) return character;
+  if (!networkSharedTurnMatches(agent, params.roomId, network)) {
+    throw new ElizaError("Network self-context does not match this Shared turn scope", {
+      code: "NETWORK_SHARED_CONTEXT_SCOPE_INVALID",
+    });
+  }
+  return {
+    ...character,
+    system: [character.system, formatNetworkSharedTurnForModel(network)].join("\n\n"),
+  };
 }
 
 function billingPrompt(
@@ -1377,7 +1422,25 @@ export class SharedRuntimeChatService {
       };
     }
     const roomId = sharedRuntimeRoomKey(agent.id, params.roomId, params.userId);
+    if (
+      isCanonicalPersonalSharedAgent(agent) &&
+      options.channel &&
+      options.channel.type !== ChannelType.DM &&
+      roomId === sharedRuntimeRoomKey(agent.id, agent.id)
+    ) {
+      throw new ElizaError("Canonical Personal history requires a private DM audience", {
+        code: "SHARED_PRIVATE_PERSONAL_ROOM_REQUIRED",
+      });
+    }
     const messageRole = options.trustedMessageRole ?? "user";
+    if (
+      options.trustedNetworkContext &&
+      !networkSharedTurnMatches(agent, params.roomId, options.trustedNetworkContext)
+    ) {
+      throw new ElizaError("Network context does not match this Personal conversation", {
+        code: "NETWORK_SHARED_CONTEXT_SCOPE_INVALID",
+      });
+    }
     const claimKey = options.turnClaims ? sharedTurnClientMessageId(params) : undefined;
     if (claimKey && options.turnClaims) {
       const replay = await claimSharedTurn(options.turnClaims, claimKey, text);
@@ -1392,13 +1455,19 @@ export class SharedRuntimeChatService {
         };
       }
     }
-    const [character, loadedHistory] = await Promise.all([
+    const [loadedCharacter, loadedHistory] = await Promise.all([
       characterFor(agent, {
         cacheOnly: Boolean(options.historyStore),
         executionCtx: options.executionCtx,
       }),
       loadHistory(agent.id, roomId, options.historyStore, text),
     ]);
+    const character = networkContextCharacter(
+      agent,
+      params,
+      loadedCharacter,
+      options.trustedNetworkContext,
+    );
     const history = constrainTrustedLifecycleHistory(loadedHistory, options);
     let billing: BillingTurn | null;
     try {
@@ -1443,6 +1512,7 @@ export class SharedRuntimeChatService {
     let turn: RunSharedAgentTurnResult;
     try {
       turn = await runSharedAgentTurn({
+        ownerCapture: options.ownerCapture,
         abortSignal: options.abortSignal,
         character,
         history,
@@ -1602,7 +1672,25 @@ export class SharedRuntimeChatService {
     const text = stringValue(params.text);
     if (!text) return sseError("message.send requires params.text");
     const roomId = sharedRuntimeRoomKey(agent.id, params.roomId, params.userId);
+    if (
+      isCanonicalPersonalSharedAgent(agent) &&
+      options.channel &&
+      options.channel.type !== ChannelType.DM &&
+      roomId === sharedRuntimeRoomKey(agent.id, agent.id)
+    ) {
+      throw new ElizaError("Canonical Personal history requires a private DM audience", {
+        code: "SHARED_PRIVATE_PERSONAL_ROOM_REQUIRED",
+      });
+    }
     const messageRole = options.trustedMessageRole ?? "user";
+    if (
+      options.trustedNetworkContext &&
+      !networkSharedTurnMatches(agent, params.roomId, options.trustedNetworkContext)
+    ) {
+      throw new ElizaError("Network context does not match this Personal conversation", {
+        code: "NETWORK_SHARED_CONTEXT_SCOPE_INVALID",
+      });
+    }
     const claimKey = options.turnClaims ? sharedTurnClientMessageId(params) : undefined;
     if (claimKey && options.turnClaims) {
       const claimStartedAt = performance.now();
@@ -1634,13 +1722,19 @@ export class SharedRuntimeChatService {
       }
     }
     const hydrateStartedAt = performance.now();
-    const [character, loadedHistory] = await Promise.all([
+    const [loadedCharacter, loadedHistory] = await Promise.all([
       characterFor(agent, {
         cacheOnly: Boolean(options.historyStore),
         executionCtx: options.executionCtx,
       }),
       loadHistory(agent.id, roomId, options.historyStore, text),
     ]);
+    const character = networkContextCharacter(
+      agent,
+      params,
+      loadedCharacter,
+      options.trustedNetworkContext,
+    );
     const history = constrainTrustedLifecycleHistory(loadedHistory, options);
     timings.turn_hydrate = elapsedTurnMs(hydrateStartedAt);
     let billing: BillingTurn | null;
@@ -1895,7 +1989,14 @@ export class SharedRuntimeChatService {
       const sentAt = Date.now();
       const messages: SharedTurnMessage[] = options.transientInput
         ? []
-        : [{ id: messageIds.user, role: messageRole, content: text, createdAt: sentAt }];
+        : [
+            {
+              id: messageIds.user,
+              role: messageRole,
+              content: text,
+              createdAt: sentAt,
+            },
+          ];
       const assistantText = reply.trim();
       if (assistantText) {
         messages.push({
@@ -2223,7 +2324,11 @@ export class SharedRuntimeChatService {
           });
           if (!consumerCanceled) {
             controller.enqueue(
-              encoder.encode(chatSseFrame("error", { message: "Shared runtime stream failed" })),
+              encoder.encode(
+                chatSseFrame("error", {
+                  message: "Shared runtime stream failed",
+                }),
+              ),
             );
           }
         } finally {
