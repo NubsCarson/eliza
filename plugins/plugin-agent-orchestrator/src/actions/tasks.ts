@@ -903,7 +903,10 @@ async function runCreateLegacy(
   params: Record<string, unknown>,
   content: Record<string, unknown>,
   callback: HandlerCallback | undefined,
-  /** A lane plan waits for each lane's first prompt: dependent lanes and maxParallel key off lane completion. */
+  /**
+   * A lane plan waits for each lane's first prompt: dependent lanes and
+   * maxParallel key off lane completion.
+   */
   awaitFirstPrompt = false,
 ): Promise<ActionResult> {
   const service = getAcpService(runtime);
@@ -1430,7 +1433,8 @@ async function runCreateLegacy(
 
   const createdText = `Created task agent${results.length > 1 ? "s" : ""}.`;
 
-  // Planner-facing only, like spawn_agent's result: it states the async handoff and ends the planner loop; the model phrases the ack.
+  // Planner-facing only, like spawn_agent's result: it states the async
+  // handoff and ends the planner loop; the model phrases the ack.
   return {
     success: true,
     text: `${createdText} The delegated work continues asynchronously — its verified result is not available yet and will arrive as a follow-up message.${
