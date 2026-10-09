@@ -652,13 +652,6 @@ export function subPlannerResultToPlannerToolResult(
       : {}),
     data,
     error: lastStep?.result?.error,
-    // A child's missing capability is the umbrella's: the sub-planner returned
-    // it unevaluated, and the parent classifies it from this provenance and
-    // does not replay the identical call.
-    ...(!success &&
-    terminalResult?.failureProvenance?.kind === "missing_capability"
-      ? { failureProvenance: terminalResult.failureProvenance }
-      : {}),
     // Propagate the terminal sub-action's chain signal to the parent
     // loop. A sub-action that returns `continueChain: false` (e.g.
     // TASKS_SPAWN_AGENT, fire-and-forget) terminates the sub-planner,

@@ -244,10 +244,7 @@ describe("sub-planner scope release on a missing capability", () => {
 
     const [browserStep, fetchStep] = result.trajectory.steps;
     expect(browserStep?.toolCall?.name).toBe("BROWSER");
-    expect(browserStep?.result).toMatchObject({
-      success: false,
-      failureProvenance: MISSING_BROWSER,
-    });
+    expect(browserStep?.result?.success).toBe(false);
     expect(browserStep?.result?.userFacingText).toBeUndefined();
     expect(fetchStep?.toolCall?.name).toBe("WEB_FETCH");
     expect(fetchStep?.result?.success).toBe(true);
