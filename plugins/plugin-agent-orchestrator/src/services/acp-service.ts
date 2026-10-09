@@ -188,7 +188,6 @@ import {
   captureBaselineDirty,
   captureBaselineSha,
   captureBaselineUntracked,
-  hardenedGitSpawn,
 } from "./workspace-diff.js";
 import {
   getSharedWorkspaceRegistry,
@@ -498,10 +497,8 @@ async function runGitForAcp(
   workdir: string,
   args: string[],
 ): Promise<string | undefined> {
-  const hardened = hardenedGitSpawn(args);
-  const result = spawnSync("git", hardened.args, {
-    cwd: workdir,
-    env: hardened.env,
+  const result = spawnSync("git", ["-C", workdir, ...args], {
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
     timeout: 5_000,
     maxBuffer: 1024 * 1024,
     windowsHide: true,
