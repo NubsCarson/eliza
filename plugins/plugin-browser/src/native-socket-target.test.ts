@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { lstatSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createConnection, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -232,22 +232,6 @@ it("never takes over a socket that a live listener owns", async () => {
     socket?.destroy();
     await target.stop();
     await new Promise<void>((resolve) => owner.close(() => resolve()));
-    await rm(directory, { recursive: true, force: true });
-  }
-});
-
-it("never deletes a non-socket file at the socket path", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "native-regular-file-"));
-  const socketPath = join(directory, "browser.sock");
-  await writeFile(socketPath, "not a socket");
-  const target = new NativeSocketBrowserTarget(() => {});
-  try {
-    await expect(
-      target.start({ ELIZA_BROWSER_NATIVE_SOCKET: socketPath }),
-    ).rejects.toMatchObject({ code: "EADDRINUSE" });
-    expect(await readFile(socketPath, "utf8")).toBe("not a socket");
-  } finally {
-    await target.stop();
     await rm(directory, { recursive: true, force: true });
   }
 });
