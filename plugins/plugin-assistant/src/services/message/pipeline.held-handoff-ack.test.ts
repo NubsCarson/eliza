@@ -12,12 +12,11 @@ import { ACCEPTED_SPAWN_RECEIPT } from "../../runtime/__tests__/receipts";
 
 describe("accepted async handoff through the message pipeline", () => {
   it("delivers the held Stage-1 ack with one planner call", async () => {
-    const draft =
-      "on it. building the bubble pop page now, will ping you when it's live.";
+    const draft = "on it. building the page now, will ping you when it's live.";
     const runtime = makeRuntime([
       stage1Response({
         contexts: ["general"],
-        intents: ["build the bubble pop toy"],
+        intents: ["build the demo page"],
         candidateActionNames: ["BUILD_SPAWN"],
         replyText: draft,
         extra: { replyEffectStatus: "pending" },
@@ -29,7 +28,7 @@ describe("accepted async handoff through the message pipeline", () => {
             id: "spawn",
             name: "BUILD_SPAWN",
             arguments: {
-              task: "Build a bubble pop toy.",
+              task: "Build a demo page.",
               eliza_turn_scope: "final",
             },
           },
@@ -57,7 +56,7 @@ describe("accepted async handoff through the message pipeline", () => {
     const result = await runStage1({
       runtime,
       message: makeMessage({
-        text: "build me a tiny bubble pop toy at example.test/apps/bubble-pop",
+        text: "build me a demo page",
         channelType: ChannelType.DM,
       }),
     });
