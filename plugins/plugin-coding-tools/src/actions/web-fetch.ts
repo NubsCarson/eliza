@@ -24,7 +24,6 @@ import {
   sha256Text,
   stripHtmlRawTextElements,
   toWellFormedUnicode,
-  truncateWellFormed,
 } from "@elizaos/core";
 import { decodeHTML } from "entities";
 import {
@@ -117,15 +116,12 @@ const MAX_JSON_EXTRACT_SEGMENT_LENGTH = 256;
 /**
  * Bytes read from an HTML or text response. A longer one is cut here and its
  * first window is returned with the cut facts: a page is useful well before
- * its end, and only the first window is kept for paging.
+ * its end.
  */
 const WEB_FETCH_MAX_BYTES = 256 * 1024;
-/** Characters of a cut response that are kept for paging. */
-const WEB_FETCH_CUT_WINDOW_CHARS = 262_144;
 /**
- * Bytes read from a JSON response (or any non-HTML one when extract is given).
- * JSON must be read whole to be parsed, so it gets a larger ceiling; a larger
- * body is cut like text and the result says how to narrow the request.
+ * Bytes read from a JSON response. JSON must be read whole to be parsed, so it
+ * gets a larger ceiling; a larger body is refused.
  */
 const WEB_FETCH_MAX_JSON_BYTES = 8 * 1024 * 1024;
 /** Characters an extract built from several paths may hold. */
@@ -445,19 +441,8 @@ function extractJson(parsed: unknown, extract: string): ExtractedBody {
 }
 
 /** Whether a response of this type is read under the JSON byte ceiling. */
-function readsAsJson(
-  contentType: string,
-  extract: string | undefined,
-): boolean {
-  const type = contentType.toLowerCase();
-  return (
-    type.includes("json") || (extract !== undefined && !type.includes("html"))
-  );
-}
-
-/** The byte ceiling of a response read as JSON, or as HTML and text. */
-function byteCeiling(json: boolean): number {
-  return json ? WEB_FETCH_MAX_JSON_BYTES : WEB_FETCH_MAX_BYTES;
+function readsAsJson(contentType: string): boolean {
+  return contentType.toLowerCase().includes("json");
 }
 
 function extractBody(
@@ -495,24 +480,6 @@ function extractBody(
   return { value: body.trim(), kind: "text", ...unresolved };
 }
 
-/**
- * The bounded first window of a response cut at its byte ceiling. It ended
- * early, so it is never parsed as JSON; HTML still becomes readable text.
- */
-function cutBody(
-  body: string,
-  contentType: string,
-  extract: string | undefined,
-): ExtractedBody {
-  const window = truncateWellFormed(body, WEB_FETCH_CUT_WINDOW_CHARS);
-  const html = contentType.toLowerCase().includes("html");
-  return {
-    value: html ? htmlToReadableText(window) : window.trim(),
-    kind: html ? "html" : "text",
-    ...(extract ? { extractResolved: false } : {}),
-  };
-}
-
 /** Characters of extracted body one WEB_FETCH result carries into the model. */
 const WEB_FETCH_PAGE_CHARS = 16_000;
 const CONTINUATION_TTL_MS = 15 * 60_000;
@@ -531,12 +498,8 @@ interface FetchedBody extends ExtractedBody {
   url: string;
   extract: string | undefined;
   revision: string;
-  /** Set when reading stopped at the byte ceiling; `value` is its first window. */
-  cut?: {
-    declaredBytes?: number;
-    /** Read under the JSON ceiling, to be parsed. */
-    json: boolean;
-  };
+  /** Reading stopped at the HTML/text byte ceiling; `value` is what was read. */
+  cut: boolean;
   metadata: {
     final_url: string;
     status: number;
@@ -671,22 +634,7 @@ function jsonOutline(value: unknown, basePath: string): string {
   return lines.join("\n");
 }
 
-/** The exact facts of a cut response and how to get a body that fits. */
-function describeCut(cut: NonNullable<FetchedBody["cut"]>, kept: number) {
-  const size =
-    cut.declaredBytes !== undefined
-      ? `${cut.declaredBytes} bytes`
-      : "size not declared";
-  const json = cut.json
-    ? " A JSON body is parsed only when read whole, so this one was not parsed and extract did not apply."
-    : "";
-  return `The response body (${size}) is larger than the ${byteCeiling(cut.json)}-byte read ceiling for ${cut.json ? "JSON" : "HTML and text"}: only its first ${kept} characters were kept for paging; nothing after them was read.${json} To get the rest, narrow the request: a more specific URL, a single-item endpoint, or fewer items per page (per_page/limit).`;
-}
-
 function extractNote(body: FetchedBody): string {
-  if (body.cut) {
-    return `extract "${body.extract}" did not apply: the response was cut at its read ceiling, so it was not parsed`;
-  }
   if (body.kind !== "json") {
     return `extract "${body.extract}" did not resolve (the response is ${body.kind}, not JSON); the whole response body is returned instead of that field`;
   }
@@ -715,15 +663,7 @@ function bodyResultData(
       "HTTP retrieval completed; not the source publication or market update time",
     kind: body.kind,
     truncated,
-    ...(body.cut
-      ? {
-          response_truncated: true,
-          byte_ceiling: byteCeiling(body.cut.json),
-          ...(body.cut.declaredBytes !== undefined
-            ? { declared_bytes: body.cut.declaredBytes }
-            : {}),
-        }
-      : {}),
+    ...(body.cut ? { response_truncated: true } : {}),
     ...(supersededRevision ? { superseded_revision: supersededRevision } : {}),
     ...(body.extract !== undefined && body.extractResolved !== undefined
       ? {
@@ -783,7 +723,9 @@ function pagedBodyResult(
         : body.extractPath
           ? ` This body is the JSON value at extract path ${body.extractPath}. To read one field of it whole instead, pass extract with the field's full path from the response root (${body.extractPath}.<field path>, array indexes as numbers).`
           : ' To read only the fields you need instead, pass extract: a dotted path (array indexes as numbers, e.g. "0.name"), * for every item ("*.name"), or several paths comma-separated ("*.name, *.id").';
-  const cutNote = body.cut ? ` ${describeCut(body.cut, total)}` : "";
+  const cutNote = body.cut
+    ? ` The response body is larger than the ${WEB_FETCH_MAX_BYTES}-byte read ceiling for HTML and text: only its first ${total} characters were kept for paging; nothing after them was read. To get the rest, request a more specific URL.`
+    : "";
   const header = hasMore
     ? `[WEB_FETCH partial body: ${shown}.${earlier}${superseded}${cutNote} The remaining ${total - end} characters are not shown here; they are kept exactly for continuation. Read the next page with WEB_FETCH ${nextCall}.${jsonHint}]`
     : body.cut
@@ -818,7 +760,7 @@ function pagedBodyResult(
       sourceSha256: body.revision,
       ...(body.cut && !hasMore
         ? {
-            reason: `response body cut at the ${byteCeiling(body.cut.json)}-byte read ceiling`,
+            reason: `response body cut at the ${WEB_FETCH_MAX_BYTES}-byte read ceiling`,
           }
         : {}),
     },
@@ -846,7 +788,7 @@ export const webFetchAction: Action = {
   similes: ["LOOKUP_WEB", "WEB_LOOKUP", "FETCH_URL", "HTTP_GET", "GET_URL"],
   routingHint:
     "fetch ONE specific URL, JSON API, or data file whose address you have or can construct exactly -> WEB_FETCH; this is the exact-and-fresh path for live NOW-values: spot crypto price -> https://api.coingecko.com/api/v3/simple/price?ids=<coin>&vs_currencies=usd, current weather -> https://wttr.in/<city>?format=j1; to discover pages with no constructable URL -> WEB_SEARCH",
-  description: `Fetch one specific public HTTPS URL and return readable text. Supports HTML extraction, JSON, and plain text. Prefer this over WEB_SEARCH for live NOW-values (spot prices, exchange rates, current weather) by constructing the live API URL yourself. A long body returns one page plus the exact call (offset, expectedRevision) that reads the next page. Reads up to ${WEB_FETCH_MAX_BYTES / 1024} KB of HTML/text and ${WEB_FETCH_MAX_JSON_BYTES / 1024 ** 2} MB of JSON; a larger body returns its first window and says it was cut. Blocks private/internal hosts, redirects to private/internal hosts, non-HTTPS URLs, binary content, and timeouts.`,
+  description: `Fetch one specific public HTTPS URL and return readable text. Supports HTML extraction, JSON, and plain text. Prefer this over WEB_SEARCH for live NOW-values (spot prices, exchange rates, current weather) by constructing the live API URL yourself. A long body returns one page plus the exact call (offset, expectedRevision) that reads the next page. Reads up to ${WEB_FETCH_MAX_BYTES / 1024} KB of HTML/text and ${WEB_FETCH_MAX_JSON_BYTES / 1024 ** 2} MB of JSON; a larger HTML/text body returns its first window and says it was cut, and a larger JSON body is refused. Blocks private/internal hosts, redirects to private/internal hosts, non-HTTPS URLs, binary content, and timeouts.`,
   parameters: [
     {
       name: "url",
@@ -938,7 +880,9 @@ export const webFetchAction: Action = {
     try {
       const response = await guardedTextHttpRequest(url, {
         maxBytes: (contentType) =>
-          byteCeiling(readsAsJson(contentType, extract)),
+          readsAsJson(contentType)
+            ? WEB_FETCH_MAX_JSON_BYTES
+            : WEB_FETCH_MAX_BYTES,
       });
       const retrievedAt = new Date().toISOString();
       if (!response.ok) {
@@ -960,10 +904,21 @@ export const webFetchAction: Action = {
         );
         return result;
       }
+      if (response.truncated && readsAsJson(response.contentType)) {
+        return failureToActionResult(
+          {
+            reason: "io_error",
+            message: `Response body exceeds the ${WEB_FETCH_MAX_JSON_BYTES}-byte JSON ceiling, so it was not parsed; narrow the request (a single-item endpoint or fewer items per page)`,
+          },
+          { action: "WEB_FETCH", url },
+        );
+      }
 
-      const extracted = response.truncated
-        ? cutBody(response.text, response.contentType, extract)
-        : extractBody(response.text, response.contentType, extract);
+      const extracted = extractBody(
+        response.text,
+        response.contentType,
+        extract,
+      );
       const wellFormed = toWellFormedUnicode(extracted.value);
       const body: FetchedBody = {
         ...extracted,
@@ -971,16 +926,7 @@ export const webFetchAction: Action = {
         url,
         extract,
         revision: sha256Text(wellFormed),
-        ...(response.truncated
-          ? {
-              cut: {
-                ...(response.declaredBytes !== undefined
-                  ? { declaredBytes: response.declaredBytes }
-                  : {}),
-                json: readsAsJson(response.contentType, extract),
-              },
-            }
-          : {}),
+        cut: response.truncated,
         metadata: {
           final_url: response.url,
           status: response.status,

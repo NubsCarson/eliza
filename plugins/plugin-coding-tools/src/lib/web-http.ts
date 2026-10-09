@@ -65,21 +65,6 @@ export interface GuardedTextHttpResult {
   text: string;
   /** True when reading stopped at `maxBytes` before the body ended. */
   truncated: boolean;
-  /** Content-Length of a body sent without content encoding, when declared. */
-  declaredBytes?: number;
-}
-
-/**
- * The body's byte length when the server declared it for the bytes the reader
- * sees: with a content encoding, Content-Length counts the encoded bytes.
- */
-function declaredBodyBytes(headers: Headers): number | undefined {
-  const encoding = headers.get("content-encoding")?.trim().toLowerCase();
-  if (encoding && encoding !== "identity") return undefined;
-  const raw = headers.get("content-length")?.trim();
-  if (!raw || !/^\d+$/.test(raw)) return undefined;
-  const value = Number(raw);
-  return Number.isSafeInteger(value) ? value : undefined;
 }
 
 function isTextualContentType(contentType: string): boolean {
@@ -232,14 +217,12 @@ export async function guardedTextHttpRequest(
       guarded.response,
       options.maxBytes(contentType),
     );
-    const declaredBytes = declaredBodyBytes(guarded.response.headers);
     return {
       ok: guarded.response.ok,
       status: guarded.response.status,
       url: guarded.finalUrl,
       contentType,
       ...read,
-      ...(declaredBytes !== undefined ? { declaredBytes } : {}),
     };
   } finally {
     await guarded.release();
