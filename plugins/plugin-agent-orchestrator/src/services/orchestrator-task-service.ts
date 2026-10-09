@@ -1009,10 +1009,9 @@ function parseUsage(data: unknown): ParsedUsage | null {
 }
 
 /** Streamed sub-agent text arrives a few tokens per event. It is buffered per
- * session and written at most once per interval (the first chunk after a quiet
- * interval immediately), so narration costs about one task-document write per
- * second instead of one per chunk. Any other event of the session writes the
- * buffer first, keeping the timeline in stream order. */
+ * session and written once per interval, so narration costs about one
+ * task-document write per second instead of one per chunk. Any other event of
+ * the session writes the buffer first, keeping the timeline in stream order. */
 const STREAM_WRITE_INTERVAL_MS = 1_000;
 
 interface StreamBuffer {
@@ -1024,12 +1023,6 @@ interface StreamBuffer {
   timestamp: number;
   createdAt: string;
   timer?: ReturnType<typeof setTimeout>;
-}
-
-/** The text of a streamed message/reasoning chunk, else undefined. */
-function streamChunkText(event: string, data: unknown): string | undefined {
-  if (event !== "message" && event !== "reasoning") return undefined;
-  return isRecord(data) ? str(data.text) : undefined;
 }
 
 /** The session state a liveness event sets, written with the event row. */
@@ -1162,11 +1155,10 @@ export class OrchestratorTaskService extends Service {
   // Per `${taskId}\0${sessionId}`: the session's attach check, shared by its
   // events so a streamed chunk does not read the whole task document.
   private readonly sessionAttachments = new Map<string, Promise<boolean>>();
-  // Streamed message/reasoning text not yet written, per session, plus each
-  // session's write chain and last write time. See bufferStreamChunk.
+  // Streamed message/reasoning text not yet written, per session, and each
+  // session's write chain. See bufferStreamChunk.
   private readonly streamBuffers = new Map<string, StreamBuffer>();
   private readonly streamWrites = new Map<string, Promise<void>>();
-  private readonly streamLastWriteAt = new Map<string, number>();
   // Tasks with an auto-goal-verify pass in flight. ACP can emit `task_complete`
   // from two sites for one turn; without this guard both runs read the same
   // attempt counter across the model `await` and double-send a correction.
@@ -1900,21 +1892,14 @@ export class OrchestratorTaskService extends Service {
       if (sessionSnapshot) {
         await this.ensureSessionAttached(taskId, sessionId, sessionSnapshot);
       }
-      const chunk = streamChunkText(event, data);
-      if (chunk !== undefined) {
-        this.bufferStreamChunk(
-          taskId,
-          sessionId,
-          event === "message" ? "message" : "reasoning",
-          chunk,
-          turnId,
-        );
-        return;
+      if (event === "message" || event === "reasoning") {
+        const text = isRecord(data) ? str(data.text) : undefined;
+        if (text !== undefined) {
+          this.bufferStreamChunk(taskId, sessionId, event, text, turnId);
+          return;
+        }
       }
       await this.flushStreamChunks(sessionId);
-      // The write spacing is per turn; dropping it when the turn ends keeps
-      // the map from holding an entry for every session that ever streamed.
-      if (isChildTerminalEvent(event)) this.streamLastWriteAt.delete(sessionId);
       const rawData = isRecord(data) ? data : { value: data };
       // Only a terminal event derives a child result; a streamed chunk must
       // not re-read the whole task document.
@@ -2055,23 +2040,9 @@ export class OrchestratorTaskService extends Service {
       createdAt: nowIso(),
     };
     this.streamBuffers.set(sessionId, buffer);
-    const wait =
-      (this.streamLastWriteAt.get(sessionId) ?? 0) +
-      STREAM_WRITE_INTERVAL_MS -
-      Date.now();
-    if (wait <= 0 && !this.streamWrites.has(sessionId)) {
-      void this.flushStreamChunks(sessionId);
-      return;
-    }
-    // The last write time only advances when a write ends, so while one is in
-    // flight a full interval is waited; otherwise each chunk arriving during
-    // it would queue its own write.
     buffer.timer = setTimeout(
       () => void this.flushStreamChunks(sessionId),
-      Math.max(
-        wait,
-        this.streamWrites.has(sessionId) ? STREAM_WRITE_INTERVAL_MS : 0,
-      ),
+      STREAM_WRITE_INTERVAL_MS,
     );
     buffer.timer.unref?.();
   }
@@ -2139,8 +2110,6 @@ export class OrchestratorTaskService extends Service {
       this.emitChange(taskId);
     } catch (err) {
       this.noteRecordFailure(sessionId, eventType, err);
-    } finally {
-      this.streamLastWriteAt.set(sessionId, Date.now());
     }
   }
 
@@ -4225,7 +4194,6 @@ export class OrchestratorTaskService extends Service {
       this.sessionTaskIndex.delete(session.sessionId);
       this.recordFailureWarned.delete(session.sessionId);
       this.sessionAttachments.delete(`${taskId}\u0000${session.sessionId}`);
-      this.streamLastWriteAt.delete(session.sessionId);
     }
     return this.store.deleteTask(taskId);
   }
