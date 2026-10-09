@@ -120,38 +120,6 @@ function bucketStatus(status: string): string {
 
 const PROVIDER_NAME = "ACTIVE_SUB_AGENTS";
 
-/** Bound on this provider's ACP reads (session list, capacity, live output)
- * in one compose, so a stalled session store cannot hold a planner turn. Past
- * the bound the session list reads as unavailable with the in-flight task
- * headers still listed, and capacity and live output degrade as they do on a
- * read error. */
-const ACP_READ_BUDGET_MS = 1_000;
-
-const TIMED_OUT = Symbol("timed-out");
-
-/** Settle `read`, or TIMED_OUT once `deadline` passes. The read keeps running;
- * only this compose stops waiting for it. A rejection passes through. */
-async function beforeDeadline<T>(
-  read: () => T | Promise<T>,
-  deadline: number,
-): Promise<T | typeof TIMED_OUT> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      Promise.resolve().then(read),
-      new Promise<typeof TIMED_OUT>((resolve) => {
-        timer = setTimeout(
-          () => resolve(TIMED_OUT),
-          Math.max(0, deadline - Date.now()),
-        );
-        timer.unref?.();
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
 /**
  * Stable view of active ACPX sub-agent sessions, sorted by sessionId so the
  * provider text is deterministic across turns. Only sessions that carry
@@ -192,10 +160,9 @@ export const activeSubAgentsProvider: Provider = {
     if (!service || typeof service.listSessions !== "function") {
       return emptyResult(null, null, waves, inFlightTaskLines);
     }
-    const deadline = Date.now() + ACP_READ_BUDGET_MS;
-    let all: SessionInfo[] | typeof TIMED_OUT;
+    let all: SessionInfo[] | undefined;
     try {
-      all = await beforeDeadline(() => service.listSessions(), deadline);
+      all = await Promise.resolve(service.listSessions());
     } catch (error) {
       // error-policy:J4 the session list is the ground truth the planner reads
       // to decide spawn-vs-reuse-vs-wait; a failed load must NOT read as "no
@@ -203,15 +170,7 @@ export const activeSubAgentsProvider: Provider = {
       // still-running worker). Surface it observably via reportError and
       // degrade to an explicit "temporarily unavailable" note.
       runtime.reportError(PROVIDER_NAME, error, { operation: "listSessions" });
-      return unavailableResult(inFlightTaskLines);
-    }
-    if (all === TIMED_OUT) {
-      // A slow read is not a failure: warn rather than reportError, whose
-      // repeats escalate to the owner.
-      runtime.logger.warn(
-        `[${PROVIDER_NAME}] session list did not load within ${ACP_READ_BUDGET_MS} ms; listing in-flight task headers only`,
-      );
-      return unavailableResult(inFlightTaskLines);
+      return unavailableResult();
     }
     // Provider surfaces ONLY active sessions — the sub-agent currently
     // running is the ground truth. Past sessions (any terminal status,
@@ -223,7 +182,7 @@ export const activeSubAgentsProvider: Provider = {
     // even when zero ORIGIN-routed sessions are listed: non-routed workers can
     // pin every slot while tasks wait. Read it up front so the empty-routed path
     // can still surface it.
-    const capacity = await readCapacity(service, deadline);
+    const capacity = await readCapacity(service);
     const admission = await readAdmissionSnapshot(runtime);
 
     const routed = (Array.isArray(all) ? all : [])
@@ -249,10 +208,7 @@ export const activeSubAgentsProvider: Provider = {
       await Promise.all(
         routed.map(async (session) => {
           try {
-            const raw = await beforeDeadline(
-              () => service.getSessionOutput?.(session.id),
-              deadline,
-            );
+            const raw = await service.getSessionOutput?.(session.id);
             if (typeof raw !== "string") return;
             const completeOutput = toWellFormedUnicode(raw.trim());
             if (completeOutput) liveByName.set(session.id, completeOutput);
@@ -399,20 +355,12 @@ async function readInFlightTaskLines(
   }
 }
 
-async function readCapacity(
-  service: {
-    getCapacity?: () => Promise<AcpCapacity>;
-  },
-  deadline: number,
-): Promise<AcpCapacity | null> {
-  const getCapacity = service.getCapacity;
-  if (typeof getCapacity !== "function") return null;
+async function readCapacity(service: {
+  getCapacity?: () => Promise<AcpCapacity>;
+}): Promise<AcpCapacity | null> {
+  if (typeof service.getCapacity !== "function") return null;
   try {
-    const capacity = await beforeDeadline(
-      () => getCapacity.call(service),
-      deadline,
-    );
-    return capacity === TIMED_OUT ? null : capacity;
+    return await service.getCapacity();
   } catch {
     // error-policy:J4 capacity is a supplementary planner header; an unavailable
     // getter degrades to no capacity line, never a fabricated count.
@@ -503,14 +451,11 @@ function emptyResult(
 
 // Distinct from emptyResult: the load failed, so the planner must NOT treat the
 // absence of listed sessions as "no active sub-agents". The note keeps the
-// failure visible in-context (a failed read is also surfaced via RECENT_ERRORS)
-// so a duplicate spawn over a live worker is avoided. The in-flight task rows
-// come from the task store, not the session list, so they still ground status.
-function unavailableResult(inFlightTaskLines: string[]) {
-  const text = [
-    "## Active sub-agent sessions\nSub-agent session state is temporarily unavailable (failed to load). Do not assume there are no active sub-agents — retry before spawning a new one.",
-    ...inFlightTaskLines,
-  ].join("\n");
+// failure visible in-context (the reportError call already surfaced it via
+// RECENT_ERRORS) so a duplicate spawn over a live worker is avoided.
+function unavailableResult() {
+  const text =
+    "## Active sub-agent sessions\nSub-agent session state is temporarily unavailable (failed to load). Do not assume there are no active sub-agents — retry before spawning a new one.";
   return {
     text,
     values: { activeSubAgents: text },
