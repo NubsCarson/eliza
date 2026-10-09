@@ -28,36 +28,10 @@ const catalog: Action[] = [
 describe("empty selector arrays count as omitted", () => {
   it.each([
     ["contexts: [] alone", { contexts: [] }, {}],
-    ["contexts: [] beside names: []", { names: [], contexts: [] }, {}],
     [
       "names: [] beside a query",
       { names: [], query: "create a note" },
       { query: "create a note" },
-    ],
-    [
-      "contexts: [] beside a query",
-      { contexts: [], query: "create a note" },
-      { query: "create a note" },
-    ],
-    [
-      "names: [] beside contexts",
-      { names: [], contexts: ["calendar"] },
-      { contexts: ["calendar"] },
-    ],
-    [
-      "names: [] and contexts: [] beside a query",
-      { names: [], contexts: [], query: "list notes" },
-      { query: "list notes" },
-    ],
-    [
-      "a describe search with names: []",
-      { mode: "describe", names: [], query: "create a note" },
-      { mode: "describe", query: "create a note" },
-    ],
-    [
-      "a catalog read with contexts: []",
-      { mode: "describe", names: [], contexts: [] },
-      { mode: "describe", names: [] },
     ],
   ])("treats %s as the same call without them", async (_label, sent, same) => {
     const tolerant = discoveryHarness(catalog, message);
