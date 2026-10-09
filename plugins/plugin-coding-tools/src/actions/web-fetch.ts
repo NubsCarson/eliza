@@ -476,7 +476,7 @@ function jsonOutline(value: unknown, basePath: string): string {
       if (
         lines.length > JSON_OUTLINE_MAX_PATHS ||
         key === "" ||
-        /[.,]/.test(key)
+        /[.,]|^[*$]$|\[(\d+|\*)\]/.test(key)
       ) {
         unlisted++;
         continue;
