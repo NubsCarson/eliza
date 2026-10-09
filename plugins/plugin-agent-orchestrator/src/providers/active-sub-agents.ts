@@ -128,7 +128,7 @@ const PROVIDER_NAME = "ACTIVE_SUB_AGENTS";
  * will post messages from.
  *
  * Cache strategy: the discovery text carries structural state only (id,
- * label, agentType, status, workdir, live-output size). Each session's
+ * label, agentType, status, workdir, live-output marker). Each session's
  * complete captured output stays in the full provider reference, read on
  * demand, so a growing buffer neither inflates nor invalidates every
  * planner/evaluator prompt.
@@ -236,7 +236,7 @@ export const activeSubAgentsProvider: Provider = {
       lines.push(formatLine(session, live, isStalled, cap));
       discoveryLines.push(
         formatLine(session, undefined, isStalled, cap) +
-          (live ? ` liveOutputChars=${live.length}` : ""),
+          (live ? " liveOutput=available" : ""),
       );
     }
     lines.push(...inFlightTaskLines);
@@ -245,7 +245,7 @@ export const activeSubAgentsProvider: Provider = {
     // and the complete output is one provider read away.
     if (liveByName.size > 0)
       discoveryLines.push(
-        "Each session's complete captured output (liveOutputChars) is available through the ACTIVE_SUB_AGENTS provider reference. Read that reference when a progress answer or a send/stop decision needs the latest activity; omitted output is not empty or unavailable.",
+        "Each session's complete captured output (liveOutput=available) is available through the ACTIVE_SUB_AGENTS provider reference. Read that reference when a progress answer or a send/stop decision needs the latest activity; omitted output is not empty or unavailable.",
       );
     discoveryLines.push(...inFlightTaskLines);
 
@@ -302,17 +302,12 @@ interface AdmissionSnapshot {
   queuedTaskIds: string[];
 }
 
-/** Non-terminal tasks of this room as compact structural lines (title —
- * status — id): the store's ground truth for a task-status question, current
- * even with no live session attached. A task belongs to the room it was
- * requested in (or its swarm task room); other rooms, group rooms included,
- * never see it. The rows are task headers from one status-indexed query, so
- * no task document is parsed on a planner turn. No timestamps in the text, so
- * the provider segment stays cache-stable turn over turn. The service is read
- * by serviceType like the admission snapshot. */
+/** Non-terminal tasks of this room (requested here, or in its swarm task room)
+ * as structural lines: the store's ground truth for a task-status question.
+ * No timestamps, so the segment stays cache-stable. */
 async function readInFlightTaskLines(
   runtime: IAgentRuntime,
-  roomId: string | undefined,
+  roomId: string,
 ): Promise<string[]> {
   const orchestrator = runtime.getService<
     Service & {
@@ -321,11 +316,7 @@ async function readInFlightTaskLines(
       ): Promise<OrchestratorTaskHeader[]>;
     }
   >(ORCHESTRATOR_TASK_SERVICE_TYPE);
-  if (
-    !roomId ||
-    !orchestrator ||
-    typeof orchestrator.listTaskHeaders !== "function"
-  ) {
+  if (!orchestrator || typeof orchestrator.listTaskHeaders !== "function") {
     return [];
   }
   try {
