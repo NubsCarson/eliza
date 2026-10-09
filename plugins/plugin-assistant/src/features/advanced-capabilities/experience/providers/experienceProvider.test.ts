@@ -185,13 +185,12 @@ describe("experienceProvider", () => {
         minConfidence: 0.6,
         minImportance: 0.5,
         includeRelated: true,
-        limit: 5,
       },
     ]);
     expect(listCalls).toEqual([]);
   });
 
-  it("renders every experience the bounded query returns", async () => {
+  it("renders every relevant experience beyond the former default limits", async () => {
     const semantic = Array.from({ length: 12 }, (_, index) =>
       makeExperience(`semantic-${index}`),
     );

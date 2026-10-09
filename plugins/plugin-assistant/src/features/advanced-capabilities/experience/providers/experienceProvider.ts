@@ -1,7 +1,7 @@
 /**
  * The experience provider for the experience capability: injects the most relevant
- * past learnings into turn context. Queries the closest experiences for the
- * authored request, dedupes by id and renders each match into a
+ * past learnings into turn context. Queries experiences for the authored request,
+ * dedupes by id and renders every match into a
  * `[RELEVANT EXPERIENCES]` block. No EXPERIENCE service, a too-short message, or no
  * matches yields empty output; retrieval errors are explicitly unavailable.
  */
@@ -16,11 +16,6 @@ import type {
 import { getUserMessageText, logger } from "@elizaos/core";
 import type { ExperienceService } from "../service.ts";
 import { formatExperienceForPrompt } from "../utils/experienceFormatter.ts";
-
-/** Closest lessons offered per turn; the rest stay searchable through
- * SEARCH_EXPERIENCES. */
-const EXPERIENCE_CONTEXT_LIMIT = 5;
-
 export const experienceProvider: Provider = {
   name: "experienceProvider",
   description:
@@ -53,7 +48,6 @@ export const experienceProvider: Provider = {
         minConfidence: 0.6,
         minImportance: 0.5,
         includeRelated: true,
-        limit: EXPERIENCE_CONTEXT_LIMIT,
       });
       const relevantExperiences = [
         ...new Map(

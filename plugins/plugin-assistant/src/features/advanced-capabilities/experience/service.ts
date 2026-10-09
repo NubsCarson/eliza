@@ -886,9 +886,7 @@ export class ExperienceService extends Service {
       results = limit === undefined ? candidates : candidates.slice(0, limit);
     }
 
-    // Include related experiences if requested. They pass the same filters
-    // and share the caller's limit: a link is not evidence that a
-    // below-floor lesson applies.
+    // Related experiences pass the same filters as direct matches.
     if (query.includeRelated) {
       const relatedIds = new Set<UUID>();
       for (const exp of results) {
@@ -907,11 +905,7 @@ export class ExperienceService extends Service {
         query,
       );
 
-      results.push(
-        ...(limit === undefined
-          ? related
-          : related.slice(0, Math.max(0, limit - results.length))),
-      );
+      results.push(...related);
     }
 
     if (trackAccess) {
