@@ -14,7 +14,6 @@ import {
   ModelType,
   type Plugin,
   type UUID,
-  warnOnUnmatchedActionRolePolicyKeys,
 } from "@elizaos/core";
 import { resolveAliasedEnvValue } from "@elizaos/host/protocol";
 import { z } from "zod";
@@ -272,9 +271,6 @@ export async function startConfidentialRuntime(
     });
     await admit();
     await runtime.initialize();
-    // Every plugin is registered by initialize here; core leaves the
-    // unmatched-key check to the host's last registration.
-    warnOnUnmatchedActionRolePolicyKeys(runtime.actions);
     if (runtime.isEmbeddingGenerationDisabled()) throw rejected();
     await runtime.useModel(ModelType.TEXT_EMBEDDING, {
       text: "Confidential runtime embedding readiness check.",
