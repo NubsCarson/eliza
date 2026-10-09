@@ -341,7 +341,7 @@ export const ownerRemindersPromotionOptions: PromoteSubactionsOptions = {
   overrides: {
     cancel: {
       description:
-        'Cancel a reminder the owner no longer wants, including one just set ("scratch that reminder", "never mind that one"). Archives it so it stops firing and keeps its history.',
+        "Cancel a reminder the owner no longer wants, including one just set. Archives it so it stops firing and keeps its history.",
     },
   },
 };
