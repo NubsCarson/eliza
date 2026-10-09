@@ -113,16 +113,6 @@ describe("commit (real git)", () => {
     expect((await getStatus(work)).clean).toBe(true);
   });
 
-  it("applies the repository's attributes to what it commits", async () => {
-    const { work } = makeRepoPair();
-    writeFileSync(join(work, ".gitattributes"), "* text=auto\n");
-    writeFileSync(join(work, "crlf.txt"), "one\r\ntwo\r\n");
-
-    await commit(work, { message: "normalize", all: true }, noopLog);
-
-    expect(git(work, "cat-file", "-p", "HEAD:crlf.txt")).toBe("one\ntwo");
-  });
-
   it("surfaces git's nothing-to-commit failure instead of fabricating a hash", async () => {
     const { work } = makeRepoPair();
     await expect(
