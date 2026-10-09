@@ -7,12 +7,11 @@
  * fallback path produces an in_app channel + warning.
  */
 
-import {
-  OWNER_LOCAL_TZ,
-  type ScheduledTask,
-  type ScheduledTaskInput,
+import type {
+  ScheduledTask,
+  ScheduledTaskInput,
 } from "@elizaos/plugin-scheduling";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   createChannelRegistry,
   registerDefaultChannelPack,
@@ -149,13 +148,6 @@ describe("first-run config validation", () => {
         "localBackup",
       ]),
     );
-    // The owner's pokes follow the owner's wall clock, not the seeding zone.
-    for (const slot of ["gm", "gn", "checkin"]) {
-      expect(
-        pack.find((p) => p.metadata?.slot === slot)?.trigger,
-        slot,
-      ).toMatchObject({ kind: "cron", tz: OWNER_LOCAL_TZ });
-    }
     const checkin = pack.find((p) => p.metadata?.slot === "checkin");
     expect(checkin?.completionCheck?.kind).toBe("user_replied_within");
     const morningBrief = pack.find((p) => p.metadata?.slot === "morningBrief");
@@ -392,36 +384,6 @@ describe("first-run config validation", () => {
     expect(boot.seeded.length).toBe(0);
     expect(boot.skipped.length).toBe(6);
     expect(tasks.size).toBe(6);
-  });
-
-  it("re-anchors a seeded owner poke fixed in a zone once, and keeps a later edit", async () => {
-    const runtime = createMinimalRuntimeStub();
-    await createFirstRunStateStore(runtime).complete();
-    const tasks = new Map<string, ScheduledTask>();
-    const service = new FirstRunService(runtime, {
-      runner: makeTrackingRunner(tasks),
-    });
-    await service.seedDefaultPackOnBoot();
-    // A row seeded with a fixed zone, beside the pack's owner-local pokes and
-    // the backup that keeps the seeding zone.
-    const gm = [...tasks.values()].find((t) => t.metadata?.slot === "gm");
-    if (gm?.trigger.kind !== "cron")
-      throw new Error("expected the gm default to be a cron");
-    tasks.set(gm.taskId, { ...gm, trigger: { ...gm.trigger, tz: "UTC" } });
-    const runner = {
-      list: async () => [...tasks.values()],
-      apply: vi.fn(async () => gm),
-    };
-
-    await service.reanchorOwnerLocalDefaults(runner);
-    expect(runner.apply.mock.calls).toEqual([
-      [gm.taskId, "edit", { trigger: { ...gm.trigger, tz: OWNER_LOCAL_TZ } }],
-    ]);
-
-    // The row still carries a fixed zone, as it would after the owner set one
-    // again; the next boot leaves it alone.
-    await new FirstRunService(runtime).reanchorOwnerLocalDefaults(runner);
-    expect(runner.apply).toHaveBeenCalledTimes(1);
   });
 
   it("FirstRunService produces shape-valid tasks via the in-memory runner", async () => {

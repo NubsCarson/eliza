@@ -15,17 +15,14 @@
  */
 
 import { type IAgentRuntime, logger } from "@elizaos/core";
-import {
-  OWNER_LOCAL_TZ,
-  type ScheduledTask,
-  type ScheduledTaskInput,
-  type ScheduledTaskRunner,
+import type {
+  ScheduledTask,
+  ScheduledTaskInput,
 } from "@elizaos/plugin-scheduling";
 import { resolveConfiguredTimeZone } from "../defaults.js";
 import { asCacheRuntime } from "../runtime-cache.js";
 import {
   buildDefaultsPack,
-  DEFAULT_PACK_IDEMPOTENCY_KEYS,
   deriveMorningWindow,
   parseWakeTime,
 } from "./defaults.js";
@@ -60,19 +57,6 @@ import {
 export interface ScheduledTaskRunnerLike {
   schedule(task: ScheduledTaskInput): Promise<ScheduledTask>;
 }
-
-/**
- * Pack slots whose cron follows the owner's wall clock. Must match the slots
- * defaults.ts builds with `cronAtOwnerLocal`.
- */
-const OWNER_LOCAL_DEFAULT_KEYS: ReadonlySet<string> = new Set([
-  DEFAULT_PACK_IDEMPOTENCY_KEYS.gm,
-  DEFAULT_PACK_IDEMPOTENCY_KEYS.gn,
-  DEFAULT_PACK_IDEMPOTENCY_KEYS.checkin,
-]);
-
-/** Seeded-store marker recording that the owner-local re-anchor has run. */
-const OWNER_LOCAL_REANCHOR_KEY = "lifeops:first-run:migration:owner-local-tz";
 
 /**
  * Runtime-side hook used to expose the production runner. The plugin `init`
@@ -375,44 +359,6 @@ export class FirstRunService {
       );
     }
     return { seeded, skipped };
-  }
-
-  /**
-   * One-time migration. Packs seeded before the owner-local anchor fixed the
-   * zone known at that moment into gm/gn/check-in, and the seed-once marker
-   * never revisits them. Move those rows, and only rows this pack created, to
-   * `owner_local`; deleted defaults stay deleted and other fields are kept.
-   * It moves existing rows only, so it needs no completed owner setup, and it
-   * runs once so a later edit of a moved row is kept.
-   */
-  async reanchorOwnerLocalDefaults(
-    runner: Pick<ScheduledTaskRunner, "list" | "apply">,
-  ): Promise<void> {
-    if (await this.seededStore.has(OWNER_LOCAL_REANCHOR_KEY)) return;
-    for (const task of await runner.list({ source: "first_run" })) {
-      if (
-        !task.idempotencyKey ||
-        !OWNER_LOCAL_DEFAULT_KEYS.has(task.idempotencyKey) ||
-        task.trigger.kind !== "cron" ||
-        task.trigger.tz === OWNER_LOCAL_TZ
-      )
-        continue;
-      await runner.apply(task.taskId, "edit", {
-        trigger: { ...task.trigger, tz: OWNER_LOCAL_TZ },
-      });
-      logger.info(
-        {
-          src: "lifeops:first-run:boot-seeder",
-          taskId: task.taskId,
-          previousTz: task.trigger.tz,
-        },
-        "[first-run] Re-anchored a default owner poke to the owner's local time.",
-      );
-    }
-    await this.seededStore.markSeeded(
-      OWNER_LOCAL_REANCHOR_KEY,
-      new Date().toISOString(),
-    );
   }
 
   async readState(): Promise<FirstRunRecord> {
