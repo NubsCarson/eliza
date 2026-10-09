@@ -1,7 +1,7 @@
 /** Bounds the single compact replan after a planner response stops at its output-token ceiling. */
 
 import { describe, expect, it } from "vitest";
-import { modelOutputIncomplete } from "../__tests__/stage1/fixtures.js";
+import { modelOutputIncomplete } from "./__tests__/planner-fixtures.ts";
 import { runPlannerLoop } from "./planner-loop.ts";
 
 const answer = JSON.stringify({

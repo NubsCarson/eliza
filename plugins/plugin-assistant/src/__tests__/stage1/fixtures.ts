@@ -1,6 +1,6 @@
 /** Shared deterministic Stage-1 fixtures; no production exports. */
 
-import { ElizaError, PseudonymSession } from "@elizaos/core";
+import { PseudonymSession } from "@elizaos/core";
 import type {
   Action,
   CandidateActionBackstopRule,
@@ -60,20 +60,6 @@ export const SCHEDULING_BACKSTOP_RULE: CandidateActionBackstopRule = {
       text,
     ),
 };
-
-/** A simple answer that stops on a clause-continuing word with no closing punctuation. */
-export const CUT_OFF_REPLY =
-  "The release pipeline builds each package, runs the checks, and then copies the finished artifacts into ";
-
-/** The error a provider adapter throws for a response that stopped before it was complete. */
-export const modelOutputIncomplete = (finishReason = "length") =>
-  new ElizaError(
-    `[openai] Model output did not complete successfully (${finishReason}).`,
-    {
-      code: "MODEL_OUTPUT_INCOMPLETE",
-      context: { provider: "openai", finishReason },
-    },
-  );
 
 export function useModelCalls(runtime: IAgentRuntime): unknown[][] {
   return (runtime.useModel as { mock: { calls: unknown[][] } }).mock.calls;

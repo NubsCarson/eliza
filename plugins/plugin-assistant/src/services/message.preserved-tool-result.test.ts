@@ -41,7 +41,7 @@ import {
 } from "@elizaos/core";
 import type { CharacterFailureTemplates } from "@elizaos/host/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { modelOutputIncomplete } from "../__tests__/stage1/fixtures.js";
+import { modelOutputIncomplete } from "../runtime/__tests__/planner-fixtures.ts";
 import type { PlannerToolResult } from "../runtime/planner-loop.ts";
 import {
   answerlessToolTurnReport,
