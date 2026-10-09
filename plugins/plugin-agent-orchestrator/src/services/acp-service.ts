@@ -83,10 +83,7 @@ import {
   resolveCodingAccountStrategy,
   selectCodingAccount,
 } from "./coding-account-selection.js";
-import {
-  OWNER_REQUESTED_METADATA_KEY,
-  ownerOnlySpawnFallback,
-} from "./coding-backend-routing.js";
+import { ownerOnlySpawnFallback } from "./coding-backend-routing.js";
 import { readConfigEnvKey, readConfigMcpServers } from "./config-env.js";
 import {
   CREDENTIAL_BRIDGE_TOKEN_ENV,
@@ -2012,7 +2009,6 @@ export class AcpService extends Service {
     if (ownerOnlyFallback === null) {
       this.log("warn", "refusing owner-only backend without owner provenance", {
         agentType: requestedAgentType,
-        ownerRequested: opts.metadata?.[OWNER_REQUESTED_METADATA_KEY] === true,
       });
       throw new ElizaError(
         `The ${requestedAgentType} coding backend runs only tasks the owner asked for, and no other coding backend is configured.`,
@@ -2030,8 +2026,6 @@ export class AcpService extends Service {
         {
           requested: requestedAgentType,
           agentType: ownerOnlyFallback,
-          ownerRequested:
-            opts.metadata?.[OWNER_REQUESTED_METADATA_KEY] === true,
         },
       );
     }
