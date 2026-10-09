@@ -88,7 +88,6 @@ import {
   createSubscriptionExecutionAuthorization,
   type SessionInfo,
   type SpawnResult,
-  STOPPED_AFTER_REPORTED_TURN_KEY,
   TERMINAL_SESSION_STATUSES,
 } from "../services/types.js";
 import type {
@@ -858,10 +857,8 @@ async function runPromptViaSmithers(
       try {
         await service.stopSession(session.sessionId);
       } finally {
-        // After a completed turn this stop is teardown, not stopped work.
         emitSessionEvent(service, session.sessionId, "stopped", {
           sessionId: session.sessionId,
-          ...(completed ? { [STOPPED_AFTER_REPORTED_TURN_KEY]: true } : {}),
         });
       }
     }
@@ -936,10 +933,8 @@ async function runPromptAndClose(
       try {
         await service.stopSession(session.sessionId);
       } finally {
-        // After a completed turn this stop is teardown, not stopped work.
         emitSessionEvent(service, session.sessionId, "stopped", {
           sessionId: session.sessionId,
-          ...(completed ? { [STOPPED_AFTER_REPORTED_TURN_KEY]: true } : {}),
         });
       }
     }
