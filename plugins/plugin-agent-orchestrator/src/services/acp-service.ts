@@ -6533,40 +6533,27 @@ export function extractUsageUpdate(
   };
 }
 
-/**
- * Inline image bytes in tool output are replaced by a note: a text judge
- * cannot read them and they bloat every stored event. A base64
- * `data:image/...` URI inside text output gets the same note.
- */
-function withoutInlineImageBytes(value: unknown, depth = 0): unknown {
-  if (typeof value === "string") {
-    return value.replace(
-      INLINE_IMAGE_DATA_URI,
-      (_uri, mime: string, data: string) => omittedImageNote(mime, data.length),
-    );
-  }
-  if (depth > 8 || value === null || typeof value !== "object") return value;
+/** Inline image bytes in tool output are replaced by a note: a text judge
+ *  cannot read them and they bloat every stored event. */
+function withoutInlineImageBytes(value: unknown): unknown {
+  if (value === null || typeof value !== "object") return value;
   if (Array.isArray(value)) {
-    return value.map((entry) => withoutInlineImageBytes(entry, depth + 1));
+    return value.map((entry) => withoutInlineImageBytes(entry));
   }
   const record = value as Record<string, unknown>;
   if (record.type === "image" && typeof record.data === "string") {
     const mime =
       typeof record.mimeType === "string" ? record.mimeType : "image";
-    return { ...record, data: omittedImageNote(mime, record.data.length) };
+    return {
+      ...record,
+      data: `[${mime} data omitted: ${record.data.length} base64 chars; the image is this tool call's source, named in its input]`,
+    };
   }
   const out: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(record)) {
-    out[key] = withoutInlineImageBytes(entry, depth + 1);
+    out[key] = withoutInlineImageBytes(entry);
   }
   return out;
-}
-
-const INLINE_IMAGE_DATA_URI =
-  /data:(image\/[\w.+-]+)(?:;[\w.+=-]+)*;base64,([A-Za-z0-9+/]+=*)/g;
-
-function omittedImageNote(mime: string, base64Chars: number): string {
-  return `[${mime} data omitted: ${base64Chars} base64 chars; the image is this tool call's source, named in its input]`;
 }
 
 function stringifyMaybe(value: unknown): string {
