@@ -2079,6 +2079,72 @@ describe("literal Notes edits", () => {
     expect(service.getNote(note.id).body).toBe("\nKeep this.");
   });
 
+  it("names an argument a patch does not take, so the corrected patch resolves the failure", async () => {
+    const runtime = await executorHarness();
+    const service = getNotesService(runtime);
+    const note = await service.createNote({ title: "Pack", body: "Lights" });
+    const textEdit = {
+      field: "body",
+      oldText: "Lights",
+      newText: "Lights\nHelmet",
+    };
+    const useModel = vi
+      .fn()
+      .mockResolvedValueOnce({
+        toolCalls: [
+          {
+            id: "notes-patch-note-id",
+            name: "NOTES",
+            arguments: {
+              action: "patch",
+              noteId: note.id,
+              textEdit,
+              eliza_turn_scope: "final",
+            },
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        toolCalls: [
+          {
+            id: "notes-patch-target",
+            name: "NOTES",
+            arguments: {
+              action: "patch",
+              target: { kind: "id", value: note.id },
+              changes: [],
+              textEdit,
+              eliza_turn_scope: "final",
+            },
+          },
+        ],
+      });
+    const result = await runPlannerLoop({
+      runtime: { useModel },
+      context: { id: "patch-argument-retry", events: [] },
+      executeToolCall: (call) => execute(runtime, call),
+      evaluate: ({ trajectory }) =>
+        trajectory.steps.at(-1)?.result?.success
+          ? {
+              success: true,
+              decision: "FINISH",
+              thought: "Verified corrected patch.",
+              messageToUser: "Added the helmet.",
+            }
+          : {
+              success: false,
+              decision: "CONTINUE",
+              thought: "Correct the rejected patch.",
+            },
+    });
+    expect(result.trajectory.steps[0]?.result?.data).toMatchObject({
+      error: "NOTES_CONFLICTING_PATCH",
+      invalidParameterNames: ["noteId"],
+    });
+    expect(result.finalMessage).toBe("Added the helmet.");
+    expect(service.getNote(note.id).body).toBe("\nLights\nHelmet");
+  });
+
   it("does not label an unexpected update failure as prewrite coaching", async () => {
     const runtime = await executorHarness();
     const service = getNotesService(runtime);

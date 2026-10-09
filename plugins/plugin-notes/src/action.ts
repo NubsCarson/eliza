@@ -73,17 +73,21 @@ function readAlternatives(
   return { value, conflicts };
 }
 
-function conflictingAlternatives(names: string[]): ActionResult {
+// Names rejected arguments as core validation does, so the planner can pair
+// a corrected retry with this failure.
+function rejectedArguments(
+  text: string,
+  code: string,
+  names: string[],
+  problem: "Conflicting" | "Unexpected",
+): ActionResult {
+  const rejected = failure(text, code);
   return {
-    ...failure(
-      "Pass matching note content alternatives or only the canonical field. Nothing changed.",
-      "NOTES_CONFLICTING_CONTENT",
-    ),
+    ...rejected,
     data: {
-      actionName: "NOTES",
-      error: "NOTES_CONFLICTING_CONTENT",
+      ...rejected.data,
       invalidParameterNames: names,
-      parameterErrors: names.map((name) => `Conflicting argument '${name}'`),
+      parameterErrors: names.map((name) => `${problem} argument '${name}'`),
     },
   };
 }
@@ -366,7 +370,12 @@ export const notesAction: Action = {
       "query",
     ]);
     if (alternatives.conflicts.length > 0)
-      return conflictingAlternatives(alternatives.conflicts);
+      return rejectedArguments(
+        "Pass matching note content alternatives or only the canonical field. Nothing changed.",
+        "NOTES_CONFLICTING_CONTENT",
+        alternatives.conflicts,
+        "Conflicting",
+      );
     const service = getNotesService(runtime);
     if (params.dateRange !== undefined && op !== "list") {
       return failure(
@@ -407,23 +416,24 @@ export const notesAction: Action = {
           ? uiZone
           : undefined;
     if (op === "patch") {
-      if (
-        Object.keys(params).some(
-          (key) =>
-            ![
-              "action",
-              "subaction",
-              "op",
-              "target",
-              "changes",
-              "expectedRevision",
-              "textEdit",
-            ].includes(key),
-        )
-      ) {
-        return failure(
+      const unexpected = Object.keys(params).filter(
+        (key) =>
+          ![
+            "action",
+            "subaction",
+            "op",
+            "target",
+            "changes",
+            "expectedRevision",
+            "textEdit",
+          ].includes(key),
+      );
+      if (unexpected.length > 0) {
+        return rejectedArguments(
           "Use target, changes, and optional textEdit for a patch.",
           "NOTES_CONFLICTING_PATCH",
+          unexpected,
+          "Unexpected",
         );
       }
       const { target, change } = parseNoteFieldPatch(
@@ -689,7 +699,12 @@ export const notesAction: Action = {
       "newText",
     ]);
     if (replacements.conflicts.length > 0)
-      return conflictingAlternatives(replacements.conflicts);
+      return rejectedArguments(
+        "Pass matching note content alternatives or only the canonical field. Nothing changed.",
+        "NOTES_CONFLICTING_CONTENT",
+        replacements.conflicts,
+        "Conflicting",
+      );
     const replacement = replacements.value;
     const hasTextEdit =
       params.textEdit !== undefined && params.textEdit !== null;
