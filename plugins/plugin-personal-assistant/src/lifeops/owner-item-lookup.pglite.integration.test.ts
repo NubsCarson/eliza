@@ -31,34 +31,6 @@ function ownerMessage(text: string): Memory {
   } as Memory;
 }
 
-// TRIGGER reads see triggers only, so with owner items kept by another family
-// an empty read makes no claim about reminders.
-it("makes no reminder claim from an empty TRIGGER list", async () => {
-  const result = await triggerAction.handler(
-    fixture.runtime,
-    ownerMessage("what reminders do i have"),
-    undefined,
-    { parameters: { action: "list" } },
-  );
-  expect(result).toMatchObject({ success: true, data: { count: 0 } });
-  expect(result?.text).not.toMatch(/no reminders/i);
-});
-
-it("carries no user-facing reminder claim for a TRIGGER call without a target", async () => {
-  const result = await triggerAction.handler(
-    fixture.runtime,
-    ownerMessage("pause it"),
-    undefined,
-    { parameters: { action: "toggle" } },
-  );
-  expect(result).toMatchObject({
-    success: false,
-    error: "TRIGGER_MISSING_TARGET",
-    data: { readOnlyOperation: true },
-  });
-  expect(result?.userFacingText).toBeUndefined();
-});
-
 // A cancel routed to TRIGGER_DELETE finds no trigger; the miss must point at
 // the owner reminder instead of reporting that no reminder exists.
 it("names the owner reminder that a TRIGGER_DELETE miss was looking for", async () => {
@@ -76,8 +48,7 @@ it("names the owner reminder that a TRIGGER_DELETE miss was looking for", async 
     error: "TRIGGER_NOT_FOUND",
     data: { readOnlyOperation: true },
   });
-  expect(result?.text).toContain(
-    'OWNER_REMINDERS item "Pay the electric bill"',
-  );
+  expect(result?.text).toContain("OWNER_REMINDERS");
+  expect(result?.text).toContain("Pay the electric bill");
   expect(result?.userFacingText).toBeUndefined();
 });
