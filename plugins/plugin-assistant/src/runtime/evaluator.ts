@@ -555,8 +555,7 @@ async function runEvaluatorWithSelectedModel(
       ...(params.trajectory.archivedSteps ?? []),
       ...params.trajectory.steps,
     ].flatMap((step) => step.result?.effectReceipts ?? []),
-  )
-    .map((receipt) => receipt.receiptId);
+  ).map((receipt) => receipt.receiptId);
   const queuedCallIds = evaluatorQueuedCallIds(
     params.trajectory,
     redactDiagnosticText,
