@@ -674,7 +674,7 @@ export class SubAgentRouter extends Service {
   // `relayEvent` drives `routerLoopTransition` once per decision point and
   // executes the returned decision. See router-loop-guard.ts and the fuzz test
   // (router-loop-guard.test.ts) for the invariants — no double-post, no early
-  // force-stop, no leaked session.
+  // force-stop, no leaked session (#9960, #7967).
   private loopState: RouterLoopState = createRouterLoopState();
 
   // Per-root-origin spawn cap. The completion-dedupe slot above only
@@ -1614,9 +1614,6 @@ export class SubAgentRouter extends Service {
     // back in, before surfacing the failure to the user. When a retry is
     // spawned, suppress this post — the retry's own task_complete reports.
     if (event === "task_complete" && deadUrls.length > 0) {
-      // retryIncompleteBuild marks the session handed off itself, and only
-      // when this report's spawn succeeded; a report suppressed because
-      // another report's successor spawn is in flight must not mark it here.
       const retried = await this.retryIncompleteBuild(session, deadUrls);
       if (retried) {
         this.captureOriginResultForCompletion(
@@ -2098,9 +2095,10 @@ export class SubAgentRouter extends Service {
     if (!source) return undefined;
     // A nested swarm child's origin is the parent's TASK ROOM with source
     // `sub_agent` — a synthetic room no connector owns, so a connector send
-    // can only fail and drop the planner's reply to the child's completion.
-    // Deliver it internally instead: persist the reply into the task room,
-    // where the parent session already reads its swarm traffic.
+    // can only fail ("no conversation available to deliver message", live
+    // 2026-08-17) and the planner's reply to the child's completion was
+    // dropped. Deliver it internally instead: persist the reply into the task
+    // room, where the parent session already reads its swarm traffic.
     if (source === MESSAGE_SOURCE_SUB_AGENT) {
       return async (response: Content): Promise<Memory[]> => {
         const text =
@@ -2959,9 +2957,10 @@ function isUnsupportedAcpMethodError(data: unknown): boolean {
 /**
  * Guarantee the verified deliverable URLs survive the completion relay. The
  * sub-agent's own narration routinely describes its LAST STEP instead of the
- * deliverable ("updated app/layout.tsx metadata … verified on disk"), so the
- * user never gets the URL the router holds in `verifiedUrls`. Model
- * compliance with the "lead with the URL" spawn-brief line is not
+ * deliverable ("updated app/layout.tsx metadata … verified on disk") — live
+ * 2026-08-16 website-build receipt: the user asked "tell me where it lives"
+ * and never got the URL even though the router held it in `verifiedUrls`.
+ * Model compliance with the "lead with the URL" spawn-brief line is not
  * enforceable; this projection is. Exported for unit coverage.
  */
 export function verifiedUrlCompletionFallback(
@@ -3124,8 +3123,9 @@ export function readOrigin(session: SessionInfo): OriginInfo | null {
  * swarm synthesis, coordinator enrichment) sees the task-room UUID. On a fresh
  * spawn that's tolerable because those paths compensate; but when the router
  * FORWARDS `{...meta}` wholesale to a successor, the successor inherits a
- * top-level `roomId` that maps to no live connector channel, and every
- * downstream site has to individually re-derive the working room.
+ * top-level `roomId` that maps to no live connector channel (live evidence:
+ * task room 8d413ae5 failing while synthesis resolved working room 7b0ef393),
+ * and every downstream site has to individually re-derive the working room.
  *
  * Fix at the source: re-point the forwarded top-level `roomId` to the SAME
  * room the origin router actually routes to (origin.roomId), and stamp
