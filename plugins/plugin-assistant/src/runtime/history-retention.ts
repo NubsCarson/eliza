@@ -7,7 +7,6 @@ import {
   collectCompletionContextSources,
   ElizaError,
   hashStableJson,
-  logger,
 } from "@elizaos/core";
 
 /** Complete recent sources always supplied to the foreground. */
@@ -89,14 +88,12 @@ function stringIds(value: unknown): value is string[] {
     new Set(value).size === value.length
   );
 }
-/** Names the first gate a stored checkpoint fails, or null when it binds. */
-function historyRetentionRejection(
+export function validateHistoryRetention(
   context: ContextObject,
   scope: HistoryRetentionScope,
   raw: unknown,
-) {
-  if (!raw) return "absent";
-  if (typeof raw !== "object" || Array.isArray(raw)) return "shape";
+): HistoryRetentionCheckpoint | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const cp = raw as HistoryRetentionCheckpoint;
   if (
     Object.keys(cp)
@@ -105,17 +102,17 @@ function historyRetentionRejection(
       .join(",") !==
     "prefixHash,retainedEventIds,reviewedCount,scopeHash,version"
   )
-    return "shape";
-  if (cp.version !== 1) return "version";
-  if (cp.scopeHash !== scopeHash(scope)) return "scope";
+    return null;
   if (
+    cp.version !== 1 ||
+    cp.scopeHash !== scopeHash(scope) ||
     !Number.isSafeInteger(cp.reviewedCount) ||
     cp.reviewedCount < 0 ||
     !hash.test(cp.prefixHash) ||
     !stringIds(cp.retainedEventIds)
   )
-    return "shape";
-  if (context.metadata?.roomId !== scope.roomId) return "room";
+    return null;
+  if (context.metadata?.roomId !== scope.roomId) return null;
   const sources = collectCompletionContextSources(context);
   // The selector deliberately returns no IDs for duplicate/ambiguous dialogue.
   // An empty saved prefix must not turn that failure into an empty projection.
@@ -123,12 +120,12 @@ function historyRetentionRejection(
     sources.length === 0 &&
     context.events.some((event) => event.source === "prior-dialogue")
   )
-    return "ambiguous-sources";
-  if (sources.length < cp.reviewedCount) return "source-count";
+    return null;
+  if (sources.length < cp.reviewedCount) return null;
   const prefix = sources.slice(0, cp.reviewedCount);
-  if (sourcePrefixHash(scope, prefix) !== cp.prefixHash) return "prefix-hash";
+  if (sourcePrefixHash(scope, prefix) !== cp.prefixHash) return null;
   const ids = new Set(prefix.map((s) => s.event.id));
-  if (cp.retainedEventIds.some((id) => !ids.has(id))) return "retained-ids";
+  if (cp.retainedEventIds.some((id) => !ids.has(id))) return null;
   if (
     cp.dependencyEventGroups !== undefined &&
     (!Array.isArray(cp.dependencyEventGroups) ||
@@ -139,42 +136,8 @@ function historyRetentionRejection(
           group.some((id) => !ids.has(id)),
       ))
   )
-    return "dependency-groups";
-  return null;
-}
-
-/** Rejections already reported at warn level, keyed by room and gate. */
-const reportedRejections = new Set<string>();
-const MAX_REPORTED_REJECTIONS = 1024;
-
-export function validateHistoryRetention(
-  context: ContextObject,
-  scope: HistoryRetentionScope,
-  raw: unknown,
-): HistoryRetentionCheckpoint | null {
-  const rejection = historyRetentionRejection(context, scope, raw);
-  if (rejection === null)
-    return structuredClone(raw as HistoryRetentionCheckpoint);
-  if (rejection !== "absent") {
-    // A rejected checkpoint renders the room's complete transcript on every
-    // turn until a new review binds. Warn once per room and gate.
-    const key = `${scope.roomId}:${rejection}`;
-    const fields = {
-      src: "history-retention",
-      roomId: scope.roomId,
-      rejection,
-    };
-    const text =
-      "Stored history checkpoint rejected; complete originals stay inline";
-    if (reportedRejections.has(key)) logger.debug(fields, text);
-    else {
-      if (reportedRejections.size >= MAX_REPORTED_REJECTIONS)
-        reportedRejections.clear();
-      reportedRejections.add(key);
-      logger.warn(fields, text);
-    }
-  }
-  return null;
+    return null;
+  return structuredClone(cp);
 }
 
 /** Shared source relationships form connected groups, independent of retention. */

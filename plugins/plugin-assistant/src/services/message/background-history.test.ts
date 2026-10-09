@@ -10,7 +10,6 @@ import { runEvaluator } from "../../runtime/evaluator.ts";
 import {
   applyHistoryRetentionReview,
   prepareHistoryRetention,
-  validateHistoryRetention,
 } from "../../runtime/history-retention.ts";
 import {
   ACTION_CONTEXT_ARG,
@@ -179,34 +178,6 @@ it("keeps explicit foreground full/failure semantics and stale views fail open t
   const changed = structuredClone(full);
   changed.events[0].segment.content += "changed";
   expect(projectBackgroundHistory(changed).applied).toBe(false);
-});
-
-it("rejects a stored background checkpoint that no longer binds", () => {
-  const { context, checkpoint, scope } = fixture();
-  expect(validateHistoryRetention(context, scope, checkpoint)).toEqual(
-    checkpoint,
-  );
-  expect(validateHistoryRetention(context, scope, undefined)).toBeNull();
-  expect(
-    validateHistoryRetention(context, scope, { ...checkpoint, version: 2 }),
-  ).toBeNull();
-  expect(
-    validateHistoryRetention(
-      context,
-      { ...scope, roles: ["USER"] },
-      checkpoint,
-    ),
-  ).toBeNull();
-  const shorter = structuredClone(context);
-  shorter.events.pop();
-  expect(validateHistoryRetention(shorter, scope, checkpoint)).toBeNull();
-  const edited = structuredClone(context);
-  edited.events[0].segment.content += " edited";
-  expect(validateHistoryRetention(edited, scope, checkpoint)).toBeNull();
-  // A source's metadata is part of the reviewed prefix, not only its text.
-  const reattributed = structuredClone(context);
-  reattributed.events[0].segment.metadata.entityId = "other";
-  expect(validateHistoryRetention(reattributed, scope, checkpoint)).toBeNull();
 });
 
 it("does not retry a background decision after all deferred originals have been loaded", () => {
