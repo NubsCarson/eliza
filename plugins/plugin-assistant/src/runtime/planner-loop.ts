@@ -2905,15 +2905,17 @@ async function runPlannerLoopIterations(
 
     if (
       latestResult?.success === false &&
-      latestResult.failureProvenance?.retryable === true &&
-      latestResult.data?.acceptance === "rejected" &&
-      latestResult.data?.executionStatus === "not_started" &&
+      !isDiscoveryActionName(toolCall.name) &&
       !latestResult.effectReceipts?.length &&
-      !hasExecutionPrerequisite(latestResult)
+      !hasExecutionPrerequisite(latestResult) &&
+      ((latestResult.failureProvenance?.retryable === true &&
+        latestResult.data?.acceptance === "rejected" &&
+        latestResult.data?.executionStatus === "not_started") ||
+        Array.isArray(latestResult.data?.parameterErrors) ||
+        latestResult.data?.coachingFailure === true)
     ) {
-      // A typed pre-execution rejection is safe to repair, not proof that an
-      // effect ran. Preserve the error and require the model to choose fresh
-      // arguments; never replay the original command or its dependent batch.
+      // Nothing ran, so the model repairs the recorded rejection without a
+      // replay or an evaluator call; discovery failures keep their policy above.
       trajectory.plannedQueue.length = 0;
       continue;
     }

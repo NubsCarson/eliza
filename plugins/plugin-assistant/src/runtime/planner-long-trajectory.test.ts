@@ -1237,73 +1237,80 @@ describe("long progressive planner trajectories", () => {
     },
   );
 
-  it("repairs a typed pre-execution rejection before evaluating completion", async () => {
-    let rounds = 0;
-    const executed: string[] = [];
-    const result = await runPlannerLoop({
-      codingMode: false,
-      context: { id: "rejected-command" },
-      runtime: {
-        useModel: async () => {
-          if (++rounds > 2)
+  it.each([
+    {
+      failureProvenance: {
+        kind: "handler_error",
+        boundary: "handler",
+        code: "TERMINAL_COMMAND_SINGLE_LINE_REQUIRED",
+        retryable: true,
+      },
+      data: { acceptance: "rejected", executionStatus: "not_started" },
+    },
+    { data: { parameterErrors: ["command must be a single line"] } },
+    { data: { coachingFailure: true } },
+  ] as const)(
+    "repairs a pre-execution rejection before evaluating completion (%o)",
+    async (rejection) => {
+      let rounds = 0;
+      const executed: string[] = [];
+      const result = await runPlannerLoop({
+        codingMode: false,
+        context: { id: "rejected-command" },
+        runtime: {
+          useModel: async () => {
+            if (++rounds > 2)
+              return {
+                text: JSON.stringify({
+                  decision: "FINISH",
+                  success: false,
+                  thought:
+                    "Rejected attempt retained; corrected command completed.",
+                  messageToUser: "The corrected command completed.",
+                }),
+              };
             return {
-              text: JSON.stringify({
-                decision: "FINISH",
-                success: false,
-                thought:
-                  "Rejected attempt retained; corrected command completed.",
-                messageToUser: "The corrected command completed.",
-              }),
-            };
-          return {
-            text: "",
-            toolCalls: [
-              {
-                id: `repair-${rounds}`,
-                name: "TERMINAL_SHELL",
-                arguments: {
-                  command:
-                    rounds === 1
-                      ? "invalid multiline"
-                      : "corrected single line",
-                  eliza_turn_scope: "more_work_pending",
+              text: "",
+              toolCalls: [
+                {
+                  id: `repair-${rounds}`,
+                  name: "TERMINAL_SHELL",
+                  arguments: {
+                    command:
+                      rounds === 1
+                        ? "invalid multiline"
+                        : "corrected single line",
+                    eliza_turn_scope: "more_work_pending",
+                  },
                 },
-              },
-            ],
-          };
-        },
-      },
-      executeToolCall: async (call) => {
-        if (executed.length === 1) expect(rounds).toBe(2);
-        executed.push(String(call.params?.command));
-        return rounds === 1
-          ? {
-              success: false,
-              text: "Command must be a single line",
-              failureProvenance: {
-                kind: "handler_error",
-                boundary: "handler",
-                code: "TERMINAL_COMMAND_SINGLE_LINE_REQUIRED",
-                retryable: true,
-              },
-              data: { acceptance: "rejected", executionStatus: "not_started" },
-            }
-          : {
-              success: true,
-              text: "Created and verified",
-              continueChain: false,
+              ],
             };
-      },
-    });
-    expect(executed).toEqual(["invalid multiline", "corrected single line"]);
-    expect(
-      result.trajectory.steps.some(
-        (step) =>
-          step.result?.failureProvenance?.code ===
-          "TERMINAL_COMMAND_SINGLE_LINE_REQUIRED",
-      ),
-    ).toBe(true);
-  });
+          },
+        },
+        executeToolCall: async (call) => {
+          if (executed.length === 1) expect(rounds).toBe(2);
+          executed.push(String(call.params?.command));
+          return rounds === 1
+            ? {
+                success: false,
+                text: "Command must be a single line",
+                ...rejection,
+              }
+            : {
+                success: true,
+                text: "Created and verified",
+                continueChain: false,
+              };
+        },
+      });
+      expect(executed).toEqual(["invalid multiline", "corrected single line"]);
+      expect(
+        result.trajectory.steps.some(
+          (step) => step.result?.text === "Command must be a single line",
+        ),
+      ).toBe(true);
+    },
+  );
 
   it("replans after a failed prerequisite without running its dependent queued write", async () => {
     let round = 0;
