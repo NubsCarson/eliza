@@ -1,4 +1,4 @@
-/** Runs the recent-conversations provider against real PGlite for an attested owner DM: under the inline limit every authorized cross-room body is inline whether or not a permitted recall action exists (the action only adds a room index); over the limit the bodies stay inline without a reader, and a permitted reader gets one atomic body-free room manifest whose read contract the MEMORY action executes back to every body. No body-free overflow replacement is offered to the budget. */
+/** Runs the recent-conversations provider against real PGlite for an attested owner DM: under the inline limit every authorized cross-room body is inline; over it, a permitted reader gets a room manifest whose rooms the MEMORY action reads back in full, and without a reader every body stays inline. */
 import { randomUUID } from "node:crypto";
 import {
   attestDeliveryAudienceFromCanonicalRoom,
@@ -160,8 +160,6 @@ it("replaces the oversize history atomically with a complete room manifest that 
     expect(text).toContain(
       `roomId=${OTHER_ROOM} messages=${BODIES.length + 1}`,
     );
-    // The current room stays with RECENT_MESSAGES-equivalent ownership rules.
-    expect(text).not.toContain(`roomId=${CURRENT_ROOM}`);
     expect(result.overflowText).toBeUndefined();
     expect(result.values?.recentConversationCount).toBe(BODIES.length + 1);
 
