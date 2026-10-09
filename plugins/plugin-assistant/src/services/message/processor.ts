@@ -69,7 +69,6 @@ import { sanitizeAttachmentsForStorage } from "./attachment-input.js";
 import type { MessageAttachments } from "./attachments.js";
 import { runBotGroupAddressGate, runBotLoopGate } from "./bot-loop-gate";
 import { runBotNoiseTriage } from "./bot-noise-triage";
-import { isProgressiveContextChannel } from "./channel-protocol.ts";
 import { createV5MessageContextObject } from "./context-assembly.js";
 import type {
   ResolvedMessageOptions,
@@ -1568,13 +1567,6 @@ export class MessageProcessor {
       responseContent,
       stage1Extract,
     );
-    // History indexing runs without the lexical memory signal, but only for a
-    // turn whose reviewed-history checkpoint a later Stage 1 can read.
-    const contextIndexOnly =
-      !semanticSignal &&
-      opts.codingMode !== true &&
-      message.entityId !== runtime.agentId &&
-      isProgressiveContextChannel(message.content.channelType);
     // Delivery settlement precedes the durable enqueue. The foreground trajectory
     // waits for enqueueing and ordered legacy/hooks; TaskService owns subsequent
     // memory inference in a separate trajectory and reacquires the room to write.
@@ -1585,12 +1577,11 @@ export class MessageProcessor {
         return;
       }
       await withEvaluatorStep(runtime, "post_turn", async () => {
-        if (semanticSignal || contextIndexOnly) {
+        if (semanticSignal) {
           await runPostTurnEvaluators(runtime, message, state, {
             didRespond: didRespondGate,
             responses: responseMessages,
             semanticSignal,
-            ...(contextIndexOnly ? { contextIndexOnly } : {}),
           });
         }
         await runtime.runActionsByMode("ALWAYS_AFTER", message, state, {
