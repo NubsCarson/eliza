@@ -453,7 +453,6 @@ export const CALENDAR_UPDATE_DETAILS_PARAMETER_SCHEMA: ActionParameterSchema = {
             "start",
             "end",
             "durationMinutes",
-            "newTitle",
             "description",
             "location",
             "clearFields",
@@ -461,6 +460,11 @@ export const CALENDAR_UPDATE_DETAILS_PARAMETER_SCHEMA: ActionParameterSchema = {
           ].includes(key),
       ),
     ),
+    newTitle: {
+      type: "string",
+      description:
+        "Replacement event title for a rename, never a lookup selector.",
+    },
   },
   additionalProperties: false,
 };
