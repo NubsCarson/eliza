@@ -53,11 +53,6 @@ export type MessageHandlerRoute =
  */
 export const SIMPLE_CONTEXT_ID = "simple";
 
-/** `general` and `simple` are routing tiers; neither names a domain that owns operations. */
-export function isRoutingTierContext(context: string): boolean {
-  return context === "general" || context === SIMPLE_CONTEXT_ID;
-}
-
 /**
  * Parse a HANDLE_RESPONSE payload into the internal {@link MessageHandlerResult}.
  *

@@ -39,7 +39,6 @@ import {
   tokenizeActionSearchText,
 } from "../../runtime/action-retrieval.ts";
 import { tierActionResults } from "../../runtime/action-tiering.ts";
-import { isRoutingTierContext } from "../../runtime/message-handler";
 import {
   buildRuntimeActionLookup,
   resolveRuntimeAction,
@@ -372,7 +371,9 @@ export function retrieveContextualPlannerActions(args: {
       .map(normalizeContextId)
       .filter(
         (context) =>
-          !isRoutingTierContext(context) && !declaredDomains.has(context),
+          context !== "general" &&
+          context !== "simple" &&
+          !declaredDomains.has(context),
       ),
   );
   const domains = new Set([
