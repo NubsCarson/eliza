@@ -52,10 +52,8 @@ import {
 } from "./handoff-pending.js";
 import {
   readSessionRetryCount,
-  resolveMaxSpawnsPerOrigin,
   resolveStateLostRespawnCap,
   SESSION_RETRY_METADATA_KEY,
-  spawnOriginKey,
 } from "./orchestrator-task-types.js";
 import {
   dispatchParentAgentDirective,
@@ -777,9 +775,10 @@ export class SubAgentRouter extends Service {
     deadUrls: readonly DeadUrl[],
   ): void {
     if (deadUrls.length > 0) return;
-    const originResultKey = originSpawnKey(origin, session.agentType);
+    const originResultKey =
+      origin.parentConnectorMessageId ?? origin.spawnRootMessageId;
     if (!originResultKey) return;
-    this.recordOriginResult(originResultKey, {
+    this.recordOriginResult(`${originResultKey}\0${session.agentType}`, {
       text,
       deliverable,
     });
@@ -2613,7 +2612,7 @@ export class SubAgentRouter extends Service {
    * the parent post; the retry's own task_complete reports the outcome), or
    * if another report from the same session already claimed the successor
    * (this report posts nothing; the claimant settles the outcome). Returns
-   * false when retries are disabled, a budget is exhausted, the original
+   * false when retries are disabled, the budget is exhausted, the original
    * task is unavailable, no spawn service is registered, or the spawn
    * failed — in which case the caller posts the honest "build incomplete"
    * report instead.
@@ -2621,9 +2620,7 @@ export class SubAgentRouter extends Service {
    * Bounded by ELIZA_BUILD_VERIFY_MAX_RETRIES (default 2; 0 disables).
    * The retry count rides on the spawned session's metadata so a whole
    * lineage of retries shares one budget. Each session spawns at most one
-   * successor, and every retry spends the per-root-origin spawn budget
-   * (ELIZA_MAX_SPAWNS_PER_ORIGIN). Mirrors the APP-create verification-retry
-   * pattern.
+   * successor. Mirrors the APP-create verification-retry pattern.
    */
   private async retryIncompleteBuild(
     session: SessionInfo,
@@ -2728,22 +2725,6 @@ Do not report done until every referenced URL in the final page resolves without
       );
       return true;
     }
-    // Router retries spend the same per-root-origin budget as planner
-    // re-spawns (ELIZA_MAX_SPAWNS_PER_ORIGIN): past it, report the failure
-    // honestly instead of spawning another session for the same request.
-    const origin = readOrigin(session);
-    const spawnKey = origin
-      ? originSpawnKey(origin, session.agentType)
-      : undefined;
-    const spawnCap = resolveMaxSpawnsPerOrigin(this.runtime);
-    if (spawnKey && this.spawnCountForOrigin(spawnKey) >= spawnCap) {
-      this.log("info", "verify-retry skipped: per-origin spawn cap reached", {
-        sessionId: session.id,
-        spawns: this.spawnCountForOrigin(spawnKey),
-        cap: spawnCap,
-      });
-      return false;
-    }
 
     // Pre-stamp the retry decision BEFORE awaiting the spawn: the retry
     // subprocess can take seconds to become ready, and the original session's
@@ -2775,7 +2756,6 @@ Do not report done until every referenced URL in the final page resolves without
             : {}),
         },
       });
-      if (spawnKey) this.noteSpawnForOrigin(spawnKey);
       // The successor exists: from here the original session's events are
       // handoff residue. Marked only here, where the spawn is known to have
       // succeeded.
@@ -3222,16 +3202,6 @@ export function sanitizeSuccessorMetadata(
     roomId: routingRoomId,
     [SUCCESSOR_ROOM_INHERITED_META_KEY]: true,
   };
-}
-
-/** The per-root-origin spawn-cap / best-result key of a session's origin.
- * Undefined when the origin carries no message id. */
-function originSpawnKey(
-  origin: OriginInfo,
-  agentType: string,
-): string | undefined {
-  const root = origin.parentConnectorMessageId ?? origin.spawnRootMessageId;
-  return root ? spawnOriginKey(root, agentType) : undefined;
 }
 
 // Stable across respawns: a new session is spawned each cascade iteration

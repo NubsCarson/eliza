@@ -175,34 +175,6 @@ export function resolveStateLostRespawnCap(runtime: {
     : stateLostRespawnCapFor(MAX_SESSION_RETRY_ATTEMPTS);
 }
 
-/** Operator override for the per-root-origin sub-agent spawn budget. */
-export const MAX_SPAWNS_PER_ORIGIN_SETTING = "ELIZA_MAX_SPAWNS_PER_ORIGIN";
-
-/** Max sub-agent spawns per root user message before the orchestrator relays
- * the best already-captured result instead of spawning again — bounds the
- * weak-model re-spawn loop. Default 3 (a legitimate spawn + a retry or two).
- * Kept here so TASKS spawn_agent's planner re-spawn gate and the router's
- * verify-retry respawns spend ONE budget from the same env key. */
-export function resolveMaxSpawnsPerOrigin(runtime: {
-  getSetting?: (key: string) => unknown;
-}): number {
-  const raw =
-    runtime.getSetting?.(MAX_SPAWNS_PER_ORIGIN_SETTING) ??
-    process.env[MAX_SPAWNS_PER_ORIGIN_SETTING];
-  const n = Number.parseInt(String(raw ?? ""), 10);
-  return Number.isFinite(n) && n > 0 ? n : 3;
-}
-
-/** The per-root-origin spawn-cap / best-result key: root user message id +
- * agent type. One builder so the planner gate and the router count against
- * the same key. */
-export function spawnOriginKey(
-  rootMessageId: string,
-  agentType: string,
-): string {
-  return `${rootMessageId}\0${agentType}`;
-}
-
 /** The metadata key both the durable session `retryCount` and the router's
  * respawn-lineage counter fold into, so the two subsystems name ONE counter.
  * The router carries this forward across respawns via `sanitizeSuccessorMetadata`;
