@@ -31,7 +31,7 @@ import { hasTextGenerationHandler } from "./trajectory-stages.ts";
 
 // Permanent causes never fall back to the retry-inviting transient line.
 const CHARACTER_FAILURE_TEMPLATES: Record<
-  StructuredFailureCause | "reply_generation_error",
+  StructuredFailureCause,
   readonly string[]
 > = {
   missing_capability: ["missingCapabilityFailureReply"],
@@ -43,9 +43,6 @@ const CHARACTER_FAILURE_TEMPLATES: Record<
   handler_error: ["transientFailureReply"],
   persistence_error: ["transientFailureReply"],
   transient: ["transientFailureReply"],
-  // A host's line for a turn that threw without a reply. The turn's work may
-  // already be committed, so it has no retry-inviting fallback.
-  reply_generation_error: ["replyUnavailableFailureReply"],
 };
 
 // Voice-neutral lines for a character that defines no template for the cause.
@@ -64,7 +61,7 @@ const DEFAULT_FAILURE_REPLY: Record<StructuredFailureCause, string> = {
 };
 
 /** A character template, authored as a string or as a function of state. */
-function characterTemplate(
+export function characterTemplate(
   runtime: IAgentRuntime,
   state: State,
   name: string,
@@ -77,7 +74,7 @@ function characterTemplate(
 export function characterFailureTemplate(
   runtime: IAgentRuntime,
   state: State,
-  cause: keyof typeof CHARACTER_FAILURE_TEMPLATES,
+  cause: StructuredFailureCause,
 ): string | undefined {
   for (const name of CHARACTER_FAILURE_TEMPLATES[cause]) {
     const text = characterTemplate(runtime, state, name);
