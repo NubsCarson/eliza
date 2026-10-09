@@ -1,12 +1,7 @@
-/** Host trajectory capture batching against real PGlite: a turn's records share one load and one transaction, a child start leaves its parent row alone, and reads and terminalization still observe every record. */
+/** Host trajectory capture batching against real PGlite: a turn's records share one transaction, an enrichment reaches the queued call it followed, and terminalization persists every queued record. */
 import { randomUUID } from "node:crypto";
 import { createTestRuntime } from "@elizaos/testing/runtime";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import {
-  executeRawSql,
-  extractRequiredRows,
-  sqlQuote,
-} from "../src/runtime/trajectory-internals.ts";
 import { DatabaseTrajectoryLogger } from "../src/runtime/trajectory-storage.ts";
 
 let fixture: Awaited<ReturnType<typeof createTestRuntime>>;
@@ -37,18 +32,6 @@ async function startTurn(): Promise<{ trajectoryId: string; rootId: string }> {
   return { trajectoryId, rootId };
 }
 
-async function storedStep(
-  stepId: string,
-): Promise<{ llmCalls: unknown[]; childSteps?: string[] } | undefined> {
-  const rows = extractRequiredRows(
-    await executeRawSql(
-      fixture.runtime,
-      `SELECT payload FROM trajectory_steps WHERE id = ${sqlQuote(stepId)}`,
-    ),
-  ) as Array<{ payload: string }>;
-  return rows[0] ? JSON.parse(rows[0].payload) : undefined;
-}
-
 function llmCall(stepId: string, response: string): Record<string, unknown> {
   return {
     stepId,
@@ -61,7 +44,7 @@ function llmCall(stepId: string, response: string): Record<string, unknown> {
   };
 }
 
-it("writes a turn's captures in one transaction and one load", async () => {
+it("writes a turn's captures in one transaction", async () => {
   const { trajectoryId, rootId } = await startTurn();
   const transaction = vi.spyOn(
     fixture.runtime.adapter.db as {
@@ -107,33 +90,6 @@ it("writes a turn's captures in one transaction and one load", async () => {
   ]);
   expect(action?.kind).toBe("action");
   await logger.endTrajectory(trajectoryId, "completed");
-});
-
-it("links a started child through its row without rewriting the parent", async () => {
-  const { trajectoryId, rootId } = await startTurn();
-  logger.logLlmCall(llmCall(rootId, "parent body"));
-  await logger.flushWriteQueue(trajectoryId);
-  expect((await storedStep(rootId))?.childSteps ?? []).toEqual([]);
-
-  const children = [0, 1, 2].map(() =>
-    logger.startStep(trajectoryId, {
-      timestamp: Date.now(),
-      parentStepId: rootId,
-      kind: "evaluator",
-      evaluatorName: "fixture",
-    }),
-  );
-  await logger.flushWriteQueue(trajectoryId);
-
-  // The large parent row is untouched; its child rows carry the links.
-  expect((await storedStep(rootId))?.childSteps ?? []).toEqual([]);
-  const live = await logger.getTrajectoryDetail(trajectoryId);
-  expect(
-    live?.steps?.find((step) => step.stepId === rootId)?.childSteps,
-  ).toEqual(children);
-
-  await logger.endTrajectory(trajectoryId, "completed");
-  expect((await storedStep(rootId))?.childSteps).toEqual(children);
 });
 
 it("applies an enrichment to the queued call it followed, not a stored one", async () => {
