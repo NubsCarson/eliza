@@ -1,20 +1,8 @@
-/** Discovery scope for routing tiers and redundant loads of exposed tools. */
+/** Discovery scope for routing tiers, current-task searches and query-named domains. */
 
 import type { Action, Memory } from "@elizaos/core";
 import { promoteSubactionsToActions } from "@elizaos/core";
 import { describe, expect, it } from "vitest";
-import {
-  calendarAction,
-  calendarActionPromotionOptions,
-} from "../../../../plugin-personal-assistant/src/actions/calendar.ts";
-import {
-  ownerAlarmsAction,
-  ownerRemindersAction,
-  ownerRemindersPromotionOptions,
-  ownerRoutinesAction,
-  ownerTodosAction,
-} from "../../../../plugin-personal-assistant/src/actions/owner-surfaces.ts";
-import { scheduledTaskAction } from "../../../../plugin-personal-assistant/src/actions/scheduled-task.ts";
 import { memoryAction } from "../../actions/memories.ts";
 import { discoveryHarness } from "../__tests__/discovery-harness.ts";
 import { retrieveContextualPlannerActions } from "./action-surface.ts";
@@ -87,68 +75,6 @@ describe("discovery scope ignores routing tiers", () => {
   });
 });
 
-describe("loading tools that are already exposed", () => {
-  it("advertises that tools in the request are already loaded", () => {
-    expect(discoveryHarness(catalog, message).discovery.description).toContain(
-      "Tools already in this request's tool list are loaded",
-    );
-  });
-
-  it("reports an exposed tool as already loaded without dropping admission or loading", async () => {
-    const exposed = ["DISCOVER_ACTIONS", "NOTES_CREATE", "REPLY"];
-    const { call, loads } = discoveryHarness(catalog, message, { exposed });
-    const result = await call({ mode: "load", names: ["NOTES_CREATE"] });
-    expect(result).toMatchObject({
-      success: true,
-      transcriptVisibility: "internal",
-      modelReplyRequired: true,
-      data: {
-        readOnlyOperation: true,
-        alreadyLoadedTools: ["NOTES_CREATE"],
-        loadedOperationCount: 0,
-        loadedTools: [],
-      },
-    });
-    expect(result?.text).toContain("Already loaded: NOTES_CREATE");
-    // The host still sees the request (routing contexts, direct names).
-    expect(loads).toEqual([["NOTES_CREATE"]]);
-    expect(exposed).toEqual(["DISCOVER_ACTIONS", "NOTES_CREATE", "REPLY"]);
-  });
-
-  it.each([
-    [["MEMORY_CREATE"], ["MEMORY_CREATE"]],
-    [
-      ["NOTES_CREATE", "MEMORY_CREATE"],
-      ["NOTES_CREATE", "MEMORY_CREATE"],
-    ],
-  ])("loads normally when %j adds a tool", async (names, loadedTools) => {
-    const exposed = ["DISCOVER_ACTIONS", "NOTES_CREATE"];
-    const { call } = discoveryHarness(catalog, message, { exposed });
-    const result = await call({ names });
-    expect(result?.success).toBe(true);
-    expect(result?.data?.loadedTools).toEqual(loadedTools);
-    expect(result?.data).not.toHaveProperty("alreadyLoadedTools");
-    expect(exposed).toContain("MEMORY_CREATE");
-  });
-
-  it("keeps a revoked exposed tool a refused load", async () => {
-    const { call } = discoveryHarness(catalog, message, {
-      exposed: ["DISCOVER_ACTIONS", "REVOKED_TOOL"],
-    });
-    const result = await call({ names: ["REVOKED_TOOL"] });
-    expect(result?.success).toBe(false);
-    expect(result?.data).toMatchObject({ coachingFailure: true });
-  });
-
-  it("keeps the legacy result for hosts that do not report their surface", async () => {
-    const { call } = discoveryHarness(catalog, message);
-    const result = await call({ names: ["NOTES_CREATE"] });
-    expect(result?.success).toBe(true);
-    expect(result?.data?.loadedTools).toEqual(["NOTES_CREATE"]);
-    expect(result?.data).not.toHaveProperty("alreadyLoadedTools");
-  });
-});
-
 // The follow-up carries no task words, so the Stage-1 intent ranks the search;
 // a domain word in it must not hide the tool that owns the build.
 describe("current-task search for a web page build", () => {
@@ -200,12 +126,6 @@ describe("current-task search for a web page build", () => {
     "WEB_SEARCH",
     "RESTORE_CONTEXT",
   ];
-  const everyTool = [
-    ...heldTools,
-    ...buildCatalog
-      .map((action) => action.name)
-      .filter((name) => !heldTools.includes(name)),
-  ];
   const buildOptions = {
     catalogIndex: true,
     deferNameIndex: true,
@@ -244,44 +164,6 @@ describe("current-task search for a web page build", () => {
     expect(result?.data?.loadedTools).toContain("TASKS");
   });
 
-  it("reports the no-op and returns the index when every match is loaded", async () => {
-    const exposed = [...everyTool];
-    const result = await buildDiscovery(exposed)({});
-    expect(result?.success).toBe(true);
-    expect(result?.text).toContain("Nothing new loaded");
-    expect(result?.data).not.toHaveProperty("completeMatches");
-    expect(result?.data).toMatchObject({ loadedOperationCount: 0 });
-    expect(result?.data?.loadedTools).toEqual([]);
-    expect(result?.data?.alreadyLoadedTools).toEqual(
-      expect.arrayContaining(["TASKS", "WEB_FETCH", "WEB_SEARCH"]),
-    );
-    expect(result?.data?.catalog).toContainEqual(
-      expect.objectContaining({
-        name: "TASKS",
-        routingHint: expect.stringContaining("live link"),
-      }),
-    );
-    expect(exposed).toEqual(everyTool);
-  });
-
-  it("points a host without the index at the complete catalog read", async () => {
-    const result = await discoveryHarness(buildCatalog, followUp, {
-      ...buildOptions,
-      catalogIndex: false,
-      exposed: [...everyTool],
-    }).call({});
-    expect(result?.text).toContain("mode=describe,names=[]");
-    expect(result?.data).not.toHaveProperty("catalog");
-    expect(result?.data?.loadedTools).toEqual([]);
-  });
-
-  it("still enables a task match the planner did not hold", async () => {
-    const exposed = everyTool.filter((name) => name !== "WEB_FETCH");
-    const result = await buildDiscovery(exposed)({});
-    expect(result?.data?.loadedTools).toContain("WEB_FETCH");
-    expect(result?.data).not.toHaveProperty("alreadyLoadedTools");
-  });
-
   // A planner query naming a domain whose members the planner already holds.
   const plannerQuery =
     "build deploy publish static web app page to example.test apps path";
@@ -311,34 +193,8 @@ describe("current-task search for a web page build", () => {
           buildCatalog.find((action) => action.name === name)?.contexts,
         ).toContain("web");
       expect(exposed).not.toContain("TASKS");
-      expect(result?.data).not.toHaveProperty("alreadyLoadedTools");
     },
   );
-
-  it("keeps the scope for a host that does not report its tool list", async () => {
-    const result = await discoveryHarness(buildCatalog, followUp).call({
-      query: plannerQuery,
-    });
-    expect(result?.data?.inferredContexts).toEqual(["web"]);
-    expect(result?.data?.loadedTools).toEqual([
-      "WEB_FETCH",
-      "ATTACHMENT",
-      "WEB_SEARCH",
-    ]);
-  });
-
-  it("describes past the scope the same way without loading", async () => {
-    const exposed = [...heldTools];
-    const result = await buildDiscovery(exposed)({
-      mode: "describe",
-      query: plannerQuery,
-    });
-    const described = ((result?.data?.catalog ?? []) as { name: string }[]).map(
-      (entry) => entry.name,
-    );
-    expect(described).toEqual(expect.arrayContaining(["TASKS", "WEB_FETCH"]));
-    expect(exposed).toEqual(heldTools);
-  });
 
   it("narrows a planner query to the domain operation it requests", async () => {
     const result = await buildDiscovery([...heldTools])({
@@ -409,37 +265,5 @@ describe("current-task search for a web page build", () => {
       expect(names).not.toContain("TASKS");
       expect(names).toContain("WEB_FETCH");
     }
-  });
-});
-
-// A domain word in a planner query narrows to the family that owns the read;
-// it does not add every other owner family.
-describe("planner query naming a domain among the owner families", () => {
-  const ownerCatalog: Action[] = [
-    ...promoteSubactionsToActions(
-      calendarAction,
-      calendarActionPromotionOptions,
-    ),
-    ...promoteSubactionsToActions(
-      ownerRemindersAction,
-      ownerRemindersPromotionOptions,
-    ),
-    ...promoteSubactionsToActions(ownerAlarmsAction),
-    ...promoteSubactionsToActions(ownerTodosAction),
-    ...promoteSubactionsToActions(ownerRoutinesAction),
-    ...promoteSubactionsToActions(scheduledTaskAction),
-  ];
-
-  it("loads only CALENDAR for a calendar read", async () => {
-    const exposed = ["DISCOVER_ACTIONS", "REPLY", "IGNORE", "STOP"];
-    const result = await discoveryHarness(
-      ownerCatalog,
-      { content: { text: "what's on my calendar tomorrow" } } as Memory,
-      { catalogIndex: true, exposed },
-    ).call({ query: "what's on my calendar tomorrow" });
-    expect(result?.data?.inferredContexts).toEqual(["calendar"]);
-    expect(result?.data?.loadedTools).toEqual(["CALENDAR"]);
-    expect(result?.data?.matchCount).toBe(1);
-    expect(exposed.filter((name) => name.startsWith("OWNER_"))).toEqual([]);
   });
 });

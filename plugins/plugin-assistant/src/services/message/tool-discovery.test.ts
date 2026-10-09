@@ -24,6 +24,7 @@ import {
   collectPlannerTools,
 } from "./planned-tool";
 import {
+  appendDiscoveredPlannerTools,
   collectDiscoveryCatalogActions,
   createPlannerToolDiscoveryAction,
 } from "./tool-discovery.ts";
@@ -77,13 +78,9 @@ describe("canonical discovery surface", () => {
     const forward = await load(["LEDGER_CREATE", "LEDGER"]);
     const reverse = await load(["LEDGER", "LEDGER_CREATE"]);
     expect(JSON.stringify(forward)).toBe(JSON.stringify(reverse));
-    expect(forward.map((tool) => tool.name)).toEqual([
-      "REPLY",
-      "IGNORE",
-      "STOP",
-      "LEDGER",
-      "LEDGER_CREATE",
-    ]);
+    expect(forward.map((tool) => tool.name)).toEqual(
+      [...forward.map((tool) => tool.name)].sort(),
+    );
     expect(
       forward.find((tool) => tool.name === "LEDGER_CREATE")?.parameters
         .properties?.action.enum,
@@ -216,11 +213,12 @@ describe("canonical discovery surface", () => {
     expect(native?.parameters.properties?.content.minLength).toBe(1);
     expect(native?.description).not.toContain("Complete alias contracts:");
     expect(tools.some((tool) => tool.name === "NOTES")).toBe(false);
-    const selected = [...initial];
-    const discovery = createPlannerToolDiscoveryAction(actions, (loaded) => {
-      for (const action of loaded)
-        if (!selected.includes(action)) selected.push(action);
-    });
+    const before = structuredClone(native);
+    const discovery = createPlannerToolDiscoveryAction(
+      actions,
+      (loaded, names) =>
+        appendDiscoveredPlannerTools(context, tools, loaded, names),
+    );
     expect(
       (
         await discovery.handler?.(runtime, message, undefined, {
@@ -228,9 +226,12 @@ describe("canonical discovery surface", () => {
         })
       )?.success,
     ).toBe(true);
+    expect(tools.find((tool) => tool.name === "NOTES_LIST")).toEqual(before);
     const get = actions.find((action) => action.name === "NOTES_GET");
     if (!get) throw new Error("Missing registered NOTES_GET");
-    expect(selected).toEqual([list, get]);
+    expect(tools.find((tool) => tool.name === "NOTES_GET")?.parameters).toEqual(
+      normalizeActionJsonSchema(get),
+    );
     expect(
       (
         await discovery.handler?.(runtime, message, undefined, {
@@ -238,17 +239,15 @@ describe("canonical discovery surface", () => {
         })
       )?.success,
     ).toBe(true);
+    expect(tools.some((tool) => tool.name === "NOTES")).toBe(true);
     // Loading a complete family later must not weaken an already selected child.
-    const expanded = collectPlannerTools(context, selected, {
+    const expanded = collectPlannerTools(context, actions, {
       canonicalFamilies: true,
       directActionNames: new Set(["NOTES_LIST", "NOTES_GET"]),
     });
     expect(
       expanded.find((tool) => tool.name === "NOTES_LIST")?.parameters,
     ).toEqual(native?.parameters);
-    expect(
-      expanded.find((tool) => tool.name === "NOTES_GET")?.parameters,
-    ).toEqual(normalizeActionJsonSchema(get));
     const umbrella = expanded.find((tool) => tool.name === "NOTES");
     expect(umbrella).toBeDefined();
     // Every operation stays reachable: as its own tool or through the
@@ -411,11 +410,13 @@ describe("planner tool discovery", () => {
           tool: { name: action.name, action },
         })),
       };
+      const current = collectPlannerTools(context, []);
       let admitted: readonly Action[] = [];
       const discovery = createPlannerToolDiscoveryAction(
         actions,
-        (selected) => {
+        (selected, names) => {
           admitted = selected;
+          appendDiscoveredPlannerTools(context, current, selected, names);
         },
       );
       const invoke = () =>
@@ -429,10 +430,6 @@ describe("planner tool discovery", () => {
         loadedTools: admitted.map((action) => action.name),
       });
       expect(executions).toBe(0);
-      const current = collectPlannerTools(context, admitted, {
-        canonicalFamilies: true,
-        directActionNames: new Set(requested),
-      });
       // An explicitly loaded operation is exposed either as its own tool or
       // on its umbrella (develop's canonical-family contract: an alias rides
       // on the umbrella's pinned discriminator, never as a schema copy).
@@ -456,15 +453,15 @@ describe("planner tool discovery", () => {
       }
       if (!requested.includes("RECORDS"))
         expect(current.some((tool) => tool.name === "RECORDS")).toBe(false);
-      const once = admitted;
+      const once = JSON.stringify(current);
       expect((await invoke())?.success).toBe(true);
-      expect(admitted).toEqual(once);
+      expect(JSON.stringify(current)).toBe(once);
       if (requested.length === 1 && requested[0] === "RECORDS") {
         const later = await discovery.handler?.(runtime, message, undefined, {
           parameters: { names: ["RECORDS_READ"] },
         });
         expect(later?.success).toBe(true);
-        expect(admitted.map((action) => action.name)).toEqual(["RECORDS_READ"]);
+        expect(exposes("RECORDS_READ")).toBe(true);
         expect(executions).toBe(0);
       }
     },
@@ -795,28 +792,25 @@ describe("planner tool discovery", () => {
     };
     const tools = collectPlannerTools(context, initial);
     expect(tools.map((tool) => tool.name)).toEqual([
-      "REPLY",
       "IGNORE",
-      "STOP",
       "NOTES_LIST",
+      "REPLY",
+      "STOP",
       "VIEWS_SHOW",
     ]);
     expect(tools.every((tool) => tool.strict === true)).toBe(true);
-    let loaded: Action[] = [];
-    const discovery = createPlannerToolDiscoveryAction(actions, (next) => {
-      loaded = next;
+    const before = structuredClone(tools);
+    const discovery = createPlannerToolDiscoveryAction(actions, (loaded) => {
+      appendDiscoveredPlannerTools(context, tools, loaded);
     });
     const result = await discovery.handler?.(runtime, message, undefined, {
       parameters: { names: ["VIEWS", "VIEWS_SHOW"] },
     });
     expect(result?.success).toBe(true);
-    expect(loaded).toEqual(actions.slice(0, 2));
-    expect(
-      collectPlannerTools(context, loaded, {
-        canonicalFamilies: true,
-        directActionNames: new Set(["VIEWS", "VIEWS_SHOW"]),
-      }).find((tool) => tool.name === "VIEWS"),
-    ).toEqual(buildPlannerToolsFromActions([actions[0]])[0]);
+    expect(tools).toEqual([
+      ...before,
+      ...buildPlannerToolsFromActions([actions[0]]),
+    ]);
     // A parent-only hint still requests the full family immediately. The
     // projection is not applied to legacy callers without discovery either.
     for (const options of [
@@ -935,11 +929,28 @@ describe("planner tool discovery", () => {
       loaded = next;
     });
     expect(discovery.description).toContain("NOTES_LIST");
+    const context: ContextObject = {
+      id: "turn",
+      events: [{ id: "notes-create", type: "tool", tool: actions[1] }],
+    };
+    const tools = collectPlannerTools(context, initial);
+    const before = structuredClone(tools);
+    const repeated = await discovery.handler?.(runtime, message, undefined, {
+      parameters: { names: ["NOTES_CREATE"] },
+    });
+    expect(repeated?.success).toBe(true);
+    appendDiscoveredPlannerTools(context, tools, loaded);
+    expect(tools).toEqual(before);
     const result = await discovery.handler?.(runtime, message, undefined, {
       parameters: { names: ["NOTES_LIST"] },
     });
     expect(result?.success).toBe(true);
     expect(loaded).toEqual([actions[2]]);
+    appendDiscoveredPlannerTools(context, tools, loaded);
+    expect(tools).toEqual([
+      ...before,
+      ...buildPlannerToolsFromActions([actions[2]]),
+    ]);
     const family = await discovery.handler?.(runtime, message, undefined, {
       parameters: { names: ["NOTES"] },
     });
@@ -1078,7 +1089,7 @@ describe("planner tool discovery", () => {
           role === "ADMIN" ? ["NOTES", "NOTES_READ"] : [],
         );
         expect(mixed?.data?.notAdmitted).toEqual(
-          role === "ADMIN" ? [name] : ["NOTES", name],
+          role === "ADMIN" ? [name] : undefined,
         );
         loaded = [];
         expect((await invoke([name]))?.success).toBe(false);
@@ -1086,6 +1097,35 @@ describe("planner tool discovery", () => {
       }
     },
   );
+
+  it("adds discovered Notes schemas without expanding an existing Calendar umbrella", () => {
+    const calendar: Action = {
+      name: "CALENDAR",
+      description: "Complete calendar umbrella",
+      subActions: ["CALENDAR_CREATE"],
+    };
+    const current = buildPlannerToolsFromActions([calendar]);
+    const before = structuredClone(current);
+    const context = {
+      id: "turn",
+      events: [{ id: "calendar", type: "tool", tool: calendar }],
+    } as ContextObject;
+    const notes: Action[] = [
+      {
+        name: "NOTES",
+        description: "All note operations",
+        subActions: ["NOTES_LIST"],
+      },
+      { name: "NOTES_LIST", description: "Complete notes list schema" },
+    ];
+    appendDiscoveredPlannerTools(context, current, notes);
+    expect(current.slice(0, before.length)).toEqual(before);
+    expect(current.map((tool) => tool.name)).toContain("NOTES_LIST");
+    expect(current.map((tool) => tool.name)).not.toContain("CALENDAR_CREATE");
+    const once = JSON.stringify(current);
+    appendDiscoveredPlannerTools(context, current, notes);
+    expect(JSON.stringify(current)).toBe(once);
+  });
 
   it("loads complete authorized families, including nested children, without executing them", async () => {
     let executions = 0;

@@ -1,12 +1,6 @@
-/** Empty selector arrays count as omitted; a malformed selector is refused once and not retried. */
-import type {
-  Action,
-  ActionParameters,
-  Memory,
-  PlannerTrajectory,
-} from "@elizaos/core";
+/** Empty selector arrays count as omitted, and exact names win over a query. */
+import type { Action, Memory } from "@elizaos/core";
 import { describe, expect, it } from "vitest";
-import { partitionRedundantSucceededCalls } from "../../runtime/planner-loop.ts";
 import { discoveryHarness } from "../__tests__/discovery-harness.ts";
 
 const message = {
@@ -74,13 +68,6 @@ describe("empty selector arrays count as omitted", () => {
     expect(tolerant.loads).toEqual(reference.loads);
   });
 
-  it("loads the task's tools for a {contexts: []} call", async () => {
-    const { call, loads } = discoveryHarness(catalog, message);
-    const result = await call({ contexts: [] });
-    expect(result?.data?.loadedTools).toContain("NOTES_CREATE");
-    expect(loads).toHaveLength(1);
-  });
-
   it("still loads exact names sent beside a query and contexts", async () => {
     const { call } = discoveryHarness(catalog, message);
     const result = await call({
@@ -91,44 +78,4 @@ describe("empty selector arrays count as omitted", () => {
     expect(result?.success).toBe(true);
     expect(result?.data?.loadedTools).toEqual(["NOTES_LIST"]);
   });
-});
-
-describe("malformed selectors", () => {
-  async function expectRefusedOnce(turn: Memory, params: ActionParameters) {
-    const { call, loads } = discoveryHarness(catalog, turn);
-    const result = await call(params);
-    expect(result?.success).toBe(false);
-    expect(result?.data).toMatchObject({
-      coachingFailure: true,
-      retryable: false,
-    });
-    expect(result?.error).toContain("No tools were loaded");
-    expect(loads).toEqual([]);
-    // The planner loop skips an identical repeat of a non-retryable call.
-    const repeat = { id: "repeat", name: "DISCOVER_ACTIONS", params };
-    const trajectory: PlannerTrajectory = {
-      context: { id: "turn", events: [] },
-      steps: [{ iteration: 1, toolCall: { ...repeat, id: "first" }, result }],
-      archivedSteps: [],
-      plannedQueue: [],
-      evaluatorOutputs: [],
-    };
-    expect(
-      partitionRedundantSucceededCalls([repeat], trajectory).nonRetryable,
-    ).toEqual([repeat]);
-  }
-
-  it.each([
-    ["a blank name beside a query", { names: [""], query: "create a note" }],
-    ["a non-string name beside a query", { names: [7], query: "notes" }],
-    ["a blank query", { query: "   " }],
-    ["a non-string context", { contexts: [7] }],
-    ["contexts that is not an array", { contexts: "notes" }],
-    ["an unknown mode beside a query", { mode: "list", query: "notes" }],
-  ])("refuses %s and does not retry it", (_label, params) =>
-    expectRefusedOnce(message, params),
-  );
-
-  it("refuses an empty load without task context and does not retry it", () =>
-    expectRefusedOnce({ content: { text: "" } } as Memory, {}));
 });

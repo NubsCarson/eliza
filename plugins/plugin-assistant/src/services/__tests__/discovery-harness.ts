@@ -14,13 +14,12 @@ export function discoveryHarness(
   options: {
     /** The planner's tool list; a load appends the tools it adds. */
     exposed?: string[];
-    fresh?: (names: string[]) => Promise<Action[]>;
     catalogIndex?: boolean;
     deferNameIndex?: boolean;
     taskIntents?: string[];
   } = {},
 ) {
-  const { exposed, fresh, ...discoveryOptions } = options;
+  const { exposed, ...discoveryOptions } = options;
   const loads: string[][] = [];
   const discovery = createPlannerToolDiscoveryAction(
     catalog,
@@ -30,7 +29,7 @@ export function discoveryHarness(
         if (exposed && !exposed.includes(action.name))
           exposed.push(action.name);
     },
-    fresh ?? (async () => catalog),
+    async () => catalog,
     {
       ...discoveryOptions,
       ...(exposed && { exposedToolNames: () => [...exposed] }),
