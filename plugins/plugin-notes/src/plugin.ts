@@ -25,17 +25,14 @@ import { NOTES_SURFACE } from "./surface.js";
  * into documents/contacts/memory and the NOTES action was never a candidate —
  * the read then honestly reported an absence from the wrong store.
  *
- * The Stage 1 catalog renders only this hint, beside `tasks` advertising
- * reminders. It therefore names the dictation verbs and the boundary: "jot
- * this down: get a birthday card saturday" is a note whose date is content,
- * not a reminder request.
+ * Stage 1 renders only descriptionCompressed, so it names the dictation verbs
+ * and the note/reminder boundary.
  */
 const NOTES_CONTEXT: ContextDefinition = {
   id: "notes",
   aliases: ["note"],
   label: "Notes",
-  description:
-    "The user's saved notes: things to jot or write down, read back, search, edit or delete. A note is not a todo, reminder or calendar event; dates and times in note text are content unless a reminder or event is explicitly requested.",
+  description: "Saved notes.",
   descriptionCompressed:
     "Jot/write down, read back notes; dates in notes are content, not reminders.",
   sensitivity: "personal",
