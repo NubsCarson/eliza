@@ -3289,7 +3289,7 @@ export class MessageManager {
 							this.runtime,
 							{ values: {}, data: {}, text: "" },
 							"replyUnavailableFailureReply",
-						) ??
+						) ||
 							(generationTimedOut
 								? "I timed out while generating that reply. Please retry."
 								: "I hit a provider issue while generating the reply. Please retry."),
