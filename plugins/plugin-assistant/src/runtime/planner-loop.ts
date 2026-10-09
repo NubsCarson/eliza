@@ -3425,7 +3425,7 @@ function renderPlannerModelInput(params: {
       id: "planner-provider-discovery",
       label: "planner_context",
       stable: false,
-      content: `Deferred provider references: ${JSON.stringify(deferred.available)}. Their notices describe stored context such as facts, records and standing instructions, not complete bodies. They never contain tool names, parameters or schemas: every offered tool's definition is already complete, and DISCOVER_ACTIONS, when offered, finds tools that are not listed. In this planner stage, call RESTORE_CONTEXT alone with scope=providers only when this request depends on a factual detail a notice withholds. Do not emit Stage-1 contextRequests here. No read is needed when supplied evidence and tools already cover this request.`,
+      content: `Deferred provider references: ${JSON.stringify(deferred.available)}. Their notices describe available context, not complete bodies. In this planner stage, call RESTORE_CONTEXT alone with scope=providers to read complete references before using their syntax or missing factual details. Do not emit Stage-1 contextRequests here. No read is needed when supplied evidence and tools already cover this request.`,
     });
   if (diagnosticProjection.applied)
     renderedContext.promptSegments.push({
