@@ -945,11 +945,8 @@ async function runCreateLegacy(
   params: Record<string, unknown>,
   content: Record<string, unknown>,
   callback: HandlerCallback | undefined,
-  /** Set by a lane plan. Its lanes share one set of per-origin spawn-budget
-   *  keys, so the whole create is one attempt, and each lane waits for its
-   *  first prompt because dependent lanes and maxParallel key off lane
-   *  completion. */
-  lane?: { countedSpawnOrigins: Set<string> },
+  /** A lane plan waits for each lane's first prompt: dependent lanes and maxParallel key off lane completion. */
+  awaitFirstPrompt = false,
 ): Promise<ActionResult> {
   const service = getAcpService(runtime);
   if (!service) {
@@ -1422,7 +1419,7 @@ async function runCreateLegacy(
             partModel,
             keepAliveAfterComplete,
           );
-      if (lane) {
+      if (awaitFirstPrompt) {
         await promptRun;
       } else {
         // The first prompt runs until the sub-agent finishes, and the router
@@ -1462,7 +1459,7 @@ async function runCreateLegacy(
         name: session.name,
         workdir: session.workdir,
         label,
-        status: lane ? "completed" : "running",
+        status: awaitFirstPrompt ? "completed" : "running",
       });
       continue;
     }
@@ -1504,18 +1501,9 @@ async function runCreateLegacy(
   const createdText = `Created task agent${results.length > 1 ? "s" : ""}.`;
   const ownerOnlyDenied = routedBase?.ownerOnlyDenied ?? partOwnerOnlyDenied;
 
-  // No callback and no user-facing text: the model phrases the turn's ack
-  // from this result (or keeps its Stage-1 draft). The [TASK] widget, whose
-  // title is the raw brief, stays out of the text too, so a reply composed
-  // from it cannot copy the brief into chat. The task id is a fact in
-  // `data.taskId`.
+  // Planner-facing only, like spawn_agent's result: it states the async handoff and ends the planner loop; the model phrases the ack.
   return {
     success: true,
-    // The planner-facing result states the delegation contract as plain
-    // status, like spawn_agent's: the agent owns the request and its verified
-    // result is routed back as a follow-up message. A bare "Created task
-    // agent." reads to the evaluator as build/deploy still pending, so the
-    // planner keeps calling TASKS.
     text: `${createdText} The delegated work continues asynchronously — its verified result is not available yet and will arrive as a follow-up message.${
       ownerOnlyDenied
         ? ownerOnlyFallbackNote(
@@ -1525,11 +1513,6 @@ async function runCreateLegacy(
           )
         : ""
     }`,
-    // Same terminal flag as spawn_agent: the delegated agent owns the rest of
-    // the request, and the router posts its verified outcome. Another planner
-    // pass this turn can only re-delegate or poke the session, never finish
-    // the work. (turnComplete alone is not honored when Stage 1 declared
-    // intents, which app-build turns always do.)
     continueChain: false,
     data: {
       agents: results,
@@ -1696,10 +1679,7 @@ async function runLanePlan(
   const reuseTaskId =
     pickString(params, content, "taskId") ??
     pickString(params, content, "threadId");
-  // One plan is one attempt at the request: its lanes spend the per-origin
-  // spawn budget once per key, like the parts of a single create.
-  const countedSpawnOrigins = new Set<string>();
-  const launch = (lane: (typeof plan.lanes)[number], index: number) => {
+  const launch =(lane: (typeof plan.lanes)[number], index: number) => {
     const run = (async () => {
       if (workspaceService && reuseTaskId) {
         const activeSession = await workspaceService.findActiveSessionForTask({
@@ -1749,7 +1729,7 @@ async function runLanePlan(
         },
         laneExecutionContent(content),
         callback,
-        { countedSpawnOrigins },
+        true,
       );
     })()
       .then((result) => {
@@ -2375,8 +2355,7 @@ async function runSpawnAgent(
     // contract as a plain status: it grounds the finish pass AND reads
     // correctly if a transport falls back to this text verbatim (the api
     // response path does when no callback fired), so no planner-directed
-    // imperatives here. It is planner-facing only, like create's: the settle
-    // wrapper keeps it out of user-facing copy and the model voices the ack.
+    // imperatives here.
     return {
       success: true,
       text: `Spawned coding sub-agent "${label}" (${session.agentType}). It is working asynchronously — its result is not available yet and will arrive as a follow-up message.${
