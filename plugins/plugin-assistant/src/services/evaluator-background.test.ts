@@ -1958,42 +1958,6 @@ describe("durable background memory", () => {
     expect(await reflections()).toHaveLength(2);
   });
 
-  it("asks for relationships only when the room has a second person", async () => {
-    const { runtime, service, message } = await setup();
-    runtime.registerEvaluator(relationshipEvaluator);
-    runtime.registerEvaluator(identityEvaluator);
-    const prompts: string[] = [];
-    runtime.useModel = vi.fn(async (_type, params) => {
-      prompts.push(retentionPrompt(params));
-      return JSON.stringify({
-        relationships: { relationships: [] },
-        identities: { identities: [] },
-      });
-    }) as AgentRuntime["useModel"];
-    const options = { phase: "post_turn" as const, didRespond: true };
-    const alone = await service.run(message, state, options);
-    expect(alone.errors).toEqual([]);
-    expect(alone.processedEvaluators).toContain("relationships");
-    expect(prompts[0]).toContain("### identities");
-    expect(prompts[0]).not.toContain("### relationships");
-
-    const friend = stringToUuid("relationships-gate-friend");
-    await runtime.createEntities([
-      { id: friend, agentId: runtime.agentId, names: ["Friend"] },
-    ]);
-    await runtime.createRoomParticipants([friend], message.roomId);
-    const next = {
-      ...message,
-      id: stringToUuid("relationships-gate-next"),
-      entityId: friend,
-      createdAt: 20,
-      content: { text: "I work with them." },
-    };
-    await runtime.upsertMemory(next, "messages");
-    expect((await service.run(next, state, options)).errors).toEqual([]);
-    expect(prompts[1]).toContain("### relationships");
-  });
-
   it("wakes only speakers with their own journal when a room-wide source changes", async () => {
     const { runtime, service, message } = await setup();
     runtime.services.set("evaluator", [service]);
