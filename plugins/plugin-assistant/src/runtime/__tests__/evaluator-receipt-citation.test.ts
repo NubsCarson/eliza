@@ -169,67 +169,74 @@ describe("receipt citations survive credential-shaped receipt IDs", () => {
     expect(withReceiptCitationIds(result, redactText)).toBe(result);
   });
 
-  it("binds the planner's released REPLY citation to the exact receipt", async () => {
-    let plans = 0;
-    const call = (
-      id: string,
-      name: string,
-      args: Record<string, JsonValue>,
-    ) => ({
-      text: "",
-      toolCalls: [{ id, name, arguments: args }],
-    });
-    const result = await runPlannerLoop({
-      context: { id: "fern-cancel", events: [] },
-      tools: [{ name: "OWNER_REMINDERS_CANCEL" }, { name: "OWNER_REMINDERS" }],
-      runtime: {
-        redactSecrets: (text) => text,
-        useModel: async (_type, params) => {
-          plans++;
-          const pending = { eliza_turn_scope: "more_work_pending" };
-          if (plans === 1)
-            return call("cancel", "OWNER_REMINDERS_CANCEL", {
-              target: "water the fern",
-              ...pending,
+  it.each(["released", "terminal"])(
+    "binds the planner's %s REPLY citation to the exact receipt",
+    async (kind) => {
+      let plans = 0;
+      const call = (
+        id: string,
+        name: string,
+        args: Record<string, JsonValue>,
+      ) => ({
+        text: "",
+        toolCalls: [{ id, name, arguments: args }],
+      });
+      const result = await runPlannerLoop({
+        context: { id: "fern-cancel", events: [] },
+        tools: [
+          { name: "OWNER_REMINDERS_CANCEL" },
+          { name: "OWNER_REMINDERS" },
+        ],
+        runtime: {
+          redactSecrets: (text) => text,
+          useModel: async (_type, params) => {
+            plans++;
+            const pending = { eliza_turn_scope: "more_work_pending" };
+            if (plans === 1)
+              return call("cancel", "OWNER_REMINDERS_CANCEL", {
+                target: "water the fern",
+                ...pending,
+              });
+            // The terminal REPLY follows the committed cancel with no verdict.
+            if (plans === 2 && kind === "released")
+              return call("list", "OWNER_REMINDERS", {
+                action: "list",
+                ...pending,
+              });
+            const input = JSON.stringify(params.messages);
+            expect(input).not.toContain(masked);
+            return call("reply", "REPLY", {
+              text: "Cancelled the fern reminder.",
+              effectReceiptIds:
+                input.match(/receipt:[0-9a-f]{16}/)?.slice(0, 1) ?? [],
+              eliza_turn_scope: "final",
             });
-          if (plans === 2)
-            return call("list", "OWNER_REMINDERS", {
-              action: "list",
-              ...pending,
-            });
-          const input = JSON.stringify(params.messages);
-          expect(input).not.toContain(masked);
-          return call("reply", "REPLY", {
-            text: "Cancelled the fern reminder.",
-            effectReceiptIds:
-              input.match(/receipt:[0-9a-f]{16}/)?.slice(0, 1) ?? [],
-            eliza_turn_scope: "final",
-          });
+          },
         },
-      },
-      executeToolCall: vi.fn(async (toolCall) => ({
-        success: true,
-        transcriptVisibility: "internal" as const,
-        modelReplyRequired: true,
-        ...(toolCall.name === "OWNER_REMINDERS_CANCEL"
-          ? { effectReceipts: [fern] }
-          : { data: { reminders: [] } }),
-      })),
-      // Verified, but the reply waits for the planner's final declaration;
-      // the rejected verdict's receipt also reaches the planner as feedback.
-      evaluate: vi.fn(async () => ({
-        thought: "The cancel is committed.",
-        decision: "FINISH" as const,
-        success: true,
-        messageToUser: "",
+        executeToolCall: vi.fn(async (toolCall) => ({
+          success: true,
+          transcriptVisibility: "internal" as const,
+          modelReplyRequired: true,
+          ...(toolCall.name === "OWNER_REMINDERS_CANCEL"
+            ? { effectReceipts: [fern] }
+            : { data: { reminders: [] } }),
+        })),
+        // Verified, but the reply waits for the planner's final declaration;
+        // the rejected verdict's receipt also reaches the planner as feedback.
+        evaluate: vi.fn(async () => ({
+          thought: "The cancel is committed.",
+          decision: "FINISH" as const,
+          success: true,
+          messageToUser: "",
+          effectReceiptIds: [receiptId],
+        })),
+      });
+      expect(plans).toBe(kind === "released" ? 3 : 2);
+      expect(result.evaluator).toMatchObject({
+        decision: "FINISH",
         effectReceiptIds: [receiptId],
-      })),
-    });
-    expect(plans).toBe(3);
-    expect(result.evaluator).toMatchObject({
-      decision: "FINISH",
-      effectReceiptIds: [receiptId],
-      plannerReply: { effectReceiptIds: [receiptId] },
-    });
-  });
+        plannerReply: { effectReceiptIds: [receiptId] },
+      });
+    },
+  );
 });

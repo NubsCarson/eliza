@@ -112,7 +112,7 @@ export type EvaluatorOutput = EvaluationResult & {
 	replyEffectStatus?: Exclude<ReplyEffectStatus, "pending">;
 	/** Model-selected proof for messageToUser; egress resolves these against this turn's results. */
 	effectReceiptIds?: readonly string[];
-	/** Captured final REPLY text and its own model-selected proof during missing-reply recovery. */
+	/** Captured final REPLY text and its own model-selected proof. */
 	plannerReply?: { text: string; effectReceiptIds: readonly string[] };
 	nextTool?: PlannerToolCall;
 	/** The model response violated the evaluator protocol. */

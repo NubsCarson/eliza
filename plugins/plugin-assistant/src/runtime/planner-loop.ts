@@ -2344,10 +2344,21 @@ async function runPlannerLoopIterations(
         const terminalReplyMessage = hasReplyCall
           ? terminalMessageWithFailureAuthority(trajectory, finalMessage)
           : undefined;
-        let terminalEvaluator = terminalToolCallFinish(
-          terminalReplyMessage,
-          !terminalFollowsFailedTool,
-        );
+        // A final REPLY selects its own receipts for the changes its text
+        // claims. Egress resolves that binding against this turn's committed
+        // receipts and rejects anything else.
+        let terminalEvaluator: EvaluatorOutput = {
+          ...terminalToolCallFinish(
+            terminalReplyMessage,
+            !terminalFollowsFailedTool,
+          ),
+          ...(suppliedReplyProof
+            ? {
+                effectReceiptIds: suppliedReplyProof.effectReceiptIds,
+                plannerReply: suppliedReplyProof,
+              }
+            : {}),
+        };
         const pendingCompletionCorrection = hasReplyCall
           ? correctPendingSuccessfulFinish(
               terminalEvaluator,
