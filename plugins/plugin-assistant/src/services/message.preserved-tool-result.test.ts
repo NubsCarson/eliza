@@ -410,9 +410,7 @@ describe("planner-loop death after a completed tool", () => {
         expect(text).toBe(dossierText);
         expect(text).not.toMatch(/Gmail|inbox|not connected/);
       }
-      // An unproven Calendar read gets one fact-bearing review before the
-      // fixed reply; a covered request still finishes in two calls.
-      expect(responseCalls).toBe(explicitCalendar ? 3 : 2);
+      expect(responseCalls).toBe(2);
     },
   );
 

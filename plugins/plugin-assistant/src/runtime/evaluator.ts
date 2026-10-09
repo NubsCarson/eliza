@@ -20,7 +20,6 @@ import type {
   EvaluatorOutput,
   EvaluatorRoute,
   EvaluatorRuntime,
-  PlannerStep,
   PlannerToolCall,
   PlannerTrajectory,
   RecordedStage,
@@ -303,31 +302,27 @@ function finalizeEvaluatorOutput(
   trajectory: PlannerTrajectory,
   redactDiagnosticText: ToolDiagnosticTextRedactor,
 ): EvaluatorOutput {
-  const normalized = canonicalOutcomeCoverageIntentIds(
+  let output = canonicalOutcomeCoverageIntentIds(
     sanitizeOutputMessage(
-      repairFinishWithUnattemptedRequiredCalendarRead(
-        repairFinishWithUnservedDeclaredIntents(
-          repairFinishWithProgressPromise(
-            repairFinishedToolTurnWithoutUserMessage(
-              repairMissingEvaluatorMessage(
-                repairMissingEvaluatorSuccess(
-                  rejectEvaluatorInvocationMessage(
-                    recoverEvaluatorTextOutput(
-                      parseEvaluatorOutput(raw),
-                      raw,
-                      trajectory,
-                    ),
+      repairFinishWithUnservedDeclaredIntents(
+        repairFinishWithProgressPromise(
+          repairFinishedToolTurnWithoutUserMessage(
+            repairMissingEvaluatorMessage(
+              repairMissingEvaluatorSuccess(
+                rejectEvaluatorInvocationMessage(
+                  recoverEvaluatorTextOutput(
+                    parseEvaluatorOutput(raw),
+                    raw,
+                    trajectory,
                   ),
-                  trajectory,
                 ),
-                context,
                 trajectory,
               ),
+              context,
               trajectory,
             ),
             trajectory,
           ),
-          context,
           trajectory,
         ),
         context,
@@ -338,26 +333,54 @@ function finalizeEvaluatorOutput(
     trajectory,
     redactDiagnosticText,
   );
-  const receipts = [
-    ...(trajectory.archivedSteps ?? []),
-    ...trajectory.steps,
-  ].flatMap((step) => step.result?.effectReceipts ?? []);
   // The model cites receipts as rendered; every check below and downstream
   // proof binding uses the exact receipt ID.
-  const output = normalized.effectReceiptIds
-    ? {
-        ...normalized,
-        effectReceiptIds: resolveReceiptCitations(
-          normalized.effectReceiptIds,
-          receipts,
-          redactDiagnosticText,
+  if (output.effectReceiptIds)
+    output = {
+      ...output,
+      effectReceiptIds: resolveReceiptCitations(
+        output.effectReceiptIds,
+        [...(trajectory.archivedSteps ?? []), ...trajectory.steps].flatMap(
+          (step) => step.result?.effectReceipts ?? [],
         ),
-      }
-    : normalized;
-  // Calendar read coverage is judged by the evaluator run after this, so an
-  // unverified claim goes back to the model as facts instead of fixed copy.
+        redactDiagnosticText,
+      ),
+    };
+  const calendarCoverage = calendarReadCoverage(output, context, trajectory);
+  if (!calendarCoverage.verified) {
+    const scoped = calendarCoverageSourceFacts(output, context, trajectory);
+    output = {
+      ...output,
+      success: false,
+      requestFullyCovered: false,
+      outcomeCoverage: output.outcomeCoverage?.map((entry) =>
+        calendarCoverage.unverifiedIntentIds.includes(entry.intentId)
+          ? { ...entry, status: "blocked" as const }
+          : entry,
+      ),
+      messageToUser: redactDiagnosticText(
+        [
+          ...scoped.facts,
+          "I couldn't confirm that Calendar request.",
+          ...(scoped.calendarScopeReported
+            ? [
+                "Those Calendar results cover only the connected sources and dates checked.",
+              ]
+            : []),
+        ]
+          .filter(Boolean)
+          .join(" "),
+      ),
+    };
+  }
   if (output.replyEffectStatus !== "applied") return output;
-  const available = activeReceiptIds(trajectory);
+  const available = new Set(
+    activeCommittedEffectReceipts(
+      [...(trajectory.archivedSteps ?? []), ...trajectory.steps].flatMap(
+        (step) => step.result?.effectReceipts ?? [],
+      ),
+    ).map((receipt) => receipt.receiptId),
+  );
   const selected =
     output.effectReceiptIds ??
     (output.messageToUser === output.plannerReply?.text
@@ -392,8 +415,6 @@ type EvaluatorDecisionState = {
   evidenceSteps: { id: string; tool: string; success: boolean }[];
   /** Tools the planner can call this turn, as the planner loop supplied them. */
   plannerTools: readonly string[];
-  /** Runtime-checked Calendar facts after a draft claimed an unproven read. */
-  calendarReview?: readonly string[];
 };
 
 function renderEvaluatorDecisionState(state: EvaluatorDecisionState): string {
@@ -419,7 +440,6 @@ function renderEvaluatorDecisionState(state: EvaluatorDecisionState): string {
     ...state.evidenceSteps.map(
       (step) => `${step.id}: ${step.tool}; success=${step.success}`,
     ),
-    ...(state.calendarReview?.length ? ["", ...state.calendarReview] : []),
   ].join("\n");
 }
 
@@ -515,15 +535,10 @@ export async function runEvaluator(
   return runEvaluatorWithSelectedModel(params, model);
 }
 
-/**
- * Keep the initial selection, including no override, across restoration awaits.
- * `calendarReview` is present only on the one re-evaluation that follows a
- * draft whose Calendar read claim had no current proof.
- */
+/** Keep the initial selection, including no override, across restoration awaits. */
 async function runEvaluatorWithSelectedModel(
   params: RunEvaluatorParams,
   model: string | undefined,
-  calendarReview?: readonly string[],
 ): Promise<EvaluatorOutput> {
   const streamingContext = getStreamingContext();
   const modelType = params.modelType ?? ModelType.RESPONSE_HANDLER;
@@ -535,7 +550,13 @@ async function runEvaluatorWithSelectedModel(
     model,
   );
   const redactDiagnosticText = composeToolDiagnosticRedactor(params.runtime);
-  const availableReceiptIds = [...activeReceiptIds(params.trajectory)];
+  const availableReceiptIds = activeCommittedEffectReceipts(
+    [
+      ...(params.trajectory.archivedSteps ?? []),
+      ...params.trajectory.steps,
+    ].flatMap((step) => step.result?.effectReceipts ?? []),
+  )
+    .map((receipt) => receipt.receiptId);
   const queuedCallIds = evaluatorQueuedCallIds(
     params.trajectory,
     redactDiagnosticText,
@@ -578,7 +599,6 @@ async function runEvaluatorWithSelectedModel(
     // The evaluator judges capability against the planner's tool list, not
     // only the steps that ran.
     plannerTools: params.plannerToolNames ?? [],
-    ...(calendarReview ? { calendarReview } : {}),
   };
   const responseSchema = structuredClone(evaluatorSchema);
   const initialBudgetOptions = budgetResolution.contextWindowTokens
@@ -940,56 +960,12 @@ async function runEvaluatorWithSelectedModel(
           ...(readProviders ? { providerDiscoveryEnabled: false } : {}),
         },
       };
-      return runEvaluatorWithSelectedModel(params, model, calendarReview);
+      return runEvaluatorWithSelectedModel(params, model);
     }
     output = {
       ...output,
       protocolFailure: true,
       parseError: "Full completion context was already supplied",
-    };
-  }
-  const calendarCoverage = calendarReview
-    ? calendarReviewAnswerCoverage(output, params.context, params.trajectory)
-    : calendarReadCoverage(output, params.context, params.trajectory);
-  if (!calendarCoverage.verified) {
-    // The draft claimed a Calendar read that no current producer result
-    // proves. It is never delivered and its effects never apply.
-    const withheld = withholdUnverifiedCalendarClaim(output, calendarCoverage);
-    if (!calendarReview) {
-      // One tool-free re-evaluation gets the runtime-checked facts (what was
-      // and was not confirmed) and phrases the reply itself. Nothing reruns.
-      const review = calendarCoverageReview(
-        output,
-        params.context,
-        params.trajectory,
-        redactDiagnosticText,
-      );
-      output = { ...withheld, messageToUser: undefined };
-      await recordOutput();
-      return runEvaluatorWithSelectedModel(params, model, review);
-    }
-    // The model repeated the unproven claim with the facts in hand, whether
-    // as success=true or as success=false with the read not marked blocked.
-    // Deliver only producer-supplied user-facing facts. With none, a turn that
-    // committed a change keeps the empty reply, so the loop reports that
-    // change from its own result text; a fixed sentence there would contradict
-    // the applied change.
-    // With no fact and no committed change nothing confirmed can be reported,
-    // and the loop would fill an empty reply with the latest tool's text,
-    // which would then answer for a Calendar read that never ran. Say that the
-    // read was not confirmed instead.
-    const facts = calendarCoverageSourceFacts(
-      output,
-      params.context,
-      params.trajectory,
-    );
-    output = {
-      ...withheld,
-      messageToUser: facts.length
-        ? redactDiagnosticText(facts.join(" "))
-        : turnCommittedAppliedChange(params.trajectory)
-          ? undefined
-          : UNCONFIRMED_CALENDAR_READ_REPLY,
     };
   }
   await timeInferenceSpan("evaluator:stream-hook", () =>
@@ -1840,17 +1816,6 @@ function evaluatorEvidenceSteps(trajectory: PlannerTrajectory) {
   );
 }
 
-/** IDs of the turn's committed effect receipts that no later step reverted. */
-function activeReceiptIds(trajectory: PlannerTrajectory): Set<string> {
-  return new Set(
-    activeCommittedEffectReceipts(
-      evaluatorEvidenceSteps(trajectory).flatMap(
-        ({ step }) => step.result?.effectReceipts ?? [],
-      ),
-    ).map((receipt) => receipt.receiptId),
-  );
-}
-
 /**
  * The decision state renders each intent as `intent:N: <text>`. A model that
  * cites the rendered text instead of its ID names exactly one intent, so
@@ -1868,31 +1833,22 @@ function canonicalOutcomeCoverageIntentIds(
     trajectory.modelBaseContext ?? context,
     trajectory,
   );
-  const ids = new Set(intents.map((intent) => intent.id));
-  const byText = new Map<string, string | null>();
-  for (const intent of intents) {
-    for (const text of new Set([
-      intent.text.trim(),
-      redactText(intent.text).trim(),
-    ])) {
-      if (!text) continue;
-      const known = byText.get(text);
-      byText.set(
-        text,
-        known === undefined || known === intent.id ? intent.id : null,
-      );
-    }
-  }
-  let changed = false;
-  const outcomeCoverage = output.outcomeCoverage.map((entry) => {
-    if (typeof entry.intentId !== "string" || ids.has(entry.intentId))
-      return entry;
-    const id = byText.get(entry.intentId.trim());
-    if (!id) return entry;
-    changed = true;
-    return { ...entry, intentId: id };
-  });
-  return changed ? { ...output, outcomeCoverage } : output;
+  const resolve = (cited: string) => {
+    if (intents.some((intent) => intent.id === cited)) return cited;
+    const named = intents.filter((intent) =>
+      [intent.text.trim(), redactText(intent.text).trim()].includes(
+        cited.trim(),
+      ),
+    );
+    return named.length === 1 ? named[0].id : cited;
+  };
+  return {
+    ...output,
+    outcomeCoverage: output.outcomeCoverage.map((entry) => ({
+      ...entry,
+      intentId: resolve(entry.intentId),
+    })),
+  };
 }
 
 /** Validates source bindings for a semantic coverage judgment, not the truth of its interpretation. */
@@ -1952,96 +1908,37 @@ export function calendarReadCoverage(
 ): { verified: boolean; unverifiedIntentIds: string[] } {
   if (output.decision !== "FINISH" || !output.success)
     return { verified: true, unverifiedIntentIds: [] };
-  return calendarCoverageOf(
-    unprovenCalendarReadBindings(output, context, trajectory),
-  );
-}
-
-/**
- * The answer to the Calendar read review. calendarReadCoverage judges only
- * success=true drafts, but after receiving the facts the model can repeat the
- * unproven claim under success=false. A finished review answer therefore
- * passes only when every bound read that is still unconfirmed is marked
- * blocked in its own coverage, which is what the review asked for.
- */
-function calendarReviewAnswerCoverage(
-  output: EvaluatorOutput,
-  context: ContextObject,
-  trajectory: PlannerTrajectory,
-): { verified: boolean; unverifiedIntentIds: string[] } {
-  if (output.decision !== "FINISH" || output.success)
-    return calendarReadCoverage(output, context, trajectory);
-  return calendarCoverageOf(
-    unprovenCalendarReadBindings(output, context, trajectory)?.filter(
-      (binding) => {
-        const entries =
-          isObjectRecord(binding) && typeof binding.intentId === "string"
-            ? (output.outcomeCoverage?.filter(
-                (entry) => entry.intentId === binding.intentId,
-              ) ?? [])
-            : [];
-        return (
-          entries.length === 0 ||
-          entries.some((entry) => entry.status !== "blocked")
-        );
-      },
-    ),
-  );
-}
-
-/** The request's bound reads the output does not prove; undefined when the bindings are malformed. */
-function unprovenCalendarReadBindings(
-  output: EvaluatorOutput,
-  context: ContextObject,
-  trajectory: PlannerTrajectory,
-): unknown[] | undefined {
   const original = trajectory.modelBaseContext ?? context;
   const bindings = original.metadata?.calendarReadBindings;
-  if (bindings === undefined) return [];
-  if (!Array.isArray(bindings)) return undefined;
-  const verdicts = calendarReadBindingVerdicts(
-    output,
-    bindings,
-    original,
-    trajectory,
-  );
-  return bindings.filter((_, index) => !verdicts[index]);
-}
-
-/** Read coverage is verified only when the bindings are well-formed and none stays unproven. */
-function calendarCoverageOf(unproven: readonly unknown[] | undefined): {
-  verified: boolean;
-  unverifiedIntentIds: string[];
-} {
-  return {
-    verified: unproven?.length === 0,
-    unverifiedIntentIds: (unproven ?? []).flatMap((binding) =>
-      isObjectRecord(binding) && typeof binding.intentId === "string"
-        ? [binding.intentId]
-        : [],
-    ),
-  };
-}
-
-/** One verdict per binding, in binding order. */
-function calendarReadBindingVerdicts(
-  output: EvaluatorOutput,
-  bindings: readonly unknown[],
-  original: ContextObject,
-  trajectory: PlannerTrajectory,
-): boolean[] {
+  if (
+    bindings === undefined ||
+    (Array.isArray(bindings) && bindings.length === 0)
+  )
+    return { verified: true, unverifiedIntentIds: [] };
+  if (!Array.isArray(bindings))
+    return { verified: false, unverifiedIntentIds: [] };
   const evidence = new Map(
     evaluatorEvidenceSteps(trajectory).map(({ id, step }) => [id, step]),
   );
-  const claimable = claimableCalendarReadBindings(
-    bindings,
-    original,
-    trajectory,
-  );
-  return bindings.map((raw) => {
+  const verdicts = bindings.map((raw) => {
     if (!isObjectRecord(raw)) return false;
     const binding = raw as CalendarReadBinding;
-    if (!claimable.includes(binding)) return false;
+    if (
+      typeof binding.sourceMessageId !== "string" ||
+      !binding.sourceMessageId ||
+      typeof binding.roomId !== "string" ||
+      !binding.roomId ||
+      typeof binding.actorId !== "string" ||
+      !binding.actorId ||
+      binding.sourceMessageId !== original.metadata?.messageId ||
+      binding.roomId !== original.metadata?.roomId ||
+      binding.actorId !== original.metadata?.actorId ||
+      !Number.isFinite(binding.requestedAt) ||
+      !evaluatorIntentSources(original, trajectory).some(
+        (intent) => intent.id === binding.intentId,
+      )
+    )
+      return false;
     const covered = output.outcomeCoverage?.filter(
       (entry) => entry.intentId === binding.intentId,
     );
@@ -2052,20 +1949,6 @@ function calendarReadBindingVerdicts(
       coverage.evidenceStepIds.length === 0
     )
       return false;
-    // The read that found the event a later applied Calendar change in this
-    // turn targeted is proven by that change's receipt, even when the
-    // evaluator cited only the change for it. The pair proves one intent: the
-    // binding's own coverage must cite it, and no other intent may be bound to
-    // the same read operation (that intent could claim the same pair).
-    if (
-      calendarReadOperationPeers(binding, claimable).length === 0 &&
-      calendarReadLocatedAppliedChange(
-        binding,
-        coverage.evidenceStepIds,
-        trajectory,
-      )
-    )
-      return true;
     if (binding.execution === "conditional") {
       // The existing semantic condition verdict remains authoritative; this
       // binding selects an operation, never makes its prerequisite true.
@@ -2076,384 +1959,128 @@ function calendarReadBindingVerdicts(
         );
       });
     }
-    return coverage.evidenceStepIds.some((id) =>
-      calendarReadProducerConfirms(evidence.get(id), binding),
-    );
-  });
-}
-
-/** Current, executable bindings: the only ones a Calendar read can confirm. */
-function claimableCalendarReadBindings(
-  bindings: readonly unknown[],
-  original: ContextObject,
-  trajectory: PlannerTrajectory,
-): CalendarReadBinding[] {
-  return bindings.filter(
-    (raw): raw is CalendarReadBinding =>
-      isObjectRecord(raw) &&
-      calendarReadBindingIsCurrent(
-        raw as CalendarReadBinding,
-        original,
-        trajectory,
-      ) &&
-      (raw.execution === "required" || raw.execution === "conditional"),
-  );
-}
-
-/** Other intents bound to the same read operation, which a result of it could equally serve. */
-function calendarReadOperationPeers(
-  binding: CalendarReadBinding,
-  claimable: readonly CalendarReadBinding[],
-): string[] {
-  return [
-    ...new Set(
-      claimable
-        .filter(
-          (other) =>
-            other.operation === binding.operation &&
-            other.intentId !== binding.intentId,
+    if (binding.execution !== "required") return false;
+    return coverage.evidenceStepIds.some((id) => {
+      const step = evidence.get(id);
+      if (!step?.toolCall || step.terminalOnly || step.result?.success !== true)
+        return false;
+      const data = step.result.data;
+      if (!isObjectRecord(data)) return false;
+      const reply = data.replyContext;
+      if (!isObjectRecord(reply)) return false;
+      if (reply.domain !== "calendar") return false;
+      const expected = CALENDAR_READ_ACTIONS[binding.operation];
+      if (
+        !expected ||
+        (step.toolCall.name !== expected &&
+          !(
+            step.toolCall.name === "CALENDAR" &&
+            (step.toolCall.params?.action ??
+              step.toolCall.params?.subaction) === binding.operation
+          ))
+      )
+        return false;
+      if (binding.operation === "feed") {
+        const scope = reply.context;
+        return (
+          reply.scenario === "feed_results" &&
+          Boolean(isObjectRecord(scope) && scope.selection === "bounded_agenda")
+        );
+      }
+      if (binding.operation === "search_events")
+        return reply.scenario === "search_results";
+      if (binding.operation !== "next_event" || reply.scenario !== "next_event")
+        return false;
+      const scope = data.readScope;
+      const reference = data.timeReference;
+      if (
+        !isObjectRecord(scope) ||
+        scope.selection !== "next_event" ||
+        !isObjectRecord(reference)
+      )
+        return false;
+      if (
+        !step.result.effectReceipts?.some(
+          (receipt) =>
+            receipt.operation === "calendar.event.next.read" &&
+            receipt.resource.kind === "calendar.next_event" &&
+            receipt.outcome === "noop" &&
+            receipt.idempotency.replayed === false,
         )
-        .map((other) => other.intentId),
-    ),
-  ];
-}
-
-/** The binding was made for this request, by its actor, for a declared intent. */
-function calendarReadBindingIsCurrent(
-  binding: CalendarReadBinding,
-  original: ContextObject,
-  trajectory: PlannerTrajectory,
-): boolean {
-  return (
-    typeof binding.sourceMessageId === "string" &&
-    Boolean(binding.sourceMessageId) &&
-    typeof binding.roomId === "string" &&
-    Boolean(binding.roomId) &&
-    typeof binding.actorId === "string" &&
-    Boolean(binding.actorId) &&
-    binding.sourceMessageId === original.metadata?.messageId &&
-    binding.roomId === original.metadata?.roomId &&
-    binding.actorId === original.metadata?.actorId &&
-    Number.isFinite(binding.requestedAt) &&
-    evaluatorIntentSources(original, trajectory).some(
-      (intent) => intent.id === binding.intentId,
-    )
-  );
-}
-
-/** Whether the bound operation ran, by name, at all (successfully). */
-function calendarReadOperationRan(
-  step: PlannerStep | undefined,
-  binding: CalendarReadBinding,
-): step is PlannerStep & { toolCall: PlannerToolCall } {
-  return (
-    step?.result?.success === true &&
-    calendarReadOperationAttempted(step, binding)
-  );
-}
-
-/** Whether a step called the bound operation, by name, whatever its result. */
-function calendarReadOperationAttempted(
-  step: PlannerStep | undefined,
-  binding: CalendarReadBinding,
-): step is PlannerStep & { toolCall: PlannerToolCall } {
-  if (!step?.toolCall || step.terminalOnly || !step.result) return false;
-  const expected = CALENDAR_READ_ACTIONS[binding.operation];
-  return Boolean(
-    expected &&
-      (step.toolCall.name === expected ||
-        (step.toolCall.name === "CALENDAR" &&
-          (step.toolCall.params?.action ?? step.toolCall.params?.subaction) ===
-            binding.operation)),
-  );
-}
-
-/** The step is the bound operation's own current producer result and proves it. */
-function calendarReadProducerConfirms(
-  step: PlannerStep | undefined,
-  binding: CalendarReadBinding,
-): boolean {
-  if (!calendarReadOperationRan(step, binding) || !step.result) return false;
-  const data = step.result.data;
-  if (!isObjectRecord(data)) return false;
-  const reply = data.replyContext;
-  if (!isObjectRecord(reply) || reply.domain !== "calendar") return false;
-  if (binding.operation === "feed") {
-    const scope = reply.context;
-    return (
-      reply.scenario === "feed_results" &&
-      Boolean(isObjectRecord(scope) && scope.selection === "bounded_agenda")
-    );
-  }
-  if (binding.operation === "search_events")
-    return reply.scenario === "search_results";
-  if (binding.operation !== "next_event" || reply.scenario !== "next_event")
-    return false;
-  const scope = data.readScope;
-  const reference = data.timeReference;
-  if (
-    !isObjectRecord(scope) ||
-    scope.selection !== "next_event" ||
-    !isObjectRecord(reference)
-  )
-    return false;
-  if (
-    !step.result.effectReceipts?.some(
-      (receipt) =>
-        receipt.operation === "calendar.event.next.read" &&
-        receipt.resource.kind === "calendar.next_event" &&
-        receipt.outcome === "noop" &&
-        receipt.idempotency.replayed === false,
-    )
-  )
-    return false;
-  const asOf =
-    typeof reference.asOf === "string"
-      ? Date.parse(reference.asOf)
-      : Number.NaN;
-  const min =
-    typeof scope.timeMin === "string" ? Date.parse(scope.timeMin) : Number.NaN;
-  const max =
-    typeof scope.timeMax === "string" ? Date.parse(scope.timeMax) : Number.NaN;
-  if (
-    !Number.isFinite(asOf) ||
-    asOf < binding.requestedAt ||
-    !Number.isFinite(min) ||
-    !Number.isFinite(max) ||
-    min > asOf ||
-    asOf >= max ||
-    data.calendarFeedState !== "complete"
-  )
-    return false;
-  const sources = data.calendarSources;
-  if (
-    !Array.isArray(sources) ||
-    sources.length === 0 ||
-    sources.some(
-      (source) => !isObjectRecord(source) || source.status !== "fresh",
-    )
-  )
-    return false;
-  // A fresh bounded NEXT lookup can successfully return no event. Its
-  // non-exhaustive window limits what the reply may claim; it does not
-  // turn the requested read into a failed operation. The producer supplies
-  // those bounds to the evaluator alongside its user-facing source facts.
-  if (data.event === null) return typeof scope.exhaustive === "boolean";
-  const event = data.event;
-  if (!isObjectRecord(event)) return false;
-  const start =
-    typeof event.startAt === "string" ? Date.parse(event.startAt) : Number.NaN;
-  const end =
-    typeof event.endAt === "string" ? Date.parse(event.endAt) : Number.NaN;
-  return (
-    Number.isFinite(start) && Number.isFinite(end) && start < max && end > asOf
-  );
-}
-
-/** Event IDs a Calendar read result returned: the targets it can locate. */
-function calendarReadReturnedEventIds(step: PlannerStep): Set<string> {
-  const data = step.result?.data;
-  const ids = new Set<string>();
-  if (!isObjectRecord(data)) return ids;
-  const events = Array.isArray(data.events) ? data.events : [];
-  for (const event of [...events, data.event])
-    if (isObjectRecord(event) && typeof event.id === "string" && event.id)
-      ids.add(event.id);
-  return ids;
-}
-
-/**
- * A read that located the event a later applied change targeted is proven by
- * that change's receipt. The read itself must still be the bound operation's
- * own current producer result, and the intent's own coverage must cite the
- * read or the change: the pair is evidence for the intent the evaluator
- * attributed it to, never for any intent that merely shares the read
- * operation.
- */
-function calendarReadLocatedAppliedChange(
-  binding: CalendarReadBinding,
-  citedStepIds: readonly string[],
-  trajectory: PlannerTrajectory,
-): boolean {
-  const steps = evaluatorEvidenceSteps(trajectory);
-  const cited = new Set(citedStepIds);
-  const active = activeReceiptIds(trajectory);
-  return steps.some(({ id: readId, step: read }, index) => {
-    if (!calendarReadProducerConfirms(read, binding)) return false;
-    const located = calendarReadReturnedEventIds(read);
-    if (located.size === 0) return false;
-    return steps
-      .slice(index + 1)
-      .some(
-        ({ id: changeId, step: change }) =>
-          (cited.has(readId) || cited.has(changeId)) &&
-          appliedChanges(change, active, "calendar.event").some((receipt) =>
-            located.has(receipt.resource.id),
-          ),
+      )
+        return false;
+      const asOf =
+        typeof reference.asOf === "string"
+          ? Date.parse(reference.asOf)
+          : Number.NaN;
+      const min =
+        typeof scope.timeMin === "string"
+          ? Date.parse(scope.timeMin)
+          : Number.NaN;
+      const max =
+        typeof scope.timeMax === "string"
+          ? Date.parse(scope.timeMax)
+          : Number.NaN;
+      if (
+        !Number.isFinite(asOf) ||
+        asOf < binding.requestedAt ||
+        !Number.isFinite(min) ||
+        !Number.isFinite(max) ||
+        min > asOf ||
+        asOf >= max ||
+        data.calendarFeedState !== "complete"
+      )
+        return false;
+      const sources = data.calendarSources;
+      if (
+        !Array.isArray(sources) ||
+        sources.length === 0 ||
+        sources.some(
+          (source) => !isObjectRecord(source) || source.status !== "fresh",
+        )
+      )
+        return false;
+      // A fresh bounded NEXT lookup can successfully return no event. Its
+      // non-exhaustive window limits what the reply may claim; it does not
+      // turn the requested read into a failed operation. The producer supplies
+      // those bounds to the evaluator alongside its user-facing source facts.
+      if (data.event === null) return typeof scope.exhaustive === "boolean";
+      const event = data.event;
+      if (!isObjectRecord(event)) return false;
+      const start =
+        typeof event.startAt === "string"
+          ? Date.parse(event.startAt)
+          : Number.NaN;
+      const end =
+        typeof event.endAt === "string" ? Date.parse(event.endAt) : Number.NaN;
+      return (
+        Number.isFinite(start) &&
+        Number.isFinite(end) &&
+        start < max &&
+        end > asOf
       );
+    });
   });
-}
-
-/** Active applied changes one successful work step committed, of one resource kind when given. */
-function appliedChanges(
-  step: PlannerStep,
-  active: ReadonlySet<string>,
-  kind?: string,
-) {
-  if (!step.toolCall || step.terminalOnly || step.result?.success !== true)
-    return [];
-  return (step.result.effectReceipts ?? []).filter(
-    (receipt) =>
-      receipt.outcome === "applied" &&
-      (kind === undefined || receipt.resource.kind === kind) &&
-      active.has(receipt.receiptId),
-  );
-}
-
-/**
- * Last-resort reply when a bound Calendar read stays unproven after its one
- * review and this turn confirmed nothing that could be reported instead.
- */
-const UNCONFIRMED_CALENDAR_READ_REPLY =
-  "I couldn't confirm that Calendar request.";
-
-/** True when a successful step of this turn holds an active applied receipt. */
-function turnCommittedAppliedChange(trajectory: PlannerTrajectory): boolean {
-  const active = activeReceiptIds(trajectory);
-  return evaluatorEvidenceSteps(trajectory).some(
-    ({ step }) => appliedChanges(step, active).length > 0,
-  );
-}
-
-/** The unverified draft is withheld: no success, completion or clipboard effect. */
-function withholdUnverifiedCalendarClaim(
-  output: EvaluatorOutput,
-  coverage: { unverifiedIntentIds: string[] },
-): EvaluatorOutput {
   return {
-    ...output,
-    success: false,
-    requestFullyCovered: false,
-    copyToClipboard: undefined,
-    outcomeCoverage: output.outcomeCoverage?.map((entry) =>
-      coverage.unverifiedIntentIds.includes(entry.intentId)
-        ? { ...entry, status: "blocked" as const }
-        : entry,
+    verified: verdicts.every(Boolean),
+    unverifiedIntentIds: bindings.flatMap((binding, index) =>
+      !verdicts[index] &&
+      isObjectRecord(binding) &&
+      typeof binding.intentId === "string"
+        ? [binding.intentId]
+        : [],
     ),
   };
 }
 
-/**
- * Runtime-checked facts for the one re-evaluation after an unproven Calendar
- * read claim: which bound reads are not confirmed and why, and what this turn
- * did confirm (committed changes and producer facts). The model writes the
- * reply; nothing here is user-facing copy.
- */
-function calendarCoverageReview(
-  output: EvaluatorOutput,
-  context: ContextObject,
-  trajectory: PlannerTrajectory,
-  redactText: ToolDiagnosticTextRedactor,
-): string[] {
-  const original = trajectory.modelBaseContext ?? context;
-  const bindings = original.metadata?.calendarReadBindings;
-  const intents = evaluatorIntentSources(original, trajectory);
-  const evidence = evaluatorEvidenceSteps(trajectory);
-  const unconfirmed: string[] = [];
-  if (!Array.isArray(bindings)) {
-    unconfirmed.push("- The Calendar read bindings are malformed.");
-  } else {
-    const verdicts = calendarReadBindingVerdicts(
-      output,
-      bindings,
-      original,
-      trajectory,
-    );
-    const claimable = claimableCalendarReadBindings(
-      bindings,
-      original,
-      trajectory,
-    );
-    bindings.forEach((raw, index) => {
-      if (verdicts[index]) return;
-      if (!isObjectRecord(raw)) {
-        unconfirmed.push("- A Calendar read binding is malformed.");
-        return;
-      }
-      const binding = raw as CalendarReadBinding;
-      const intent = intents.find((entry) => entry.id === binding.intentId);
-      const label = intent
-        ? `${binding.intentId} (${intent.text})`
-        : String(binding.intentId);
-      const operation =
-        CALENDAR_READ_ACTIONS[binding.operation] ?? "Calendar read";
-      if (!calendarReadBindingIsCurrent(binding, original, trajectory)) {
-        unconfirmed.push(
-          `- ${label}: its Calendar read binding does not belong to this request.`,
-        );
-        return;
-      }
-      const ran = evidence.filter(({ step }) =>
-        calendarReadOperationRan(step, binding),
-      );
-      const confirming = ran.filter(({ step }) =>
-        calendarReadProducerConfirms(step, binding),
-      );
-      // With several intents bound to this operation, nothing structural ties
-      // a result to one of them, so never point the model at one as proof.
-      const peers = calendarReadOperationPeers(binding, claimable);
-      const steps = (entries: typeof ran) =>
-        entries.map(({ id }) => id).join(", ");
-      // A read that never ran is not a read that failed. Say which of the
-      // two it was.
-      const attempted = evidence.some(({ step }) =>
-        calendarReadOperationAttempted(step, binding),
-      );
-      unconfirmed.push(
-        ran.length === 0
-          ? attempted
-            ? `- ${label}: ${operation} was attempted in this turn but did not succeed.`
-            : `- ${label}: ${operation} was not run in this turn, so nothing was looked up; do not describe a lookup as attempted or failed.`
-          : confirming.length > 0 && peers.length > 0
-            ? `- ${label}: ${steps(confirming)} (${operation}) ran, but ${binding.operation} is also bound for ${peers.join(", ")}. A result proves only the intent it was run for; cite it only for that intent.`
-            : confirming.length > 0
-              ? `- ${label}: ${steps(confirming)} (${operation}) confirms it but was not cited for it.`
-              : `- ${label}: ${steps(ran)} (${operation}) ran but is not a complete, fresh, current-request ${binding.operation} result.`,
-      );
-    });
-  }
-  const active = activeReceiptIds(trajectory);
-  const confirmed = evidence.flatMap(({ id, step }) =>
-    step.toolCall && !step.terminalOnly && step.result?.success === true
-      ? (step.result.effectReceipts ?? [])
-          .filter((receipt) => active.has(receipt.receiptId))
-          .map(
-            (receipt) =>
-              `- ${id} ${step.toolCall?.name}: committed ${receipt.operation} (${receipt.outcome}).`,
-          )
-      : [],
-  );
-  const facts = calendarCoverageSourceFacts(output, context, trajectory);
-  return [
-    "# Calendar read review",
-    "Your previous draft was not delivered: it marked a requested Calendar read complete without a current result that proves it.",
-    "Not confirmed:",
-    ...unconfirmed,
-    "Confirmed in this turn:",
-    ...(confirmed.length || facts.length
-      ? [...confirmed, ...facts.map((fact) => `- Result fact: ${fact}`)]
-      : ["- No committed change or result fact."]),
-    "Write messageToUser yourself from the confirmed results only. Report what was confirmed, say plainly which requested Calendar details were not confirmed, and do not state them. Mark those intents blocked and FINISH with success=false. If a listed step confirms an intent, cite it for that intent instead.",
-  ].map((line) => redactText(line));
-}
-
-/** Current producer-owned user-facing facts the output cites, never evaluator prose. */
+/** Scoped failure copy from current producer facts, never unsupported evaluator prose. */
 function calendarCoverageSourceFacts(
   output: EvaluatorOutput,
   context: ContextObject,
   trajectory: PlannerTrajectory,
-): string[] {
+): { facts: string[]; calendarScopeReported: boolean } {
   const facts: string[] = [];
+  let calendarScopeReported = false;
   const cited = new Set(
     output.outcomeCoverage?.flatMap((entry) => entry.evidenceStepIds) ?? [],
   );
@@ -2535,8 +2162,8 @@ function calendarCoverageSourceFacts(
     const asOf =
       typeof snapshot === "string" ? Date.parse(snapshot) : Number.NaN;
     // A next event found while some source was not fresh is real but
-    // unconfirmed: report it with the sources that were not checked rather
-    // than hide it.
+    // unconfirmed: report it with the sources that were not checked, instead
+    // of hiding it behind "couldn't confirm".
     const partialNextEvent =
       isObjectRecord(reply) &&
       reply.scenario === "next_event" &&
@@ -2556,6 +2183,7 @@ function calendarCoverageSourceFacts(
         partialNextEvent)
     ) {
       facts.push(reply.userFacingFacts);
+      calendarScopeReported = true;
       if (partialNextEvent && Array.isArray(data.calendarSources)) {
         const unchecked = data.calendarSources.flatMap((source) =>
           isObjectRecord(source) &&
@@ -2569,7 +2197,7 @@ function calendarCoverageSourceFacts(
       }
     }
   }
-  return [...new Set(facts)];
+  return { facts: [...new Set(facts)], calendarScopeReported };
 }
 
 function repairFinishWithUnservedDeclaredIntents(
@@ -2603,58 +2231,6 @@ function repairFinishWithUnservedDeclaredIntents(
     decision: "CONTINUE",
     messageToUser: undefined,
     thought: `Stage 1 declared ${intents.length} intents (${intents.join("; ")}) but only ${served} tool operation(s) succeeded — continuing with the ${UNSERVED_INTENTS_THOUGHT_MARKER}.`,
-  };
-}
-
-const UNATTEMPTED_CALENDAR_READ_THOUGHT_MARKER =
-  "required Calendar read not yet run";
-
-/**
- * A required read that no step attempted is outstanding work, not a failed
- * lookup. Continue once so the planner runs it. Once work ran, the existing
- * coverage review judges what that work did and did not confirm.
- */
-function repairFinishWithUnattemptedRequiredCalendarRead(
-  output: EvaluatorOutput,
-  context: ContextObject,
-  trajectory: PlannerTrajectory,
-): EvaluatorOutput {
-  if (output.decision !== "FINISH") return output;
-  const original = trajectory.modelBaseContext ?? context;
-  const bindings = original.metadata?.calendarReadBindings;
-  if (!Array.isArray(bindings)) return output;
-  if (
-    (trajectory.evaluatorOutputs ?? []).some((prior) =>
-      (prior?.thought ?? "").includes(UNATTEMPTED_CALENDAR_READ_THOUGHT_MARKER),
-    ) ||
-    evaluatorEvidenceSteps(trajectory).some(
-      ({ step }) => step.toolCall && !step.terminalOnly && step.result,
-    )
-  )
-    return output;
-  const unattempted = claimableCalendarReadBindings(
-    bindings,
-    original,
-    trajectory,
-  ).filter((binding) => binding.execution === "required");
-  if (unattempted.length === 0) return output;
-  return {
-    ...output,
-    success: false,
-    decision: "CONTINUE",
-    messageToUser: undefined,
-    copyToClipboard: undefined,
-    effectReceiptIds: undefined,
-    plannerReply: undefined,
-    requestFullyCovered: false,
-    thought: `${UNATTEMPTED_CALENDAR_READ_THOUGHT_MARKER}: ${unattempted
-      .map(
-        (binding) =>
-          `${binding.intentId} needs ${CALENDAR_READ_ACTIONS[binding.operation] ?? binding.operation}`,
-      )
-      .join(
-        "; ",
-      )}. No step attempted it, so nothing about its result is known. Run it before answering.`,
   };
 }
 
