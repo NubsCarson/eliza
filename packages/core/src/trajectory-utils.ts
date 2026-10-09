@@ -31,7 +31,6 @@ import {
 	composeToolDiagnosticRedactor,
 	projectToolDiagnosticValue,
 } from "./security/tool-diagnostics";
-import { trackPostDeliveryTask } from "./services/post-delivery-task-tracker";
 import { sanitizeTrajectoryJsonObject } from "./services/trajectory-json.ts";
 import type { TrajectorySkillInvocationRecord } from "./services/trajectory-types.ts";
 import {
@@ -1557,38 +1556,27 @@ async function withChildTrajectoryStep<T>(
 		return await runWithTrajectoryContext(childContext, () => fn(hasChildStep));
 	} finally {
 		closed = true;
-		if (trajectoryId || hasChildStep) {
-			const finalizeChild = async (): Promise<void> => {
-				try {
-					if (
-						trajectoryId &&
-						typeof trajectoryLogger.flushWriteQueue === "function"
-					) {
-						await trajectoryLogger.flushWriteQueue(trajectoryId);
-					}
-				} catch (error) {
-					// error-policy:J7 child telemetry remains diagnostic, but evaluator
-					// finalization must complete before the parent run terminal is emitted.
-					runtime.reportError("TrajectoryChildStep.finalize", error, {
-						trajectoryId,
-						parentStepId: normalizedParentStepId,
-						...(hasChildStep ? { childStepId } : {}),
-						purpose: options.purpose,
-						diagnosticOnly: true,
-					});
-				}
-			};
-			if (options.purpose === "evaluation") {
-				// Evaluators already run after user delivery; awaiting their child flush
-				// preserves parent-before-terminal ordering without adding reply latency.
-				await finalizeChild();
-			} else {
-				void trackPostDeliveryTask(
-					runtime,
-					`trajectory-child:${options.purpose}:${childStepId}`,
-					finalizeChild,
-					{ kind: "diagnostic" },
-				);
+		// Evaluators already run after user delivery; awaiting their child flush
+		// preserves parent-before-terminal ordering without adding reply latency.
+		// Other children stay in the batched trajectory writer, which the turn end
+		// and shutdown flush: forcing it here wrote once per planner tool call.
+		if (
+			options.purpose === "evaluation" &&
+			trajectoryId &&
+			typeof trajectoryLogger.flushWriteQueue === "function"
+		) {
+			try {
+				await trajectoryLogger.flushWriteQueue(trajectoryId);
+			} catch (error) {
+				// error-policy:J7 child telemetry remains diagnostic, but evaluator
+				// finalization must complete before the parent run terminal is emitted.
+				runtime.reportError("TrajectoryChildStep.finalize", error, {
+					trajectoryId,
+					parentStepId: normalizedParentStepId,
+					...(hasChildStep ? { childStepId } : {}),
+					purpose: options.purpose,
+					diagnosticOnly: true,
+				});
 			}
 		}
 	}
