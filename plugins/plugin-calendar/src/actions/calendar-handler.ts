@@ -1971,14 +1971,13 @@ function resolveStatedTargetLocalDate(args: {
   action: "update" | "delete";
   texts: (string | undefined)[];
   timeZone: string;
-  now: Date;
 }): LocalDateOnly | null {
   for (const text of args.texts) {
     if (!text || text.trim().length === 0) {
       continue;
     }
     const scoped = resolveTargetScopedText(args.action, text);
-    const parsed = parseExplicitLocalDate(scoped, args.timeZone, args.now);
+    const parsed = parseExplicitLocalDate(scoped, args.timeZone);
     if (parsed) {
       return parsed;
     }
@@ -2020,33 +2019,6 @@ export function calendarTitleMatchesHint(title: string, hint: string): boolean {
   );
 }
 
-/**
- * Day words `parseExplicitLocalDate` does not resolve ("the 7th", "tonight",
- * "next week"). They still mean the user named a day, so a planner date that
- * contradicts the only title match must not yield to it.
- */
-const CALENDAR_UNPARSED_DAY_PATTERN =
-  /\b(?:\d{1,2}(?:st|nd|rd|th)|tonight|week(?:end)?)\b/i;
-
-/**
- * Whether an event has not started yet. An all-day event is compared by its
- * civil date, since its UTC-midnight `startAt` passes before the day ends in
- * zones west of UTC.
- */
-function calendarEventIsUpcoming(
-  event: LifeOpsCalendarEvent,
-  timeZone: string,
-  now: Date,
-): boolean {
-  if (!event.isAllDay) return Date.parse(event.startAt) >= now.getTime();
-  return (
-    compareLocalDates(
-      calendarEventLocalDate(event, timeZone),
-      getZonedDateParts(now, timeZone),
-    ) >= 0
-  );
-}
-
 function calendarDateConstraintText(text: string, titles: string[]): string {
   return titles.reduce(
     (remaining, title) =>
@@ -2073,7 +2045,6 @@ export function resolveCalendarMutationCandidates(args: {
   plannerAuthoredDate?: boolean;
   /** Target text with the planner's date field excluded by provenance. */
   nonPlannerDateTexts?: (string | undefined)[];
-  now: Date;
 }): LifeOpsCalendarEvent[] {
   const titleHint = args.titleHint;
   const byTitle = titleHint
@@ -2097,14 +2068,12 @@ export function resolveCalendarMutationCandidates(args: {
     action: args.action,
     texts,
     timeZone: args.timeZone,
-    now: args.now,
   });
   const queryDate =
     !statedDate && titleHint
       ? parseExplicitLocalDate(
           calendarDateConstraintText(titleHint, titles),
           args.timeZone,
-          args.now,
         )
       : null;
   // User target dates outrank the query. A destination-bearing update does
@@ -2125,37 +2094,24 @@ export function resolveCalendarMutationCandidates(args: {
         constrainedDate,
       ) === 0,
   );
-  const [onlyByTitle] = byTitle;
   if (
     onDate.length === 0 &&
     byTitle.length === 1 &&
-    onlyByTitle &&
-    calendarEventIsUpcoming(onlyByTitle, args.timeZone, args.now) &&
     titleHint?.trim() &&
     args.plannerAuthoredDate &&
     args.nonPlannerDateTexts
   ) {
-    // The only date came from the planner — its `details.date`, or a day it
-    // folded into a typed query target — and it contradicts the single
-    // upcoming event carrying the requested title. The user's own words name
-    // no day, so the title identifies the target. A day the user stated, even
-    // one the date parser cannot read, a title match that already started, or
-    // several title matches still take the strict paths.
-    const userTexts = args.nonPlannerDateTexts.map(dateText);
+    // The only date came from the planner (its `details.date`, or a day it
+    // folded into a typed query target) and it contradicts the single event
+    // carrying the requested title. The user's own words name no day, so the
+    // title identifies the target. A day the user stated, or several title
+    // matches, still take the strict paths above.
     const userStatedDate = resolveStatedTargetLocalDate({
       action: args.action,
-      texts: userTexts,
+      texts: args.nonPlannerDateTexts.map(dateText),
       timeZone: args.timeZone,
-      now: args.now,
     });
-    const userNamedUnparsedDay = userTexts.some(
-      (text) =>
-        text !== undefined &&
-        CALENDAR_UNPARSED_DAY_PATTERN.test(
-          resolveTargetScopedText(args.action, text),
-        ),
-    );
-    if (!userStatedDate && !userNamedUnparsedDay) return byTitle;
+    if (!userStatedDate) return byTitle;
   }
   return onDate;
 }
@@ -6176,7 +6132,6 @@ const calendarAction: CalendarHandlerAction = {
               excludePlannerDate: true,
             }),
             timeZone: planningTimeZone,
-            now: new Date(calendarMessageObservedAt(message)),
           });
           if (candidates.length === 0) {
             const fallback = buildCalendarEventNotFoundFallback(
@@ -6696,7 +6651,6 @@ const calendarAction: CalendarHandlerAction = {
               excludePlannerDate: true,
             }),
             timeZone: planningTimeZone,
-            now: new Date(calendarMessageObservedAt(message)),
           });
           if (candidates.length === 0) {
             const fallback = buildCalendarEventNotFoundFallback(

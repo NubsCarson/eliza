@@ -688,7 +688,6 @@ export async function runProposeMeetingTimesHandler(
       // surrounding request describe its destination, not its current date.
       texts: [existingEventQuery],
       timeZone: effectivePreferences.timeZone,
-      now,
     });
     if (candidates.length !== 1) {
       return respond({
