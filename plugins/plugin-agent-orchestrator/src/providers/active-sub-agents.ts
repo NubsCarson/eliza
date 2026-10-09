@@ -14,7 +14,7 @@ import {
   toWellFormedUnicode,
 } from "@elizaos/core";
 import { getAcpService } from "../actions/common.js";
-import type { TaskThreadDetailDto } from "../services/orchestrator-task-mapper.js";
+import type { TaskThreadDto } from "../services/orchestrator-task-mapper.js";
 import {
   IN_FLIGHT_TASK_STATUSES,
   type TaskListFilter,
@@ -311,14 +311,14 @@ async function readInFlightTaskLines(
 ): Promise<string[]> {
   const orchestrator = runtime.getService<
     Service & {
-      listTaskDetails?(filter: TaskListFilter): Promise<TaskThreadDetailDto[]>;
+      listTasks?(filter: TaskListFilter): Promise<TaskThreadDto[]>;
     }
   >(ORCHESTRATOR_TASK_SERVICE_TYPE);
-  if (!orchestrator || typeof orchestrator.listTaskDetails !== "function") {
+  if (!orchestrator || typeof orchestrator.listTasks !== "function") {
     return [];
   }
   try {
-    const tasks = await orchestrator.listTaskDetails({
+    const tasks = await orchestrator.listTasks({
       statuses: IN_FLIGHT_TASK_STATUSES,
     });
     const inFlight = tasks
