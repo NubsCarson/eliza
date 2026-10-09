@@ -5508,19 +5508,10 @@ const calendarAction: CalendarHandlerAction = {
     }): Promise<ActionResult> => {
       const effectReceipt = normalizeEffectReceipt(payload.effectReceipt);
       if (!payload.interaction || typeof payload.text !== "string") {
-        // `turnComplete:false` demands an evaluation after this step. Failures
-        // and pauses for input or approval keep it; a settled success omits
-        // it so a planned batch can advance on its receipt. The final reply
-        // stays model-phrased.
-        const settled =
-          payload.success &&
-          effectReceipt.outcome !== "failed" &&
-          payload.data?.requiresInput !== true &&
-          payload.data?.approvalRequired !== true;
         return {
           success: payload.success,
           transcriptVisibility: "internal",
-          ...(settled ? {} : { turnComplete: false }),
+          turnComplete: false,
           modelReplyRequired: true,
           // Applied receipts and complete event facts remain authoritative.
           // The normal final response model phrases them for the conversation;
