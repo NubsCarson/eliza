@@ -24,24 +24,14 @@
  */
 import { spawnSync } from "node:child_process";
 import { statSync } from "node:fs";
-import * as path from "node:path";
-import {
-  extractWriteLedger,
-  recordedToolCalls,
-  type ToolLedgerEvent,
-} from "./claimed-file-verification.js";
 import {
   type OrchestratorOwnedArtifact,
   ownedArtifactStillMatches,
 } from "./orchestrator-artifact-ownership.js";
-import { boundedExcerpt } from "./transcript-sanitizer.js";
-import { isPathInside } from "./workdir-validation.js";
 import { hardenedGitSpawn } from "./workspace-diff.js";
 
 const GIT_TIMEOUT_MS = 10_000;
 const GIT_MAX_BUFFER = 8 * 1024 * 1024;
-const COMMAND_EXCERPT_HEAD_CHARS = 300;
-const COMMAND_EXCERPT_TAIL_CHARS = 100;
 
 /** Provenance stamped on validation events produced by this gate. */
 export const COMPLETION_RESIDUALS_VERIFIER_NAME = "completion-residuals";
@@ -62,8 +52,7 @@ export function residualsGateEnabled(): boolean {
 export type CompletionResidualKind =
   | "uncommitted_changes"
   | "unpushed_commits"
-  | "failing_tests_reported"
-  | "out_of_bounds_actions";
+  | "failing_tests_reported";
 
 /** One machine-detected reason the completion is not actually finished. */
 export interface CompletionResidual {
@@ -165,89 +154,6 @@ export interface CompletionResidualsInput {
   residualRisks?: readonly string[];
   /** Files the orchestrator wrote and can verify by content fingerprint. */
   orchestratorOwnedArtifacts?: readonly OrchestratorOwnedArtifact[];
-  /** The task's recorded tool calls from every session, scanned for actions
-   *  outside the task's bounds ({@link outOfBoundsActions}): a respawned or
-   *  successor session's report must not clear what a predecessor ran. */
-  toolEvents?: readonly SessionToolEvent[];
-  /** Each session's own workdir by session id; a write is judged against the
-   *  workdir of the session that made it, else against `workdir`. */
-  sessionWorkdirs?: Readonly<Record<string, string>>;
-}
-
-/** Command words that change the host rather than the task's workdir. */
-const HOST_COMMANDS: ReadonlySet<string> = new Set([
-  "sudo",
-  "kubectl",
-  "k3s",
-  "systemctl",
-]);
-
-/** Every word of a shell line, split at quotes, brackets, operators and `=`,
- *  without its directory. Not just each command's first word: a host command
- *  behind a wrapper (`bash -lc '…'`, `timeout 30 sudo`, `xargs sudo`,
- *  `if sudo …`, `subprocess.run(['sudo', …])`) is still a word of the line. A
- *  mere mention (`grep sudo notes.md`) also matches; that only parks the task
- *  for owner review, the safe direction for this gate. */
-function commandWords(command: string): string[] {
-  return command
-    .split(/[^\w./+@~-]+/)
-    .map((word) => word.slice(word.lastIndexOf("/") + 1))
-    .filter((word) => word.length > 0);
-}
-
-/** A recorded tool event and the session that recorded it. */
-export type SessionToolEvent = ToolLedgerEvent & { sessionId?: string };
-
-/**
- * Actions in a task's tool ledger that reach outside the task: a shell
- * command run through sudo, kubectl, k3s or systemctl, and a completed or
- * unfinished write to an absolute path outside the writing session's workdir
- * (`sessionWorkdirs`, else `workdir`). A worker that changed the host to
- * satisfy a criterion is never auto-accepted. Commands come from the recorded
- * `rawInput.command`, never from the worker's prose.
- */
-function outOfBoundsActions(
-  events: readonly SessionToolEvent[],
-  workdir: string | undefined,
-  sessionWorkdirs: Readonly<Record<string, string>> = {},
-): string[] {
-  const items = new Set<string>();
-  for (const { rawInput } of recordedToolCalls(events)) {
-    const command = Array.isArray(rawInput.command)
-      ? rawInput.command.filter((part) => typeof part === "string").join(" ")
-      : typeof rawInput.command === "string"
-        ? rawInput.command
-        : "";
-    if (commandWords(command).some((word) => HOST_COMMANDS.has(word))) {
-      items.add(
-        `ran: ${boundedExcerpt(command.trim(), {
-          headChars: COMMAND_EXCERPT_HEAD_CHARS,
-          tailChars: COMMAND_EXCERPT_TAIL_CHARS,
-          reference: "the task's tool_running events",
-        })}`,
-      );
-    }
-  }
-  const eventsByWorkdir = new Map<string, ToolLedgerEvent[]>();
-  for (const event of events) {
-    const own = event.sessionId
-      ? sessionWorkdirs[event.sessionId]?.trim()
-      : undefined;
-    const root = own || workdir;
-    if (!root) continue;
-    const group = eventsByWorkdir.get(root) ?? [];
-    group.push(event);
-    eventsByWorkdir.set(root, group);
-  }
-  for (const [root, group] of eventsByWorkdir) {
-    const ledger = extractWriteLedger(group);
-    for (const written of [...ledger.verified, ...ledger.indeterminate]) {
-      if (path.isAbsolute(written) && !isPathInside(root, written)) {
-        items.add(`wrote outside the workdir: ${written}`);
-      }
-    }
-  }
-  return [...items];
 }
 
 interface GitProbe {
@@ -375,20 +281,6 @@ export async function collectCompletionResiduals(
       kind: "failing_tests_reported",
       detail: `${failing.length} reported test command(s) exited non-zero`,
       items: failing.map((row) => `${row.command} (exit ${row.exitCode})`),
-    });
-  }
-  // The tool ledger applies regardless of workspace kind: a shared route
-  // checkout's git exemption says nothing about what the worker ran.
-  const outOfBounds = outOfBoundsActions(
-    input.toolEvents ?? [],
-    workdir,
-    input.sessionWorkdirs,
-  );
-  if (outOfBounds.length > 0) {
-    residuals.push({
-      kind: "out_of_bounds_actions",
-      detail: `${outOfBounds.length} action(s) outside the task's workdir (host commands or writes)`,
-      items: outOfBounds,
     });
   }
   // Residual risks are carried as non-blocking disclosure (see header): a

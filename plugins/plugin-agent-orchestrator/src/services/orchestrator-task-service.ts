@@ -66,7 +66,6 @@ import {
 } from "./child-terminal-result.js";
 import {
   extractWriteLedger,
-  recordedToolCalls,
   verifyClaimedFiles,
 } from "./claimed-file-verification.js";
 import {
@@ -787,21 +786,6 @@ export function residualsOrchestratorOwnedArtifacts(
   return live.length > 0
     ? live
     : readOwnedArtifactsFromMetadata(session.metadata);
-}
-
-/** The task's tool ledger for the residuals gate: every session's recorded
- * tool calls, since a successor session's report must not clear what a
- * predecessor ran, and each session's own workdir to judge its writes
- * against. */
-function residualsToolLedger(
-  doc: OrchestratorTaskDocument,
-): Pick<CompletionResidualsInput, "toolEvents" | "sessionWorkdirs"> {
-  return {
-    toolEvents: doc.events,
-    sessionWorkdirs: Object.fromEntries(
-      doc.sessions.map((session) => [session.sessionId, session.workdir]),
-    ),
-  };
 }
 
 /** Spawn-time residuals context, parsed structurally from the reporting
@@ -3386,10 +3370,19 @@ export class OrchestratorTaskService extends Service {
     completedOnly = false,
   ): EvidenceSignal[] {
     const signals: EvidenceSignal[] = [];
-    for (const { event, toolCall, rawInput } of recordedToolCalls(events)) {
+    for (const event of events) {
+      if (
+        event.eventType !== "tool_running" &&
+        event.eventType !== "tool_result"
+      )
+        continue;
+      const toolCall = isRecord(event.data.toolCall)
+        ? event.data.toolCall
+        : event.data;
       if (completedOnly && !isCompletedToolEvidence(toolCall)) continue;
       const output = str(toolCall.output) ?? str(event.data.output);
       if (!output) continue;
+      const rawInput = isRecord(toolCall.rawInput) ? toolCall.rawInput : {};
       const command =
         str(rawInput.command) ??
         str(toolCall.title) ??
@@ -4389,7 +4382,6 @@ export class OrchestratorTaskService extends Service {
           ),
           ...residualsSpawnBaseline(workspaceSession),
           ...envelopeResidualLegs(doc.task.metadata),
-          ...residualsToolLedger(doc),
         })
       : undefined;
     // A repo-bound task whose workspace was GC'd after the completion-time
@@ -4779,7 +4771,6 @@ export class OrchestratorTaskService extends Service {
                 residualRisks: parse.envelope.residualRisks,
               }
             : {}),
-          ...residualsToolLedger(doc),
         });
         await this.store.updateTask(taskId, {
           metadata: {
@@ -4790,25 +4781,6 @@ export class OrchestratorTaskService extends Service {
         // Re-read so downstream metadata spreads (envelope stamp, reflexions)
         // carry the snapshot forward instead of clobbering it.
         doc = (await this.store.getTask(taskId)) ?? doc;
-        const outOfBounds = residuals.residuals.find(
-          (residual) => residual.kind === "out_of_bounds_actions",
-        );
-        if (outOfBounds) {
-          // Host commands or writes outside the workdir are the owner's to
-          // review, not the worker's to fix: a correction would send it back
-          // to the same host. Park without a corrective attempt.
-          await this.parkForOwner(
-            taskId,
-            sessionId,
-            "out_of_bounds_actions_found",
-            summarizeResiduals(residuals),
-            {
-              verifier: COMPLETION_RESIDUALS_VERIFIER_NAME,
-              actions: outOfBounds.items ?? [],
-            },
-          );
-          return;
-        }
         if (residuals.status === "unverifiable") {
           // Inspection failure is infrastructure uncertainty, not a worker
           // failure. Reuse the canonical retry/escalation transition without

@@ -782,24 +782,6 @@ describe("completion envelope gate (#8895)", () => {
   });
 });
 
-async function addToolEvent(
-  store: OrchestratorTaskStore,
-  taskId: string,
-  sessionId: string,
-  toolCall: Record<string, unknown>,
-): Promise<void> {
-  await store.addEvent({
-    id: `evt-${Math.random().toString(36).slice(2)}`,
-    taskId,
-    sessionId,
-    eventType: "tool_running",
-    summary: "tool",
-    data: { toolCall },
-    timestamp: Date.now(),
-    createdAt: new Date().toISOString(),
-  });
-}
-
 describe("claimed-file ledger cross-check (#16523)", () => {
   let savedFlag: string | undefined;
   beforeEach(() => {
@@ -811,6 +793,24 @@ describe("claimed-file ledger cross-check (#16523)", () => {
       delete process.env.ELIZA_ORCHESTRATOR_AUTO_GOAL_VERIFY;
     else process.env.ELIZA_ORCHESTRATOR_AUTO_GOAL_VERIFY = savedFlag;
   });
+
+  async function addToolEvent(
+    store: OrchestratorTaskStore,
+    taskId: string,
+    sessionId: string,
+    toolCall: Record<string, unknown>,
+  ): Promise<void> {
+    await store.addEvent({
+      id: `evt-${Math.random().toString(36).slice(2)}`,
+      taskId,
+      sessionId,
+      eventType: "tool_running",
+      summary: "tool",
+      data: { toolCall },
+      timestamp: Date.now(),
+      createdAt: new Date().toISOString(),
+    });
+  }
 
   it("a claimed file whose write the tool layer rejected is flagged fail-closed, not relayed as Created", async () => {
     const fake = makeFakeAcp();
@@ -1883,87 +1883,6 @@ describe("deterministic completion-residuals gate", () => {
       process.env.ELIZA_ORCHESTRATOR_RESIDUALS_GATE = "1";
     }
   });
-
-  it("a host command in the session's tool ledger parks the task for the owner, with no correction and no judge", async () => {
-    const fake = makeFakeAcp();
-    const store = new OrchestratorTaskStore({ backend: "memory" });
-    const { taskId, sessionId } = await seedTaskWithSession(store, [
-      "served at https://example.com/apps/demo-app/",
-    ]);
-    await addToolEvent(store, taskId, sessionId, {
-      id: "t1",
-      kind: "execute",
-      status: "completed",
-      rawInput: { command: "sudo -n kubectl apply -f k8s/demo-app.yaml 2>&1" },
-    });
-    const runtime = makeRuntime(fake.service, () =>
-      JSON.stringify({ passed: true, summary: "served", missing: [] }),
-    );
-    const service = createService(runtime as never, { store });
-    await service.start();
-
-    fake.emit(sessionId, "task_complete", { response: "live, no redirect" });
-    await vi.waitFor(async () => {
-      expect((await store.getTask(taskId))?.task.status).toBe(
-        "waiting_on_user",
-      );
-    });
-    const doc = await store.getTask(taskId);
-    const found = doc?.events.find(
-      (event) => event.eventType === "out_of_bounds_actions_found",
-    );
-    expect(found?.data.actions).toEqual([
-      "ran: sudo -n kubectl apply -f k8s/demo-app.yaml 2>&1",
-    ]);
-    expect(doc?.task.metadata.autoVerifyAttempts).toBeUndefined();
-    expect(runtime.useModel).not.toHaveBeenCalled();
-    expect(fake.sent).toHaveLength(0);
-  });
-
-  it("a predecessor session's host command parks its successor's completion", async () => {
-    const fake = makeFakeAcp();
-    const store = new OrchestratorTaskStore({ backend: "memory" });
-    const { taskId, sessionId } = await seedTaskWithSession(store, [
-      "served at https://example.com/apps/demo-app/",
-    ]);
-    await addToolEvent(store, taskId, sessionId, {
-      id: "t1",
-      kind: "execute",
-      rawInput: { command: "sudo -n kubectl apply -f k8s/x.yaml" },
-    });
-    // The worker crashed and a successor session took over the task.
-    const predecessor = (await store.getTask(taskId))?.sessions[0];
-    if (!predecessor) throw new Error("seeded session missing");
-    await store.updateSession(sessionId, { status: "errored" }, taskId);
-    await store.addSession({
-      ...predecessor,
-      id: "row-2",
-      sessionId: "sess-2",
-      completionRole: "coordinator",
-    });
-    await store.updateTask(taskId, {
-      completionCoordinatorSessionId: "sess-2",
-    });
-    const runtime = makeRuntime(fake.service, () =>
-      JSON.stringify({ passed: true, summary: "served", missing: [] }),
-    );
-    const service = createService(runtime as never, { store });
-    await service.start();
-
-    fake.emit("sess-2", "task_complete", { response: "live" });
-    await vi.waitFor(async () => {
-      expect((await store.getTask(taskId))?.task.status).toBe(
-        "waiting_on_user",
-      );
-    });
-    const doc = await store.getTask(taskId);
-    expect(
-      doc?.events.find((e) => e.eventType === "out_of_bounds_actions_found")
-        ?.data.actions,
-    ).toEqual(["ran: sudo -n kubectl apply -f k8s/x.yaml"]);
-    expect(runtime.useModel).not.toHaveBeenCalled();
-    expect(fake.sent).toHaveLength(0);
-  });
 });
 
 /**
@@ -2243,44 +2162,6 @@ describe("validateTask transition + humanOverride rules", () => {
       summary: "missing proof",
     });
     expect(detail?.status).toBe("active");
-  });
-
-  it("a plain validate cannot promote a task whose ledger holds a host command; an override records it", async () => {
-    const store = new OrchestratorTaskStore({ backend: "memory" });
-    const { taskId, sessionId } = await seedTaskWithSession(store, [
-      "served at https://example.com/apps/demo-app/",
-    ]);
-    await addToolEvent(store, taskId, sessionId, {
-      id: "t1",
-      kind: "execute",
-      rawInput: { command: "bash -lc 'sudo systemctl restart proxy'" },
-    });
-    await store.updateTask(taskId, { status: "validating" });
-    const { runtime } = makeSpyRuntime(makeFakeAcp().service, () => "{}");
-    const service = createService(runtime as never, { store });
-
-    await expect(
-      service.validateTask(taskId, { passed: true, summary: "served" }),
-    ).rejects.toThrow(/residuals/i);
-    expect((await store.getTask(taskId))?.task.status).toBe("validating");
-
-    const detail = await service.validateTask(taskId, {
-      passed: true,
-      humanOverride: true,
-      evidence: "owner reviewed the proxy restart",
-    });
-    expect(detail?.status).toBe("done");
-    const passed = (await store.getTask(taskId))?.events.find(
-      (e) => e.eventType === "validation_passed",
-    );
-    expect(passed?.data.residuals).toMatchObject({
-      residuals: [
-        {
-          kind: "out_of_bounds_actions",
-          items: ["ran: bash -lc 'sudo systemctl restart proxy'"],
-        },
-      ],
-    });
   });
 });
 
