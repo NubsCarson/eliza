@@ -91,7 +91,6 @@ import {
   normalizeSchemaForCerebras,
   sanitizeFunctionNameForCerebras,
 } from "../utils/schema-compat";
-import { exactTokenCounterForModel } from "../utils/tokenization";
 import { StructuredOutputProgressGuard } from "./structured-output-progress";
 
 // ============================================================================
@@ -2305,18 +2304,12 @@ function createOpenAIPreparedRequestGuard(args: {
     });
   };
   const maxOutputTokens = (args.generateParams as { maxOutputTokens?: unknown }).maxOutputTokens;
-  // The guard runs the counter synchronously over the whole serialized request
-  // at admission and again before every attempt. With a fallback encoding the
-  // count is only an estimate, and BPE over a large body blocks the event
-  // loop. Without a counter the guard measures the UTF-8 byte upper bound.
-  const countInputTokens = exactTokenCounterForModel(args.modelName);
   return createPreparedModelRequestGuard({
     provider: "openai-compatible",
     model: args.modelName,
     projectRequest,
     ...runtimePreparedBudget(args.providerOptions),
     ...(typeof maxOutputTokens === "number" ? { outputReserveTokens: maxOutputTokens } : {}),
-    ...(countInputTokens ? { countInputTokens } : {}),
   });
 }
 

@@ -25,37 +25,19 @@ const encoders = {
   p50k_edit: p50kEdit,
 } satisfies Record<TiktokenEncoding, typeof cl100k>;
 
-/** The model's own encoder, or undefined when js-tiktoken does not know the model. */
-function knownEncoder(modelName: string): typeof cl100k | undefined {
+function resolveTokenizerEncoding(modelName: string): typeof cl100k {
+  const normalized = modelName.toLowerCase();
+  const fallbackEncoding: SupportedEncoding = normalized.includes("4o")
+    ? "o200k_base"
+    : "cl100k_base";
   try {
     return encoders[getEncodingNameForModel(modelName as TiktokenModel)];
   } catch {
     // error-policy:J3 untrusted-input sanitizing — js-tiktoken throws on model
-    // names outside its static registry (custom/newer models); the explicit
-    // result is "no exact tokenizer".
-    return undefined;
+    // names outside its static registry (custom/newer models); fall back to the
+    // closest base encoding so token estimates stay usable instead of throwing.
+    return encoders[fallbackEncoding];
   }
-}
-
-/** Falls back to the closest base encoding so token estimates stay usable. */
-function resolveTokenizerEncoding(modelName: string): typeof cl100k {
-  const fallbackEncoding: SupportedEncoding = modelName.toLowerCase().includes("4o")
-    ? "o200k_base"
-    : "cl100k_base";
-  return knownEncoder(modelName) ?? encoders[fallbackEncoding];
-}
-
-/**
- * Token counter in the selected model's own encoding, or undefined when
- * js-tiktoken does not know the model (Qwen, Llama, Gemma behind Cerebras or
- * OpenRouter). The fallback encoding is not that model's tokenizer, so a count
- * made with it is only an estimate.
- */
-export function exactTokenCounterForModel(
-  modelName: string
-): ((text: string) => number) | undefined {
-  const encoder = knownEncoder(modelName);
-  return encoder ? (text) => encoder.encode(text).length : undefined;
 }
 
 function getModelName(runtime: IAgentRuntime, modelType: ModelTypeName): string {
