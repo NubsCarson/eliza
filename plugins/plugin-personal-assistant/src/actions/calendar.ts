@@ -2164,9 +2164,9 @@ const calendarMutationTargetParameters = (
       return {
         ...parameter,
         description:
-          "Top-level, never inside details. A replacement name for a rename only; never selects the target.",
+          "Top-level, never inside details. Never selects the target; on update_event it is the new name of a rename.",
         descriptionCompressed:
-          "title TOP-LEVEL; NOT details. Rename only: NEW name; never the target.",
+          "title TOP-LEVEL; NOT details. Never the target; update_event: NEW name of a rename.",
       };
     if (parameter.name === "query")
       return {
@@ -2178,9 +2178,9 @@ const calendarMutationTargetParameters = (
           ...parameter,
           schema: detailsSchema,
           description:
-            "Optional target day, IANA timezone, exact connector/calendar scope copied from a Calendar result, recurrence scope and guest notification. Omit unknown values; the event itself goes in targetKind/target.",
+            "Optional fields for this change: replacement values (update only; for a move the time the user names is the new start and the previous duration is kept unless a new end is given), the target's current day, IANA timezone, exact connector/calendar scope copied from a Calendar result, recurrence scope and guest notification. Omit unknown values; the event itself goes in targetKind/target.",
           descriptionCompressed:
-            "Target day, IANA timeZone, exact connector/calendar scope, recurrenceScope, notifyAttendees. Event itself in targetKind/target.",
+            "Replacement values (update), target day, IANA timeZone, exact connector/calendar scope, recurrenceScope, notifyAttendees. Event itself in targetKind/target.",
         }
       : parameter;
   }),
