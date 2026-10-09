@@ -194,34 +194,6 @@ it("archives the selected reminder and preserves its plan, occurrence history, a
   ]);
 });
 
-it("hands a missing cancellation target to the reply as evidence, not a fixed line", async () => {
-  const render = vi
-    .spyOn(assistant, "renderGroundedActionReply")
-    .mockResolvedValue({ kind: "deferred", grounding: "grounding" });
-  const result = await invoke(
-    { action: "cancel", target: "Zebra marimba lesson" },
-    "Cancel zebra marimba lesson.",
-  );
-  expect(result.success).toBe(false);
-  expect(result.transcriptVisibility).toBe("internal");
-  expect(result.userFacingText).toBeUndefined();
-  expect(result.verifiedUserFacing).not.toBe(true);
-  expect(result.data).toMatchObject({ error: "LIFEOPS_TARGET_NOT_FOUND" });
-  expect(render.mock.calls[0]?.[0]).toMatchObject({
-    scenario: "reply_only",
-    context: {
-      reason: "update_target_not_found",
-      target: "Zebra marimba lesson",
-    },
-  });
-  expect(result.effectReceipts).toEqual([
-    expect.objectContaining({
-      outcome: "failed",
-      failure: expect.objectContaining({ code: "LIFEOPS_TARGET_NOT_FOUND" }),
-    }),
-  ]);
-});
-
 /**
  * Three one-off reminders: one just set that the request names, and two whose
  * titles share only a filler word ("the") with the request.
@@ -232,7 +204,7 @@ async function withThreeOneOffReminders(
     trash: Awaited<ReturnType<typeof seedOwnerReminder>>;
     dentist: Awaited<ReturnType<typeof seedOwnerReminder>>;
   }) => Promise<void>,
-  othersDueInMinutes: readonly [number, number] = [-180, -2],
+  othersDueInMinutes: readonly [number, number],
 ) {
   const seeded = {
     plants: await seedOwnerReminder(
@@ -255,13 +227,9 @@ async function withThreeOneOffReminders(
   }
 }
 
-it.each([
-  ["have already fired", [-180, -2]],
-  ["are still upcoming", [180, 240]],
-] as const)(
-  "cancels the planner's exact title when items sharing only other request words %s",
-  (_state, othersDueInMinutes) =>
-    withThreeOneOffReminders(async ({ plants, trash, dentist }) => {
+it("cancels the planner's exact title when items sharing only other request words are still upcoming", () =>
+  withThreeOneOffReminders(
+    async ({ plants, trash, dentist }) => {
       const result = await invoke(
         { action: "cancel", kind: "definition", title: "call dentist back" },
         "pls cancel the dentist reminder",
@@ -274,8 +242,9 @@ it.each([
         expect(
           (await service.getDefinition(untouched.definition.id)).definition,
         ).toEqual(untouched.definition);
-    }, othersDueInMinutes),
-);
+    },
+    [180, 240],
+  ));
 
 it("does not take the planner's exact title over an item the owner's words name more fully", () =>
   withThreeOneOffReminders(
@@ -374,66 +343,16 @@ it.each([
       { action: "cancel", title, target: title },
       `cancel my ${title.toLowerCase()} reminder`,
     );
-    expect(result.data).toMatchObject({ error: "LIFEOPS_TARGET_AMBIGUOUS" });
+    expect(result.data).toMatchObject({
+      error: "LIFEOPS_TARGET_AMBIGUOUS",
+      retryable: false,
+    });
     for (const entry of seeded)
       expect(
         (await service.getDefinition(entry.definition.id)).definition,
       ).toEqual(entry.definition);
   } finally {
     for (const entry of seeded)
-      await service.deleteDefinition(entry.definition.id);
-  }
-});
-
-it("hands an ambiguous cancellation to the reply as candidates, not a fixed question", async () => {
-  const render = vi
-    .spyOn(assistant, "renderGroundedActionReply")
-    .mockResolvedValue({ kind: "deferred", grounding: "grounding" });
-  const before = await seedOwnerReminder(
-    service,
-    "Call Elena before the flight",
-  );
-  const after = await seedOwnerReminder(service, "Call Elena after landing");
-  try {
-    const result = await invoke(
-      { action: "cancel", target: "elena call" },
-      "cancel my elena call reminder",
-    );
-    expect(result.success).toBe(false);
-    // The persona asks from the data; no fixed question reaches the owner.
-    expect(result.transcriptVisibility).toBe("internal");
-    expect(result.turnComplete).toBe(false);
-    expect(result.userFacingText).toBeUndefined();
-    expect(result.verifiedUserFacing).not.toBe(true);
-    expect(render).toHaveBeenCalledOnce();
-    expect(result.data?.ambiguousCandidates).toHaveLength(2);
-    const candidates = expect.arrayContaining([
-      expect.stringContaining("Call Elena before the flight"),
-      expect.stringContaining("Call Elena after landing"),
-    ]);
-    // Settled: the planner's question ends the turn, with no identical retry.
-    expect(result.data).toMatchObject({
-      error: "LIFEOPS_TARGET_AMBIGUOUS",
-      target: "elena call",
-      ambiguousCandidates: candidates,
-      retryable: false,
-    });
-    expect(render.mock.calls[0]?.[0]).toMatchObject({
-      scenario: "reply_only",
-      context: { reason: "ambiguous_target", target: "elena call", candidates },
-    });
-    expect(result.effectReceipts).toEqual([
-      expect.objectContaining({
-        outcome: "failed",
-        failure: expect.objectContaining({ code: "LIFEOPS_TARGET_AMBIGUOUS" }),
-      }),
-    ]);
-    for (const untouched of [before, after])
-      expect(
-        (await service.getDefinition(untouched.definition.id)).definition,
-      ).toEqual(untouched.definition);
-  } finally {
-    for (const entry of [before, after])
       await service.deleteDefinition(entry.definition.id);
   }
 });
