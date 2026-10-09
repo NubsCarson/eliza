@@ -140,7 +140,6 @@ import {
   orderHistoryFirst,
   referenceRepeatedHistory,
 } from "../services/message/history-wire.ts";
-import { trackedItemStateClaims } from "../services/message/side-effect-claims.ts";
 import {
   declaredIntentsFromContext,
   evaluatorRestorableContext,
@@ -755,15 +754,11 @@ async function runPlannerLoopIterations(
     !codingMode && requiresIntentEvaluation && requireNonTerminalToolCall;
   // Judging the draft in place of the first planner call is a shortcut for
   // previews and confirmation questions. A draft written before a required
-  // read, or one asserting a tracked item's state, is judged only after the
-  // work ran; a planner REPLY proposal is still judged by the same evaluation.
-  const stageOneDraftAwaitsExecution =
-    calendarReadBindingsRequireExecution(
-      plannerContext.metadata?.calendarReadBindings,
-    ) ||
-    (isPlainObject(stageOnePlan) &&
-      typeof stageOnePlan.reply === "string" &&
-      trackedItemStateClaims(stageOnePlan.reply).length > 0);
+  // read is judged only after the work ran; a planner REPLY proposal is still
+  // judged by the same evaluation.
+  const stageOneDraftAwaitsExecution = calendarReadBindingsRequireExecution(
+    plannerContext.metadata?.calendarReadBindings,
+  );
   // Per-turn required-tool miss budget (see
   // PlannerLoopParams.requiredToolMissBudgetOverride). Honored ONLY when a
   // shape-guarded Stage-1 answer is available to finish with: the reduced

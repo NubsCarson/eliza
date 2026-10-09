@@ -55,9 +55,6 @@ import {
   emptyTrackedStateClaimScopes,
   replyClaimsCompletedSideEffect,
   replyClaimsEmptyTrackedWorkState,
-  type TrackedItemFamily,
-  type TrackedItemStateClaim,
-  trackedItemStateClaims,
 } from "./side-effect-claims.ts";
 import {
   getSourceReplyBinding,
@@ -75,8 +72,7 @@ export type PlannedReplyClaimKind =
   | "financial_holding"
   | "stated_time"
   | "view_navigation"
-  | "empty_tracked_state"
-  | "tracked_item_state";
+  | "empty_tracked_state";
 
 /** Discard stale or malformed optional projections; legacy full evidence remains usable. */
 export function parseReplyRecoveryHistorySelection(
@@ -382,48 +378,6 @@ export function plannedReplyHasClaimGroundingReceipt(args: {
   });
 }
 
-// Tags that place an action's store in a tracked-item family.
-const TRACKED_ITEM_FAMILY_TAGS: Record<TrackedItemFamily, readonly string[]> = {
-  reminders: ["domain:reminders", "resource:scheduled-item"],
-  calendar: ["domain:calendar"],
-  todos: ["domain:todos"],
-  notes: ["resource:notes"],
-};
-
-const receiptIsForCreate = (receipt: { operation: string }): boolean =>
-  receipt.operation.toLowerCase().split(/[._]/).includes("create");
-
-/** A call in the claim's family that read its store or changed an existing
- * item grounds the claim; a create proves only its own item. A failed call
- * grounds a claim only through what its handler reported: a not-found code
- * shows the item is absent, a failed create shows only that its item did not
- * save. Any other failure proves nothing. */
-function resultGroundsTrackedItemClaim(
-  result: ActionResult,
-  claim: TrackedItemStateClaim,
-  actionsByName: ReadonlyMap<string, Action>,
-): boolean {
-  const name =
-    typeof result.data?.actionName === "string" ? result.data.actionName : "";
-  const tags = actionsByName.get(normalizeActionIdentifier(name))?.tags ?? [];
-  if (!TRACKED_ITEM_FAMILY_TAGS[claim.family].some((tag) => tags.includes(tag)))
-    return false;
-  const receipts = result.effectReceipts ?? [];
-  if (result.success !== true) {
-    if (claim.asserts === "schedule") return false;
-    const failed = receipts.filter((receipt) => receipt.outcome === "failed");
-    // What a failed create could not find is never the item it was creating.
-    if (failed.some(receiptIsForCreate)) return claim.asserts === "unsaved";
-    return [
-      result.data?.error,
-      result.values?.error,
-      ...failed.map((receipt) => receipt.failure.code),
-    ].some((code) => typeof code === "string" && code.endsWith("NOT_FOUND"));
-  }
-  const applied = receipts.filter((receipt) => receipt.outcome === "applied");
-  return !(applied.length > 0 && applied.every(receiptIsForCreate));
-}
-
 /** Egress decision for a planner-composed final reply (see below). */
 export type PlannedReplyEgressDecision =
   | { verdict: "allow" }
@@ -691,45 +645,27 @@ export function evaluatePlannedReplyEgress(args: {
       (args.evaluator.success === true && args.evaluator.decision === "FINISH"))
       ? withoutObservedTimestampLabels(reply, args.actionResults)
       : reply;
-  const claimsCompletion = replyClaimsCompletedSideEffect(assertionText, {
-    pendingWork: args.pendingWork,
-  });
   if (
-    claimsCompletion &&
-    !plannedReplyHasClaimGroundingReceipt({
-      kind: "completed_side_effect",
-      reply,
-      results: args.actionResults,
-      actions: args.actions,
-      evaluator: args.evaluator,
+    replyClaimsCompletedSideEffect(assertionText, {
+      pendingWork: args.pendingWork,
     })
   ) {
+    if (
+      plannedReplyHasClaimGroundingReceipt({
+        kind: "completed_side_effect",
+        reply,
+        results: args.actionResults,
+        actions: args.actions,
+        evaluator: args.evaluator,
+      })
+    ) {
+      return { verdict: "allow" };
+    }
     return {
       verdict: "reject",
       kind: "completed_side_effect",
     };
   }
-  // Grounding this claim allows only itself: a receipt for the completed
-  // change beside it proves nothing about another item's state, and an
-  // empty-collection claim in the same reply is still checked below.
-  const itemClaims = trackedItemStateClaims(reply);
-  if (itemClaims.length > 0) {
-    const actionsByName = new Map(
-      args.actions.map((action) => [
-        normalizeActionIdentifier(action.name),
-        action,
-      ]),
-    );
-    if (
-      !itemClaims.every((claim) =>
-        args.actionResults.some((result) =>
-          resultGroundsTrackedItemClaim(result, claim, actionsByName),
-        ),
-      )
-    )
-      return { verdict: "reject", kind: "tracked_item_state" };
-  }
-  if (claimsCompletion) return { verdict: "allow" };
   if (replyClaimsEmptyTrackedWorkState(reply)) {
     if (
       plannedReplyHasClaimGroundingReceipt({

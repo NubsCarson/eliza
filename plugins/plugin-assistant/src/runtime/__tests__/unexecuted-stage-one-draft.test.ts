@@ -140,22 +140,6 @@ describe("unexecuted Stage-1 draft", () => {
     expect(result.finalMessage).not.toBe(DRAFT);
   });
 
-  it("plans a draft that asserts a tracked item's state", async () => {
-    // A reminder's state with no read behind it.
-    const claim =
-      "Already handled. I could not find that bill reminder, so it is not coming up and there is nothing to cancel.";
-    const { result, order } = await runDraftTurn(
-      stageOneContext({
-        contexts: ["tasks"],
-        intents: ["cancel the bill reminder"],
-        reply: claim,
-      }),
-      acceptDraftWithoutWork(claim),
-    );
-    expect(order.slice(0, 2)).toEqual(["planner", "tool"]);
-    expect(result.finalMessage).toBe("Cancelled the bill reminder.");
-  });
-
   it("plans the request when judging the draft fails before output", async () => {
     let judged = 0;
     const { result, order } = await runDraftTurn(
