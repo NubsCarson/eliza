@@ -504,9 +504,7 @@ export class MessageTurnLifetime {
                 options.onPlanningAcknowledgment?.(text);
               }
             : undefined,
-          ...(options?.onResponseDecision
-            ? { onResponseDecision: options.onResponseDecision }
-            : {}),
+          onResponseDecision: options?.onResponseDecision,
           keepExistingResponses:
             options?.keepExistingResponses ??
             parseBooleanFromText(

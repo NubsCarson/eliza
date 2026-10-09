@@ -1,8 +1,8 @@
 /**
  * The host respond-decision signal on the real message pipeline (AgentRuntime +
  * SQLite; only the model surface is a deterministic registered handler). It
- * fires once when Stage 1 commits to a response, before delivery, never for an
- * ignored turn, and a failing host callback cannot fail the turn.
+ * fires once when Stage 1 commits to a response, before delivery, and never
+ * for an ignored turn.
  */
 
 import { describe, expect, it, vi } from "vitest";
@@ -56,33 +56,5 @@ describe("message respond-decision signal", () => {
     expect(result.didRespond).toBe(false);
     expect(delivered).toEqual([]);
     expect(onResponseDecision).not.toHaveBeenCalled();
-  });
-
-  it("delivers the reply when the host callback throws, reporting the failure", async () => {
-    const h = await createRealRuntimeHarness(
-      decision("RESPOND", "on the north lawn."),
-    );
-    const reportError = vi.spyOn(h.runtime, "reportError");
-    const delivered: string[] = [];
-    const result = await h.service.handleMessage(
-      h.runtime,
-      h.makeMessage(QUESTION),
-      async (content) => {
-        if (content.text) delivered.push(content.text);
-        return [];
-      },
-      {
-        onResponseDecision: () => {
-          throw new Error("typing endpoint unavailable");
-        },
-      },
-    );
-    expect(result.didRespond).toBe(true);
-    expect(delivered).toEqual(["on the north lawn."]);
-    expect(reportError).toHaveBeenCalledWith(
-      "MessageService.responseDecision",
-      expect.objectContaining({ message: "typing endpoint unavailable" }),
-      expect.objectContaining({ diagnosticOnly: true }),
-    );
   });
 });

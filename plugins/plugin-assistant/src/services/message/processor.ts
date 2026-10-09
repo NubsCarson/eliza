@@ -843,20 +843,8 @@ export class MessageProcessor {
                 opts.prepareReplyRecovery = prepare;
               },
               onStage1RespondDecision: () => {
-                if (stage1DecidedRespond) return;
                 stage1DecidedRespond = true;
-                if (!opts.onResponseDecision) return;
-                // error-policy:J7 a host presence signal (typing indicator)
-                // is diagnostic-only and cannot fail the committed turn.
-                void Promise.resolve()
-                  .then(opts.onResponseDecision)
-                  .catch((error) =>
-                    runtime.reportError(
-                      "MessageService.responseDecision",
-                      error,
-                      { roomId: message.roomId, diagnosticOnly: true },
-                    ),
-                  );
+                opts.onResponseDecision?.();
               },
             }),
           ),
