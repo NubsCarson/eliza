@@ -895,9 +895,6 @@ export async function collectV5PlannerCandidateActions(args: {
   intents?: readonly string[];
   /** Discover routable actions before Stage 1 has selected their contexts. */
   discoverActions?: boolean;
-  /** Admit only the explicit candidates and their families, plus the owners a
-   * matching direct route checks before replacing one of them. */
-  explicitOnly?: boolean;
   userRoles?: readonly RoleGateRole[];
   /** Out-param: normalized names and reasons for EXPLICIT stage-1 candidates
    * rejected by the owner-exclusive disclosure gate.
@@ -1197,7 +1194,7 @@ export async function collectV5PlannerCandidateActions(args: {
         })
         .map(({ action }) => action)
     : allRuntimeActions;
-  for (const action of args.explicitOnly ? [] : baseRuntimeActions) {
+  for (const action of baseRuntimeActions) {
     // Discovery uses the same declared contexts as an explicit candidate hint.
     // Role, disclosure, private-action, connector, and validation gates still run.
     await appendIfAllowed(
@@ -1328,13 +1325,6 @@ export async function collectV5PlannerCandidateActions(args: {
     )
       continue;
     const ownerNames = new Set(rule.actionNames.map(normalizeActionIdentifier));
-    // An explicit-only load skipped the catalog pass that would have admitted
-    // the owner under the routed contexts; check exactly that admission.
-    if (args.explicitOnly)
-      for (const name of ownerNames) {
-        const owner = actionsByNormalizedName.get(name);
-        if (owner) await appendIfAllowed(owner);
-      }
     const requiredTags = rule.requiredActionTags.map((tag) =>
       tag.trim().toLowerCase(),
     );
@@ -1366,28 +1356,6 @@ export async function collectV5PlannerCandidateActions(args: {
   return selectedActions.filter(
     (action) =>
       !replacedActionNames.has(normalizeActionIdentifier(action.name)),
-  );
-}
-
-/** An empty name list admits the complete authorized catalog under each
- * action's own discovery contexts; named requests stay explicit and admit only
- * the named operations and their families, still passing every gate. */
-export function collectFreshDiscoveryActions(args: {
-  runtime: IAgentRuntime;
-  /** Per-turn schema scope, as on collectV5PlannerCandidateActions: a fresh
-   * discovery load admits from the turn's scoped actions, not the registry. */
-  actions?: readonly Action[];
-  message: Memory;
-  state: State;
-  selectedContexts?: readonly AgentContext[];
-  userRoles?: readonly RoleGateRole[];
-  names: readonly string[];
-}): Promise<Action[]> {
-  const { names, ...admission } = args;
-  return collectV5PlannerCandidateActions(
-    names.length > 0
-      ? { ...admission, candidateActions: names, explicitOnly: true }
-      : { ...admission, discoverActions: true },
   );
 }
 

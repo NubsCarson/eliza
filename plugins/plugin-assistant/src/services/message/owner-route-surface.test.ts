@@ -8,10 +8,7 @@ import {
 } from "@elizaos/core";
 import { describe, expect, it } from "vitest";
 import { createOwnerReminderDirectRoutingRule } from "../../../../plugin-personal-assistant/src/lifeops/reminders/direct-routing";
-import {
-  collectFreshDiscoveryActions,
-  collectV5PlannerCandidateActions,
-} from "./action-surface";
+import { collectV5PlannerCandidateActions } from "./action-surface";
 import { collectPlannerTools } from "./planned-tool";
 
 const text = "Remind me here to stretch my shoulders in two minutes.";
@@ -57,7 +54,6 @@ function surface(
     validate: async () => true,
     handler: async () => ({ success: true }),
   };
-  const validated: string[] = [];
   runtime.actions = [
     ...(options.noOwner ? [] : promoteSubactionsToActions(owner)),
     ...promoteSubactionsToActions(trigger),
@@ -68,13 +64,7 @@ function surface(
       validate: async () => true,
       handler: async () => ({ success: true }),
     },
-  ].map((action: Action) => ({
-    ...action,
-    validate: async (...args: Parameters<Action["validate"]>) => {
-      validated.push(action.name);
-      return action.validate(...args);
-    },
-  }));
+  ];
   registerDirectActionRoutingRule(
     runtime,
     createOwnerReminderDirectRoutingRule(),
@@ -89,7 +79,6 @@ function surface(
     candidateActions: ["OWNER_REMINDERS", "TRIGGER"],
     intents: ["create a 2-minute reminder to stretch shoulders in this room"],
     userRoles: ["OWNER" as const],
-    validated,
   };
 }
 function toolNames(actions: Action[]) {
@@ -192,13 +181,13 @@ describe("owner route survives fallback candidate seeding", () => {
   it("keeps replacement on a DISCOVER_ACTIONS catalog refresh", async () => {
     const { runtime, message, state, selectedContexts, userRoles } = surface();
     const fresh = (
-      await collectFreshDiscoveryActions({
+      await collectV5PlannerCandidateActions({
         runtime,
         message,
         state,
         selectedContexts,
         userRoles,
-        names: [],
+        discoverActions: true,
       })
     ).map((action) => action.name);
     expect(fresh).toContain("OWNER_REMINDERS_CREATE");
@@ -210,44 +199,6 @@ describe("owner route survives fallback candidate seeding", () => {
       "TRIGGER_UPDATE",
     ])
       expect(fresh).not.toContain(name);
-  });
-
-  it("validates only the operations a named load admits", async () => {
-    const { runtime, message, state, selectedContexts, userRoles, validated } =
-      surface();
-    const named = (
-      await collectFreshDiscoveryActions({
-        runtime,
-        message,
-        state,
-        selectedContexts,
-        userRoles,
-        names: ["TRIGGER_UPDATE"],
-      })
-    ).map((action) => action.name);
-    // A reminder request keeps its owner route beside the named sibling.
-    expect(named).toEqual(["TRIGGER_UPDATE", "OWNER_REMINDERS"]);
-    expect(validated).toEqual(named);
-  });
-
-  it("admits a named family with its children", async () => {
-    const { runtime, message, state, selectedContexts, userRoles, validated } =
-      surface();
-    message.content.text = "check my automations";
-    const named = (
-      await collectFreshDiscoveryActions({
-        runtime,
-        message,
-        state,
-        selectedContexts,
-        userRoles,
-        names: ["TRIGGER"],
-      })
-    ).map((action) => action.name);
-    expect(named).toEqual(
-      expect.arrayContaining(["TRIGGER", "TRIGGER_CREATE", "TRIGGER_UPDATE"]),
-    );
-    expect(validated).not.toContain("OTHER_WORK");
   });
 
   it("cannot use owner replacement to override actor gates", async () => {
