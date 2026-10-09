@@ -173,6 +173,7 @@ function domainLabel(domain: GroundedReplyDomain): string {
 function groundedReplyInstructions(
   args: RenderGroundedActionReplyArgs,
   characterVoice: string,
+  replyOwner: "action" | "planner",
 ): string[] {
   return [
     `Write the assistant's user-facing reply for a ${domainLabel(args.domain)} interaction.`,
@@ -190,7 +191,7 @@ function groundedReplyInstructions(
         ]
       : []),
     ...(args.additionalRules ?? []),
-    "Return only the reply text.",
+    ...(replyOwner === "action" ? ["Return only the reply text."] : []),
   ];
 }
 
@@ -212,7 +213,7 @@ async function renderGroundedActionReplyText(
     : "";
 
   const prompt = [
-    ...groundedReplyInstructions(args, characterVoice),
+    ...groundedReplyInstructions(args, characterVoice, "action"),
     "",
     `Domain: ${args.domain}`,
     `Scenario: ${args.scenario}`,
@@ -264,18 +265,26 @@ export async function renderGroundedActionReply(
       args.domain === "lifeops" &&
       getActionReplyOwner(args.message.id) === "planner"
     ) {
-      // The owning planner already carries the turn's conversation/context,
-      // source-restoration protocol, the current message, the character's
-      // system, bio and chat style, and its own reply rules. Preserve every
-      // action-specific fact/rule here, without rebuilding all room memories
-      // for a second reply model or repeating what the planner already holds.
+      // The owning planner already carries the turn's conversation/context and
+      // source-restoration protocol. Preserve every action-specific fact/rule
+      // here, without rebuilding all room memories for a second reply model.
       // Other domains and callers retain the existing standalone renderer.
+      const characterVoice = args.preferCharacterVoice
+        ? buildCharacterVoiceContext(args.runtime)
+        : "";
       return {
         kind: "deferred",
         grounding: stringifyPromptValue({
+          domain: args.domain,
           scenario: args.scenario,
+          currentUserMessage: args.message.content.text ?? "",
           intent: args.intent,
-          instructions: args.additionalRules ?? [],
+          instructions: groundedReplyInstructions(
+            args,
+            characterVoice,
+            "planner",
+          ),
+          characterVoice,
           context: args.context ?? {},
           canonicalFallback: args.fallback,
         }),
