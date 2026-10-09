@@ -241,8 +241,8 @@ function readOp(params: Record<string, unknown>): TaskOp | null {
  * The user's actual words for every fallback that reads the inbound message as
  * request/task text. `hardenIncomingUserMessage` wraps external messages'
  * content.text IN PLACE in the security envelope, so a raw read stores and
- * echoes the armor instead of the request: a task's originalRequest then
- * persists the whole envelope.
+ * echoes the armor instead of the request (live leak tj-2dc95f75456876,
+ * task e7312d73's originalRequest persisted the whole envelope).
  */
 function requestText(message: Memory): string {
   if (typeof message.content === "string") return message.content;
@@ -254,12 +254,13 @@ function requestText(message: Memory): string {
  * reads it from the tool turn) while `text`/`userFacingText` carry ONLY a
  * short human line that is safe to reach chat verbatim — a redirect
  * instruction in the diagnostic text gets promoted to canonical user-facing
- * copy by the settle wrapper and shipped word-for-word (the whole "Refused
- * to spawn…" envelope then replaces the evaluator's human reply).
- * `awaitingUserInput` marks the refusal as a deliberate pause for direction,
- * not an unresolved failure, so when the planner follows `plannerGuidance`
- * (e.g. WEB_FETCH on a bare link) the successful read owns the turn's reply
- * instead of being overridden by the failure authority.
+ * copy by the settle wrapper and shipped word-for-word (live leak
+ * tj-f1e0716132eb14: the whole "Refused to spawn…" envelope replaced the
+ * evaluator's human reply). `awaitingUserInput` marks the refusal as a
+ * deliberate pause for direction, not an unresolved failure, so when the
+ * planner follows `plannerGuidance` (e.g. WEB_FETCH on a bare link) the
+ * successful read owns the turn's reply instead of being overridden by the
+ * failure authority.
  */
 function spawnRefusalResult(
   code: "EMPTY_TASK_PROMPT" | "LINK_SHARE_NOT_A_TASK",
@@ -2313,8 +2314,8 @@ async function runSpawnAgent(
     // task record a runtime restart orphans the live session SILENTLY: the
     // sub-agent's work may finish on disk, but the "result will arrive as a
     // follow-up" promise below dies with the process and nothing resumes or
-    // relays: the session builds its artifact, a restart kills the relay,
-    // and no record exists to recover it.
+    // relays (observed live 2026-08-16: the session built its artifact,
+    // a restart killed the relay, and no record existed to recover it).
     // create-path tasks persist their owner BEFORE the first prompt;
     // spawn_agent mirrors that contract post-spawn. Only user-originated
     // top-level spawns mint a record — router respawns and swarm children
@@ -2890,7 +2891,9 @@ function textValue(value: unknown): string | undefined {
  * Sentinel words a weak planner emits for an *absent* structural id filter
  * ("no project", "no session"). Left as-is they become a literal filter — a
  * task query for a project/session named "none" matches nothing — and leak
- * into the reply as "project none" / "that session". Only structural id
+ * into the reply as "project none" / "that session" (live 2026-08-10: a
+ * rhetorical "any burning fires?" routed to TASKS with `projectId:"none"`,
+ * answered shaw with the reconstructed junk filter). Only structural id
  * filters normalize these; a free-text `search` term is never coerced.
  */
 const ABSENT_FILTER_SENTINELS = new Set([
@@ -3149,8 +3152,8 @@ function taskMatchesSearch(task: TaskThreadDto, search: string): boolean {
     .toLowerCase();
   if (haystack.includes(needle)) return true;
   // Token-AND fallback: planner-composed searches are noun phrases in the
-  // planner's word order ("todo app"), while the stored title carries the
-  // user's ("app for todos") — a whole-phrase substring miss then
+  // planner's word order ("nubs website"), while the stored title carries the
+  // user's ("personal website for nubs") — a whole-phrase substring miss then
   // reads as "no task exists" against a store that plainly holds it (observed
   // live). Every whitespace token present somewhere in the haystack matches.
   const tokens = needle.split(/\s+/).filter((token) => token.length > 0);
@@ -3269,9 +3272,11 @@ export function hasDistinctSlugIdentity(a: string, b: string): boolean {
  * only anchors ONE user request; a status-shaped follow-up ("so is my site
  * done?? where can i see it") arrives as a NEW message, the planner re-composes
  * a near-identical goal, and a duplicate agent spawns against work that is
- * already in flight or parked validating. When a non-terminal task or session
- * with a near-identical goal exists, report it instead of spawning; explicit
- * "again/fresh/retry" phrasing bypasses the guard.
+ * already in flight or parked validating (observed live: "Nubs mechanical
+ * keyboard site" re-spawned while the original build task sat `validating`,
+ * then zombied). When a non-terminal task or session with a near-identical
+ * goal exists, report it instead of spawning; explicit "again/fresh/retry"
+ * phrasing bypasses the guard.
  */
 async function findNearDuplicateInFlightWork(args: {
   runtime: IAgentRuntime;
@@ -4316,9 +4321,9 @@ function parseLabels(input: unknown): string[] {
 /**
  * Create an issue with labels applied as a SEPARATE best-effort step. Labels
  * on GitHub's create call require push/triage access, so a read-tier token
- * fails the ENTIRE creation over a decoration (a good issue dies on "You do
- * not have permission to create labels"). Title and body always land; a label
- * failure degrades to a short note.
+ * fails the ENTIRE creation over a decoration (live incident 2026-08-10: a
+ * good issue died on "You do not have permission to create labels"). Title
+ * and body always land; a label failure degrades to a short note.
  */
 export async function createIssueWithBestEffortLabels(
   service: CodingWorkspaceService,
@@ -4529,7 +4534,7 @@ async function handleIssueAction(
         if (callback) await callback({ text: commentedText });
         // Settled like create/list/get: the callback is the sole delivery, so
         // the planner does not append a second "done, commented" bubble
-        // (same class as the create paths).
+        // (live double-message 2026-08-10, same class as the create paths).
         return {
           success: true,
           text: commentedText,
@@ -4602,7 +4607,8 @@ async function handleIssueAction(
   } catch (error) {
     // error-policy:J1 issue-operation boundary → in-voice user line +
     // structured failure. The raw provider message stays planner/log-facing
-    // only: API JSON and docs links do not belong in chat.
+    // only: shipping API JSON and docs links to chat was the 2026-08-10
+    // incident's second half.
     const errorMessage = error instanceof Error ? error.message : String(error);
     if (callback)
       await callback({ text: issueFailureReply(repo, errorMessage) });
@@ -5209,7 +5215,9 @@ async function settleTasksOperation(args: {
   // out of the canonical callback so the planner composes the answer instead of
   // shipping the raw tool text. Covers the GitHub-issue reads (#18248) AND the
   // orchestrator reads that share the same "no visible callback" contract —
-  // list_agents/history/share — whose internal text otherwise leaks verbatim.
+  // list_agents/history/share — whose internal text otherwise leaks verbatim
+  // (live 2026-08-10: a status-y ask routed to list_agents shipped
+  // "No active task agents. Use TASKS { action: \"create\" }..." to chat).
   // An accepted create or spawn_agent is an async handoff with the same
   // contract: its text states the delegation to the planner, and the model
   // phrases the turn's ack.
@@ -5273,9 +5281,9 @@ async function settleTasksOperation(args: {
   // never the `verifiedUserFacing` do-not-paraphrase license: that license
   // outranks the evaluator's own reply at the terminal boundary, and granting
   // it to an undelivered failure shipped the LINK_SHARE_NOT_A_TASK redirect
-  // envelope to chat word-for-word OVER the evaluator's correct human line.
-  // Receipt binding follows the license: a failed receipt proves nothing the
-  // exact text is entitled to claim.
+  // envelope to chat word-for-word OVER the evaluator's correct human line
+  // (live tj-f1e0716132eb14). Receipt binding follows the license: a failed
+  // receipt proves nothing the exact text is entitled to claim.
   const effectResult: ActionResult = {
     ...result,
     effectReceipts: [receipt],
