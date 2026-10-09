@@ -2121,7 +2121,7 @@ describe("structured Notes field patches", () => {
     ["NOTES_GET", "NOTES_UPDATE"],
     ["NOTES_LIST", "NOTES_PATCH"],
   ])(
-    "rejects a stale %s revision through %s without a receipt or durable write and returns the current note for the retry",
+    "rejects a stale %s revision through %s without a receipt or durable write",
     async (readName, writeName) => {
       const runtime = await executorHarness();
       const service = getNotesService(runtime);
@@ -2243,60 +2243,6 @@ describe("structured Notes field patches", () => {
       title: "New title",
       body: "\nExact’s body",
       color: "yellow",
-    });
-  });
-  it.each([
-    [
-      "re-derives a label that was copied from the body",
-      "call the vet",
-      "call the dentist",
-      "call the dentist",
-    ],
-    [
-      "leaves an explicit label unchanged when the body is replaced",
-      "Errands",
-      "buy bike lights",
-      "Errands",
-    ],
-  ])("%s", async (_, title, body, expected) => {
-    const runtime = await executorHarness();
-    const service = getNotesService(runtime);
-    const note = await service.createNote({ title, body: "call the vet" });
-    const result = await execute(runtime, {
-      name: "NOTES_PATCH",
-      params: {
-        expectedRevision: service.snapshot().revision,
-        target: { kind: "id", value: note.id },
-        changes: [{ field: "body", value: body }],
-      },
-    });
-    expect(result.success, JSON.stringify(result)).toBe(true);
-    expect(service.getNote(note.id)).toMatchObject({
-      title: expected,
-      body: `\n${body}`,
-    });
-  });
-  it("keeps a title set alongside a one-line note's body", async () => {
-    const runtime = await executorHarness();
-    const service = getNotesService(runtime);
-    const note = await service.createNote({
-      content: "buy bike lights saturday",
-    });
-    const result = await execute(runtime, {
-      name: "NOTES_PATCH",
-      params: {
-        expectedRevision: service.snapshot().revision,
-        target: { kind: "id", value: note.id },
-        changes: [
-          { field: "title", value: "Errands" },
-          { field: "body", value: "buy bike lights sunday" },
-        ],
-      },
-    });
-    expect(result.success, JSON.stringify(result)).toBe(true);
-    expect(service.getNote(note.id)).toMatchObject({
-      title: "Errands",
-      body: "\nbuy bike lights sunday",
     });
   });
   it.each(

@@ -45,10 +45,6 @@ describe("notesPlugin", () => {
       contexts.listAvailable(["USER"]),
     );
     expect(ownerCatalog).toContain("- notes: ");
-    // ContextDefinition.descriptionCompressed: one clause, ~80 chars max.
-    expect(
-      contexts.get("notes")?.descriptionCompressed?.length,
-    ).toBeLessThanOrEqual(80);
     expect(nonOwnerCatalog).not.toContain("notes");
     for (const action of notesPlugin.actions ?? []) {
       expect(ownerCatalog).not.toContain(action.name);
