@@ -282,16 +282,12 @@ async function updateNoteResult(
       ].includes(error.code)
     ) {
       const rejected = failure(error.message, error.code);
-      const coaching = {
-        ...rejected,
-        data: { ...rejected.data, coachingFailure: true },
-      };
-      if (error.code !== "NOTES_EDIT_CONFLICT") return coaching;
-      // A conflict asks for a fresh read; answer it here with the complete
-      // current note and the revision of the same snapshot.
+      // Correcting any of these needs the current note, so answer with the
+      // complete note and the revision of the same snapshot.
       const snapshot = service.snapshot();
       return {
-        ...coaching,
+        ...rejected,
+        data: { ...rejected.data, coachingFailure: true },
         promptData: committed({
           notes: [service.getNote(error.context?.noteId, snapshot)],
           notesRevision: snapshot.revision,

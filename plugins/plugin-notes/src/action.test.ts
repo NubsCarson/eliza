@@ -1962,7 +1962,7 @@ describe("literal Notes edits", () => {
     async (oldText, newText, body, code) => {
       const runtime = await executorHarness();
       const service = getNotesService(runtime);
-      await service.createNote({ title: "Exact title", body });
+      const note = await service.createNote({ title: "Exact title", body });
       const before = service.snapshot();
       const result = await execute(runtime, {
         name: "NOTES_UPDATE",
@@ -1976,6 +1976,39 @@ describe("literal Notes edits", () => {
       expect(result.data?.coachingFailure).toBe(true);
       expect(result.effectReceipts).toBeUndefined();
       expect(service.snapshot()).toEqual(before);
+      expect(result.promptData?.notes).toEqual([projectNoteForModel(note)]);
+      expect(result.promptData?.notesRevision).toBe(before.revision);
+    },
+  );
+
+  it.each(["noteId", "content"] as const)(
+    "answers a replacement without a revision with the %s target's note, so one retry applies",
+    async (selector) => {
+      const runtime = await executorHarness();
+      const service = getNotesService(runtime);
+      const note = await service.createNote({ content: "Pack lights" });
+      const replacement = {
+        [selector]: selector === "noteId" ? note.id : note.title,
+        replacementContent: "Pack lights\nBring a helmet",
+      };
+      const rejected = await execute(runtime, {
+        name: "NOTES_UPDATE",
+        params: replacement,
+      });
+      expect(rejected).toMatchObject({
+        success: false,
+        data: { error: "NOTES_EDIT_REVISION_REQUIRED", coachingFailure: true },
+      });
+      expect(rejected.promptData?.notes).toEqual([projectNoteForModel(note)]);
+      const retried = await execute(runtime, {
+        name: "NOTES_UPDATE",
+        params: {
+          ...replacement,
+          expectedRevision: rejected.promptData?.notesRevision,
+        },
+      });
+      expect(retried.success, JSON.stringify(retried)).toBe(true);
+      expect(service.getNote(note.id).body).toBe("\nBring a helmet");
     },
   );
 
