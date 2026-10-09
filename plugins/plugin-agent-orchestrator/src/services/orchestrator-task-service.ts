@@ -5762,7 +5762,7 @@ export class OrchestratorTaskService extends Service {
       sessionId,
       instruction,
       "validation_failed",
-      { userInput: true },
+      true,
     );
     if (!sent) throw new Error("Failed to send retry instruction");
     if (planRevision) {
@@ -6826,7 +6826,7 @@ export class OrchestratorTaskService extends Service {
     sessionId: string,
     message: string,
     reason: GoalFollowUpReason = "user_message",
-    opts: { userInput?: boolean } = {},
+    userInput = reason === "user_message",
   ): Promise<boolean> {
     const doc = await this.store.getTask(taskId);
     if (!doc) return false;
@@ -6854,7 +6854,6 @@ export class OrchestratorTaskService extends Service {
       // retry turn), is user input. The verifier's corrective and resume
       // prompts are the orchestrator's own: a result the router already
       // relayed is not relayed again for them.
-      const userInput = opts.userInput ?? reason === "user_message";
       await acp.sendToSession(
         sessionId,
         followUp,
