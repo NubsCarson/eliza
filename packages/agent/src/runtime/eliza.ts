@@ -5581,6 +5581,10 @@ export async function startEliza(
     await registerRemoteSigningIfEnabled();
     await syncRemoteCapabilityPluginsIfAvailable();
     await applyPluginRoleGatingIfAvailable();
+    // #12087 Item 19: now that every plugin's actions are registered, warn about
+    // ACTION_ROLE_POLICY keys that match no action name/simile (a silently-inert
+    // policy, usually from an action rename after the operator wrote the policy).
+    warnOnUnmatchedActionRolePolicyKeys(runtime.actions ?? []);
     await registerConversationProximityProvider();
     // Probe the embedding dimension BEFORE seeding bundled documents (#8769).
     // The deferred plugin waves above register the cloud TEXT_EMBEDDING handler
@@ -5681,11 +5685,6 @@ export async function startEliza(
     await registerWebFetchActionIfEnabled();
     abortSignal.throwIfAborted();
     await registerWebSearchActionIfEnabled();
-    // #12087 Item 19: after the last action registration (the keyless
-    // WEB_SEARCH/WEB_FETCH fallbacks above included), warn about
-    // ACTION_ROLE_POLICY keys that match no action name (a silently-inert
-    // policy, usually from an action rename after the operator wrote it).
-    warnOnUnmatchedActionRolePolicyKeys(runtime.actions ?? []);
     bootTimer.lap("deferred:post-init");
     const autonomyLoopEnabled = isAutonomyEnabled();
     await startAutonomyServiceIfEnabled(true);
