@@ -395,11 +395,13 @@ async function scenario(label: string, withApprovals = false) {
         if (options.paused) {
           expect(receipt.success).toBe(false);
           const data = record(receipt.data);
-          expect(data.awaitingUserInput).toBe(true);
-          expect(data.requiresInput).toBe(true);
           expect(committed).toHaveLength(0);
           if (options.paused === "stale-source") {
-            expect(data.error).toBe("CALENDAR_NOTE_SOURCE_CONFLICT");
+            expect(data).toMatchObject({
+              error: "CALENDAR_NOTE_SOURCE_CONFLICT",
+              invalidParameterNames: ["details.sourceNote"],
+            });
+            expect(data.awaitingUserInput).toBeUndefined();
             expect(
               effects.some(
                 (effect) =>
@@ -409,6 +411,8 @@ async function scenario(label: string, withApprovals = false) {
               ),
             ).toBe(true);
           } else {
+            expect(data.awaitingUserInput).toBe(true);
+            expect(data.requiresInput).toBe(true);
             expect(effects.some((effect) => effect.outcome === "noop")).toBe(
               true,
             );

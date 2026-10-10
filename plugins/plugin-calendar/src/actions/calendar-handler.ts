@@ -1183,6 +1183,9 @@ export function rejectedArgumentForCalendarServiceError(
       return "details.notifyAttendees";
     case "ELIZA_CALENDAR_RECURRENCE_UNSUPPORTED":
       return "details.recurrence";
+    case "CALENDAR_NOTE_SOURCE_CONFLICT":
+    case "CALENDAR_NOTE_SOURCE_INVALID":
+      return "details.sourceNote";
     default:
       return undefined;
   }
@@ -7103,13 +7106,17 @@ const calendarAction: CalendarHandlerAction = {
         data: toActionData(feed),
       });
     } catch (error) {
-      // error-policy:J1 Source and local-time rejections require user input before dispatch.
+      // error-policy:J1 A local-time rejection needs the user's choice. A refused note
+      // reference is a planner argument that a fresh Notes read or its omission repairs.
       if (
         error instanceof ElizaError &&
         (error.code === "CALENDAR_NOTE_SOURCE_CONFLICT" ||
           error.code === "CALENDAR_NOTE_SOURCE_INVALID" ||
           error instanceof CalendarLocalTimeError)
       ) {
+        const rejectedArgument = rejectedArgumentForCalendarServiceError(
+          error.code,
+        );
         return respond({
           success: false,
           text: error.message,
@@ -7117,11 +7124,19 @@ const calendarAction: CalendarHandlerAction = {
             actionName: "CALENDAR",
             subaction,
             error: error.code,
-            ...(error instanceof CalendarLocalTimeError
-              ? { timeClarification: error.context }
-              : {}),
-            requiresInput: true,
-            awaitingUserInput: true,
+            ...(rejectedArgument
+              ? {
+                  coachingFailure: true,
+                  parameterErrors: [
+                    { path: rejectedArgument, message: error.message },
+                  ],
+                  invalidParameterNames: [rejectedArgument],
+                }
+              : {
+                  timeClarification: error.context,
+                  requiresInput: true,
+                  awaitingUserInput: true,
+                }),
             retryable: false,
           },
           effectReceipt: calendarFailedReceipt({
