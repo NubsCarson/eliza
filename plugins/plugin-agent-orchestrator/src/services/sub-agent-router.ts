@@ -1818,6 +1818,9 @@ export class SubAgentRouter extends Service {
           ? (sessionMeta.workdirRoute as Record<string, unknown>)
           : undefined;
       const sessionRouteId = pickPlainString(sessionMeta?.workdirRouteId);
+      // The relay triggers a turn in the target room, and the turn reads the
+      // room's channel type from its trigger as it does from a connector post.
+      const targetRoom = await this.runtime.getRoom(target.roomId);
       const memory: Memory = {
         id: randomUUID() as UUID,
         entityId: subAgentEntityId,
@@ -1827,6 +1830,7 @@ export class SubAgentRouter extends Service {
         content: {
           text,
           source: ACPX_ROUTER_SOURCE,
+          ...(targetRoom?.type ? { channelType: targetRoom.type } : {}),
           ...(origin.parentMessageId
             ? { inReplyTo: origin.parentMessageId }
             : {}),

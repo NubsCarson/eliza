@@ -109,6 +109,7 @@ function makeRuntime(
       return undefined;
     },
     createEntity: vi.fn(async () => true),
+    getRoom: vi.fn(async () => null),
     addParticipant: vi.fn(async () => true),
     getEntitiesForRoom: vi.fn(async () => []),
     deleteParticipants: vi.fn(async () => true),
