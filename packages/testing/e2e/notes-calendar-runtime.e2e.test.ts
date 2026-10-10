@@ -741,25 +741,6 @@ test("NOTE-14 runtime: content-bound note becomes one event and stale source can
   );
   expect(await s.events()).toEqual(rows);
   expect((await s.notes()).bytes).toEqual(revisedNotes.bytes);
-  const foreignSource = { ...refreshedSource, agentId: randomUUID() };
-  await s.turn(
-    `Schedule Ada review from note ${note.id} on ${date}, 12:00–12:30 America/Los_Angeles.`,
-    "CALENDAR",
-    calendarArgs(
-      "Ada review",
-      description,
-      staleStart,
-      staleEnd,
-      foreignSource,
-    ),
-    "That source reference belongs to another agent. Nothing was created.",
-    {
-      paused: "stale-source",
-      extraction: extraction("Ada review", description, staleStart, staleEnd),
-    },
-  );
-  expect(await s.events()).toEqual(rows);
-  expect((await s.notes()).bytes).toEqual(revisedNotes.bytes);
   await s.turn(
     `Delete only the note whose exact body is: ${replacement}`,
     "NOTES_DELETE",
@@ -773,6 +754,8 @@ test("NOTE-14 runtime: content-bound note becomes one event and stale source can
   expect(afterDelete.parsed.notes).toEqual(
     before.parsed.notes.filter((entry) => entry.id !== note.id),
   );
+  // Local rule (upstream refuses): a reference to no saved note links nothing,
+  // so the event is still created and the dropped link is reported.
   await s.turn(
     `Create Ada review from the previously read note ${note.id} on ${date}, 12:00–12:30 America/Los_Angeles. Preserve the old description.`,
     "CALENDAR",
@@ -783,13 +766,18 @@ test("NOTE-14 runtime: content-bound note becomes one event and stale source can
       staleEnd,
       refreshedSource,
     ),
-    "The source note is unavailable. Nothing was created.",
+    "Created Ada review for October 8, 2030, 12:00–12:30 America/Los_Angeles. That note no longer exists, so the event is not linked to it.",
     {
-      paused: "stale-source",
       extraction: extraction("Ada review", description, staleStart, staleEnd),
+      inspect: (receipt) =>
+        expect(record(receipt.data).sourceNoteNotLinked).toBe(note.id),
     },
   );
-  expect(await s.events()).toEqual(rows);
+  const unlinked = (await s.events()).filter((row) => row.id !== rows[0].id);
+  expect(unlinked).toHaveLength(1);
+  expect(
+    JSON.parse(String(unlinked[0].metadata_json)).sourceNote,
+  ).toBeUndefined();
   expect((await s.notes()).bytes).toEqual(afterDelete.bytes);
   const calendar = s.runtime.getService<CalendarService>(
     CalendarService.serviceType,
@@ -827,7 +815,9 @@ test("NOTE-14 runtime: content-bound note becomes one event and stale source can
   expect(
     (await calendar.getCalendarEventById(savedEvent.id))?.metadata,
   ).toEqual(expectedMetadata);
-  const refreshedRows = await s.events();
+  const refreshedRows = (await s.events()).filter(
+    (row) => row.id !== unlinked[0].id,
+  );
   expect(refreshedRows).toHaveLength(1);
   expect(JSON.parse(String(refreshedRows[0].metadata_json))).toEqual(
     expectedMetadata,

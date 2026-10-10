@@ -6066,6 +6066,21 @@ export class CalendarService extends Service {
     return this.repo.getCalendarEventById(this.agentId(), normalized);
   }
 
+  /**
+   * Local rule (upstream refuses): true when the reference names another agent
+   * or a note this agent's Notes lacks; without Notes, dispatch still refuses.
+   */
+  isInventedNoteSource(source: CalendarNoteSourceReference): boolean {
+    if (source.agentId !== this.agentId()) return true;
+    const notes = this.runtime.getService<
+      Service & { listNotes(): Array<{ id: string }> }
+    >("notes");
+    return (
+      notes !== null &&
+      !notes.listNotes().some((note) => note.id === source.noteId)
+    );
+  }
+
   private async validateNoteSource(
     request: CreateLifeOpsCalendarEventRequest,
   ): Promise<void> {

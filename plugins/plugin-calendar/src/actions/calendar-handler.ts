@@ -5809,6 +5809,13 @@ const calendarAction: CalendarHandlerAction = {
             },
           });
         }
+        // Local rule (upstream refuses): planners attach made-up sourceNote
+        // values to plain creates; create those events unlinked and report it.
+        const sourceNoteNotLinked =
+          request.sourceNote && service.isInventedNoteSource(request.sourceNote)
+            ? request.sourceNote.noteId
+            : undefined;
+        if (sourceNoteNotLinked) delete request.sourceNote;
         const requestToApprove = await service.prepareCalendarEventCreate(
           INTERNAL_URL,
           request,
@@ -5939,6 +5946,7 @@ const calendarAction: CalendarHandlerAction = {
               approvalRequired: false,
               event: createdEvent,
               ...(attendeesNotAdded.length > 0 ? { attendeesNotAdded } : {}),
+              ...(sourceNoteNotLinked ? { sourceNoteNotLinked } : {}),
               ...(travelBuffer ? { travelBuffer } : {}),
             },
           });
@@ -5952,11 +5960,20 @@ const calendarAction: CalendarHandlerAction = {
         return respond({
           success: true,
           // The approval card is this path's whole reply, so it names the
-          // guests left off itself.
-          text:
-            attendeesNotAdded.length > 0
-              ? `${approval.text}\nNot added as a guest because the request did not give a usable address: ${attendeesNotAdded.join(", ")}.`
-              : approval.text,
+          // guests and the note link left off itself.
+          text: [
+            approval.text,
+            ...(attendeesNotAdded.length > 0
+              ? [
+                  `Not added as a guest because the request did not give a usable address: ${attendeesNotAdded.join(", ")}.`,
+                ]
+              : []),
+            ...(sourceNoteNotLinked
+              ? [
+                  `Not linked to note ${sourceNoteNotLinked} because no saved note matches that reference.`,
+                ]
+              : []),
+          ].join("\n"),
           interaction: true,
           effectReceipt: calendarApprovalReceipt(approval),
           data: {
@@ -5966,6 +5983,7 @@ const calendarAction: CalendarHandlerAction = {
             approvalRequestId: approval.requestId,
             approvalState: approval.state,
             request: requestToApprove,
+            ...(sourceNoteNotLinked ? { sourceNoteNotLinked } : {}),
             ...(travelBuffer ? { travelBuffer } : {}),
           },
         });
