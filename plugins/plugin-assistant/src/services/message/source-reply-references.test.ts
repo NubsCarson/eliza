@@ -262,6 +262,8 @@ describe("stored source-backed reply references", () => {
   });
   it("follows an earlier quote chain once without relabeling its speakers", () => {
     const f = fixture();
+    // A quote copies the reply's text, never the web-read note shown after it.
+    f.reply.content.webSources = [{ url: "https://wttr.in/Oslo?format=j1" }];
     const first = completionContextSources(f.contextFor([f.original, f.reply]));
     const priorReply = must(
       first.sources.find((s) => s.event.id === "history:reply"),

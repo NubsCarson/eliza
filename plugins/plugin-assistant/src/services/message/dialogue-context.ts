@@ -1,5 +1,6 @@
 import type {
   ContextEvent,
+  ContextObjectPromptSegment,
   IAgentRuntime,
   Memory,
   ProviderResult,
@@ -121,6 +122,14 @@ export function webReadsNote(memory: Memory): string {
     return [];
   });
   return named.length > 0 ? ` [${named.join("; ")}]` : "";
+}
+
+/** Quotes copy a reply's dialogue text, never the web-read note shown after it. */
+export function quotableDialogue(segment: ContextObjectPromptSegment): string {
+  const note = segment.metadata?.webReadsNote;
+  return typeof note === "string" && note && segment.content.endsWith(note)
+    ? segment.content.slice(0, -note.length)
+    : segment.content;
 }
 
 export function verifiedCrossRoomContent(memory: Memory): string {
@@ -360,7 +369,7 @@ export function appendPriorDialogueEvents(
     // Context presentation trims the boundary; validate the stored exact text
     // first, then bind the read hint to this displayed representation.
     const sourceReplyReferences = storedReferences
-      ? { ...storedReferences, replySha256: sourceReplyTextHash(text + note) }
+      ? { ...storedReferences, replySha256: sourceReplyTextHash(text) }
       : undefined;
     events.push({
       id: `history:${memory.id}`,
@@ -380,6 +389,7 @@ export function appendPriorDialogueEvents(
           roomId: memory.roomId,
           entityId: memory.entityId,
           speakerName: speakerName ?? (isOwnReply ? "assistant" : "user"),
+          ...(note ? { webReadsNote: note } : {}),
           ...(sourceReplyReferences ? { sourceReplyReferences } : {}),
           ...(originalText !== undefined
             ? { originalTextSha256: sourceReplyTextHash(originalText) }
