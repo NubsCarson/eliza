@@ -161,22 +161,6 @@ async function drain(runtime: AgentRuntime) {
   }
   throw new Error("Memory jobs did not settle");
 }
-function evidencePageBytes(runtime: AgentRuntime, bytes: number) {
-  vi.spyOn(runtime, "getSetting").mockImplementation((key) =>
-    key === "MEMORY_EVIDENCE_BATCH_BYTES" ? String(bytes) : null,
-  );
-}
-/** One source per evidence page: room for the largest of `rows`, not for two. */
-function onePageBudget(runtime: AgentRuntime, rows: Memory[]) {
-  evidencePageBytes(
-    runtime,
-    Math.max(
-      ...rows.map(
-        (row) => new TextEncoder().encode(JSON.stringify(row)).byteLength,
-      ),
-    ) + 1,
-  );
-}
 
 function retentionAnswer(
   prompt: string,
@@ -528,7 +512,15 @@ describe("durable background memory", () => {
       unique: false,
       includeEmbedding: false,
     });
-    onePageBudget(runtime, stored);
+    const budget =
+      Math.max(
+        ...stored.map(
+          (row) => new TextEncoder().encode(JSON.stringify(row)).byteLength,
+        ),
+      ) + 1;
+    vi.spyOn(runtime, "getSetting").mockImplementation((key) =>
+      key === "MEMORY_EVIDENCE_BATCH_BYTES" ? String(budget) : null,
+    );
     const process = vi.fn(async () => undefined);
     runtime.registerEvaluator(evaluator(process));
     // One more than the worker's maxFailures: parking must not auto-pause.
@@ -752,7 +744,9 @@ describe("durable background memory", () => {
   it("reviews one bounded window of a longer backlog per job", async () => {
     const { runtime, service, message } = await setup();
     // One evidence page per job keeps the window arithmetic exact.
-    evidencePageBytes(runtime, 64 * 1024 * 1024);
+    vi.spyOn(runtime, "getSetting").mockImplementation((key) =>
+      key === "MEMORY_EVIDENCE_BATCH_BYTES" ? String(64 * 1024 * 1024) : null,
+    );
     runtime.registerEvaluator(historyRetentionEvaluator);
     for (let i = 0; i < HISTORY_RETENTION_REVIEW_WINDOW + 30; i++)
       await runtime.upsertMemory(
@@ -1892,7 +1886,15 @@ describe("durable background memory", () => {
       unique: false,
       includeEmbedding: false,
     });
-    onePageBudget(runtime, stored);
+    const budget =
+      Math.max(
+        ...stored.map(
+          (row) => new TextEncoder().encode(JSON.stringify(row)).byteLength,
+        ),
+      ) + 1;
+    vi.spyOn(runtime, "getSetting").mockImplementation((key) =>
+      key === "MEMORY_EVIDENCE_BATCH_BYTES" ? String(budget) : null,
+    );
     runtime.registerEvaluator(relationshipEvaluator);
     runtime.registerEvaluator(successEvaluator);
     const prompts: string[] = [];
