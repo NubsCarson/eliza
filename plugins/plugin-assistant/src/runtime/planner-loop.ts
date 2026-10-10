@@ -5516,11 +5516,9 @@ function evaluationContextEvent(args: {
   redactDiagnosticText?: ToolDiagnosticTextRedactor;
 }): ContextEvent {
   const createdAt = Date.now();
-  const redactText =
-    args.redactDiagnosticText ?? composeToolDiagnosticRedactor();
   const evaluator = projectToolDiagnosticValue(
     args.evaluator,
-    redactText,
+    args.redactDiagnosticText ?? composeToolDiagnosticRedactor(),
   ) as EvaluatorOutput;
   return {
     id: `evaluation:${args.iteration}:${createdAt}`,
