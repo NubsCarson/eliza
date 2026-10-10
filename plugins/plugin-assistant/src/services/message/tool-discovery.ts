@@ -324,29 +324,27 @@ export function createPlannerToolDiscoveryAction(
               options?.taskIntents?.join("\n") ||
               ""
             : "";
-        const search = {
-          query: query ?? taskQuery,
-          intents: searchesCurrentTask ? options?.taskIntents : undefined,
-          explicitDiscovery: true,
-        };
+        const intents = searchesCurrentTask ? options?.taskIntents : undefined;
         let selection = retrieveContextualPlannerActions({
-          ...search,
           actions: scopedActions,
+          query: query ?? taskQuery,
+          intents,
           contexts: searchContexts,
         });
-        // A scope inferred from the query's wording widens to the whole
-        // catalog when it selects only tools the planner already holds; an
-        // explicit contexts argument never widens.
+        // A domain inferred from the query or the task intents scopes the
+        // search until it selects only tools the planner already holds; then
+        // the same text ranks the whole catalog. Explicit contexts never widen.
         const exposed = options?.exposedToolNames?.();
         if (
-          inferredContexts.length > 0 &&
+          scopedContexts === undefined &&
+          (inferredContexts.length > 0 || intents?.length) &&
           exposed &&
+          selection.actions.length > 0 &&
           selection.actions.every((action) => exposed.includes(action.name))
         )
           selection = retrieveContextualPlannerActions({
-            ...search,
             actions: freshActions,
-            queryContexts: inferredContexts,
+            query: [query ?? taskQuery, ...(intents ?? [])].join("\n"),
           });
         const selected = selection.actions;
         if (mode !== "describe" && selected.length > 0)

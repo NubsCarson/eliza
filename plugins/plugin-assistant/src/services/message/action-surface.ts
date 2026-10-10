@@ -327,14 +327,6 @@ export function retrieveContextualPlannerActions(args: {
   };
   /** Initial routing may defer ambiguous domains; explicit discovery stays global. */
   deferUnscopedBootstrap?: boolean;
-  /** Explicit discovery: a domain inferred from intent wording adds its
-   * members to the ranked search instead of replacing it. */
-  explicitDiscovery?: boolean;
-  /** Domains the planner's own discovery query names, passed when a search
-   * scoped to them returned only tools the planner already holds. They behave
-   * like a domain inferred from an intent, with the query as the operation
-   * text. */
-  queryContexts?: readonly string[];
 }): {
   actions: Action[];
   matchCount: number;
@@ -366,19 +358,8 @@ export function retrieveContextualPlannerActions(args: {
       .map(normalizeContextId)
       .filter((context) => context !== "general" && context !== "simple"),
   );
-  const queryDomains = new Set(
-    (args.queryContexts ?? [])
-      .map(normalizeContextId)
-      .filter(
-        (context) =>
-          context !== "general" &&
-          context !== "simple" &&
-          !declaredDomains.has(context),
-      ),
-  );
   const domains = new Set([
     ...declaredDomains,
-    ...queryDomains,
     ...pendingActionContexts(
       args.actions,
       args.intents,
@@ -553,15 +534,14 @@ export function retrieveContextualPlannerActions(args: {
   if (!args.query.trim()) return selectMatches(domainRelevant);
   // Narrow each requested domain independently. A recognized notes operation
   // must not erase a calendar intent whose operation wording has no name match.
-  const searchDomains: Array<string | undefined> =
-    domains.size > 0 ? [...domains] : [undefined];
+  const searchDomains = domains.size > 0 ? [...domains] : [undefined];
   const selected = new Set<Action>();
   const operationQuery =
     args.intents?.filter((intent) => intent.trim()).join("\n") || args.query;
   for (const domain of searchDomains) {
     const candidates =
       domain === undefined
-        ? matches
+        ? domainRelevant
         : domainRelevant.filter((action) =>
             actionDiscoveryContexts(action).some(
               (context) => normalizeContextId(context) === domain,
@@ -629,10 +609,7 @@ export function retrieveContextualPlannerActions(args: {
     );
     let operationNames = preferredOperationNames(
       domain !== undefined && !declaredDomains.has(domain)
-        ? [
-            ...(queryDomains.has(domain) ? [args.query] : []),
-            ...(args.intents ?? []),
-          ]
+        ? (args.intents ?? [])
             .map(positiveIntentText)
             .filter(Boolean)
             .join("\n")
@@ -790,15 +767,6 @@ export function retrieveContextualPlannerActions(args: {
         if (wanted.has(action.name)) selected.add(action);
       continue;
     }
-    // In explicit discovery a domain inferred from wording adds its members to
-    // the global ranking; it does not replace it.
-    if (
-      args.explicitDiscovery &&
-      domain !== undefined &&
-      declaredDomains.size === 0 &&
-      !searchDomains.includes(undefined)
-    )
-      searchDomains.push(undefined);
     // A family word ("message") is not a request for every sibling operation.
     // Keep its authorized umbrella when the operation is unresolved. Explicit
     // child words ("inbox", "triage") still select their complete definitions,
@@ -834,7 +802,7 @@ export function retrieveContextualPlannerActions(args: {
   // A selected context with no registry matches must still permit global lookup.
   const relevant =
     selected.size > 0
-      ? matches.filter((action) => selected.has(action))
+      ? domainRelevant.filter((action) => selected.has(action))
       : domainRelevant;
   const names = new Set(relevant.map((action) => action.name));
   const retrieved = relevant.filter(
