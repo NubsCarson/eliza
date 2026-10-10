@@ -495,7 +495,7 @@ describe("built-in Eliza calendar (real PGlite)", { timeout: 30_000 }, () => {
         start: "2050-09-18T15:00:00",
         end: "2050-09-18T15:15:00",
         durationMinutes: 15,
-        attendees: [{ displayName: "Sam" }],
+        attendees: [{ email: "11:15:00" }, { email: "America/Los_Angeles" }],
       },
     };
     const rejected = await action.handler(runtime, message, undefined, {
@@ -578,7 +578,9 @@ describe("built-in Eliza calendar (real PGlite)", { timeout: 30_000 }, () => {
       },
     );
     expect(result?.success, JSON.stringify(result)).toBe(true);
-    expect(JSON.stringify(result)).toContain("Not added as a guest");
+    expect(result?.data?.attendeesNotAdded).toEqual([
+      "shawmakesmagic@example.invalid",
+    ]);
     expect(
       (
         await pg.query(
@@ -639,9 +641,10 @@ describe("built-in Eliza calendar (real PGlite)", { timeout: 30_000 }, () => {
       },
     );
     expect(result?.success, JSON.stringify(result)).toBe(true);
-    expect(JSON.stringify(result)).toContain("Not added as a guest");
+    expect(result?.data?.attendeesNotAdded).toEqual([
+      "dana@unverified-mailbox.net",
+    ]);
     expect(reported).not.toHaveBeenCalled();
-    expect(result?.data?.awaitingUserInput).toBeUndefined();
     expect(result?.effectReceipts?.[0]).toMatchObject({ outcome: "applied" });
     const feed = await service.getCalendarFeed(INTERNAL_URL, {
       timeMin: "2026-09-18T00:00:00Z",

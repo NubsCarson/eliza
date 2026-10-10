@@ -366,11 +366,9 @@ describe("Calendar attendee original-source contract", {
     "wrong-turn",
     "missing-binding",
   ])("writes no unadmitted guest address for %s evidence", async (mode) => {
-    // The built-in calendar contacts nobody: it creates without the address
-    // and reports the omission instead of pausing.
     const result = await execute(mode);
     expect(result.success, JSON.stringify(result)).toBe(true);
-    expect(JSON.stringify(result)).not.toContain('"awaitingUserInput":true');
+    expect(result.data?.attendeesNotAdded).toEqual(["sam.taylor@acme.com"]);
     const feed = await service.getCalendarFeed(URL_, WINDOW);
     expect(feed.events).toHaveLength(1);
     expect(feed.events[0].attendees).toEqual([]);
@@ -420,7 +418,7 @@ describe("Calendar attendee original-source contract", {
         `${request} on 2050-08-04 at 3 PM UTC for an hour.`,
       );
       expect(result.success, JSON.stringify(result)).toBe(true);
-      expect(JSON.stringify(result)).toContain("Not added as a guest");
+      expect(result.data?.attendeesNotAdded).toEqual([attendee.email]);
       const feed = await service.getCalendarFeed(URL_, WINDOW);
       expect(feed.events).toHaveLength(1);
       expect(feed.events[0].attendees).toEqual([]);

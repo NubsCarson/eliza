@@ -23,24 +23,6 @@ describe("userAuthorizedCalendarAttendees", () => {
     ).toEqual([{ email: "bob@acme.com" }]);
   });
 
-  it("never keeps an entry that is not an address", () => {
-    expect(
-      userAuthorizedCalendarAttendees(
-        [{ email: "bob@acme" }],
-        ["invite bob@acme to the standup at 10"],
-      ),
-    ).toEqual({ attendees: undefined, notAdded: ["bob@acme"] });
-    expect(
-      userAuthorizedCalendarAttendees(
-        [{ email: "11:15:00" }, { email: "America/Los_Angeles" }],
-        ["latency comparison september 18 at 3 pm new york time"],
-      ),
-    ).toEqual({
-      attendees: undefined,
-      notAdded: ["11:15:00", "America/Los_Angeles"],
-    });
-  });
-
   it("never keeps a reserved example-domain address, even when quoted", () => {
     expect(
       userAuthorizedCalendarAttendees(

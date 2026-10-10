@@ -3750,7 +3750,7 @@ type CreateEventRequestBuildArgs = {
 
 type CreateEventRequestBuildResult = {
   title: string | undefined;
-  /** Proposed attendee addresses left off the request; facts for the reply. */
+  /** Proposed addresses not admitted as guests: left off the request and reported. */
   attendeesNotAdded: string[];
   resolvedStartAt: string | undefined;
   resolvedWindowPreset:
@@ -4661,7 +4661,7 @@ const RESERVED_EXAMPLE_DOMAIN_PATTERN =
 function calendarAttendeeArgumentInvalid(): CalendarServiceError {
   return new CalendarServiceError(
     400,
-    "No event was created. The generated details.attendees arguments are malformed: each entry needs a non-empty email string. Correct the arguments using the original user request; if no guest was requested, use no attendees.",
+    "No event was created. The generated details.attendees arguments are malformed: each attendee needs a valid email address. Correct the arguments using the original user request. Do not invent guests or put dates, times, or time zones into email fields. If the user requested a guest whose address is missing, ask for that address; if no guest was requested, use no attendees. Never silently drop a user-requested guest.",
     "CALENDAR_ATTENDEE_ARGUMENT_INVALID",
   );
 }
@@ -4692,16 +4692,15 @@ export function userAuthorizedCalendarAttendees(
   const kept: CreateLifeOpsCalendarEventAttendee[] = [];
   for (const attendee of attendees) {
     const email = attendee.email.trim().toLowerCase();
+    const at = email.lastIndexOf("@");
     if (
-      basicEmailValid(email) &&
-      words.has(email) &&
-      !RESERVED_EXAMPLE_DOMAIN_PATTERN.test(
-        email.slice(email.lastIndexOf("@") + 1),
-      )
+      at <= 0 ||
+      !words.has(email) ||
+      RESERVED_EXAMPLE_DOMAIN_PATTERN.test(email.slice(at + 1))
     ) {
-      kept.push(attendee);
-    } else {
       notAdded.push(attendee.email);
+    } else {
+      kept.push(attendee);
     }
   }
   return { attendees: kept.length > 0 ? kept : undefined, notAdded };
@@ -4719,7 +4718,7 @@ export function normalizeCalendarAttendees(
     (attendee): CreateLifeOpsCalendarEventAttendee => {
       if (typeof attendee === "string") {
         const email = attendee.trim();
-        if (!email) throw calendarAttendeeArgumentInvalid();
+        if (!basicEmailValid(email)) throw calendarAttendeeArgumentInvalid();
         return { email };
       }
       if (
@@ -4730,7 +4729,10 @@ export function normalizeCalendarAttendees(
         throw calendarAttendeeArgumentInvalid();
       }
       const record = attendee as Record<string, unknown>;
-      if (typeof record.email !== "string" || !record.email.trim()) {
+      if (
+        typeof record.email !== "string" ||
+        !basicEmailValid(record.email.trim())
+      ) {
         throw calendarAttendeeArgumentInvalid();
       }
       return {
@@ -5876,10 +5878,7 @@ const calendarAction: CalendarHandlerAction = {
             throw error;
           }
         }
-        const guestsNotAdded =
-          createEventBuild.attendeesNotAdded.length > 0
-            ? ` Not added as a guest because the request did not contain the address: ${createEventBuild.attendeesNotAdded.join(", ")}.`
-            : "";
+        const { attendeesNotAdded } = createEventBuild;
         if (requestToApprove.grantId === ELIZA_CALENDAR_GRANT_ID) {
           const idempotencyKey = localCalendarOperationKey({
             message,
@@ -5917,12 +5916,12 @@ const calendarAction: CalendarHandlerAction = {
               textFieldAddsDetail(createdEvent.description, createdEvent.title),
           });
           const fallback =
-            (verifiedReply ??
-              `Created “${createdEvent.title}” for ${formatVerifiedEventMoment(
-                new Date(createdEvent.startAt),
-                createdEvent.timezone || createTimeZone,
-                new Date(calendarMessageObservedAt(message)),
-              )}.`) + guestsNotAdded;
+            verifiedReply ??
+            `Created “${createdEvent.title}” for ${formatVerifiedEventMoment(
+              new Date(createdEvent.startAt),
+              createdEvent.timezone || createTimeZone,
+              new Date(calendarMessageObservedAt(message)),
+            )}.`;
           return respond({
             success: true,
             text: await renderReply("create_event_completed", fallback),
@@ -5936,6 +5935,7 @@ const calendarAction: CalendarHandlerAction = {
               subaction: "create_event",
               approvalRequired: false,
               event: createdEvent,
+              ...(attendeesNotAdded.length > 0 ? { attendeesNotAdded } : {}),
               ...(travelBuffer ? { travelBuffer } : {}),
             },
           });
@@ -5948,7 +5948,12 @@ const calendarAction: CalendarHandlerAction = {
         });
         return respond({
           success: true,
-          text: approval.text + guestsNotAdded,
+          // The approval card is this path's whole reply, so it names the
+          // guests left off itself.
+          text:
+            attendeesNotAdded.length > 0
+              ? `${approval.text}\nNot added as a guest because the request did not contain the address: ${attendeesNotAdded.join(", ")}.`
+              : approval.text,
           interaction: true,
           effectReceipt: calendarApprovalReceipt(approval),
           data: {
@@ -7148,8 +7153,8 @@ const calendarAction: CalendarHandlerAction = {
         // swallowed "mode must be one of ..." surfaced only as
         // CALENDAR_SERVICE_400).
         runtime.reportError("calendar:action", error, {
-          // The action owns this clarification; keep diagnostics without
-          // escalating repeated missing guest details into a second reply.
+          // The planner repairs a malformed attendee argument on its next
+          // pass; keep diagnostics without escalating it into a second reply.
           diagnosticOnly: error.code === "CALENDAR_ATTENDEE_ARGUMENT_INVALID",
           subaction: subaction ?? "none",
           status: error.status,
