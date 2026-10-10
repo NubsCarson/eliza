@@ -709,10 +709,6 @@ export function retrieveActions(
           (messageEvidenceByParent.get(left.normalizedName) ?? 0)
         : 0) ||
       right.rrfScore - left.rrfScore ||
-      // Stopgap for rankScores, which ranks equal stage scores by name: two
-      // results can fuse to the same value although one scored higher in a
-      // stage. Compare that evidence before the name.
-      stageEvidence(right) - stageEvidence(left) ||
       left.normalizedName.localeCompare(right.normalizedName)
     );
   });
@@ -1103,26 +1099,21 @@ function buildCandidatePatterns(
   }
   return patterns;
 }
-/** One result's summed stage scores, each already normalized to [0, 1]. */
-function stageEvidence(result: {
-  stageScores: ActionRetrievalResult["stageScores"];
-}): number {
-  return roundScore(
-    Object.values(result.stageScores).reduce(
-      (sum, score) => sum + (score ?? 0),
-      0,
-    ),
-  );
-}
+// Equal scores share a rank, so a stage tie cannot become a fused difference
+// decided by the action name.
 function rankScores(scores: Map<string, number>): Map<string, number> {
   const ranked = new Map<string, number>();
+  let rank = 0;
+  let previousScore: number | undefined;
   Array.from(scores.entries())
     .filter(([, score]) => score > 0)
-    .sort(([leftName, leftScore], [rightName, rightScore]) => {
-      return rightScore - leftScore || leftName.localeCompare(rightName);
-    })
-    .forEach(([name], index) => {
-      ranked.set(name, index + 1);
+    .sort(([, leftScore], [, rightScore]) => rightScore - leftScore)
+    .forEach(([name, score], index) => {
+      if (score !== previousScore) {
+        rank = index + 1;
+        previousScore = score;
+      }
+      ranked.set(name, rank);
     });
   return ranked;
 }
