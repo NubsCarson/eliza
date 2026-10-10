@@ -6,6 +6,9 @@ export function finalLineEnding(text: string): "none" | "LF" | "CRLF" | "CR" {
   return "none";
 }
 
+/** Characters in one page of a long tool output read into the model. */
+export const DEFAULT_PAGE_CHARS = 12_000;
+
 /**
  * Start of a page at `requested`: clamped to `text`, and one unit earlier
  * when it would split a surrogate pair.

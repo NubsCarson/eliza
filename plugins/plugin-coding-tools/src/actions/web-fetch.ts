@@ -4,11 +4,10 @@
  * the full agent runtime action bundle, while the network guard remains shared
  * through core.
  *
- * A body longer than one page is returned as a progressive read: a bounded
- * page, a header that names the omitted range and the exact continuation call,
- * and a `tool-result` ReadView. A continuation is served from an in-process
- * copy keyed by the body's SHA-256 revision, or from a fresh fetch whose body
- * must hash to that same revision.
+ * A body longer than one page is returned as a progressive read: one page, a
+ * header that names the omitted range and the exact continuation call, and a
+ * `tool-result` ReadView. A continuation fetches the URL again and reads on
+ * only while the body still hashes to the first page's SHA-256 revision.
  */
 import type {
   Action,
@@ -19,8 +18,8 @@ import type {
   State,
 } from "@elizaos/core";
 import {
+  buildReadSlice,
   buildReadView,
-  logger,
   sha256Text,
   stripHtmlRawTextElements,
   toWellFormedUnicode,
@@ -32,7 +31,11 @@ import {
   readStringParam,
   successActionResult,
 } from "../lib/format.js";
-import { normalizePageEnd, normalizePageStart } from "../lib/text-boundary.js";
+import {
+  DEFAULT_PAGE_CHARS,
+  normalizePageEnd,
+  normalizePageStart,
+} from "../lib/text-boundary.js";
 import { guardedTextHttpRequest } from "../lib/web-http.js";
 import { CODING_TOOLS_CONTEXTS } from "../types.js";
 
@@ -367,13 +370,6 @@ function extractBody(
   return { value: body.trim(), kind: "text", ...unresolved };
 }
 
-/** Characters of extracted body one WEB_FETCH result carries into the model. */
-const WEB_FETCH_PAGE_CHARS = 16_000;
-/**
- * Characters all retained bodies may hold together (two bodies at the JSON
- * ceiling); the most recent body is always kept.
- */
-const CONTINUATION_MAX_CHARS = 2 * WEB_FETCH_MAX_JSON_BYTES;
 const JSON_OUTLINE_MAX_PATHS = 48;
 const JSON_OUTLINE_MAX_DEPTH = 3;
 
@@ -390,54 +386,6 @@ interface FetchedBody extends ExtractedBody {
     content_type: string;
     retrieved_at: string;
   };
-}
-
-/**
- * Bodies that were paged, so their continuation reads exactly what the first
- * page came from even when the endpoint is live (prices, weather). Insertion
- * order is recency; a fresh fetch whose hash matches restores evicted ones.
- * Entries belong to the agent and room that fetched them; any other reader
- * gets a fresh fetch that must hash to the same revision.
- */
-const continuationBodies = new Map<string, FetchedBody>();
-
-function continuationKey(
-  scope: string,
-  revision: string,
-  url: string,
-  extract: string | undefined,
-): string {
-  return `${scope}\u0000${revision}\u0000${url}\u0000${extract ?? ""}`;
-}
-
-function rememberBody(scope: string, body: FetchedBody): void {
-  const key = continuationKey(scope, body.revision, body.url, body.extract);
-  continuationBodies.delete(key);
-  continuationBodies.set(key, body);
-  let chars = 0;
-  for (const entry of continuationBodies.values()) {
-    chars += entry.value.length;
-  }
-  while (continuationBodies.size > 1 && chars > CONTINUATION_MAX_CHARS) {
-    const [oldest, entry] = continuationBodies.entries().next().value ?? [];
-    if (oldest === undefined || entry === undefined) break;
-    continuationBodies.delete(oldest);
-    chars -= entry.value.length;
-  }
-}
-
-function recallBody(
-  scope: string,
-  revision: string,
-  url: string,
-  extract: string | undefined,
-): FetchedBody | undefined {
-  const key = continuationKey(scope, revision, url, extract);
-  const body = continuationBodies.get(key);
-  if (!body) return undefined;
-  continuationBodies.delete(key);
-  continuationBodies.set(key, body);
-  return body;
 }
 
 function describeJsonValue(value: unknown): string {
@@ -500,15 +448,10 @@ function extractNote(body: FetchedBody): string {
 }
 
 /**
- * `truncated` is true exactly when the result's readView is
- * partial-recoverable: characters after this text exist and are not shown.
- * `response_truncated` is the separate fact that reading stopped at the byte
- * ceiling, so nothing past the kept window exists to page.
+ * `response_truncated` is the fact that reading stopped at the byte ceiling,
+ * so nothing past the kept window exists to page.
  */
-function bodyResultData(
-  body: FetchedBody,
-  truncated: boolean,
-): Record<string, unknown> {
+function bodyResultData(body: FetchedBody): Record<string, unknown> {
   return {
     action: "WEB_FETCH",
     url: body.url,
@@ -516,7 +459,7 @@ function bodyResultData(
     retrieved_at_basis:
       "HTTP retrieval completed; not the source publication or market update time",
     kind: body.kind,
-    truncated,
+    truncated: false,
     ...(body.cut ? { response_truncated: true } : {}),
     ...(body.extract !== undefined && body.extractResolved !== undefined
       ? {
@@ -547,7 +490,7 @@ function pagedBodyResult(body: FetchedBody, offset: number): ActionResult {
     );
   }
   const start = normalizePageStart(body.value, offset);
-  const end = normalizePageEnd(body.value, start, WEB_FETCH_PAGE_CHARS);
+  const end = normalizePageEnd(body.value, start, DEFAULT_PAGE_CHARS);
   const hasMore = end < total;
   const page = body.value.slice(start, end);
   const shown = `characters ${start}-${end} of ${total} (${body.kind})`;
@@ -557,10 +500,6 @@ function pagedBodyResult(body: FetchedBody, offset: number): ActionResult {
     offset: end,
     expectedRevision: body.revision,
   });
-  const earlier =
-    start > 0
-      ? ` Characters 0-${start} are on the earlier pages of this revision.`
-      : "";
   const jsonHint =
     body.kind !== "json"
       ? ""
@@ -573,12 +512,10 @@ function pagedBodyResult(body: FetchedBody, offset: number): ActionResult {
     ? ` The response body is larger than the ${WEB_FETCH_MAX_BYTES}-byte read ceiling for HTML and text: only its first ${total} characters were kept for paging; nothing after them was read. To get the rest, request a more specific URL.`
     : "";
   const header = hasMore
-    ? `[WEB_FETCH partial body: ${shown}.${earlier}${cutNote} The remaining ${total - end} characters are not shown here; they are kept exactly for continuation. Read the next page with WEB_FETCH ${nextCall}.${jsonHint}]`
+    ? `[WEB_FETCH partial body: ${shown}.${cutNote} The remaining ${total - end} characters are not shown here. Read the next page with WEB_FETCH ${nextCall}; it fetches the URL again and fails as stale_read if the body changed.${jsonHint}]`
     : body.cut
-      ? `[WEB_FETCH partial body: ${shown}; last page that was read.${earlier}${cutNote}]`
-      : start > 0
-        ? `[WEB_FETCH partial body: ${shown}; final page.${earlier}]`
-        : `[WEB_FETCH body: ${shown}; complete.]`;
+      ? `[WEB_FETCH partial body: ${shown}; last page that was read.${cutNote}]`
+      : `[WEB_FETCH body: ${shown}; final page.]`;
   const outline =
     hasMore && start === 0 && body.outline
       ? `JSON outline (${body.extractPath ? "full extract path from the response root" : "extract path"}: type):\n${body.outline}\n`
@@ -588,20 +525,19 @@ function pagedBodyResult(body: FetchedBody, offset: number): ActionResult {
       kind: "tool-result",
       ref: `web_fetch:${body.revision}`,
       revision: body.revision,
-      resumability: "session-safe",
+      // WEB_FETCH continues by url, offset and expectedRevision; nothing
+      // resolves this token.
+      resumability: "non-resumable",
     },
-    slice: {
+    slice: buildReadSlice({
       // A cut response's own length is unknown, so it carries no total.
       range: { unit: "fragment", start, end, ...(body.cut ? {} : { total }) },
-      hasPrevious: start > 0,
-      hasMore,
-      ...(hasMore ? { nextOffset: end } : {}),
-      revision: body.revision,
       completeness: hasMore
         ? "partial-recoverable"
         : body.cut
           ? "partial-source-loss"
           : "complete",
+      revision: body.revision,
       sliceSha256: sha256Text(page),
       sourceSha256: body.revision,
       ...(body.cut && !hasMore
@@ -609,13 +545,10 @@ function pagedBodyResult(body: FetchedBody, offset: number): ActionResult {
             reason: `response body cut at the ${WEB_FETCH_MAX_BYTES}-byte read ceiling`,
           }
         : {}),
-    },
+    }),
   });
-  logger.debug(
-    `[WEB_FETCH] paged ${body.url} ${start}-${end}/${total} revision=${body.revision.slice(0, 12)}`,
-  );
   return successActionResult(`${header}\n${outline}\n${page}`, {
-    ...bodyResultData(body, hasMore),
+    ...bodyResultData(body),
     readView,
   });
 }
@@ -666,8 +599,8 @@ export const webFetchAction: Action = {
   ],
   validate: async () => isCodingWebFetchEnabled(),
   handler: async (
-    runtime: IAgentRuntime,
-    message: Memory,
+    _runtime: IAgentRuntime,
+    _message: Memory,
     _state?: State,
     options?: unknown,
     _callback?: HandlerCallback,
@@ -702,12 +635,6 @@ export const webFetchAction: Action = {
           "expectedRevision is required with a nonzero offset; copy it from the WEB_FETCH page that named this offset, or fetch again without offset",
       });
     }
-    const scope = `${runtime.agentId}\u0000${message.roomId}`;
-    if (expectedRevision) {
-      const retained = recallBody(scope, expectedRevision, url, extract);
-      if (retained) return pagedBodyResult(retained, offset);
-    }
-
     try {
       const response = await guardedTextHttpRequest(url, {
         maxBytes: (contentType) =>
@@ -789,16 +716,15 @@ export const webFetchAction: Action = {
       if (
         offset === 0 &&
         !body.cut &&
-        wellFormed.length <= WEB_FETCH_PAGE_CHARS
+        wellFormed.length <= DEFAULT_PAGE_CHARS
       ) {
-        return successActionResult(wellFormed, bodyResultData(body, false));
+        return successActionResult(wellFormed, bodyResultData(body));
       }
-      rememberBody(scope, body);
       return pagedBodyResult(body, offset);
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
+      const message = error instanceof Error ? error.message : String(error);
       const result = failureToActionResult(
-        { reason: "io_error", message: withUpstreamFallbackHint(detail, url) },
+        { reason: "io_error", message: withUpstreamFallbackHint(message, url) },
         { action: "WEB_FETCH", url },
       );
       return result;
