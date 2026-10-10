@@ -47,7 +47,6 @@ import {
   capScriptForPersistence,
   computeBySource,
   createBaseTrajectory,
-  enqueueDeferredStepWrite,
   enqueueStepWrite,
   enrichTrajectoryLlmCall,
   ensureStep,
@@ -73,7 +72,6 @@ import {
   patchedLoggers,
   pushChatExchange,
   readOrchestratorTrajectoryContext,
-  releaseDeferredStepWrites,
   resolveTrajectoryArchiveDirectory,
   resolveTrajectoryLogger,
   type StartStepOptions,
@@ -82,7 +80,6 @@ import {
   shouldRunObservationExtraction,
   shouldSuppressNoInputEmbeddingCall,
   sqlQuote,
-  stepsWithDerivedChildLinks,
   stepWriteQueues,
   toArchiveSafeTimestamp,
   toOptionalNumber,
@@ -430,7 +427,6 @@ function stopTrajectoryBridge(runtime: IAgentRuntime): Promise<void> {
     // Drain every accepted queue even when one write fails. Cache removal is
     // identity-checked so an already reported rejection cannot poison retries.
     while (true) {
-      releaseDeferredStepWrites(runtime);
       const last = lastWritePromises.get(key);
       const pending = [
         ...(stepWriteQueues.get(key)?.values() ?? []),
@@ -515,7 +511,7 @@ function acceptsNewTrajectoryCapture(
 function reportLateTrajectoryCapture(
   runtime: IAgentRuntime,
   stepId: string,
-  captureType: "llm" | "llmPatch" | "provider" | "semanticStage",
+  captureType: "llm" | "provider" | "semanticStage",
   purpose?: string,
 ): void {
   const entry = rememberClosedTrajectoryStep(runtime, stepId);
@@ -568,7 +564,7 @@ function acceptsTrajectoryStepCapture(
   runtime: IAgentRuntime,
   enabled: boolean,
   stepId: string,
-  captureType: "llm" | "llmPatch" | "provider" | "semanticStage",
+  captureType: "llm" | "provider" | "semanticStage",
   purpose?: string,
 ): boolean {
   if (!acceptsNewTrajectoryCapture(runtime, enabled)) return false;
@@ -796,223 +792,17 @@ function normalizeSettledAction(
   };
 }
 
-/**
- * One queued append to an active trajectory. `apply` mutates a freshly loaded
- * copy and returns the step rows to write; it validates before mutating, so a
- * rejected record leaves the rest of its batch intact. A conflicting batch is
- * reloaded and re-applied, so `apply` must be repeatable on a fresh copy.
- */
-type TrajectoryCapture = {
-  kind:
-    | "llm"
-    | "llmPatch"
-    | "provider"
-    | "semanticStage"
-    | "childStart"
-    | "action";
-  stepId: string;
-  timestamp: number;
-  apply: (trajectory: PersistedTrajectory) => readonly string[];
-  afterSave?: (trajectory: PersistedTrajectory) => void;
-};
-
-const pendingCaptureBatches = new WeakMap<
+const pendingChildStepBatches = new WeakMap<
   object,
   Map<
     string,
-    { owner: object; captures: TrajectoryCapture[]; write: Promise<void> }
+    {
+      owner: object;
+      starts: Array<BridgeStepState & { stepId: string; timestamp: number }>;
+      write: Promise<void>;
+    }
   >
 >();
-
-/**
- * Captures leave the reply path as one load and one write per batch rather
- * than a transaction per record. A batch waits at its owner's queue tail for
- * the deferred-write delay; any other write on that owner, a flush, a detail
- * read, terminalization or shutdown starts it at once. List, statistics,
- * export and step-page reads do not start it, so they can trail an active
- * trajectory by that delay.
- */
-function enqueueTrajectoryCapture(
-  runtime: IAgentRuntime,
-  owner: object,
-  trajectoryId: string,
-  capture: TrajectoryCapture,
-  isEnabled: () => boolean,
-): void {
-  let batches = pendingCaptureBatches.get(runtime);
-  if (!batches) {
-    batches = new Map();
-    pendingCaptureBatches.set(runtime, batches);
-  }
-  const pending = batches.get(trajectoryId);
-  // A different logger or any intervening write is an ordering barrier. Only
-  // a batch still waiting at the same owner's queue tail accepts the record.
-  if (
-    pending?.owner === owner &&
-    stepWriteQueues.get(runtime)?.get(trajectoryId) === pending.write
-  ) {
-    pending.captures.push(capture);
-    lastWritePromises.set(runtime, pending.write);
-    return;
-  }
-  const ownerBatches = batches;
-  const captures = [capture];
-  const write = enqueueDeferredStepWrite(runtime, trajectoryId, async () => {
-    // Freeze batch membership before the first await; arrivals during I/O
-    // belong to a later queue entry rather than mutating this transaction.
-    if (ownerBatches.get(trajectoryId)?.write === write) {
-      ownerBatches.delete(trajectoryId);
-      if (ownerBatches.size === 0) pendingCaptureBatches.delete(runtime);
-    }
-    if (!isEnabled()) return;
-    const tableReady = await ensureTrajectoriesTable(runtime);
-    if (!tableReady) return;
-    await persistTrajectoryCaptures(runtime, trajectoryId, captures);
-  });
-  ownerBatches.set(trajectoryId, { owner, captures, write });
-  lastWritePromises.set(runtime, write);
-}
-
-async function persistTrajectoryCaptures(
-  runtime: IAgentRuntime,
-  trajectoryId: string,
-  captures: readonly TrajectoryCapture[],
-): Promise<void> {
-  for (let attempt = 0; ; attempt += 1) {
-    const trajectory = await timeInferenceSpan(
-      "trajectory:capture-batch-load",
-      () => loadTrajectoryByStepId(runtime, trajectoryId),
-      { count: captures.length },
-    );
-    if (!trajectory) {
-      throw new ElizaError("Parent trajectory is unavailable for capture", {
-        code: "TRAJECTORY_PARENT_NOT_FOUND",
-        context: {
-          trajectoryId,
-          stepIds: [...new Set(captures.map((capture) => capture.stepId))],
-        },
-      });
-    }
-    if (trajectory.status !== "active") {
-      await settleClosedTrajectoryCaptures(runtime, trajectory.id, captures);
-      return;
-    }
-    const expectedUpdatedAt = trajectory.updatedAt;
-    const changedStepIds = new Set<string>();
-    const applied: TrajectoryCapture[] = [];
-    const rejected: unknown[] = [];
-    let latestTimestamp = Number.NEGATIVE_INFINITY;
-    for (const capture of captures) {
-      try {
-        const changed = capture.apply(trajectory);
-        if (changed.length === 0) continue;
-        for (const stepId of changed) changedStepIds.add(stepId);
-        applied.push(capture);
-        latestTimestamp = Math.max(latestTimestamp, capture.timestamp);
-      } catch (error) {
-        // error-policy:J7 an invalid record rejects this write below without
-        // discarding the valid records queued beside it.
-        rejected.push(error);
-      }
-    }
-    if (applied.length > 0) {
-      trajectory.updatedAt = nextTrajectoryUpdatedAt(
-        expectedUpdatedAt,
-        latestTimestamp,
-      );
-      try {
-        // The loaded parent must still be active and at this revision.
-        await timeInferenceSpan(
-          "trajectory:capture-batch-persist",
-          () =>
-            saveTrajectory(runtime, trajectory, {
-              changedStepIds: [...changedStepIds],
-              requireActiveExisting: true,
-              expectedUpdatedAt,
-            }),
-          { count: applied.length },
-        );
-      } catch (error) {
-        // error-policy:J7 A terminal owner rejects late telemetry without failing
-        // the agent loop; active version conflicts reload and re-apply the batch.
-        const errorCode = asRecord(error)?.code;
-        if (errorCode === "TRAJECTORY_OWNER_CLOSED") {
-          await settleClosedTrajectoryCaptures(
-            runtime,
-            trajectory.id,
-            captures,
-          );
-          return;
-        }
-        if (
-          errorCode === "TRAJECTORY_WRITE_CONFLICT" &&
-          attempt + 1 < MAX_ACTIVE_CAPTURE_WRITE_ATTEMPTS
-        ) {
-          await yieldTrajectoryWriteRetry();
-          continue;
-        }
-        throw error;
-      }
-      for (const capture of applied) capture.afterSave?.(trajectory);
-    }
-    throwRejected(rejected);
-    return;
-  }
-}
-
-function throwRejected(errors: unknown[]): void {
-  if (errors.length === 1) throw errors[0];
-  if (errors.length > 1) {
-    throw new AggregateError(errors, "Trajectory captures were rejected");
-  }
-}
-
-async function settleClosedTrajectoryCaptures(
-  runtime: IAgentRuntime,
-  trajectoryId: string,
-  captures: readonly TrajectoryCapture[],
-): Promise<void> {
-  releaseTrajectoryBridgeState(runtime, trajectoryId);
-  const failures: unknown[] = [];
-  if (captures.some((capture) => capture.kind === "childStart")) {
-    failures.push(
-      new ElizaError("Trajectory owner is already terminal", {
-        code: "TRAJECTORY_OWNER_CLOSED",
-        context: { trajectoryId },
-      }),
-    );
-  }
-  for (const capture of captures) {
-    if (capture.kind === "childStart") continue;
-    if (capture.kind !== "action") {
-      reportLateTrajectoryCapture(runtime, capture.stepId, capture.kind);
-      continue;
-    }
-    try {
-      // An action settled after terminalization keeps its unconditional write.
-      const trajectory = await loadTrajectoryById(runtime, trajectoryId);
-      if (!trajectory) {
-        throw new ElizaError(
-          "Parent trajectory is unavailable at action settlement",
-          {
-            code: "TRAJECTORY_PARENT_NOT_FOUND",
-            context: { trajectoryId, stepId: capture.stepId },
-          },
-        );
-      }
-      capture.apply(trajectory);
-      trajectory.updatedAt = new Date(capture.timestamp).toISOString();
-      await saveTrajectory(runtime, trajectory, {
-        changedStepIds: [capture.stepId],
-      });
-    } catch (error) {
-      // error-policy:J7 every terminal-owner record settles before the batch
-      // reports its failures together.
-      failures.push(error);
-    }
-  }
-  throwRejected(failures);
-}
 
 function startChildTrajectoryStep(
   runtime: IAgentRuntime,
@@ -1077,47 +867,126 @@ function startChildTrajectoryStep(
 
   const stepId = randomUUID();
   rememberTrajectoryStep(runtime, normalizedTrajectoryId, stepId);
-  enqueueTrajectoryCapture(
+  const start: BridgeStepState & { stepId: string; timestamp: number } = {
+    stepId,
+    timestamp,
+    kind,
+    parentStepId: normalizedParentStepId,
+    evaluatorName: normalizedEvaluatorName,
+  };
+  let batches = pendingChildStepBatches.get(runtime);
+  if (!batches) {
+    batches = new Map();
+    pendingChildStepBatches.set(runtime, batches);
+  }
+  const pending = batches.get(normalizedTrajectoryId);
+  // A capture, settlement, different logger, or started write is an ordering
+  // barrier. Only adjacent child starts still waiting on the same owner merge.
+  if (
+    pending?.owner === owner &&
+    stepWriteQueues.get(runtime)?.get(normalizedTrajectoryId) === pending.write
+  ) {
+    pending.starts.push(start);
+    lastWritePromises.set(runtime, pending.write);
+    return stepId;
+  }
+  const starts = [start];
+  const writePromise = enqueueStepWrite(
     runtime,
-    owner,
     normalizedTrajectoryId,
-    {
-      kind: "childStart",
-      stepId,
-      timestamp,
-      apply: (trajectory) => {
-        const changed: string[] = [stepId];
-        const parentExists =
-          normalizedParentStepId === undefined ||
-          trajectory.steps.some(
-            (step) => step.stepId === normalizedParentStepId,
+    async () => {
+      // Freeze batch membership before the first await; arrivals during I/O
+      // belong to a later queue entry rather than mutating this transaction.
+      if (batches.get(normalizedTrajectoryId)?.write === writePromise) {
+        batches.delete(normalizedTrajectoryId);
+        if (batches.size === 0) pendingChildStepBatches.delete(runtime);
+      }
+      if (!shouldWrite()) return;
+      const tableReady = await ensureTrajectoriesTable(runtime);
+      if (!tableReady) return;
+      for (
+        let attempt = 0;
+        attempt < MAX_ACTIVE_CAPTURE_WRITE_ATTEMPTS;
+        attempt += 1
+      ) {
+        const trajectory = await timeInferenceSpan(
+          "trajectory:child-start-batch-load",
+          () => loadTrajectoryById(runtime, normalizedTrajectoryId),
+          { count: starts.length },
+        );
+        if (!trajectory) {
+          throw new ElizaError(
+            "Parent trajectory is unavailable for child step",
+            {
+              code: "TRAJECTORY_PARENT_NOT_FOUND",
+              context: { trajectoryId: normalizedTrajectoryId, stepId },
+            },
           );
-        const step = ensureStep(trajectory, stepId, timestamp);
-        if (kind !== undefined) step.kind = kind;
-        if (normalizedEvaluatorName !== undefined) {
-          step.evaluatorName = normalizedEvaluatorName;
         }
-        if (normalizedParentStepId !== undefined) {
-          step.parentStepId = normalizedParentStepId;
-          const parentStep = ensureStep(
-            trajectory,
-            normalizedParentStepId,
-            timestamp,
-          );
-          // The child row's parent_step_id is the durable link and loads derive
-          // childSteps from it, so an existing (often large) parent is not
-          // rewritten per child; terminalization stores the derived list.
-          if (!parentExists) changed.push(normalizedParentStepId);
-          if (!parentStep.childSteps?.includes(stepId)) {
-            parentStep.childSteps = [...(parentStep.childSteps ?? []), stepId];
+        const expectedUpdatedAt = trajectory.updatedAt;
+        const changedStepIds = new Set<string>();
+        for (const child of starts) {
+          const step = ensureStep(trajectory, child.stepId, child.timestamp);
+          changedStepIds.add(child.stepId);
+          if (child.kind !== undefined) step.kind = child.kind;
+          if (child.evaluatorName !== undefined) {
+            step.evaluatorName = child.evaluatorName;
           }
+          if (child.parentStepId !== undefined) {
+            step.parentStepId = child.parentStepId;
+            const parentStep = ensureStep(
+              trajectory,
+              child.parentStepId,
+              child.timestamp,
+            );
+            changedStepIds.add(child.parentStepId);
+            if (!parentStep.childSteps?.includes(child.stepId)) {
+              parentStep.childSteps = [
+                ...(parentStep.childSteps ?? []),
+                child.stepId,
+              ];
+            }
+          }
+          trajectory.startTime = Math.min(
+            trajectory.startTime,
+            child.timestamp,
+          );
+          trajectory.updatedAt = nextTrajectoryUpdatedAt(
+            expectedUpdatedAt,
+            child.timestamp,
+          );
         }
-        trajectory.startTime = Math.min(trajectory.startTime, timestamp);
-        return changed;
-      },
+        try {
+          // The loaded parent must still be active and at this revision. Updating
+          // it also avoids sending an unused full legacy snapshot in an upsert.
+          await timeInferenceSpan(
+            "trajectory:child-start-batch-persist",
+            () =>
+              saveTrajectory(runtime, trajectory, {
+                changedStepIds: [...changedStepIds],
+                requireActiveExisting: true,
+                expectedUpdatedAt,
+              }),
+            { count: starts.length },
+          );
+          return;
+        } catch (error) {
+          // error-policy:J7 Reload active conflicts so concurrent children and
+          // captures survive; other failures reject the atomic batch unchanged.
+          if (
+            asRecord(error)?.code === "TRAJECTORY_WRITE_CONFLICT" &&
+            attempt + 1 < MAX_ACTIVE_CAPTURE_WRITE_ATTEMPTS
+          ) {
+            await yieldTrajectoryWriteRetry();
+            continue;
+          }
+          throw error;
+        }
+      }
     },
-    shouldWrite,
   );
+  batches.set(normalizedTrajectoryId, { owner, starts, write: writePromise });
+  lastWritePromises.set(runtime as object, writePromise);
   return stepId;
 }
 
@@ -1222,7 +1091,6 @@ export function projectLlmCallDiagnostics(
 
 function completeTrajectoryAction(
   runtime: IAgentRuntime,
-  owner: object,
   trajectoryId: string,
   stepId: string,
   actionValue: unknown,
@@ -1251,32 +1119,48 @@ function completeTrajectoryAction(
     rewardComponentsValue === undefined
       ? undefined
       : normalizeJsonRecord(rewardComponentsValue, "rewardComponents");
-  enqueueTrajectoryCapture(
+  const writePromise = enqueueStepWrite(
     runtime,
-    owner,
     normalizedTrajectoryId,
-    {
-      kind: "action",
-      stepId: normalizedStepId,
-      timestamp: action.timestamp,
-      apply: (trajectory) => {
-        const step = ensureStep(trajectory, normalizedStepId, action.timestamp);
-        step.kind = "action";
-        step.action = action;
-        if (action.immediateReward !== undefined) {
-          trajectory.totalReward += action.immediateReward;
-        }
-        if (rewardComponents !== undefined) {
-          trajectory.rewardComponents = {
-            ...trajectory.rewardComponents,
-            ...rewardComponents,
-          };
-        }
-        return [normalizedStepId];
-      },
+    async () => {
+      if (!shouldWrite()) return;
+      const tableReady = await ensureTrajectoriesTable(runtime);
+      if (!tableReady) return;
+      const trajectory = await loadTrajectoryById(
+        runtime,
+        normalizedTrajectoryId,
+      );
+      if (!trajectory) {
+        throw new ElizaError(
+          "Parent trajectory is unavailable at action settlement",
+          {
+            code: "TRAJECTORY_PARENT_NOT_FOUND",
+            context: {
+              trajectoryId: normalizedTrajectoryId,
+              stepId: normalizedStepId,
+            },
+          },
+        );
+      }
+      const step = ensureStep(trajectory, normalizedStepId, action.timestamp);
+      step.kind = "action";
+      step.action = action;
+      if (action.immediateReward !== undefined) {
+        trajectory.totalReward += action.immediateReward;
+      }
+      if (rewardComponents !== undefined) {
+        trajectory.rewardComponents = {
+          ...trajectory.rewardComponents,
+          ...rewardComponents,
+        };
+      }
+      trajectory.updatedAt = new Date(action.timestamp).toISOString();
+      await saveTrajectory(runtime, trajectory, {
+        changedStepIds: [normalizedStepId],
+      });
     },
-    shouldWrite,
   );
+  lastWritePromises.set(runtime as object, writePromise);
 }
 
 async function terminalizeBridgeTrajectory(
@@ -1316,7 +1200,7 @@ async function terminalizeBridgeTrajectory(
 }
 
 // ---------------------------------------------------------------------------
-// Model, provider and semantic-stage captures
+// appendLlmCall / appendProviderAccesses
 // ---------------------------------------------------------------------------
 
 function nextTrajectoryUpdatedAt(
@@ -1340,490 +1224,530 @@ async function yieldTrajectoryWriteRetry(): Promise<void> {
 
 const MAX_ACTIVE_CAPTURE_WRITE_ATTEMPTS = 3;
 
-function enqueueLlmCapture(
+type ActiveCaptureRetryState = {
+  attempt: number;
+  recordId: string;
+  timestamp: number;
+};
+
+async function saveActiveTrajectoryCapture(
   runtime: IAgentRuntime,
-  owner: object,
+  trajectory: PersistedTrajectory,
+  stepId: string,
+  captureType: "llm" | "provider" | "semanticStage",
+  expectedUpdatedAt: string,
+): Promise<"saved" | "closed" | "conflict"> {
+  try {
+    await saveTrajectory(runtime, trajectory, {
+      changedStepIds: [stepId],
+      requireActiveExisting: true,
+      expectedUpdatedAt,
+    });
+    return "saved";
+  } catch (error) {
+    // error-policy:J7 A terminal owner rejects late telemetry without failing
+    // the agent loop; active version conflicts are retried by the capture owner.
+    const errorCode = asRecord(error)?.code;
+    if (errorCode === "TRAJECTORY_OWNER_CLOSED") {
+      releaseTrajectoryBridgeState(runtime, trajectory.id);
+      reportLateTrajectoryCapture(runtime, stepId, captureType);
+      return "closed";
+    }
+    if (errorCode === "TRAJECTORY_WRITE_CONFLICT") {
+      const latest = await loadTrajectoryByStepId(runtime, stepId);
+      if (latest && latest.status !== "active") {
+        releaseTrajectoryBridgeState(runtime, latest.id);
+        reportLateTrajectoryCapture(runtime, stepId, captureType);
+        return "closed";
+      }
+      if (latest) return "conflict";
+    }
+    throw error;
+  }
+}
+
+async function appendLlmCall(
+  runtime: IAgentRuntime,
   trajectoryId: string,
   stepId: string,
   rawParams: Record<string, unknown>,
-  isEnabled: () => boolean,
-): void {
+  retryState?: ActiveCaptureRetryState,
+): Promise<void> {
   if (shouldSuppressNoInputEmbeddingCall(rawParams)) return;
-  // Identity, time and orchestrator attribution belong to the call, not to
-  // the later batch write; retries re-apply the same record idempotently.
+
+  const params = projectLlmCallDiagnostics(runtime, rawParams);
+
   const now =
-    typeof rawParams.timestamp === "number" ? rawParams.timestamp : Date.now();
+    retryState?.timestamp ??
+    (typeof params.timestamp === "number" ? params.timestamp : Date.now());
   const callId =
-    typeof rawParams.callId === "string" ? rawParams.callId : randomUUID();
-  const orchestratorCtx = readOrchestratorTrajectoryContext(runtime);
-  let projected: Record<string, unknown> | undefined;
-  const project = (): Record<string, unknown> => {
-    projected ??= projectLlmCallDiagnostics(runtime, rawParams);
-    return projected;
-  };
-  // A later record in the same batch can retag the trajectory, so the chat
-  // check below reads the source this call was applied under.
-  let appliedSource: string | undefined;
-  const capture: TrajectoryCapture = {
-    kind: "llm",
-    stepId,
-    timestamp: now,
-    apply: (trajectory) => {
-      // A retry may observe its own prior durable write after a transport-level
-      // ambiguity. Record identity makes the operation idempotent across reloads.
-      if (
-        trajectory.steps.some((candidate) =>
-          candidate.llmCalls.some(
-            (candidateCall) => candidateCall.callId === callId,
-          ),
-        )
-      ) {
-        return [];
-      }
-      const params = project();
-      const fullResponse = params.response as string;
-      const purpose =
-        orchestratorCtx?.decisionType ?? (params.purpose as string);
-      const insights = extractInsightsFromResponse(fullResponse, purpose);
-      const meta = trajectory.metadata as Record<string, unknown>;
-      const nextInsights =
-        insights.length > 0
-          ? appendCompleteTrajectoryTextRecords(
-              meta.insights,
-              insights,
-              "insights",
-            )
-          : undefined;
-      const call: PersistedLlmCall = enrichTrajectoryLlmCall({
-        callId,
-        timestamp: now,
-        model: params.model as string,
-        response: fullResponse,
-        purpose,
-        actionType: orchestratorCtx
-          ? "orchestrator.useModel"
-          : (params.actionType as string),
-        ...(typeof params.stepType === "string"
-          ? { stepType: params.stepType }
-          : {}),
-        ...(Array.isArray(params.tags)
-          ? { tags: params.tags as string[] }
-          : {}),
-        ...(typeof params.provider === "string"
-          ? { provider: params.provider }
-          : {}),
-        ...(typeof params.modelType === "string"
-          ? { modelType: params.modelType }
-          : {}),
-        ...(typeof params.systemPrompt === "string"
-          ? { systemPrompt: params.systemPrompt }
-          : {}),
-        ...(typeof (params.userPrompt ?? params.input) === "string"
-          ? { userPrompt: (params.userPrompt ?? params.input) as string }
-          : {}),
-        ...(typeof (params.prompt ?? params.userPrompt ?? params.input) ===
-        "string"
-          ? {
-              prompt: (params.prompt ??
-                params.userPrompt ??
-                params.input) as string,
-            }
-          : {}),
-        ...(Array.isArray(params.messages)
-          ? { messages: params.messages }
-          : {}),
-        ...(params.tools !== undefined ? { tools: params.tools } : {}),
-        ...(params.toolChoice !== undefined
-          ? { toolChoice: params.toolChoice }
-          : {}),
-        ...(params.output !== undefined ? { output: params.output } : {}),
-        ...(params.responseSchema !== undefined
-          ? { responseSchema: params.responseSchema }
-          : {}),
-        ...(params.providerOptions !== undefined
-          ? { providerOptions: params.providerOptions }
-          : {}),
-        ...(Array.isArray(params.toolCalls)
-          ? { toolCalls: params.toolCalls }
-          : {}),
-        ...(typeof params.finishReason === "string"
-          ? { finishReason: params.finishReason }
-          : {}),
-        ...(params.providerMetadata !== undefined
-          ? { providerMetadata: params.providerMetadata }
-          : {}),
-        ...(typeof params.temperature === "number"
-          ? { temperature: params.temperature }
-          : {}),
-        ...(typeof params.maxTokens === "number"
-          ? { maxTokens: params.maxTokens }
-          : {}),
-        ...(typeof params.latencyMs === "number"
-          ? { latencyMs: params.latencyMs }
-          : {}),
-      });
+    retryState?.recordId ??
+    (typeof params.callId === "string" ? params.callId : randomUUID());
+  const attempt = retryState?.attempt ?? 0;
+  const persisted = await loadTrajectoryByStepId(runtime, trajectoryId);
+  if (!persisted && trajectoryId !== stepId) {
+    throw new ElizaError("Parent trajectory is unavailable for LLM capture", {
+      code: "TRAJECTORY_PARENT_NOT_FOUND",
+      context: { trajectoryId, stepId },
+    });
+  }
+  if (persisted && persisted.status !== "active") {
+    releaseTrajectoryBridgeState(runtime, persisted.id);
+    reportLateTrajectoryCapture(runtime, stepId, "llm");
+    return;
+  }
+  const trajectory =
+    persisted ?? createBaseTrajectory(trajectoryId, now, runtime.agentId);
+  const expectedUpdatedAt = trajectory.updatedAt;
 
-      const promptTokens = toOptionalNumber(params.promptTokens);
-      const completionTokens = toOptionalNumber(params.completionTokens);
-      const cacheReadInputTokens = toOptionalNumber(
-        params.cacheReadInputTokens,
-      );
-      const cacheCreationInputTokens = toOptionalNumber(
-        params.cacheCreationInputTokens,
-      );
-      if (promptTokens !== undefined) call.promptTokens = promptTokens;
-      if (completionTokens !== undefined) {
-        call.completionTokens = completionTokens;
-      }
-      if (cacheReadInputTokens !== undefined) {
-        call.cacheReadInputTokens = cacheReadInputTokens;
-      }
-      if (cacheCreationInputTokens !== undefined) {
-        call.cacheCreationInputTokens = cacheCreationInputTokens;
-      }
-      if (typeof params.modelVersion === "string") {
-        call.modelVersion = params.modelVersion;
-      }
-      if (typeof params.reasoning === "string") {
-        call.reasoning = params.reasoning;
-      }
-      const topP = toOptionalNumber(params.topP);
-      if (topP !== undefined) {
-        call.topP = topP;
-      }
-      if (typeof params.modelSlot === "string") {
-        call.modelSlot = params.modelSlot;
-      }
-      if (typeof params.runId === "string") {
-        call.runId = params.runId;
-      }
-      if (typeof params.roomId === "string") {
-        call.roomId = params.roomId;
-      }
-      if (typeof params.messageId === "string") {
-        call.messageId = params.messageId;
-      }
-      if (typeof params.executionTraceId === "string") {
-        call.executionTraceId = params.executionTraceId;
-      }
-      if (typeof params.createdAt === "string") {
-        call.createdAt = params.createdAt;
-      }
-      if (typeof params.tokenUsageEstimated === "boolean") {
-        call.tokenUsageEstimated = params.tokenUsageEstimated;
-      }
-      if (typeof params.maxTokensOmitted === "boolean") {
-        call.maxTokensOmitted = params.maxTokensOmitted;
-      }
-      const reasoningTokens = toOptionalNumber(params.reasoningTokens);
-      if (reasoningTokens !== undefined) {
-        call.reasoningTokens = reasoningTokens;
-      }
-      if (Array.isArray(params.providerOrder)) {
-        call.providerOrder = params.providerOrder as string[];
-      }
-      if (Array.isArray(params.providerAttributions)) {
-        call.providerAttributions = params.providerAttributions as NonNullable<
-          PersistedLlmCall["providerAttributions"]
-        >;
-      }
-
-      trajectory.source = trajectory.source || "runtime";
-      const step = ensureStep(trajectory, stepId, now);
-      step.llmCalls.push(call);
-      // Direct legacy capture can lack child-start metadata, so evaluation purpose
-      // remains a strict fallback for evaluator ownership.
-      if (purpose === "evaluation") {
-        step.kind = "evaluator";
-        const evaluatorNameRaw = toText(params.evaluatorName, "");
-        if (evaluatorNameRaw.length > 0) {
-          step.evaluatorName = evaluatorNameRaw;
-        }
-      }
-      trajectory.startTime = Math.min(trajectory.startTime, now);
-      trajectory.endTime = Math.max(trajectory.endTime ?? now, now);
-      if (nextInsights !== undefined) meta.insights = nextInsights;
-
-      if (orchestratorCtx) {
-        trajectory.source = "orchestrator";
-        meta.orchestrator = {
-          decisionType: orchestratorCtx.decisionType,
-          ...(orchestratorCtx.sessionId && {
-            sessionId: orchestratorCtx.sessionId,
-          }),
-          ...(orchestratorCtx.taskLabel && {
-            taskLabel: orchestratorCtx.taskLabel,
-          }),
-          ...(orchestratorCtx.repo && {
-            repo: orchestratorCtx.repo,
-          }),
-          ...(orchestratorCtx.workdir && {
-            workdir: orchestratorCtx.workdir,
-          }),
-          ...(orchestratorCtx.originalTask && {
-            originalTask: orchestratorCtx.originalTask,
-          }),
-        };
-      }
-      appliedSource = trajectory.source;
-      return [stepId];
-    },
-    afterSave: (trajectory) => {
-      if (
-        !orchestratorCtx &&
-        appliedSource === "chat" &&
-        shouldRunObservationExtraction(runtime)
-      ) {
-        const params = project();
-        pushChatExchange(runtime, {
-          userPrompt: toText(params.userPrompt ?? params.input, ""),
-          response: params.response as string,
-          trajectoryId: trajectory.id,
-          timestamp: now,
-        });
-      }
-    },
-  };
-  enqueueTrajectoryCapture(runtime, owner, trajectoryId, capture, isEnabled);
-}
-
-function isGenericTrajectoryModel(model: string): boolean {
-  const normalized = model.trim().toUpperCase();
-  return (
-    normalized.length === 0 ||
-    normalized === "UNKNOWN" ||
-    normalized.startsWith("TEXT_") ||
-    normalized.startsWith("REASONING_") ||
-    normalized.startsWith("OBJECT_")
-  );
-}
-
-/**
- * Fill in what a model call's own capture left out. A recorded value stays,
- * except a generic model label; provider metadata is merged. Returns whether
- * the call changed.
- */
-function applyLlmCallPatch(
-  call: PersistedLlmCall,
-  patch: Record<string, unknown>,
-): boolean {
-  let updated = false;
-  const nextModel = toText(patch.model, "").trim();
-  const currentModel = toText(call.model, "").trim();
+  // A retry may observe its own prior durable write after a transport-level
+  // ambiguity. Record identity makes the operation idempotent across reloads.
   if (
-    nextModel &&
-    currentModel !== nextModel &&
-    (currentModel.length === 0 ||
-      isGenericTrajectoryModel(currentModel) ||
-      !isGenericTrajectoryModel(nextModel))
-  ) {
-    call.model = nextModel;
-    updated = true;
-  }
-
-  for (const field of ["systemPrompt", "userPrompt", "response"] as const) {
-    const nextText = toText(patch[field], "");
-    if (!toText(call[field], "") && nextText) {
-      call[field] = nextText;
-      updated = true;
-    }
-  }
-
-  for (const field of [
-    "temperature",
-    "maxTokens",
-    "latencyMs",
-    "promptTokens",
-    "completionTokens",
-  ] as const) {
-    const nextValue = toOptionalNumber(patch[field]);
-    if (nextValue === undefined) continue;
-    const currentValue = toOptionalNumber(call[field]);
-    // Zero is a valid sampling setting, not a missing measurement.
-    if (
-      currentValue !== undefined &&
-      (field === "temperature" || currentValue > 0)
+    trajectory.steps.some((candidate) =>
+      candidate.llmCalls.some(
+        (candidateCall) => candidateCall.callId === callId,
+      ),
     )
-      continue;
-    call[field] = nextValue;
-    updated = true;
+  ) {
+    return;
   }
 
-  if (typeof patch.tokenUsageEstimated === "boolean") {
-    const currentEstimated = call.tokenUsageEstimated;
-    if (
-      typeof currentEstimated !== "boolean" ||
-      (currentEstimated && !patch.tokenUsageEstimated)
-    ) {
-      call.tokenUsageEstimated = patch.tokenUsageEstimated;
-      updated = true;
+  trajectory.source = trajectory.source || "runtime";
+  trajectory.status =
+    trajectory.status === "active" ? "active" : trajectory.status;
+
+  const orchestratorCtx = readOrchestratorTrajectoryContext(runtime);
+
+  const fullResponse = params.response as string;
+  const purpose = orchestratorCtx?.decisionType ?? (params.purpose as string);
+  const insights = extractInsightsFromResponse(fullResponse, purpose);
+
+  const step = ensureStep(trajectory, stepId, now);
+  const call: PersistedLlmCall = enrichTrajectoryLlmCall({
+    callId,
+    timestamp: now,
+    model: params.model as string,
+    response: fullResponse,
+    purpose,
+    actionType: orchestratorCtx
+      ? "orchestrator.useModel"
+      : (params.actionType as string),
+    ...(typeof params.stepType === "string"
+      ? { stepType: params.stepType }
+      : {}),
+    ...(Array.isArray(params.tags) ? { tags: params.tags as string[] } : {}),
+    ...(typeof params.provider === "string"
+      ? { provider: params.provider }
+      : {}),
+    ...(typeof params.modelType === "string"
+      ? { modelType: params.modelType }
+      : {}),
+    ...(typeof params.systemPrompt === "string"
+      ? { systemPrompt: params.systemPrompt }
+      : {}),
+    ...(typeof (params.userPrompt ?? params.input) === "string"
+      ? { userPrompt: (params.userPrompt ?? params.input) as string }
+      : {}),
+    ...(typeof (params.prompt ?? params.userPrompt ?? params.input) === "string"
+      ? {
+          prompt: (params.prompt ??
+            params.userPrompt ??
+            params.input) as string,
+        }
+      : {}),
+    ...(Array.isArray(params.messages) ? { messages: params.messages } : {}),
+    ...(params.tools !== undefined ? { tools: params.tools } : {}),
+    ...(params.toolChoice !== undefined
+      ? { toolChoice: params.toolChoice }
+      : {}),
+    ...(params.output !== undefined ? { output: params.output } : {}),
+    ...(params.responseSchema !== undefined
+      ? { responseSchema: params.responseSchema }
+      : {}),
+    ...(params.providerOptions !== undefined
+      ? { providerOptions: params.providerOptions }
+      : {}),
+    ...(Array.isArray(params.toolCalls) ? { toolCalls: params.toolCalls } : {}),
+    ...(typeof params.finishReason === "string"
+      ? { finishReason: params.finishReason }
+      : {}),
+    ...(params.providerMetadata !== undefined
+      ? { providerMetadata: params.providerMetadata }
+      : {}),
+    ...(typeof params.temperature === "number"
+      ? { temperature: params.temperature }
+      : {}),
+    ...(typeof params.maxTokens === "number"
+      ? { maxTokens: params.maxTokens }
+      : {}),
+    ...(typeof params.latencyMs === "number"
+      ? { latencyMs: params.latencyMs }
+      : {}),
+  });
+
+  const promptTokens = toOptionalNumber(params.promptTokens);
+  const completionTokens = toOptionalNumber(params.completionTokens);
+  const cacheReadInputTokens = toOptionalNumber(params.cacheReadInputTokens);
+  const cacheCreationInputTokens = toOptionalNumber(
+    params.cacheCreationInputTokens,
+  );
+  if (promptTokens !== undefined) call.promptTokens = promptTokens;
+  if (completionTokens !== undefined) call.completionTokens = completionTokens;
+  if (cacheReadInputTokens !== undefined) {
+    call.cacheReadInputTokens = cacheReadInputTokens;
+  }
+  if (cacheCreationInputTokens !== undefined) {
+    call.cacheCreationInputTokens = cacheCreationInputTokens;
+  }
+  if (typeof params.modelVersion === "string") {
+    call.modelVersion = params.modelVersion;
+  }
+  if (typeof params.reasoning === "string") {
+    call.reasoning = params.reasoning;
+  }
+  const topP = toOptionalNumber(params.topP);
+  if (topP !== undefined) {
+    call.topP = topP;
+  }
+  if (typeof params.modelSlot === "string") {
+    call.modelSlot = params.modelSlot;
+  }
+  if (typeof params.runId === "string") {
+    call.runId = params.runId;
+  }
+  if (typeof params.roomId === "string") {
+    call.roomId = params.roomId;
+  }
+  if (typeof params.messageId === "string") {
+    call.messageId = params.messageId;
+  }
+  if (typeof params.executionTraceId === "string") {
+    call.executionTraceId = params.executionTraceId;
+  }
+  if (typeof params.createdAt === "string") {
+    call.createdAt = params.createdAt;
+  }
+  if (typeof params.tokenUsageEstimated === "boolean") {
+    call.tokenUsageEstimated = params.tokenUsageEstimated;
+  }
+  if (typeof params.maxTokensOmitted === "boolean") {
+    call.maxTokensOmitted = params.maxTokensOmitted;
+  }
+  const reasoningTokens = toOptionalNumber(params.reasoningTokens);
+  if (reasoningTokens !== undefined) {
+    call.reasoningTokens = reasoningTokens;
+  }
+  if (Array.isArray(params.providerOrder)) {
+    call.providerOrder = params.providerOrder as string[];
+  }
+  if (Array.isArray(params.providerAttributions)) {
+    call.providerAttributions = params.providerAttributions as NonNullable<
+      PersistedLlmCall["providerAttributions"]
+    >;
+  }
+
+  step.llmCalls.push(call);
+  // Direct legacy capture can lack child-start metadata, so evaluation purpose
+  // remains a strict fallback for evaluator ownership.
+  if (purpose === "evaluation") {
+    step.kind = "evaluator";
+    const evaluatorNameRaw = toText(params.evaluatorName, "");
+    if (evaluatorNameRaw.length > 0) {
+      step.evaluatorName = evaluatorNameRaw;
     }
   }
+  trajectory.startTime = Math.min(trajectory.startTime, now);
+  trajectory.endTime = Math.max(trajectory.endTime ?? now, now);
+  trajectory.updatedAt = nextTrajectoryUpdatedAt(expectedUpdatedAt, now);
 
-  const patchProviderMetadata = asRecord(patch.providerMetadata);
-  if (patchProviderMetadata) {
-    call.providerMetadata = {
-      ...asRecord(call.providerMetadata),
-      ...patchProviderMetadata,
+  if (insights.length > 0) {
+    const meta = trajectory.metadata as Record<string, unknown>;
+    meta.insights = appendCompleteTrajectoryTextRecords(
+      meta.insights,
+      insights,
+      "insights",
+    );
+    trajectory.metadata = meta;
+  }
+
+  if (orchestratorCtx) {
+    trajectory.source = "orchestrator";
+    const meta = trajectory.metadata as Record<string, unknown>;
+    meta.orchestrator = {
+      decisionType: orchestratorCtx.decisionType,
+      ...(orchestratorCtx.sessionId && {
+        sessionId: orchestratorCtx.sessionId,
+      }),
+      ...(orchestratorCtx.taskLabel && {
+        taskLabel: orchestratorCtx.taskLabel,
+      }),
+      ...(orchestratorCtx.repo && {
+        repo: orchestratorCtx.repo,
+      }),
+      ...(orchestratorCtx.workdir && {
+        workdir: orchestratorCtx.workdir,
+      }),
+      ...(orchestratorCtx.originalTask && {
+        originalTask: orchestratorCtx.originalTask,
+      }),
     };
-    updated = true;
+    trajectory.metadata = meta;
   }
 
-  const enriched = enrichTrajectoryLlmCall({ ...call });
-  const nextStepType = toText(enriched.stepType, "");
-  if (nextStepType && toText(call.stepType, "") !== nextStepType) {
-    call.stepType = nextStepType;
-    updated = true;
-  }
-  const nonEmptyTags = (tags: unknown): string[] =>
-    Array.isArray(tags)
-      ? tags.filter(
-          (tag): tag is string => typeof tag === "string" && tag.length > 0,
-        )
-      : [];
-  const nextTags = nonEmptyTags(enriched.tags);
-  if (
-    nextTags.length > 0 &&
-    JSON.stringify(nonEmptyTags(call.tags)) !== JSON.stringify(nextTags)
-  ) {
-    call.tags = nextTags;
-    updated = true;
-  }
-  return updated;
-}
-
-/**
- * Queue an enrichment of the step's latest model call. It waits in the same
- * batch as that call's own record, so it is applied to the call it describes
- * and not to an earlier stored one.
- */
-function enqueueLlmCallPatchCapture(
-  runtime: IAgentRuntime,
-  owner: object,
-  trajectoryId: string,
-  stepId: string,
-  patch: Record<string, unknown>,
-  isEnabled: () => boolean,
-): void {
-  enqueueTrajectoryCapture(
+  const saveResult = await saveActiveTrajectoryCapture(
     runtime,
-    owner,
-    trajectoryId,
-    {
-      kind: "llmPatch",
-      stepId,
-      timestamp: Date.now(),
-      apply: (trajectory) => {
-        const calls = trajectory.steps.find(
-          (step) => step.stepId === stepId,
-        )?.llmCalls;
-        const call = calls?.[calls.length - 1];
-        return call && applyLlmCallPatch(call, patch) ? [stepId] : [];
-      },
-    },
-    isEnabled,
+    trajectory,
+    stepId,
+    "llm",
+    expectedUpdatedAt,
   );
+  if (saveResult === "closed") return;
+  if (saveResult === "conflict") {
+    if (attempt + 1 >= MAX_ACTIVE_CAPTURE_WRITE_ATTEMPTS) {
+      throw new ElizaError("Trajectory changed during LLM capture", {
+        code: "TRAJECTORY_WRITE_CONFLICT",
+        context: {
+          trajectoryId: trajectory.id,
+          stepId,
+          attempts: MAX_ACTIVE_CAPTURE_WRITE_ATTEMPTS,
+        },
+      });
+    }
+    await yieldTrajectoryWriteRetry();
+    await appendLlmCall(runtime, trajectoryId, stepId, params, {
+      attempt: attempt + 1,
+      recordId: callId,
+      timestamp: now,
+    });
+    return;
+  }
+  if (
+    !orchestratorCtx &&
+    trajectory.source === "chat" &&
+    shouldRunObservationExtraction(runtime)
+  ) {
+    pushChatExchange(runtime, {
+      userPrompt: toText(params.userPrompt ?? params.input, ""),
+      response: fullResponse,
+      trajectoryId: trajectory.id,
+      timestamp: now,
+    });
+  }
 }
 
-function enqueueProviderCapture(
+type PendingProviderCapture = {
+  params: Record<string, unknown>;
+  recordId: string;
+  timestamp: number;
+};
+
+const pendingProviderBatches = new WeakMap<
+  object,
+  Map<
+    string,
+    {
+      owner: object;
+      stepId: string;
+      captures: PendingProviderCapture[];
+      write: Promise<void>;
+    }
+  >
+>();
+
+/** Coalesce only adjacent, not-yet-started writes on the existing owner queue. */
+function enqueueProviderAccess(
   runtime: IAgentRuntime,
   owner: object,
   trajectoryId: string,
   stepId: string,
   params: Record<string, unknown>,
   isEnabled: () => boolean,
-): void {
-  const providerId =
-    typeof params.providerId === "string" ? params.providerId : randomUUID();
-  const now =
-    typeof params.timestamp === "number" ? params.timestamp : Date.now();
-  enqueueTrajectoryCapture(
-    runtime,
-    owner,
-    trajectoryId,
-    {
-      kind: "provider",
-      stepId,
-      timestamp: now,
-      apply: (trajectory) => {
-        if (
-          trajectory.steps.some((step) =>
-            step.providerAccesses.some(
-              (access) => access.providerId === providerId,
-            ),
-          )
-        ) {
-          return [];
-        }
-        const access: PersistedProviderAccess = {
-          providerId,
-          providerName: params.providerName as string,
-          timestamp: now,
-          ...(typeof params.startedAt === "number"
-            ? { startedAt: params.startedAt }
-            : {}),
-          ...(typeof params.endedAt === "number"
-            ? { endedAt: params.endedAt }
-            : {}),
-          ...(typeof params.durationMs === "number"
-            ? { durationMs: params.durationMs }
-            : {}),
-          ...(Array.isArray(params.overlapsWith)
-            ? {
-                overlapsWith: params.overlapsWith.map((entry) => {
-                  const record = asRecord(entry) as {
-                    providerName: string;
-                    overlapMs: number;
-                  };
-                  return {
-                    providerName: record.providerName,
-                    overlapMs: record.overlapMs,
-                  };
-                }),
-              }
-            : {}),
-          data: normalizeJsonRecord(params.data, "providerData"),
-          query: (() => {
-            if (params.query === undefined) return undefined;
-            return normalizeJsonRecord(params.query, "providerQuery");
-          })(),
-          purpose: params.purpose as string,
-        };
-        if (typeof params.runId === "string") {
-          access.runId = params.runId;
-        }
-        if (typeof params.roomId === "string") {
-          access.roomId = params.roomId;
-        }
-        if (typeof params.messageId === "string") {
-          access.messageId = params.messageId;
-        }
-        if (typeof params.executionTraceId === "string") {
-          access.executionTraceId = params.executionTraceId;
-        }
-        if (typeof params.createdAt === "string") {
-          access.createdAt = params.createdAt;
-        }
-        if (typeof params.sha256 === "string") {
-          access.sha256 = params.sha256;
-        }
-        for (const field of [
-          "tokenCount",
-          "position",
-          "spanStart",
-          "spanEnd",
-        ] as const) {
-          if (typeof params[field] === "number") access[field] = params[field];
-        }
+): Promise<void> {
+  let batches = pendingProviderBatches.get(runtime);
+  if (!batches) {
+    batches = new Map();
+    pendingProviderBatches.set(runtime, batches);
+  }
+  const capture = {
+    params,
+    recordId:
+      typeof params.providerId === "string" ? params.providerId : randomUUID(),
+    timestamp:
+      typeof params.timestamp === "number" ? params.timestamp : Date.now(),
+  };
+  const pending = batches.get(trajectoryId);
+  if (
+    pending?.owner === owner &&
+    pending.stepId === stepId &&
+    stepWriteQueues.get(runtime)?.get(trajectoryId) === pending.write
+  ) {
+    pending.captures.push(capture);
+    return pending.write;
+  }
 
-        trajectory.source = trajectory.source || "runtime";
-        ensureStep(trajectory, stepId, now).providerAccesses.push(access);
-        trajectory.startTime = Math.min(trajectory.startTime, now);
-        trajectory.endTime = Math.max(trajectory.endTime ?? now, now);
-        return [stepId];
+  const captures = [capture];
+  const write = enqueueStepWrite(runtime, trajectoryId, async () => {
+    // Once execution starts, new captures need their own queued batch. Do not
+    // remove a newer batch that followed an intervening LLM/lifecycle write.
+    if (batches.get(trajectoryId)?.write === write) {
+      batches.delete(trajectoryId);
+      if (batches.size === 0) pendingProviderBatches.delete(runtime);
+    }
+    if (!isEnabled()) return;
+    const tableReady = await ensureTrajectoriesTable(runtime);
+    if (!tableReady) return;
+    await appendProviderAccesses(runtime, trajectoryId, stepId, captures);
+  });
+  batches.set(trajectoryId, { owner, stepId, captures, write });
+  return write;
+}
+
+async function appendProviderAccesses(
+  runtime: IAgentRuntime,
+  trajectoryId: string,
+  stepId: string,
+  captures: readonly PendingProviderCapture[],
+  attempt = 0,
+): Promise<void> {
+  if (captures.length === 0) return;
+  const persisted = await loadTrajectoryByStepId(runtime, trajectoryId);
+  if (!persisted && trajectoryId !== stepId) {
+    throw new ElizaError(
+      "Parent trajectory is unavailable for provider capture",
+      {
+        code: "TRAJECTORY_PARENT_NOT_FOUND",
+        context: { trajectoryId, stepId },
       },
-    },
-    isEnabled,
+    );
+  }
+  if (persisted && persisted.status !== "active") {
+    releaseTrajectoryBridgeState(runtime, persisted.id);
+    for (let index = 0; index < captures.length; index++) {
+      reportLateTrajectoryCapture(runtime, stepId, "provider");
+    }
+    return;
+  }
+  const trajectory =
+    persisted ??
+    createBaseTrajectory(trajectoryId, captures[0].timestamp, runtime.agentId);
+  const expectedUpdatedAt = trajectory.updatedAt;
+
+  const seenIds = new Set(
+    trajectory.steps.flatMap((step) =>
+      step.providerAccesses.map((access) => access.providerId),
+    ),
+  );
+  let changed = false;
+
+  trajectory.source = trajectory.source || "runtime";
+  trajectory.status =
+    trajectory.status === "active" ? "active" : trajectory.status;
+
+  for (const { params, recordId: providerId, timestamp: now } of captures) {
+    if (seenIds.has(providerId)) continue;
+    const step = ensureStep(trajectory, stepId, now);
+    const access: PersistedProviderAccess = {
+      providerId,
+      providerName: params.providerName as string,
+      timestamp: now,
+      ...(typeof params.startedAt === "number"
+        ? { startedAt: params.startedAt }
+        : {}),
+      ...(typeof params.endedAt === "number"
+        ? { endedAt: params.endedAt }
+        : {}),
+      ...(typeof params.durationMs === "number"
+        ? { durationMs: params.durationMs }
+        : {}),
+      ...(Array.isArray(params.overlapsWith)
+        ? {
+            overlapsWith: params.overlapsWith.map((entry) => {
+              const record = asRecord(entry) as {
+                providerName: string;
+                overlapMs: number;
+              };
+              return {
+                providerName: record.providerName,
+                overlapMs: record.overlapMs,
+              };
+            }),
+          }
+        : {}),
+      data: normalizeJsonRecord(params.data, "providerData"),
+      query: (() => {
+        if (params.query === undefined) return undefined;
+        return normalizeJsonRecord(params.query, "providerQuery");
+      })(),
+      purpose: params.purpose as string,
+    };
+    if (typeof params.runId === "string") {
+      access.runId = params.runId;
+    }
+    if (typeof params.roomId === "string") {
+      access.roomId = params.roomId;
+    }
+    if (typeof params.messageId === "string") {
+      access.messageId = params.messageId;
+    }
+    if (typeof params.executionTraceId === "string") {
+      access.executionTraceId = params.executionTraceId;
+    }
+    if (typeof params.createdAt === "string") {
+      access.createdAt = params.createdAt;
+    }
+    if (typeof params.sha256 === "string") {
+      access.sha256 = params.sha256;
+    }
+    for (const field of [
+      "tokenCount",
+      "position",
+      "spanStart",
+      "spanEnd",
+    ] as const) {
+      if (typeof params[field] === "number") access[field] = params[field];
+    }
+
+    step.providerAccesses.push(access);
+    seenIds.add(providerId);
+    changed = true;
+    trajectory.startTime = Math.min(trajectory.startTime, now);
+    trajectory.endTime = Math.max(trajectory.endTime ?? now, now);
+    trajectory.updatedAt = nextTrajectoryUpdatedAt(trajectory.updatedAt, now);
+  }
+  if (!changed) return;
+
+  const saveResult = await saveActiveTrajectoryCapture(
+    runtime,
+    trajectory,
+    stepId,
+    "provider",
+    expectedUpdatedAt,
+  );
+  if (saveResult === "closed") {
+    // The save boundary reported the first rejected record; retain the
+    // per-record diagnostic count for the rest of this batch as well.
+    for (let index = 1; index < captures.length; index++) {
+      reportLateTrajectoryCapture(runtime, stepId, "provider");
+    }
+  }
+  if (saveResult !== "conflict") return;
+  if (attempt + 1 >= MAX_ACTIVE_CAPTURE_WRITE_ATTEMPTS) {
+    throw new ElizaError("Trajectory changed during provider capture", {
+      code: "TRAJECTORY_WRITE_CONFLICT",
+      context: {
+        trajectoryId: trajectory.id,
+        stepId,
+        attempts: MAX_ACTIVE_CAPTURE_WRITE_ATTEMPTS,
+      },
+    });
+  }
+  await yieldTrajectoryWriteRetry();
+  await appendProviderAccesses(
+    runtime,
+    trajectoryId,
+    stepId,
+    captures,
+    attempt + 1,
   );
 }
 
@@ -1832,61 +1756,95 @@ function enqueueProviderCapture(
  * evaluation envelope, #17030) onto the bridge-owned step row. Idempotent per
  * `stageId` so retries after transport ambiguity never double-record.
  */
-function enqueueSemanticStageCapture(
+async function appendSemanticStage(
   runtime: IAgentRuntime,
-  owner: object,
   trajectoryId: string,
   stepId: string,
   semantic: TrajectorySemanticStageRecord,
-  isEnabled: () => boolean,
-): void {
-  const now = Date.now();
-  enqueueTrajectoryCapture(
-    runtime,
-    owner,
-    trajectoryId,
-    {
-      kind: "semanticStage",
-      stepId,
-      timestamp: now,
-      apply: (trajectory) => {
-        if (
-          trajectory.steps.some((candidate) =>
-            (candidate.semanticStages ?? []).some(
-              (candidateStage) => candidateStage.stageId === semantic.stageId,
-            ),
-          )
-        ) {
-          return [];
-        }
-        const existing = trajectory.steps.find(
-          (candidate) => candidate.stepId === stepId,
-        );
-        const nextStages = [...(existing?.semanticStages ?? []), semantic];
-        // Write subset read: validate the combined stage array before persistence.
-        try {
-          parseTrajectorySemanticStages(nextStages);
-        } catch (cause) {
-          throw new ElizaError("Trajectory step semantic stages are invalid", {
-            code: "TRAJECTORY_SEMANTIC_STAGE_INVALID",
-            context: {
-              trajectoryId: trajectory.id,
-              stepId,
-              stageId: semantic.stageId,
-              stageCount: nextStages.length,
-            },
-            cause,
-          });
-        }
-        trajectory.source = trajectory.source || "runtime";
-        ensureStep(trajectory, stepId, now).semanticStages = nextStages;
-        trajectory.startTime = Math.min(trajectory.startTime, now);
-        trajectory.endTime = Math.max(trajectory.endTime ?? now, now);
-        return [stepId];
+  retryState?: ActiveCaptureRetryState,
+): Promise<void> {
+  const now = retryState?.timestamp ?? Date.now();
+  const attempt = retryState?.attempt ?? 0;
+  const persisted = await loadTrajectoryByStepId(runtime, trajectoryId);
+  if (!persisted && trajectoryId !== stepId) {
+    throw new ElizaError(
+      "Parent trajectory is unavailable for semantic-stage capture",
+      {
+        code: "TRAJECTORY_PARENT_NOT_FOUND",
+        context: { trajectoryId, stepId },
       },
-    },
-    isEnabled,
+    );
+  }
+  if (persisted && persisted.status !== "active") {
+    releaseTrajectoryBridgeState(runtime, persisted.id);
+    reportLateTrajectoryCapture(runtime, stepId, "semanticStage");
+    return;
+  }
+  const trajectory =
+    persisted ?? createBaseTrajectory(trajectoryId, now, runtime.agentId);
+  const expectedUpdatedAt = trajectory.updatedAt;
+
+  if (
+    trajectory.steps.some((candidate) =>
+      (candidate.semanticStages ?? []).some(
+        (candidateStage) => candidateStage.stageId === semantic.stageId,
+      ),
+    )
+  ) {
+    return;
+  }
+
+  trajectory.source = trajectory.source || "runtime";
+  trajectory.status =
+    trajectory.status === "active" ? "active" : trajectory.status;
+
+  const step = ensureStep(trajectory, stepId, now);
+  const stages = step.semanticStages ?? [];
+  const nextStages = [...stages, semantic];
+  // Write subset read: validate the combined stage array before persistence.
+  try {
+    parseTrajectorySemanticStages(nextStages);
+  } catch (cause) {
+    throw new ElizaError("Trajectory step semantic stages are invalid", {
+      code: "TRAJECTORY_SEMANTIC_STAGE_INVALID",
+      context: {
+        trajectoryId: trajectory.id,
+        stepId,
+        stageId: semantic.stageId,
+        stageCount: nextStages.length,
+      },
+      cause,
+    });
+  }
+  step.semanticStages = nextStages;
+  trajectory.startTime = Math.min(trajectory.startTime, now);
+  trajectory.endTime = Math.max(trajectory.endTime ?? now, now);
+  trajectory.updatedAt = nextTrajectoryUpdatedAt(expectedUpdatedAt, now);
+
+  const saveResult = await saveActiveTrajectoryCapture(
+    runtime,
+    trajectory,
+    stepId,
+    "semanticStage",
+    expectedUpdatedAt,
   );
+  if (saveResult !== "conflict") return;
+  if (attempt + 1 >= MAX_ACTIVE_CAPTURE_WRITE_ATTEMPTS) {
+    throw new ElizaError("Trajectory changed during semantic-stage capture", {
+      code: "TRAJECTORY_WRITE_CONFLICT",
+      context: {
+        trajectoryId: trajectory.id,
+        stepId,
+        attempts: MAX_ACTIVE_CAPTURE_WRITE_ATTEMPTS,
+      },
+    });
+  }
+  await yieldTrajectoryWriteRetry();
+  await appendSemanticStage(runtime, trajectoryId, stepId, semantic, {
+    attempt: attempt + 1,
+    recordId: semantic.stageId,
+    timestamp: now,
+  });
 }
 
 /**
@@ -2021,13 +1979,8 @@ async function writeCompletedTrajectoryStep({
 
     try {
       const options = {
-        changedStepIds: [
-          ...(createStepIfMissing && trajectory.steps.length === 1
-            ? [stepId]
-            : []),
-          // Store the child links that starts left to their rows.
-          ...stepsWithDerivedChildLinks(trajectory),
-        ],
+        changedStepIds:
+          createStepIfMissing && trajectory.steps.length === 1 ? [stepId] : [],
       };
       if (persisted) {
         await saveTrajectory(runtime, trajectory, {
@@ -2268,11 +2221,6 @@ async function getDatabaseTrajectoryDetail(
     });
   }
 
-  // A live view reads this runtime's queued captures, not a batch-old row.
-  await flushTrajectoryWrites(runtime, trajectoryId).catch(() => {
-    // error-policy:J7 a failed capture write is reported by its queue; the
-    // read still returns the durable row.
-  });
   const persisted = await loadTrajectoryById(runtime, trajectoryId);
   if (!persisted) return null;
 
@@ -2377,14 +2325,21 @@ export async function installDatabaseTrajectoryLogger(
       )
     )
       return;
-    enqueueLlmCapture(
-      runtime,
-      logger,
-      resolveBridgeTrajectoryId(runtime, normalized.stepId),
-      normalized.stepId,
-      normalized.params,
-      bridgeIsEnabled,
-    );
+    const trajectoryId = resolveBridgeTrajectoryId(runtime, normalized.stepId);
+
+    const writePromise = enqueueStepWrite(runtime, trajectoryId, async () => {
+      if (!bridgeIsEnabled()) return;
+      const tableReady = await ensureTrajectoriesTable(runtime);
+      if (!tableReady) return;
+      await appendLlmCall(
+        runtime,
+        trajectoryId,
+        normalized.stepId,
+        normalized.params,
+      );
+    });
+    const runtimeKey = runtime as object;
+    lastWritePromises.set(runtimeKey, writePromise);
   };
 
   logger.logProviderAccess = (...args: unknown[]) => {
@@ -2407,14 +2362,18 @@ export async function installDatabaseTrajectoryLogger(
       )
     )
       return;
-    enqueueProviderCapture(
+    const trajectoryId = resolveBridgeTrajectoryId(runtime, normalized.stepId);
+
+    const writePromise = enqueueProviderAccess(
       runtime,
       logger,
-      resolveBridgeTrajectoryId(runtime, normalized.stepId),
+      trajectoryId,
       normalized.stepId,
       normalized.params,
       bridgeIsEnabled,
     );
+    const runtimeKey = runtime as object;
+    lastWritePromises.set(runtimeKey, writePromise);
   };
 
   (
@@ -2441,37 +2400,21 @@ export async function installDatabaseTrajectoryLogger(
       )
     )
       return;
-    enqueueSemanticStageCapture(
-      runtime,
-      logger,
-      resolveBridgeTrajectoryId(runtime, normalized.stepId),
-      normalized.stepId,
-      normalized.semantic,
-      bridgeIsEnabled,
-    );
-  };
+    const trajectoryId = resolveBridgeTrajectoryId(runtime, normalized.stepId);
 
-  logger.updateLatestLlmCall = (
-    stepId: string,
-    patch: Record<string, unknown>,
-  ) => {
-    if (
-      !acceptsTrajectoryStepCapture(
+    const writePromise = enqueueStepWrite(runtime, trajectoryId, async () => {
+      if (!bridgeIsEnabled()) return;
+      const tableReady = await ensureTrajectoriesTable(runtime);
+      if (!tableReady) return;
+      await appendSemanticStage(
         runtime,
-        bridgeIsEnabled(),
-        stepId,
-        "llmPatch",
-      )
-    )
-      return;
-    enqueueLlmCallPatchCapture(
-      runtime,
-      logger,
-      resolveBridgeTrajectoryId(runtime, stepId),
-      stepId,
-      patch,
-      bridgeIsEnabled,
-    );
+        trajectoryId,
+        normalized.stepId,
+        normalized.semantic,
+      );
+    });
+    const runtimeKey = runtime as object;
+    lastWritePromises.set(runtimeKey, writePromise);
   };
 
   logger.getLlmCallLogs = () => [];
@@ -2660,7 +2603,6 @@ export async function installDatabaseTrajectoryLogger(
     try {
       completeTrajectoryAction(
         runtime,
-        logger,
         ownerId,
         stepId,
         action,
@@ -3205,18 +3147,15 @@ export async function flushTrajectoryWrites(
       runtime,
       stepIdOrTrajectoryId,
     );
-    releaseDeferredStepWrites(runtime, trajectoryId);
     let pending = stepWriteQueues.get(runtimeKey)?.get(trajectoryId);
     while (pending) {
       await pending;
-      releaseDeferredStepWrites(runtime, trajectoryId);
       pending = stepWriteQueues.get(runtimeKey)?.get(trajectoryId);
     }
     return;
   }
   let observedLastWrite: Promise<void> | undefined;
   while (true) {
-    releaseDeferredStepWrites(runtime);
     const pending = Array.from(stepWriteQueues.get(runtimeKey)?.values() ?? []);
     const lastWrite = lastWritePromises.get(runtimeKey);
     const snapshot = Array.from(
@@ -3431,7 +3370,6 @@ export class DatabaseTrajectoryLogger extends Service {
     try {
       completeTrajectoryAction(
         this.runtime,
-        this,
         ownerId,
         stepId,
         action,
@@ -3534,14 +3472,28 @@ export class DatabaseTrajectoryLogger extends Service {
       )
     )
       return;
-    enqueueLlmCapture(
+    const trajectoryId = resolveBridgeTrajectoryId(
       this.runtime,
-      this,
-      resolveBridgeTrajectoryId(this.runtime, normalized.stepId),
       normalized.stepId,
-      normalized.params,
-      () => this.enabled,
     );
+
+    const writePromise = enqueueStepWrite(
+      this.runtime,
+      trajectoryId,
+      async () => {
+        if (!this.enabled) return;
+        const tableReady = await ensureTrajectoriesTable(this.runtime);
+        if (!tableReady) return;
+        await appendLlmCall(
+          this.runtime,
+          trajectoryId,
+          normalized.stepId,
+          normalized.params,
+        );
+      },
+    );
+    const runtimeKey = this.runtime as object;
+    lastWritePromises.set(runtimeKey, writePromise);
   }
 
   logProviderAccess(params: Record<string, unknown>): void {
@@ -3564,14 +3516,21 @@ export class DatabaseTrajectoryLogger extends Service {
       )
     )
       return;
-    enqueueProviderCapture(
+    const trajectoryId = resolveBridgeTrajectoryId(
+      this.runtime,
+      normalized.stepId,
+    );
+
+    const writePromise = enqueueProviderAccess(
       this.runtime,
       this,
-      resolveBridgeTrajectoryId(this.runtime, normalized.stepId),
+      trajectoryId,
       normalized.stepId,
       normalized.params,
       () => this.enabled,
     );
+    const runtimeKey = this.runtime as object;
+    lastWritePromises.set(runtimeKey, writePromise);
   }
 
   logSemanticStage(params: Record<string, unknown>): void {
@@ -3594,34 +3553,28 @@ export class DatabaseTrajectoryLogger extends Service {
       )
     )
       return;
-    enqueueSemanticStageCapture(
+    const trajectoryId = resolveBridgeTrajectoryId(
       this.runtime,
-      this,
-      resolveBridgeTrajectoryId(this.runtime, normalized.stepId),
       normalized.stepId,
-      normalized.semantic,
-      () => this.enabled,
     );
-  }
 
-  updateLatestLlmCall(stepId: string, patch: Record<string, unknown>): void {
-    if (
-      !acceptsTrajectoryStepCapture(
-        this.runtime,
-        this.enabled,
-        stepId,
-        "llmPatch",
-      )
-    )
-      return;
-    enqueueLlmCallPatchCapture(
+    const writePromise = enqueueStepWrite(
       this.runtime,
-      this,
-      resolveBridgeTrajectoryId(this.runtime, stepId),
-      stepId,
-      patch,
-      () => this.enabled,
+      trajectoryId,
+      async () => {
+        if (!this.enabled) return;
+        const tableReady = await ensureTrajectoriesTable(this.runtime);
+        if (!tableReady) return;
+        await appendSemanticStage(
+          this.runtime,
+          trajectoryId,
+          normalized.stepId,
+          normalized.semantic,
+        );
+      },
     );
+    const runtimeKey = this.runtime as object;
+    lastWritePromises.set(runtimeKey, writePromise);
   }
 
   getLlmCallLogs(): readonly unknown[] {
