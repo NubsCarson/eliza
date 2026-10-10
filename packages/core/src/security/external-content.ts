@@ -415,7 +415,8 @@ export function containsExternalEnvelopeMaterial(text: string): boolean {
 /**
  * Prompt rendering of a STORED message text that carries verbatim envelopes
  * from {@link wrapExternalContent}: the only bytes removed are the wrapper's
- * own warning block for either purpose, recognised solely by its exact adjacency
+ * own warning block (EXTERNAL_CONTENT_WARNING, or INCOMING_MESSAGE_WARNING for
+ * `purpose: "incoming_message"`), recognised solely by its exact adjacency
  * to a start marker (`warning + "\n\n" + "\n" + start`, the join the wrapper
  * emits). Start and end markers, every metadata line, the payload, and any
  * prefix or suffix stay byte-identical, so the inside/outside boundary of each
@@ -434,10 +435,11 @@ export function containsExternalEnvelopeMaterial(text: string): boolean {
 export function renderStoredEnvelopesForPrompt(text: string): string {
 	let rendered = text;
 	for (const warning of [EXTERNAL_CONTENT_WARNING, INCOMING_MESSAGE_WARNING]) {
-		rendered = rendered.replaceAll(
-			`${warning}\n\n\n${EXTERNAL_CONTENT_START}`,
-			`\n${EXTERNAL_CONTENT_START}`,
-		);
+		const warningBeforeStart = `${warning}\n\n\n${EXTERNAL_CONTENT_START}`;
+		if (!rendered.includes(warningBeforeStart)) continue;
+		rendered = rendered
+			.split(warningBeforeStart)
+			.join(`\n${EXTERNAL_CONTENT_START}`);
 	}
 	return rendered;
 }
