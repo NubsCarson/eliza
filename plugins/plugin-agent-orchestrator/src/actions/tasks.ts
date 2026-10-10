@@ -982,9 +982,8 @@ async function runCreateLegacy(
     : tasks[0]
       ? labelFrom(tasks[0], 0)
       : "Coding task";
-  // Goal is an instruction channel (goal-prompt first instruction, acceptance
-  // criteria, resume prompts), not display — it must never inherit the title's
-  // display clamp, or a long planner title silently truncates the instructions.
+  // Goal is an instruction channel (goal prompt, acceptance criteria, resume
+  // prompts), so it keeps the planner's raw text rather than the display title.
   const taskGoal =
     pickString(params, content, "goal") ?? plannerTitle ?? taskTitle;
   const taskPriority = (pickString(params, content, "priority") ?? "normal") as
