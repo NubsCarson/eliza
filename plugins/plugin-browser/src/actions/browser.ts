@@ -27,6 +27,7 @@ import {
   type BrowserWorkspaceCommandResult,
   executeBrowserWorkspaceCommand,
   getBrowserWorkspaceMode,
+  isBrowserWorkspaceBridgeConfigured,
 } from "../workspace/browser-workspace.js";
 import {
   WAIT_FOR_URL_DEFAULT_POLL_INTERVAL_MS,
@@ -805,6 +806,12 @@ async function executeBrowserWaitForUrl(
   };
 }
 
+/**
+ * Target availability per message: the umbrella and every promoted BROWSER_*
+ * action validate the same message, and a target probe may cross the network.
+ */
+const targetAvailability = new WeakMap<Memory, Promise<boolean>>();
+
 export const browserAction: Action = {
   name: "BROWSER",
   contexts: ["browser", "web", "automation", "secrets"],
@@ -841,12 +848,17 @@ export const browserAction: Action = {
   // Stage-1 acknowledgement would race the result and duplicate text/voice.
   suppressEarlyReply: true,
   // Offered only when a browser can act: the requesting native Browser is its
-  // own target; otherwise a registered target must be available. Without the
-  // service the handler drives the workspace directly.
+  // own target; otherwise a registered target must be available.
   validate: async (runtime, message) => {
     if (isNativeBrowserRequest(message)) return true;
     const service = runtime.getService<BrowserService>(BROWSER_SERVICE_TYPE);
-    return !service || (await service.resolveTarget()) !== null;
+    if (!service) return isBrowserWorkspaceBridgeConfigured();
+    let available = targetAvailability.get(message);
+    if (!available) {
+      available = service.resolveTarget().then((target) => target !== null);
+      targetAvailability.set(message, available);
+    }
+    return available;
   },
   handler: async (
     runtime,
