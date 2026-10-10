@@ -1259,18 +1259,25 @@ async function resolveDefinitionForMutation(
       ownerTokens.has(token),
     );
   // A clock time the owner states decides a tie, then the planner's exact title
-  // when its words fit no other tied item, then a cancel's one open twin.
+  // (for a cancel, its one open copy) when its words fit no other tied item,
+  // then a cancel's one open twin.
   const breakTie = (tied: LifeOpsDefinitionRecord[]) => {
     const exact = tied.filter((entry) => exactTitleTargets.includes(entry));
-    const support = exact.length === 1 ? ownerWordsIn(exact[0]) : [];
+    const pick =
+      exact.length === 1
+        ? exact[0]
+        : archiveOnly
+          ? onlyOpenReminder(exact)
+          : null;
+    const support = pick ? ownerWordsIn(pick) : [];
     const plannerPick =
       support.length > 0 &&
       tied.every(
         (entry) =>
-          entry === exact[0] ||
+          exact.includes(entry) ||
           !ownerWordsIn(entry).some((token) => support.includes(token)),
       )
-        ? exact[0]
+        ? pick
         : null;
     return (
       resolveDuplicateByTimeHint(tied, ownerText) ??

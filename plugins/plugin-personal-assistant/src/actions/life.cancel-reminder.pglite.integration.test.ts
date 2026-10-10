@@ -194,10 +194,18 @@ it("archives the selected reminder and preserves its plan, occurrence history, a
   ]);
 });
 
-it("cancels the planner's exact title when other titles share only a filler word with the request", async () => {
+/** A one-off reminder that was due an hour ago and has since been cancelled. */
+const seedCancelledReminder = async (title: string) =>
+  service.updateDefinition(
+    (await seedOwnerReminder(service, title, -3_600_000)).definition.id,
+    { status: "archived" },
+  );
+
+it("cancels the planner's exact title when other titles share only a filler word with the request and a cancelled copy shares its title", async () => {
   const others = [
     await seedOwnerReminder(service, "water the plants"),
     await seedOwnerReminder(service, "Take the trash out"),
+    await seedCancelledReminder("Call dentist back"),
   ];
   const dentist = await seedOwnerReminder(service, "Call dentist back");
   try {
@@ -218,13 +226,6 @@ it("cancels the planner's exact title when other titles share only a filler word
       await service.deleteDefinition(entry.definition.id);
   }
 });
-
-/** A one-off reminder that was due an hour ago and has since been cancelled. */
-const seedCancelledReminder = async (title: string) =>
-  service.updateDefinition(
-    (await seedOwnerReminder(service, title, -3_600_000)).definition.id,
-    { status: "archived" },
-  );
 
 it("cancels the one reminder that can still fire when a cancelled one carries the same title", async () => {
   const cancelled = await seedCancelledReminder("Stretch break");
