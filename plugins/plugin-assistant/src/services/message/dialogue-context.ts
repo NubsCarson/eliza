@@ -107,6 +107,17 @@ export function priorDialogueContent(text: string, speaker?: string): string {
   return `${speaker}: ${text}`;
 }
 
+/** A reply based on fetched or searched web content shows that source beside
+ * its text, so a later turn can say where the answer came from. */
+export function withWebSources(text: string, memory: Memory): string {
+  const sources = memory.content.webSources;
+  return Array.isArray(sources) &&
+    sources.length > 0 &&
+    sources.every((source) => typeof source === "string")
+    ? `${text} [source: ${sources.join(", ")}]`
+    : text;
+}
+
 export function verifiedCrossRoomContent(memory: Memory): string {
   const text = getUserMessageText(memory);
   const attachmentText = (memory.content.attachments ?? [])
@@ -328,6 +339,7 @@ export function appendPriorDialogueEvents(
     const text =
       priorDialogueOriginalText(memory) ?? getUserMessageText(memory);
     if (!text || looksLikePriorDialogueArtifact(text)) continue;
+    const shown = withWebSources(text, memory);
     const isOwnReply = memory.entityId === runtime.agentId;
     const speakerName = isOwnReply
       ? (runtime.character?.name ?? priorDialogueSpeakerName(memory))
@@ -343,7 +355,7 @@ export function appendPriorDialogueEvents(
     // Context presentation trims the boundary; validate the stored exact text
     // first, then bind the read hint to this displayed representation.
     const sourceReplyReferences = storedReferences
-      ? { ...storedReferences, replySha256: sourceReplyTextHash(text) }
+      ? { ...storedReferences, replySha256: sourceReplyTextHash(shown) }
       : undefined;
     events.push({
       id: `history:${memory.id}`,
@@ -354,7 +366,7 @@ export function appendPriorDialogueEvents(
         id: `history:${memory.id}`,
         label: isOwnReply ? "prior_message:agent" : "prior_message:user",
         content: priorDialogueContent(
-          text,
+          shown,
           speakerName ?? (isOwnReply ? "assistant" : "user"),
         ),
         stable: false,

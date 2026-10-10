@@ -497,6 +497,23 @@ export async function finalizePlannerReply(
   // asynchronous handoff). Preserve that settled failure as an unfulfilled
   // request, while leaving successful handoffs unassessed until completion.
   const terminalToolResult = plannerResult.trajectory.steps.at(-1)?.result;
+  // Later turns see only stored dialogue; without the source they invent one.
+  const webSources = [
+    ...new Set(
+      [
+        ...plannerResult.trajectory.archivedSteps,
+        ...plannerResult.trajectory.steps,
+      ].flatMap(({ toolCall, result }) => {
+        const { url, query } = toolCall?.params ?? {};
+        if (result?.success !== true) return [];
+        if (toolCall?.name === "WEB_FETCH" && typeof url === "string")
+          return [url];
+        if (toolCall?.name === "WEB_SEARCH" && typeof query === "string")
+          return [`web search ${JSON.stringify(query)}`];
+        return [];
+      }),
+    ),
+  ];
   const requestFulfilled =
     (plannerResult.evaluator?.requestFullyCovered === false
       ? false
@@ -526,6 +543,7 @@ export async function finalizePlannerReply(
             ...(effectiveReplyReceiptIds.length > 0
               ? { effectReceiptIds: effectiveReplyReceiptIds }
               : {}),
+            webSources,
             ...(transcriptVisibility ? { transcriptVisibility } : {}),
             ...(terminalFailure ? { terminalFailure } : {}),
           }),
