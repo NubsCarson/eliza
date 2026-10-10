@@ -1253,51 +1253,42 @@ async function resolveDefinitionForMutation(
       ambiguousCandidates: [],
     };
   }
-  if (explicitlyNamed.length > 1) {
-    // Archived or completed records sharing a title are already stopped, so a
-    // cancel with no clock time to choose by means the one reminder left open.
-    const match =
-      resolveDuplicateByTimeHint(explicitlyNamed, ownerText) ??
-      (archiveOnly ? onlyOpenReminder(explicitlyNamed) : null);
-    return match
-      ? { match, ambiguousCandidates: [] }
-      : {
-          match: null,
-          ambiguousCandidates: explicitlyNamed.map(
-            definitionDisambiguationLabel,
-          ),
-        };
-  }
-
   const ownerTokens = new Set(tokenizeTitle(ownerText));
   const ownerWordsIn = (entry: LifeOpsDefinitionRecord) =>
     tokenizeTitle(entry.definition.title).filter((token) =>
       ownerTokens.has(token),
     );
-  // The planner's exact title selects its item when the owner's words support
-  // it and point no more strongly at another candidate. A title sharing only
-  // other request words ("the") is not a competing reading. One sharing a
-  // supporting word keeps the request ambiguous: the planner's pick between
-  // them may be a guess.
-  const exactTargets = exactTitleTargets.filter((entry) =>
-    defs.includes(entry),
-  );
-  if (exactTargets.length === 1) {
-    const [exactTarget] = exactTargets;
-    const support = ownerWordsIn(exactTarget);
-    if (
+  // A clock time the owner states decides a tie, then the planner's exact title
+  // when its words fit no other tied item, then a cancel's one open twin.
+  const breakTie = (tied: LifeOpsDefinitionRecord[]) => {
+    const exact = tied.filter((entry) => exactTitleTargets.includes(entry));
+    const support = exact.length === 1 ? ownerWordsIn(exact[0]) : [];
+    const plannerPick =
       support.length > 0 &&
-      defs.every((entry) => {
-        if (entry === exactTarget) return true;
-        const words = ownerWordsIn(entry);
-        return (
-          words.length <= support.length &&
-          !words.some((token) => support.includes(token))
-        );
-      })
-    )
-      return { match: exactTarget, ambiguousCandidates: [] };
+      tied.every(
+        (entry) =>
+          entry === exact[0] ||
+          !ownerWordsIn(entry).some((token) => support.includes(token)),
+      )
+        ? exact[0]
+        : null;
+    return (
+      resolveDuplicateByTimeHint(tied, ownerText) ??
+      plannerPick ??
+      (archiveOnly ? onlyOpenReminder(tied) : null)
+    );
+  };
+  if (explicitlyNamed.length > 1) {
+    const tieBreak = breakTie(explicitlyNamed);
+    if (tieBreak) {
+      return { match: tieBreak, ambiguousCandidates: [] };
+    }
+    return {
+      match: null,
+      ambiguousCandidates: explicitlyNamed.map(definitionDisambiguationLabel),
+    };
   }
+
   const scored = defs
     .map((entry) => ({ entry, score: ownerWordsIn(entry).length }))
     .filter(({ score }) => score > 0);
@@ -1316,15 +1307,14 @@ async function resolveDefinitionForMutation(
     };
   }
   if (bestMatches.length >= 1) {
-    const match =
-      resolveDuplicateByTimeHint(bestMatches, ownerText) ??
-      (archiveOnly ? onlyOpenReminder(bestMatches) : null);
-    return match
-      ? { match, ambiguousCandidates: [] }
-      : {
-          match: null,
-          ambiguousCandidates: bestMatches.map(definitionDisambiguationLabel),
-        };
+    const tieBreak = breakTie(bestMatches);
+    if (tieBreak) {
+      return { match: tieBreak, ambiguousCandidates: [] };
+    }
+    return {
+      match: null,
+      ambiguousCandidates: bestMatches.map(definitionDisambiguationLabel),
+    };
   }
   return target
     ? resolveDefinitionInRecords(defs, target, destructive)

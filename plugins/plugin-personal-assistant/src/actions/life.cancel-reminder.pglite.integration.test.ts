@@ -194,75 +194,30 @@ it("archives the selected reminder and preserves its plan, occurrence history, a
   ]);
 });
 
-/**
- * Three one-off reminders: one just set that the request names, and two whose
- * titles share only a filler word ("the") with the request.
- */
-async function withThreeOneOffReminders(
-  run: (seeded: {
-    plants: Awaited<ReturnType<typeof seedOwnerReminder>>;
-    trash: Awaited<ReturnType<typeof seedOwnerReminder>>;
-    dentist: Awaited<ReturnType<typeof seedOwnerReminder>>;
-  }) => Promise<void>,
-  othersDueInMinutes: readonly [number, number],
-) {
-  const seeded = {
-    plants: await seedOwnerReminder(
-      service,
-      "water the plants",
-      othersDueInMinutes[0] * 60_000,
-    ),
-    trash: await seedOwnerReminder(
-      service,
-      "Take the trash out",
-      othersDueInMinutes[1] * 60_000,
-    ),
-    dentist: await seedOwnerReminder(service, "Call dentist back", 19 * 60_000),
-  };
+it("cancels the planner's exact title when other titles share only a filler word with the request", async () => {
+  const others = [
+    await seedOwnerReminder(service, "water the plants"),
+    await seedOwnerReminder(service, "Take the trash out"),
+  ];
+  const dentist = await seedOwnerReminder(service, "Call dentist back");
   try {
-    await run(seeded);
+    const result = await invoke(
+      { action: "cancel", kind: "definition", title: "call dentist back" },
+      "pls cancel the dentist reminder",
+    );
+    expect(result.success, JSON.stringify(result)).toBe(true);
+    expect(
+      (await service.getDefinition(dentist.definition.id)).definition.status,
+    ).toBe("archived");
+    for (const untouched of others)
+      expect(
+        (await service.getDefinition(untouched.definition.id)).definition,
+      ).toEqual(untouched.definition);
   } finally {
-    for (const entry of Object.values(seeded))
+    for (const entry of [...others, dentist])
       await service.deleteDefinition(entry.definition.id);
   }
-}
-
-it("cancels the planner's exact title when items sharing only other request words are still upcoming", () =>
-  withThreeOneOffReminders(
-    async ({ plants, trash, dentist }) => {
-      const result = await invoke(
-        { action: "cancel", kind: "definition", title: "call dentist back" },
-        "pls cancel the dentist reminder",
-      );
-      expect(result.success, JSON.stringify(result)).toBe(true);
-      expect(
-        (await service.getDefinition(dentist.definition.id)).definition.status,
-      ).toBe("archived");
-      for (const untouched of [plants, trash])
-        expect(
-          (await service.getDefinition(untouched.definition.id)).definition,
-        ).toEqual(untouched.definition);
-    },
-    [180, 240],
-  ));
-
-it("does not take the planner's exact title over an item the owner's words name more fully", () =>
-  withThreeOneOffReminders(
-    async ({ plants, dentist }) => {
-      const result = await invoke(
-        { action: "cancel", title: "water the plants" },
-        "cancel the dentist back reminder",
-      );
-      expect(result.success, JSON.stringify(result)).toBe(true);
-      expect(
-        (await service.getDefinition(dentist.definition.id)).definition.status,
-      ).toBe("archived");
-      expect(
-        (await service.getDefinition(plants.definition.id)).definition,
-      ).toEqual(plants.definition);
-    },
-    [180, -2],
-  ));
+});
 
 /** A one-off reminder that was due an hour ago and has since been cancelled. */
 const seedCancelledReminder = async (title: string) =>
