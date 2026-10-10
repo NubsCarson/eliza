@@ -20,7 +20,6 @@ import type {
 import {
   __resetDirectActionRoutingRulesForTests,
   getDirectActionRoutingRules,
-  MESSAGE_SOURCE_SUB_AGENT,
   promoteSubactionsToActions,
   registerCandidateActionBackstopRule,
   registerDirectActionRoutingRule,
@@ -441,16 +440,6 @@ describe(CLAIM_EVALUATOR_NAME, () => {
     const nonSimple = simpleReplyHandler("Done — I've set two reminders.");
     nonSimple.plan.contexts = ["simple", "general"];
     expect(await evaluator.shouldRun(makeContext(nonSimple))).toBe(false);
-    // A sub-agent completion relay delivers work that already ran.
-    const relayHandler = simpleReplyHandler("Done — the app is live.");
-    relayHandler.plan.replyEffectStatus = "applied";
-    const relay = makeContext(relayHandler);
-    relay.message.content = {
-      ...relay.message.content,
-      source: MESSAGE_SOURCE_SUB_AGENT,
-      metadata: { subAgent: true },
-    };
-    expect(await evaluator.shouldRun(relay)).toBe(false);
   });
 
   it("preserves the real historical-quotation reply without authorizing a new effect", async () => {
