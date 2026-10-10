@@ -242,6 +242,7 @@ import {
   AdmissionQueueFullError,
   type ApprovalPreset,
   isSessionPromptable,
+  type SendOptions,
   SessionCapError,
   type SessionInfo,
   SessionNotFoundError,
@@ -5209,11 +5210,14 @@ export class OrchestratorTaskService extends Service {
         taskDelivered: false,
         stoppedAt: undefined,
       });
+      // The worker re-reports the result it already gave; a result the router
+      // already relayed is not relayed again.
       await this.sendToTaskAgent(
         taskId,
         sessionId,
         correction,
         "validation_failed",
+        { internal: true },
       );
       await this.advanceTaskStatus(taskId, "validation_failed");
     } catch (sendErr) {
@@ -5744,14 +5748,11 @@ export class OrchestratorTaskService extends Service {
         "Cannot retry in a terminal session; use new-session mode",
       );
     }
-    // A retry turn is the user's (POST /tasks/:id/retry-turn): its result is
-    // relayed even when the session's earlier result already was.
     const sent = await this.sendToTaskAgent(
       taskId,
       sessionId,
       instruction,
       "validation_failed",
-      true,
     );
     if (!sent) throw new Error("Failed to send retry instruction");
     if (planRevision) {
@@ -6815,7 +6816,7 @@ export class OrchestratorTaskService extends Service {
     sessionId: string,
     message: string,
     reason: GoalFollowUpReason = "user_message",
-    userInput = reason === "user_message",
+    opts?: SendOptions,
   ): Promise<boolean> {
     const doc = await this.store.getTask(taskId);
     if (!doc) return false;
@@ -6839,15 +6840,7 @@ export class OrchestratorTaskService extends Service {
     });
     await this.store.updateSession(sessionId, { lastInputSentAt: Date.now() });
     try {
-      // Only a user's message, or a send the caller marks as the user's (a
-      // retry turn), is user input. The verifier's corrective and resume
-      // prompts are the orchestrator's own: a result the router already
-      // relayed is not relayed again for them.
-      await acp.sendToSession(
-        sessionId,
-        followUp,
-        userInput ? undefined : { internal: true },
-      );
+      await acp.sendToSession(sessionId, followUp, opts);
     } catch (err) {
       // error-policy:J2 mark the session send_failed for observability, then
       // rethrow the original failure so the caller sees it.

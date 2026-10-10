@@ -332,10 +332,11 @@ export interface SendOptions {
   env?: Record<string, string>;
   model?: string;
   /**
-   * The orchestrator sends this prompt on its own behalf (a verifier
-   * re-engage, a stall prod, a restart resume), not for the user. Its turn
-   * does not count as user input, so a result already relayed for the
-   * session is not relayed again (see SESSION_LAST_USER_INPUT_AT_KEY).
+   * The orchestrator sends this prompt on its own behalf and its turn
+   * restates the session's result (a stall prod, a restart resume, a re-report
+   * for an inconclusive check). It does not count as user input, so a result
+   * already relayed for the session is not relayed again (see
+   * SESSION_LAST_USER_INPUT_AT_KEY).
    */
   internal?: boolean;
 }
@@ -359,8 +360,7 @@ export function lastUserInputAt(
 }
 
 /** The session's result already reached the user and no user input followed:
- *  a further completion, failure or stop answers the orchestrator, not the
- *  user. */
+ *  a further completion or failure answers the orchestrator, not the user. */
 export function relayedSinceUserInput(
   meta: Record<string, unknown> | undefined,
 ): boolean {

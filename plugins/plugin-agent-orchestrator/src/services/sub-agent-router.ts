@@ -1352,26 +1352,6 @@ export class SubAgentRouter extends Service {
       }
     }
 
-    // One relay per user input; orchestrator-started turns answer the
-    // orchestrator. The stamps live in session metadata, so this holds across
-    // a runtime restart; a user's follow-up re-arms it.
-    // Read fresh for the stamps (`session` may be a turn-start snapshot), and
-    // only for the terminal events whose relay rules consult them.
-    const isTerminal = event === "task_complete" || event === "error";
-    const relayMeta = isTerminal
-      ? (await acp.getSession(sessionId))?.metadata
-      : undefined;
-    const isStatusRelay =
-      isTerminal && routingKindForEvent(event, data, false) === "TASK_STATUS";
-    if (isStatusRelay && relayedSinceUserInput(relayMeta)) {
-      this.log(
-        "info",
-        "suppressing relay: this session's result already reached the user and no user input followed",
-        { sessionId, event },
-      );
-      return;
-    }
-
     const roundTrip = routerLoopTransition(this.loopState, {
       type: "round_trip",
       sessionId,
@@ -1601,6 +1581,26 @@ export class SubAgentRouter extends Service {
         rollbackRoundTrip();
         return;
       }
+    }
+    // One relay per user input; orchestrator-internal turns answer the
+    // orchestrator. Checked after URL verification so an internal turn's dead
+    // URLs still hand off to a verify-retry. The stamps live in session
+    // metadata, so this holds across a runtime restart; a user's follow-up
+    // re-arms it. Read fresh: `session` may be a turn-start snapshot.
+    const isTerminal = event === "task_complete" || event === "error";
+    const relayMeta = isTerminal
+      ? (await acp.getSession(sessionId))?.metadata
+      : undefined;
+    const isStatusRelay =
+      isTerminal && routingKindForEvent(event, data, false) === "TASK_STATUS";
+    if (isStatusRelay && !capExceeded && relayedSinceUserInput(relayMeta)) {
+      this.log(
+        "info",
+        "suppressing relay: this session's result already reached the user and no user input followed",
+        { sessionId, event },
+      );
+      rollbackRoundTrip();
+      return;
     }
     // One failure relay per lineage; a burst of failures for one task reaches
     // the user once.
