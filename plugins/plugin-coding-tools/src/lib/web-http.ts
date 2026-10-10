@@ -14,6 +14,10 @@ import {
 } from "@elizaos/core";
 
 const DEFAULT_TIMEOUT_MS = 15_000;
+const DEFAULT_MAX_BYTES = 256 * 1024;
+// JSON is parsed whole, and an API answer such as a release list or a package
+// document runs to megabytes.
+const DEFAULT_MAX_JSON_BYTES = 8 * 1024 * 1024;
 const DEFAULT_MAX_REDIRECTS = 3;
 const DEFAULT_USER_AGENT = "ElizaCodingTools/1.0 (+https://elizaos.ai)";
 
@@ -50,11 +54,7 @@ export interface GuardedTextHttpOptions {
   body?: string;
   headers?: Record<string, string>;
   timeoutMs?: number;
-  /**
-   * Body byte ceiling for the response's content type. Past it, reading stops
-   * and what was read is returned with `truncated: true`.
-   */
-  maxBytes: (contentType: string) => number;
+  maxBytes?: number;
 }
 
 export interface GuardedTextHttpResult {
@@ -63,16 +63,19 @@ export interface GuardedTextHttpResult {
   url: string;
   contentType: string;
   text: string;
-  /** True when reading stopped at `maxBytes` before the body ended. */
-  truncated: boolean;
+  truncated: false;
+}
+
+function isJsonContentType(contentType: string): boolean {
+  const normalized = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
+  return normalized === "application/json" || normalized.endsWith("+json");
 }
 
 function isTextualContentType(contentType: string): boolean {
   const normalized = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
   if (!normalized) return true;
   if (normalized.startsWith("text/")) return true;
-  if (normalized === "application/json") return true;
-  if (normalized.endsWith("+json")) return true;
+  if (isJsonContentType(normalized)) return true;
   if (normalized === "application/xml" || normalized.endsWith("+xml")) {
     return true;
   }
@@ -88,13 +91,12 @@ function isTextualContentType(contentType: string): boolean {
 async function readTextWithinLimit(
   response: Response,
   maxBytes: number,
-): Promise<{ text: string; truncated: boolean }> {
-  if (!response.body) return { text: "", truncated: false };
+): Promise<string> {
+  if (!response.body) return "";
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   const chunks: Uint8Array[] = [];
   let bytes = 0;
-  let truncated = false;
 
   try {
     while (true) {
@@ -102,9 +104,9 @@ async function readTextWithinLimit(
       if (done) break;
       if (bytes + value.byteLength > maxBytes) {
         await reader.cancel();
-        chunks.push(value.subarray(0, maxBytes - bytes));
-        truncated = true;
-        break;
+        throw new Error(
+          `Response body exceeds the ${maxBytes}-byte safety ceiling`,
+        );
       }
       chunks.push(value);
       bytes += value.byteLength;
@@ -117,10 +119,8 @@ async function readTextWithinLimit(
   for (const chunk of chunks) {
     text += decoder.decode(chunk, { stream: true });
   }
-  // A cut can split a UTF-8 sequence; its partial bytes are dropped rather
-  // than flushed as U+FFFD.
-  if (!truncated) text += decoder.decode();
-  return { text, truncated };
+  text += decoder.decode();
+  return text;
 }
 
 /**
@@ -171,7 +171,7 @@ function resolveHttpsOnlyTransport(): ResolvedTransport {
 
 export async function guardedTextHttpRequest(
   url: string,
-  options: GuardedTextHttpOptions,
+  options: GuardedTextHttpOptions = {},
 ): Promise<GuardedTextHttpResult> {
   const parsed = new URL(url);
   if (parsed.protocol !== "https:") {
@@ -213,16 +213,20 @@ export async function guardedTextHttpRequest(
       void guarded.response.body?.cancel().catch(() => {});
       throw new Error(`Unsupported content type: ${contentType || "unknown"}`);
     }
-    const read = await readTextWithinLimit(
+    const text = await readTextWithinLimit(
       guarded.response,
-      options.maxBytes(contentType),
+      options.maxBytes ??
+        (isJsonContentType(contentType)
+          ? DEFAULT_MAX_JSON_BYTES
+          : DEFAULT_MAX_BYTES),
     );
     return {
       ok: guarded.response.ok,
       status: guarded.response.status,
       url: guarded.finalUrl,
       contentType,
-      ...read,
+      text,
+      truncated: false,
     };
   } finally {
     await guarded.release();

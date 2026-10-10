@@ -117,17 +117,6 @@ const MAX_JSON_EXTRACT_PATH_LENGTH = 1024;
 const MAX_JSON_EXTRACT_SEGMENT_LENGTH = 256;
 
 /**
- * Bytes read from an HTML or text response. A longer one is cut here and its
- * first window is returned with the cut facts: a page is useful well before
- * its end.
- */
-const WEB_FETCH_MAX_BYTES = 256 * 1024;
-/**
- * Bytes read from a JSON response. JSON must be read whole to be parsed, so it
- * gets a larger ceiling; a larger body is refused.
- */
-const WEB_FETCH_MAX_JSON_BYTES = 8 * 1024 * 1024;
-/**
  * Paths one extract list is read for. Each miss is reported in the result, so
  * the list is bounded.
  */
@@ -330,11 +319,6 @@ function extractJson(parsed: unknown, extract: string): ExtractedBody {
   };
 }
 
-/** Whether a response of this type is read under the JSON byte ceiling. */
-function readsAsJson(contentType: string): boolean {
-  return contentType.toLowerCase().includes("json");
-}
-
 function extractBody(
   body: string,
   contentType: string,
@@ -378,8 +362,6 @@ interface FetchedBody extends ExtractedBody {
   url: string;
   extract: string | undefined;
   revision: string;
-  /** Reading stopped at the HTML/text byte ceiling; `value` is what was read. */
-  cut: boolean;
   metadata: {
     final_url: string;
     status: number;
@@ -447,10 +429,6 @@ function extractNote(body: FetchedBody): string {
     : `extract "${body.extract}" did not resolve (see extract_unresolved for where it stopped); the whole response body is returned instead of the fields asked for`;
 }
 
-/**
- * `response_truncated` is the fact that reading stopped at the byte ceiling,
- * so nothing past the kept window exists to page.
- */
 function bodyResultData(body: FetchedBody): Record<string, unknown> {
   return {
     action: "WEB_FETCH",
@@ -460,7 +438,6 @@ function bodyResultData(body: FetchedBody): Record<string, unknown> {
       "HTTP retrieval completed; not the source publication or market update time",
     kind: body.kind,
     truncated: false,
-    ...(body.cut ? { response_truncated: true } : {}),
     ...(body.extract !== undefined && body.extractResolved !== undefined
       ? {
           extract_resolved: body.extractResolved,
@@ -508,14 +485,9 @@ function pagedBodyResult(body: FetchedBody, offset: number): ActionResult {
         : body.extractPath
           ? ` This body is the JSON value at extract path ${body.extractPath}. To read one field of it whole instead, pass extract with the field's full path from the response root (${body.extractPath}.<field path>, array indexes as numbers).`
           : "";
-  const cutNote = body.cut
-    ? ` The response body is larger than the ${WEB_FETCH_MAX_BYTES}-byte read ceiling for HTML and text: only its first ${total} characters were kept for paging; nothing after them was read. To get the rest, request a more specific URL.`
-    : "";
   const header = hasMore
-    ? `[WEB_FETCH partial body: ${shown}.${cutNote} The remaining ${total - end} characters are not shown here. Read the next page with WEB_FETCH ${nextCall}; it fetches the URL again and fails as stale_read if the body changed.${jsonHint}]`
-    : body.cut
-      ? `[WEB_FETCH partial body: ${shown}; last page that was read.${cutNote}]`
-      : `[WEB_FETCH body: ${shown}; final page.]`;
+    ? `[WEB_FETCH partial body: ${shown}. The remaining ${total - end} characters are not shown here. Read the next page with WEB_FETCH ${nextCall}; it fetches the URL again and fails as stale_read if the body changed.${jsonHint}]`
+    : `[WEB_FETCH body: ${shown}; final page.]`;
   const outline =
     hasMore && start === 0 && body.outline
       ? `JSON outline (${body.extractPath ? "full extract path from the response root" : "extract path"}: type):\n${body.outline}\n`
@@ -530,21 +502,11 @@ function pagedBodyResult(body: FetchedBody, offset: number): ActionResult {
       resumability: "non-resumable",
     },
     slice: buildReadSlice({
-      // A cut response's own length is unknown, so it carries no total.
-      range: { unit: "fragment", start, end, ...(body.cut ? {} : { total }) },
-      completeness: hasMore
-        ? "partial-recoverable"
-        : body.cut
-          ? "partial-source-loss"
-          : "complete",
+      range: { unit: "fragment", start, end, total },
+      completeness: hasMore ? "partial-recoverable" : "complete",
       revision: body.revision,
       sliceSha256: sha256Text(page),
       sourceSha256: body.revision,
-      ...(body.cut && !hasMore
-        ? {
-            reason: `response body cut at the ${WEB_FETCH_MAX_BYTES}-byte read ceiling`,
-          }
-        : {}),
     }),
   });
   return successActionResult(`${header}\n${outline}\n${page}`, {
@@ -567,7 +529,8 @@ export const webFetchAction: Action = {
   similes: ["LOOKUP_WEB", "WEB_LOOKUP", "FETCH_URL", "HTTP_GET", "GET_URL"],
   routingHint:
     "fetch ONE specific URL, JSON API, or data file whose address you have or can construct exactly -> WEB_FETCH; this is the exact-and-fresh path for live NOW-values: spot crypto price -> https://api.coingecko.com/api/v3/simple/price?ids=<coin>&vs_currencies=usd, current weather -> https://wttr.in/<city>?format=j1; to discover pages with no constructable URL -> WEB_SEARCH",
-  description: `Fetch one specific public HTTPS URL and return readable text. Supports HTML extraction, JSON, and plain text. Prefer this over WEB_SEARCH for live NOW-values (spot prices, exchange rates, current weather) by constructing the live API URL yourself. A long body returns one page plus the exact call (offset, expectedRevision) that reads the next page. Reads up to ${WEB_FETCH_MAX_BYTES / 1024} KB of HTML/text and ${WEB_FETCH_MAX_JSON_BYTES / 1024 ** 2} MB of JSON; a larger HTML/text body returns its first window and says it was cut, and a larger JSON body is refused. Blocks private/internal hosts, redirects to private/internal hosts, non-HTTPS URLs, binary content, and timeouts.`,
+  description:
+    "Fetch one specific public HTTPS URL and return readable text. Supports HTML extraction, JSON, and plain text. Prefer this over WEB_SEARCH for live NOW-values (spot prices, exchange rates, current weather) by constructing the live API URL yourself. A long body returns one page plus the exact call (offset, expectedRevision) that reads the next page. Blocks private/internal hosts, redirects to private/internal hosts, non-HTTPS URLs, binary content, oversized reads, and timeouts.",
   parameters: [
     {
       name: "url",
@@ -636,12 +599,7 @@ export const webFetchAction: Action = {
       });
     }
     try {
-      const response = await guardedTextHttpRequest(url, {
-        maxBytes: (contentType) =>
-          readsAsJson(contentType)
-            ? WEB_FETCH_MAX_JSON_BYTES
-            : WEB_FETCH_MAX_BYTES,
-      });
+      const response = await guardedTextHttpRequest(url);
       const retrievedAt = new Date().toISOString();
       if (!response.ok) {
         const result = failureToActionResult(
@@ -662,15 +620,6 @@ export const webFetchAction: Action = {
         );
         return result;
       }
-      if (response.truncated && readsAsJson(response.contentType)) {
-        return failureToActionResult(
-          {
-            reason: "io_error",
-            message: `Response body exceeds the ${WEB_FETCH_MAX_JSON_BYTES}-byte JSON ceiling, so it was not parsed; narrow the request (a single-item endpoint or fewer items per page)`,
-          },
-          { action: "WEB_FETCH", url },
-        );
-      }
 
       const extracted = extractBody(
         response.text,
@@ -684,7 +633,6 @@ export const webFetchAction: Action = {
         url,
         extract,
         revision: sha256Text(wellFormed),
-        cut: response.truncated,
         metadata: {
           final_url: response.url,
           status: response.status,
@@ -712,12 +660,7 @@ export const webFetchAction: Action = {
           },
         );
       }
-      // A cut body always pages: its header carries the cut facts.
-      if (
-        offset === 0 &&
-        !body.cut &&
-        wellFormed.length <= DEFAULT_PAGE_CHARS
-      ) {
+      if (offset === 0 && wellFormed.length <= DEFAULT_PAGE_CHARS) {
         return successActionResult(wellFormed, bodyResultData(body));
       }
       return pagedBodyResult(body, offset);
