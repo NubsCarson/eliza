@@ -1645,7 +1645,15 @@ describe("durable background memory", () => {
         unique: false,
         includeEmbedding: false,
       });
-      onePageBudget(runtime, stored);
+      const budget =
+        Math.max(
+          ...stored.map(
+            (row) => new TextEncoder().encode(JSON.stringify(row)).byteLength,
+          ),
+        ) + 1;
+      vi.spyOn(runtime, "getSetting").mockImplementation((key) =>
+        key === "MEMORY_EVIDENCE_BATCH_BYTES" ? String(budget) : null,
+      );
       runtime.registerEvaluator({ ...evaluator(), inputScope });
       runtime.useModel = vi.fn(
         async () => '{"memory":{"ok":true}}',
@@ -1726,7 +1734,15 @@ describe("durable background memory", () => {
       unique: false,
       includeEmbedding: false,
     });
-    onePageBudget(runtime, stored);
+    const budget =
+      Math.max(
+        ...stored.map(
+          (row) => new TextEncoder().encode(JSON.stringify(row)).byteLength,
+        ),
+      ) + 1;
+    vi.spyOn(runtime, "getSetting").mockImplementation((key) =>
+      key === "MEMORY_EVIDENCE_BATCH_BYTES" ? String(budget) : null,
+    );
     runtime.registerEvaluator(lane("lag"));
     await service.enqueue(next, state, { phase: "post_turn" });
     const task = await job(runtime);
@@ -1807,7 +1823,15 @@ describe("durable background memory", () => {
       unique: false,
       includeEmbedding: false,
     });
-    onePageBudget(runtime, stored);
+    const budget =
+      Math.max(
+        ...stored.map(
+          (row) => new TextEncoder().encode(JSON.stringify(row)).byteLength,
+        ),
+      ) + 1;
+    vi.spyOn(runtime, "getSetting").mockImplementation((key) =>
+      key === "MEMORY_EVIDENCE_BATCH_BYTES" ? String(budget) : null,
+    );
     runtime.registerEvaluator(factMemoryEvaluator);
     runtime.useModel = vi.fn(async () =>
       JSON.stringify({
@@ -2203,7 +2227,15 @@ describe("durable background memory", () => {
       includeEmbedding: false,
       orderDirection: "asc",
     });
-    onePageBudget(runtime, stored);
+    const budget =
+      Math.max(
+        ...stored.map(
+          (row) => new TextEncoder().encode(JSON.stringify(row)).byteLength,
+        ),
+      ) + 1;
+    vi.spyOn(runtime, "getSetting").mockImplementation((key) =>
+      key === "MEMORY_EVIDENCE_BATCH_BYTES" ? String(budget) : null,
+    );
     const observed: Memory[] = [];
     const item = evaluator();
     item.processors = [
@@ -2258,7 +2290,15 @@ describe("durable background memory", () => {
         includeEmbedding: false,
         orderDirection: "asc",
       });
-      onePageBudget(runtime, stored);
+      const budget =
+        Math.max(
+          ...stored.map(
+            (row) => new TextEncoder().encode(JSON.stringify(row)).byteLength,
+          ),
+        ) + 1;
+      vi.spyOn(runtime, "getSetting").mockImplementation((key) =>
+        key === "MEMORY_EVIDENCE_BATCH_BYTES" ? String(budget) : null,
+      );
       const transport = { reply: "REFERENCE_RECOVERY_CANARY".repeat(10_000) };
       if (recoveryCarrier)
         await runtime.updateMemory({
