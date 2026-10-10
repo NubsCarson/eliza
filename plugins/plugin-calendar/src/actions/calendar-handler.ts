@@ -5952,7 +5952,7 @@ const calendarAction: CalendarHandlerAction = {
           // guests left off itself.
           text:
             attendeesNotAdded.length > 0
-              ? `${approval.text}\nNot added as a guest because the request did not contain the address: ${attendeesNotAdded.join(", ")}.`
+              ? `${approval.text}\nNot added as a guest because the request did not give a usable address: ${attendeesNotAdded.join(", ")}.`
               : approval.text,
           interaction: true,
           effectReceipt: calendarApprovalReceipt(approval),
