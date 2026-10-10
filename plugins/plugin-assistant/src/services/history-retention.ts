@@ -27,7 +27,6 @@ import {
   validateHistoryRetention,
 } from "../runtime/history-retention.ts";
 import { canonicalEvaluatorMessages } from "./evaluator-transcript.ts";
-import { resolveStage1SenderRole } from "./message/addressing.ts";
 import { isProgressiveContextChannel } from "./message/channel-protocol";
 import { appendPriorDialogueEvents } from "./message/dialogue-context.ts";
 
@@ -82,7 +81,7 @@ export function historyRetentionContext(
   });
 }
 
-/** The complete room projection and audience scope a stored checkpoint binds to. */
+/** The complete room projection and room scope a stored checkpoint binds to. */
 async function historyRetentionRoom(
   runtime: IAgentRuntime,
   message: Memory,
@@ -91,12 +90,7 @@ async function historyRetentionRoom(
   rows: Memory[];
   context: ContextObject;
 }> {
-  const scope: HistoryRetentionScope = {
-    agentId: runtime.agentId,
-    roomId: message.roomId,
-    entityId: message.entityId,
-    roles: [await resolveStage1SenderRole(runtime, message)],
-  };
+  const scope = { agentId: runtime.agentId, roomId: message.roomId };
   const rows = await runtime.getMemories({
     tableName: "messages",
     agentId: runtime.agentId,
@@ -154,6 +148,7 @@ export const historyRetentionEvaluator: Evaluator<
     "Retain exact originals for standing constraints and unfinished work; keep other reviewed originals retrievable.",
   background: true,
   incremental: true,
+  evidenceScope: "room",
   schema: {
     type: "object",
     additionalProperties: false,

@@ -50,7 +50,6 @@ import {
   historyRetentionContext,
   historyRetentionEvaluator,
 } from "./history-retention.ts";
-import { resolveStage1SenderRole } from "./message/addressing.ts";
 import { createV5MessageContextObject } from "./message/context-assembly.ts";
 import { RelationshipsService } from "./relationships.ts";
 
@@ -208,13 +207,8 @@ function retentionPrompt(params: unknown): string {
   return input.messages.map((message) => message.content).join("\n");
 }
 
-async function retentionScope(runtime: AgentRuntime, message: Memory) {
-  return {
-    agentId: runtime.agentId,
-    roomId: message.roomId,
-    entityId: message.entityId,
-    roles: [await resolveStage1SenderRole(runtime, message)],
-  };
+function retentionScope(runtime: AgentRuntime, message: Memory) {
+  return { agentId: runtime.agentId, roomId: message.roomId };
 }
 
 describe("durable background memory", () => {
@@ -741,7 +735,7 @@ describe("durable background memory", () => {
       orderDirection: "asc",
     });
     runtime.character.name = "Renamed Agent";
-    const scope = await retentionScope(runtime, next);
+    const scope = retentionScope(runtime, next);
     const renamed = historyRetentionContext(runtime, next, rows);
     await service.enqueue(next, state, { phase: "post_turn" });
     await drain(runtime);
@@ -939,11 +933,19 @@ describe("durable background memory", () => {
         },
       },
     });
-    const scope = await retentionScope(runtime, greeting);
+    const scope = retentionScope(runtime, greeting);
     expect(validateHistoryRetention(foreground, scope, checkpoint)).toEqual(
       checkpoint,
     );
     expect(checkpoint).toEqual(first);
+    // One review serves the room: another speaker reads the same checkpoint.
+    expect(
+      await getEvaluatorProgressState(
+        runtime,
+        { ...next, entityId: stringToUuid("retention-other-speaker") },
+        historyRetentionEvaluator.name,
+      ),
+    ).toEqual(checkpoint);
     // All five originals remain inside the recent-ten continuity window,
     // independently of the background review's retained-source judgment.
     expect(visibleHistoryEventIds(foreground, scope, checkpoint)).toEqual(
@@ -1059,7 +1061,7 @@ describe("durable background memory", () => {
       });
       const visible = visibleHistoryEventIds(
         historyRetentionContext(runtime, next, rows),
-        await retentionScope(runtime, next),
+        retentionScope(runtime, next),
         cp,
       );
       for (const row of rows)
@@ -1117,7 +1119,7 @@ describe("durable background memory", () => {
     expect(
       validateHistoryRetention(
         historyRetentionContext(runtime, next, rows),
-        await retentionScope(runtime, next),
+        retentionScope(runtime, next),
         cp,
       ),
     ).toEqual(cp);
@@ -1181,7 +1183,7 @@ describe("durable background memory", () => {
       expect(
         validateHistoryRetention(
           historyRetentionContext(runtime, next, rows),
-          await retentionScope(runtime, next),
+          retentionScope(runtime, next),
           cp,
         ),
       ).toEqual(cp);

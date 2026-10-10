@@ -248,12 +248,7 @@ export function projectBackgroundHistory(context: ContextObject) {
     checkpoint: HistoryRetentionCheckpoint;
     loadedSourceIds: string[];
   };
-  if (
-    !view.scope ||
-    !Array.isArray(view.scope.roles) ||
-    !Array.isArray(view.loadedSourceIds)
-  )
-    return full;
+  if (!view.scope || !Array.isArray(view.loadedSourceIds)) return full;
   const bound = completionContextSources(context);
   if (view.sourceSetId !== bound.sourceSetId) return full;
   let history: HistoryDiscovery | undefined;
