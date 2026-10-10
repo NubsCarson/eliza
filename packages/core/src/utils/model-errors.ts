@@ -91,10 +91,8 @@ export function isModelOutputLimitFinishReason(reason: unknown): boolean {
  * rather than a failed action.
  */
 export function isModelOutputLimitError(error: unknown): boolean {
-	return (
-		error instanceof ElizaError &&
-		error.code === "MODEL_OUTPUT_INCOMPLETE" &&
-		isModelOutputLimitFinishReason(error.context?.finishReason)
+	return isModelOutputLimitFinishReason(
+		modelOutputIncompleteEvidence(error)?.finishReason,
 	);
 }
 
