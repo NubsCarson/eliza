@@ -2334,7 +2334,7 @@ export class AcpService extends Service {
             })
             .finally(async () => {
               if (keepAliveAfterComplete) return;
-              await this.closeInitialTaskSession(id);
+              await this.closeTaskSessionAfterTurn(id);
             });
           this.trackInitialTaskRun(initialTaskRun, id);
         }
@@ -2415,7 +2415,7 @@ export class AcpService extends Service {
           })
           .finally(async () => {
             if (keepAliveAfterComplete) return;
-            await this.closeInitialTaskSession(id);
+            await this.closeTaskSessionAfterTurn(id);
           });
         this.trackInitialTaskRun(initialTaskRun, id);
       }
@@ -2577,13 +2577,13 @@ export class AcpService extends Service {
     }
   }
 
-  /** Close a task session whose process a later prompt started again
-   *  (verifier re-engage, follow-up, restart resume). */
+  /** Close a task session after its turn. Only an idle session closes, so a
+   *  follow-up turn that already claimed the session keeps it. */
   private async closeTaskSessionAfterTurn(sessionId: string): Promise<void> {
     await this.stopPromptableSession(sessionId).catch((err: unknown) => {
       // error-policy:J6 best-effort teardown after a finished turn; a close
       // failure must not turn the completed prompt into an error.
-      this.log("warn", "reopened task session close failed", {
+      this.log("warn", "task session close after turn failed", {
         sessionId,
         error: errorMessage(err),
       });
@@ -3353,24 +3353,6 @@ export class AcpService extends Service {
       });
     this.initialTaskRuns.add(tracked);
     void tracked.then(() => this.initialTaskRuns.delete(tracked));
-  }
-
-  private async closeInitialTaskSession(sessionId: string): Promise<void> {
-    const session = await this.store.get(sessionId);
-    if (!session) return;
-    if (
-      ["stopped", "errored", "completed", "cancelled"].includes(session.status)
-    ) {
-      return;
-    }
-    await this.closeSession(sessionId).catch((err: unknown) => {
-      // error-policy:J6 best-effort teardown of the initial-task session; a close
-      // failure must not abort the fire-and-forget completion path.
-      this.log("warn", "initial task session close failed", {
-        sessionId,
-        error: errorMessage(err),
-      });
-    });
   }
 
   subscribeToOutput(
