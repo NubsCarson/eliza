@@ -8,6 +8,7 @@ import {
   ModelType,
   runWithTrajectoryContext,
   withEvaluatorStep,
+  withProviderStep,
 } from "@elizaos/core";
 import { parseTrajectorySemanticStage } from "@elizaos/core/protocol";
 import {
@@ -723,6 +724,7 @@ it("records every planner and evaluator model call with its own usage and prompt
     "first planner request",
     "second planner request, a little longer",
     "evaluate the finished turn",
+    "summarize inside a provider",
   ];
   await runWithTrajectoryContext(
     { trajectoryId, trajectoryStepId: stepId },
@@ -739,6 +741,10 @@ it("records every planner and evaluator model call with its own usage and prompt
       }
       await withEvaluatorStep(fixture.runtime, "LEDGER_EVALUATOR", () =>
         fixture.runtime.useModel(ModelType.TEXT_SMALL, { prompt: prompts[2] }),
+      );
+      // A provider's child step starts at its first model call; the call is recorded there once.
+      await withProviderStep(fixture.runtime, "LEDGER_PROVIDER", () =>
+        fixture.runtime.useModel(ModelType.TEXT_SMALL, { prompt: prompts[3] }),
       );
     },
   );

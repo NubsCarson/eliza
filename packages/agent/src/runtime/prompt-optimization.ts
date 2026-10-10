@@ -9,6 +9,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
+  activateDeferredChildStep,
   type AgentRuntime,
   assertActiveTrajectoryForLlmCall,
   type ContextObject,
@@ -1160,6 +1161,8 @@ export function installPromptOptimizations(
       modelType === "ACTION_PLANNER" ? "planner" : "action",
     );
     if (isLlmGenerationModelType(modelType)) {
+      // Start a provider's deferred child step first, so the call and its capture check use the same step.
+      activateDeferredChildStep(getTrajectoryContext());
       assertActiveTrajectoryForLlmCall({
         actionType: "runtime.useModel",
         modelType,
