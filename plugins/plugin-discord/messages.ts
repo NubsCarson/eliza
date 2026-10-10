@@ -3283,16 +3283,13 @@ export class MessageManager {
 				await abortPendingDraft();
 
 				if (!responseEmitted) {
-					// The character's line when it defines one.
+					// No retry prompt: the turn's actions may already be applied.
 					await sendFailureReply(
 						characterTemplate(
 							this.runtime,
 							{ values: {}, data: {}, text: "" },
 							"replyUnavailableFailureReply",
-						) ||
-							(generationTimedOut
-								? "I timed out while generating that reply. Please retry."
-								: "I hit a provider issue while generating the reply. Please retry."),
+						) || "Something went wrong before I could finish my reply.",
 					);
 				}
 				if (!inboundMemoryCommitted) {
