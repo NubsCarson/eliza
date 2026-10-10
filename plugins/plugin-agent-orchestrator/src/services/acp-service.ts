@@ -5503,12 +5503,10 @@ export class AcpService extends Service {
     // Deny-list-filtered, allowlisted, casing-canonicalized host env (see
     // forwardableSubAgentEnv / canonicalForwardedEnvKey — Bun on Windows reports
     // OS vars like `Path` with native casing, which a child must not inherit
-    // alongside an uppercase duplicate). The agent type drops the parent's
-    // model keys a backend has no use for.
+    // alongside an uppercase duplicate).
     let env: NodeJS.ProcessEnv = forwardableSubAgentEnv(
       process.env,
       isCloudKeyForwardingEnabled(),
-      agentType,
     );
     // #14118: the raw owner cloud key is broker-gated by default. When an
     // operator opts INTO forwarding it and a key actually landed in the child
@@ -5535,7 +5533,7 @@ export class AcpService extends Service {
       // vetted process.env, so they MUST respect the same deny-list — otherwise
       // a caller could inject a secret the deny-list strips from process.env
       // forwarding (connector bot tokens, the vault passphrase).
-      if (isDeniedSubAgentEnvKey(key, agentType)) {
+      if (isDeniedSubAgentEnvKey(key)) {
         this.log("warn", "rejecting customCredential matching env deny-list", {
           key,
         });
@@ -5545,7 +5543,7 @@ export class AcpService extends Service {
     }
     for (const [key, value] of Object.entries(extra ?? {})) {
       if (typeof value !== "string") continue;
-      if (isDeniedSubAgentEnvKey(key, agentType)) {
+      if (isDeniedSubAgentEnvKey(key)) {
         this.log("warn", "rejecting spawn env matching env deny-list", {
           key,
         });

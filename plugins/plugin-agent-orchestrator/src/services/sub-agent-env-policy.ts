@@ -80,35 +80,15 @@ const DENY_ENV_PATTERNS = [
 ];
 
 /**
- * The parent's own model API keys, read only by its API-key coding backends
- * (eliza-code: ELIZA_CODE_API_KEY; opencode: ELIZA_OPENCODE_API_KEY; both may
- * run on the Cerebras key). Claude Code and Codex authenticate with their own
- * login, so these keys never reach them.
- */
-const API_KEY_BACKEND_ENV_KEYS: ReadonlySet<string> = new Set([
-  "ELIZA_CODE_API_KEY",
-  "ELIZA_OPENCODE_API_KEY",
-  "CEREBRAS_API_KEY",
-]);
-const OWN_LOGIN_AGENT_TYPES: ReadonlySet<string> = new Set(["claude", "codex"]);
-
-/**
  * A key that must never reach a sub-agent, regardless of source — parent
  * process.env forwarding OR caller-supplied customCredentials. Both paths run
  * through this so a spawn request cannot inject a secret (connector bot token,
- * vault passphrase) the deny-list exists to keep out of sub-agents. With an
- * `agentType`, the keys that backend has no use for are denied too.
+ * vault passphrase) the deny-list exists to keep out of sub-agents.
  */
-export function isDeniedSubAgentEnvKey(
-  key: string,
-  agentType?: string,
-): boolean {
+export function isDeniedSubAgentEnvKey(key: string): boolean {
   return (
     isHostExecutionToolchainEnvKey(key) ||
-    DENY_ENV_PATTERNS.some((pattern) => pattern.test(key)) ||
-    (agentType !== undefined &&
-      OWN_LOGIN_AGENT_TYPES.has(agentType) &&
-      API_KEY_BACKEND_ENV_KEYS.has(key.toUpperCase()))
+    DENY_ENV_PATTERNS.some((pattern) => pattern.test(key))
   );
 }
 
@@ -263,9 +243,8 @@ export function shouldForwardEnv(
 export function isEnvForwardableToSubAgent(
   key: string,
   forwardCloudKey = false,
-  agentType?: string,
 ): boolean {
-  if (isDeniedSubAgentEnvKey(key, agentType)) return false;
+  if (isDeniedSubAgentEnvKey(key)) return false;
   return shouldForwardEnv(key, forwardCloudKey);
 }
 
@@ -279,12 +258,11 @@ export function isEnvForwardableToSubAgent(
 export function forwardableSubAgentEnv(
   source: Record<string, string | undefined>,
   forwardCloudKey = false,
-  agentType?: string,
 ): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(source)) {
     if (typeof value !== "string") continue;
-    if (!isEnvForwardableToSubAgent(key, forwardCloudKey, agentType)) continue;
+    if (!isEnvForwardableToSubAgent(key, forwardCloudKey)) continue;
     out[canonicalForwardedEnvKey(key)] = value;
   }
   return applyDevCloudAuthorityToSubAgentEnv(out);
