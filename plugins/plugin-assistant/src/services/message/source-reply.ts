@@ -20,7 +20,7 @@ import { providerOriginals } from "../../runtime/provider-originals.ts";
 import {
   priorDialogueContent,
   priorDialogueOriginalText,
-  withWebSources,
+  webReadsNote,
 } from "./dialogue-context";
 import type { HistoryDiscovery } from "./history-discovery";
 import {
@@ -328,9 +328,9 @@ export function createSourceReplySnapshot(
     const speaker =
       typeof meta?.speakerName === "string" ? meta.speakerName : undefined;
     if (
-      priorDialogueContent(withWebSources(raw, memory), speaker) !==
+      priorDialogueContent(raw, speaker) + webReadsNote(memory) !==
         event.segment.content &&
-      priorDialogueContent(withWebSources(raw.trim(), memory), speaker) !==
+      priorDialogueContent(raw.trim(), speaker) + webReadsNote(memory) !==
         event.segment.content
     )
       continue;

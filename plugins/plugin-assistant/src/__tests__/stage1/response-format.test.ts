@@ -2085,6 +2085,7 @@ describe("Stage 1 response format", () => {
         handler: async () => ({
           success: true,
           text: '{"bitcoin":{"usd":63000}}',
+          data: { url: priceUrl },
         }),
       },
     ];
@@ -2097,7 +2098,7 @@ describe("Stage 1 response format", () => {
     const [storedReply] = looked.result.responseMessages;
     expect(storedReply?.content).toMatchObject({
       text: "BTC is around $63,000 right now.",
-      webSources: [priceUrl],
+      webSources: [{ url: priceUrl }],
     });
     const runtime = makeRuntime([
       stage1Response({
@@ -2167,7 +2168,7 @@ describe("Stage 1 response format", () => {
     // and role-tagged with the character name so recall is grounded.
     expect(userContent).toContain("1gig: whats the btc price");
     expect(userContent).toContain(
-      `Test Agent: BTC is around $63,000 right now. [source: ${priceUrl}]`,
+      `Test Agent: BTC is around $63,000 right now. [fetched ${priceUrl}]`,
     );
     // Chronological interleave: the agent reply follows the user turn.
     expect(userContent.indexOf("1gig: whats the btc price")).toBeLessThan(

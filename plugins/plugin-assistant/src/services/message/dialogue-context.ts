@@ -107,15 +107,20 @@ export function priorDialogueContent(text: string, speaker?: string): string {
   return `${speaker}: ${text}`;
 }
 
-/** A reply based on fetched or searched web content shows that source beside
- * its text, so a later turn can say where the answer came from. */
-export function withWebSources(text: string, memory: Memory): string {
-  const sources = memory.content.webSources;
-  return Array.isArray(sources) &&
-    sources.length > 0 &&
-    sources.every((source) => typeof source === "string")
-    ? `${text} [source: ${sources.join(", ")}]`
-    : text;
+/** A reply based on web reads names them after its text, so a later turn can
+ * say where the answer came from instead of inventing a site. */
+export function webReadsNote(memory: Memory): string {
+  const reads = Array.isArray(memory.content.webSources)
+    ? memory.content.webSources
+    : [];
+  const named = reads.flatMap((read) => {
+    const { url, query } = asPlainRecord(read) ?? {};
+    if (typeof url === "string") return [`fetched ${url}`];
+    if (typeof query === "string")
+      return [`searched the web for ${JSON.stringify(query)}`];
+    return [];
+  });
+  return named.length > 0 ? ` [${named.join("; ")}]` : "";
 }
 
 export function verifiedCrossRoomContent(memory: Memory): string {
@@ -339,7 +344,7 @@ export function appendPriorDialogueEvents(
     const text =
       priorDialogueOriginalText(memory) ?? getUserMessageText(memory);
     if (!text || looksLikePriorDialogueArtifact(text)) continue;
-    const shown = withWebSources(text, memory);
+    const note = webReadsNote(memory);
     const isOwnReply = memory.entityId === runtime.agentId;
     const speakerName = isOwnReply
       ? (runtime.character?.name ?? priorDialogueSpeakerName(memory))
@@ -355,7 +360,7 @@ export function appendPriorDialogueEvents(
     // Context presentation trims the boundary; validate the stored exact text
     // first, then bind the read hint to this displayed representation.
     const sourceReplyReferences = storedReferences
-      ? { ...storedReferences, replySha256: sourceReplyTextHash(shown) }
+      ? { ...storedReferences, replySha256: sourceReplyTextHash(text + note) }
       : undefined;
     events.push({
       id: `history:${memory.id}`,
@@ -365,10 +370,11 @@ export function appendPriorDialogueEvents(
       segment: {
         id: `history:${memory.id}`,
         label: isOwnReply ? "prior_message:agent" : "prior_message:user",
-        content: priorDialogueContent(
-          shown,
-          speakerName ?? (isOwnReply ? "assistant" : "user"),
-        ),
+        content:
+          priorDialogueContent(
+            text,
+            speakerName ?? (isOwnReply ? "assistant" : "user"),
+          ) + note,
         stable: false,
         metadata: {
           roomId: memory.roomId,

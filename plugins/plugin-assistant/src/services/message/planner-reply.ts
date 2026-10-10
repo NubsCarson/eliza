@@ -498,21 +498,25 @@ export async function finalizePlannerReply(
   // request, while leaving successful handoffs unassessed until completion.
   const terminalToolResult = plannerResult.trajectory.steps.at(-1)?.result;
   // Later turns see only stored dialogue; without the source they invent one.
+  // The tool's result names what it actually read, whatever arguments it took.
   const webSources = [
-    ...new Set(
+    ...new Map(
       [
         ...plannerResult.trajectory.archivedSteps,
         ...plannerResult.trajectory.steps,
       ].flatMap(({ toolCall, result }) => {
-        const { url, query } = toolCall?.params ?? {};
-        if (result?.success !== true) return [];
-        if (toolCall?.name === "WEB_FETCH" && typeof url === "string")
-          return [url];
-        if (toolCall?.name === "WEB_SEARCH" && typeof query === "string")
-          return [`web search ${JSON.stringify(query)}`];
-        return [];
+        const name = toolCall?.name.toUpperCase();
+        const { url, query } =
+          result?.success === true ? (result.data ?? {}) : {};
+        const read =
+          name === "WEB_FETCH" && typeof url === "string"
+            ? { url }
+            : name === "WEB_SEARCH" && typeof query === "string"
+              ? { query }
+              : undefined;
+        return read ? [[JSON.stringify(read), read] as const] : [];
       }),
-    ),
+    ).values(),
   ];
   const requestFulfilled =
     (plannerResult.evaluator?.requestFullyCovered === false
