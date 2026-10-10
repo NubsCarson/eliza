@@ -83,10 +83,6 @@ import {
   compactCanonicalToolMessagesForModel,
   trajectoryStepsToMessages,
 } from "./planner-rendering.ts";
-import {
-  receiptCitationId,
-  resolveReceiptCitations,
-} from "./receipt-citations.ts";
 
 export type {
   EvaluatorEffects,
@@ -334,19 +330,6 @@ function finalizeEvaluatorOutput(
     trajectory,
     redactDiagnosticText,
   );
-  // The model cites receipts as rendered; every check below and downstream
-  // proof binding uses the exact receipt ID.
-  if (output.effectReceiptIds)
-    output = {
-      ...output,
-      effectReceiptIds: resolveReceiptCitations(
-        output.effectReceiptIds,
-        [...(trajectory.archivedSteps ?? []), ...trajectory.steps].flatMap(
-          (step) => step.result?.effectReceipts ?? [],
-        ),
-        redactDiagnosticText,
-      ),
-    };
   const calendarCoverage = calendarReadCoverage(output, context, trajectory);
   if (!calendarCoverage.verified) {
     const scoped = calendarCoverageSourceFacts(output, context, trajectory);
@@ -405,10 +388,7 @@ function finalizeEvaluatorOutput(
 type EvaluatorDecisionState = {
   restorable: EvaluatorRestorableContext;
   queuedCallIds: string[];
-  /** Exact active committed receipt IDs that a resolved citation must match. */
   availableReceiptIds: string[];
-  /** The same receipts as rendered for citation (never a masked ID). */
-  receiptCitationIds: string[];
   clipboardAvailable: boolean;
   requiresReplyField: boolean;
   hasUnresolvedToolFailure: boolean;
@@ -423,9 +403,11 @@ function renderEvaluatorDecisionState(state: EvaluatorDecisionState): string {
     "# Current decision state",
     `Available restoration routes: ${evaluatorContextRouteNames(state.restorable).join(", ") || "none"}`,
     evaluatorRestorationRule(state.restorable).trim(),
-    ...(state.receiptCitationIds.length ? [evaluatorReceiptSelectionRule] : []),
+    ...(state.availableReceiptIds.length
+      ? [evaluatorReceiptSelectionRule]
+      : []),
     `Queued call IDs: ${JSON.stringify(state.queuedCallIds)}`,
-    `Committed effect receipt IDs: ${JSON.stringify(state.receiptCitationIds)}`,
+    `Committed effect receipt IDs: ${JSON.stringify(state.availableReceiptIds)}`,
     `clipboardAvailable: ${state.clipboardAvailable}`,
     `requiresReplyField: ${state.requiresReplyField}`,
     `hasUnresolvedToolFailure: ${state.hasUnresolvedToolFailure}`,
@@ -556,7 +538,9 @@ async function runEvaluatorWithSelectedModel(
       ...(params.trajectory.archivedSteps ?? []),
       ...params.trajectory.steps,
     ].flatMap((step) => step.result?.effectReceipts ?? []),
-  ).map((receipt) => receipt.receiptId);
+  )
+    .map((receipt) => receipt.receiptId)
+    .filter((id) => redactDiagnosticText(id) === id);
   const queuedCallIds = evaluatorQueuedCallIds(
     params.trajectory,
     redactDiagnosticText,
@@ -579,9 +563,6 @@ async function runEvaluatorWithSelectedModel(
     ),
     queuedCallIds,
     availableReceiptIds,
-    receiptCitationIds: availableReceiptIds.map((id) =>
-      receiptCitationId(id, redactDiagnosticText),
-    ),
     clipboardAvailable,
     requiresReplyField,
     hasUnresolvedToolFailure: params.hasUnresolvedToolFailure === true,

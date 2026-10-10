@@ -41,7 +41,6 @@ import {
 } from "@elizaos/core";
 import type { EvaluatorOutput } from "../../runtime/evaluator";
 import { renderActionResultsForModel } from "../../runtime/planner-rendering";
-import { resolveReceiptCitations } from "../../runtime/receipt-citations";
 import { resolveCallbackActionName } from "./action-identifiers.js";
 import { rewriteActionCallbackInCharacter } from "./delivery.js";
 import { normalizeActionIdentifier } from "./direct-action-heuristics";
@@ -924,25 +923,19 @@ export async function resolvePlannedReplyEgress(args: {
   // The renderer selects proof for its own prose, not an action's canned
   // wording. Resolve every selected ID against this turn's authoritative
   // receipts; invented IDs, previews and rolled-back effects stay rejected.
-  const resolveProof = () => {
-    if (!rewritten?.effectReceiptIds.length) return null;
-    const receipts = mergeEffectReceipts(
-      ...actionResults().map((result) => result.effectReceipts),
-    );
-    return resolveAppliedUserFacingEffectReceipts(
-      {
-        verifiedUserFacing: true,
-        userFacingText: reply,
-        // Results were rendered with receipt citation IDs.
-        userFacingEffectReceiptIds: resolveReceiptCitations(
-          rewritten.effectReceiptIds,
-          receipts,
-          composeToolDiagnosticRedactor(args.runtime),
-        ),
-      },
-      receipts,
-    );
-  };
+  const resolveProof = () =>
+    rewritten?.effectReceiptIds.length
+      ? resolveAppliedUserFacingEffectReceipts(
+          {
+            verifiedUserFacing: true,
+            userFacingText: reply,
+            userFacingEffectReceiptIds: rewritten.effectReceiptIds,
+          },
+          mergeEffectReceipts(
+            ...actionResults().map((result) => result.effectReceipts),
+          ),
+        )
+      : null;
   const proof = resolveProof();
   const rewrittenDecision = reply
     ? evaluatePlannedReplyEgress({
