@@ -73,6 +73,7 @@ import {
   type UUID,
   withRoomDeliverySettlement,
 } from "@elizaos/core";
+import { webChatWorldId } from "@elizaos/host";
 import {
   type ElizaConfig,
   isLinkedAccountProviderId,
@@ -122,7 +123,6 @@ import {
   resolveCompatRoomKey,
   scopeCompatRoomKey,
 } from "./compat-utils.ts";
-import { webChatWorldId } from "./conversation-restore.ts";
 import {
   executeFallbackParsedActions,
   parseFallbackActionBlocks,

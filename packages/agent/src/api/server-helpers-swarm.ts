@@ -25,10 +25,10 @@ import {
   stringToUuid,
   type UUID,
 } from "@elizaos/core";
+import { webChatWorldId } from "@elizaos/host";
 import { sanitizeCompletionRelay } from "@elizaos/plugin-agent-orchestrator";
 import { generateChatResponse as generateChatResponseFromChatRoutes } from "./chat-routes.ts";
 import { resolveClientChatAdminEntityId } from "./client-chat-admin.ts";
-import { webChatWorldId } from "./conversation-restore.ts";
 import type {
   CoordinationLLMResponse,
   PTYService,

@@ -1,17 +1,12 @@
 /**
  * Restore the in-memory web-chat conversation list from database truth.
  *
- * Web-chat rooms live in a deterministic per-agent world
- * (`{agentId}-web-chat-world`); each conversation is a room whose `channelId`
- * is `web-conv-{conversationId}`. On boot (or any "relaunch") the server has no
- * in-memory conversation list, so it rebuilds it by scanning that world and
- * reconstructing each `ConversationMeta` from the persisted room — this is the
- * server-truth source the client thread re-renders from after an app relaunch.
- *
- * Rooms created before the world was keyed by agent id live in a world keyed
- * by the agent's name at the time (`{agentName}-web-chat-world`). They are read
- * from there, under every name the agent is known by, until their next
- * connection moves them into the id-keyed world.
+ * Web-chat rooms live in the agent's web-chat worlds (`webChatWorldIds`); each
+ * conversation is a room whose `channelId` is `web-conv-{conversationId}`. On
+ * boot (or any "relaunch") the server has no in-memory conversation list, so it
+ * rebuilds it by scanning those worlds and reconstructing each
+ * `ConversationMeta` from the persisted room — this is the server-truth source
+ * the client thread re-renders from after an app relaunch.
  *
  * Extracted from `server.ts` (was an un-exported boot closure) so the relaunch
  * round-trip can be driven against a real database in tests (#13689): a sent
@@ -25,6 +20,7 @@ import {
   stringToUuid,
   type UUID,
 } from "@elizaos/core";
+import { webChatWorldIds } from "@elizaos/host";
 import { extractConversationMetadataFromRoom } from "./conversation-metadata.ts";
 import type { ConversationMeta } from "./server-types.ts";
 
@@ -36,33 +32,6 @@ export interface ConversationRestoreTarget {
   deletedConversationIds: Set<string>;
   /** Optional structured-log sink (server wires this to its `addLog`). */
   log?: (message: string) => void;
-}
-
-/**
- * Deterministic web-chat world id for an agent. Keyed by the agent id, so a
- * rename of an agent with a pinned id keeps its conversations, and two agents
- * that share a name never share a world.
- */
-export function webChatWorldId(agentId: UUID): UUID {
-  return stringToUuid(`${agentId}-web-chat-world`);
-}
-
-/**
- * Every world that can hold the agent's web conversations: the id-keyed world,
- * then the legacy name-keyed world for the current character name and for each
- * name recorded on the agent's own entity (a renamed agent keeps its earlier
- * names there). Legacy worlds are only read; nothing is written to them.
- */
-async function webChatWorldIds(rt: AgentRuntime): Promise<UUID[]> {
-  const agentEntity = await rt.getEntityById(rt.agentId);
-  const names = new Set([
-    rt.character.name ?? "Eliza",
-    ...(agentEntity?.names ?? []),
-  ]);
-  return [
-    webChatWorldId(rt.agentId),
-    ...Array.from(names, (name) => stringToUuid(`${name}-web-chat-world`)),
-  ];
 }
 
 /** The `channelId` prefix that marks a room as a web-chat conversation. */

@@ -23,7 +23,7 @@ import {
   stringToUuid,
   type UUID,
 } from "@elizaos/core";
-import { webChatWorldId } from "./conversation-restore.ts";
+import { webChatWorldId } from "@elizaos/host";
 
 export interface MessageCorpusOptions {
   /** Number of conversations to generate. */

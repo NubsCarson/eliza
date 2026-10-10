@@ -13,8 +13,9 @@
  */
 
 import type { ConversationMetadata, ConversationScope, WorkbenchTask } from '@elizaos/contracts';
-import { type AgentRuntime, ElizaError, type Room, stringToUuid, type Task } from '@elizaos/core';
+import { type AgentRuntime, ElizaError, type Room, type Task } from '@elizaos/core';
 
+import { webChatWorldIds } from '@elizaos/host';
 import { toWorkbenchTask } from '@elizaos/host/protocol';
 import { getRouteOwnerEntityId } from '../routes/_helpers';
 import { EMBEDDED_WORKFLOW_SERVICE_TYPE } from '../services/embedded-workflow-service';
@@ -91,10 +92,6 @@ function normalizeDateValue(value: unknown): string | null {
     return value.toISOString();
   }
   return null;
-}
-
-function resolveAgentName(runtime: AgentRuntime): string {
-  return runtime.character.name?.trim() || 'Eliza';
 }
 
 function isSystemTask(task: WorkbenchTask): boolean {
@@ -253,20 +250,9 @@ function readAutomationRoomRecord(
 
 async function listAutomationRooms(
   runtime: AgentRuntime,
-  agentName: string,
   ownerEntityId: string
 ): Promise<AutomationRoomRecord[]> {
-  // The agent's web-chat world is keyed by its id (see @elizaos/agent
-  // conversation-restore.ts); a room created before that stays in the
-  // name-keyed world until its conversation is next connected.
-  const rooms = (
-    await Promise.all(
-      [
-        stringToUuid(`${agentName}-web-chat-world`),
-        stringToUuid(`${runtime.agentId}-web-chat-world`),
-      ].map((worldId) => runtime.getRooms(worldId))
-    )
-  ).flat();
+  const rooms = await runtime.getRoomsByWorlds(await webChatWorldIds(runtime));
   return rooms
     .map((room) => readAutomationRoomRecord(room))
     .filter(
@@ -552,8 +538,7 @@ export async function buildAutomationListResponse(
   runtime: AgentRuntime,
   ownerEntityId = getRouteOwnerEntityId(runtime)
 ): Promise<AutomationListResponse> {
-  const agentName = resolveAgentName(runtime);
-  const rooms = await listAutomationRooms(runtime, agentName, ownerEntityId);
+  const rooms = await listAutomationRooms(runtime, ownerEntityId);
   const taskRooms = new Map(
     rooms
       .filter((room) => room.metadata.taskId)

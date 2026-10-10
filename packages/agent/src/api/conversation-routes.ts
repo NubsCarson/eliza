@@ -85,6 +85,7 @@ import {
   validateUuid,
   withStandaloneTrajectory,
 } from "@elizaos/core";
+import { webChatWorldId } from "@elizaos/host";
 import {
   type ElizaConfig,
   LOCAL_VOICE_RUNTIME_AGENT_HEADER,
@@ -174,10 +175,7 @@ import {
   buildConversationRoomMetadata,
   sanitizeConversationMetadata,
 } from "./conversation-metadata.ts";
-import {
-  restoreConversationFromDb,
-  webChatWorldId,
-} from "./conversation-restore.ts";
+import { restoreConversationFromDb } from "./conversation-restore.ts";
 import {
   compareConversationsByRecency,
   compareMemoriesByCreatedAt,
