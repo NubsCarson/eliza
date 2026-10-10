@@ -172,7 +172,7 @@ function buildRefinePrompt(
     "Turn the goal below into 3-5 concrete, measurable, independently-verifiable criteria.",
     "Each criterion must be checkable from concrete evidence (a passing build/test/typecheck line, a diff hunk, a reachable URL, a screenshot) — never a vague aspiration.",
     "NEVER invent concrete file paths, filenames, or directory names the goal does not state verbatim — the worker legitimately chooses its own layout. When the goal names no path, express the criterion as an observable outcome (a file exists in the workdir, a URL serves the requested content).",
-    "NEVER add a constraint the goal does not state: no redirect bans, layout or file-inlining rules, or numeric interaction thresholds. NEVER write a criterion that can only be met by changing something outside the workdir.",
+    "NEVER add a constraint the goal does not state. NEVER write a criterion that can only be met by changing something outside the workdir.",
     ...(servedAt.length > 0
       ? [
           "",

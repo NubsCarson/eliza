@@ -3911,9 +3911,13 @@ export class OrchestratorTaskService extends Service {
     if (!shouldRequireGoalContract()) return input;
     if (!isNonTrivialGoal(input.goal)) return input;
 
-    const hint = urlMappings?.length
-      ? "app-build"
-      : this.taskTypeHintFor(input);
+    // A workdir served at URLs makes a task of no specific kind (none, or the
+    // generic "coding" TASKS records) an app build; a specific kind stays.
+    const kindHint = this.taskTypeHintFor(input);
+    const hint =
+      urlMappings?.length && (!kindHint || kindHint === "coding")
+        ? "app-build"
+        : kindHint;
     const generated = await generateDefaultAcceptanceCriteria(
       input.goal,
       hint,
