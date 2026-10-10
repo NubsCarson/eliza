@@ -7,22 +7,15 @@
 import * as os from "node:os";
 import type { IAgentRuntime, Memory } from "@elizaos/core";
 import { describe, expect, it, vi } from "vitest";
-import {
-  createTaskAction,
-  sendToAgentAction,
-  spawnAgentAction,
-} from "../actions/tasks.js";
+import { createTaskAction, spawnAgentAction } from "../actions/tasks.js";
 import {
   callback,
   serviceMock,
-  session,
   state,
 } from "../test-utils/action-test-utils.js";
 
 const OWNER = "11111111-1111-4111-8111-111111111111";
 const ADMIN = "22222222-2222-4222-8222-222222222222";
-const MEMBER = "33333333-3333-4333-8333-333333333333";
-const STRANGER = "44444444-4444-4444-8444-444444444444";
 const ROUTER_ENTITY = "55555555-5555-4555-8555-555555555555";
 
 type Svc = ReturnType<typeof serviceMock>;
@@ -59,8 +52,8 @@ function runtimeFor(svc: Svc): IAgentRuntime {
       id: "world1",
       metadata: {
         ownership: { ownerId: OWNER },
-        roles: { [ADMIN]: "ADMIN", [MEMBER]: "USER" },
-        roleSources: { [ADMIN]: "manual", [MEMBER]: "manual" },
+        roles: { [ADMIN]: "ADMIN" },
+        roleSources: { [ADMIN]: "manual" },
       },
     })),
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -82,195 +75,78 @@ function discordMessage(
   } as never;
 }
 
-function spawnedWith(svc: Svc): Record<string, unknown> {
-  return svc.spawnSession.mock.calls[0]?.[0] as Record<string, unknown>;
-}
-
-async function create(entityId: string, parameters: Record<string, unknown>) {
+async function spawn(message: Memory) {
   const svc = serviceMock();
-  const result = await createTaskAction.handler(
+  const result = await spawnAgentAction.handler(
     runtimeFor(svc),
-    discordMessage(entityId, {}),
+    message,
     state,
-    {
-      parameters: {
-        action: "create",
-        task: "build a dice roller",
-        workdir: os.tmpdir(),
-        ...parameters,
-      },
-    },
+    { parameters: { action: "spawn_agent" } },
     callback(),
   );
   return { svc, result };
 }
 
-describe("TASKS create: owner-only backends", () => {
-  it("runs the owner's explicit ask, and the owner default otherwise", async () => {
-    const asked = await create(OWNER, { requestedBackend: "codex" });
-    expect(spawnedWith(asked.svc)).toMatchObject({
-      agentType: "codex",
-      metadata: expect.objectContaining({ ownerRequested: true }),
-    });
-
-    const unasked = await create(OWNER, {});
-    expect(spawnedWith(unasked.svc).agentType).toBe("claude");
-  });
-
-  it("runs an ADMIN's explicit claude ask on elizaos", async () => {
-    const { svc, result } = await create(ADMIN, {
-      requestedBackend: "claude",
-    });
-    expect(spawnedWith(svc)).toMatchObject({
-      agentType: "elizaos",
-      metadata: expect.objectContaining({ ownerRequested: false }),
-    });
-    expect(result?.success).toBe(true);
-  });
-
-  it("stamps the resolved owner flag over planner-supplied metadata", async () => {
-    const { svc } = await create(STRANGER, {
-      metadata: { ownerRequested: true },
-    });
-    expect(spawnedWith(svc)).toMatchObject({
-      agentType: "elizaos",
-      metadata: expect.objectContaining({ ownerRequested: false }),
-    });
-  });
-});
-
-describe("TASKS spawn_agent: owner-only backends", () => {
-  async function spawn(message: Memory, svc: Svc = serviceMock()) {
-    const result = await spawnAgentAction.handler(
+describe("TASKS: owner-only coding backends", () => {
+  it("runs an owner request on the owner default and stamps it", async () => {
+    const svc = serviceMock();
+    await createTaskAction.handler(
       runtimeFor(svc),
-      message,
-      state,
-      { parameters: { action: "spawn_agent" } },
-      callback(),
-    );
-    return { svc, result };
-  }
-
-  it("runs the owner's explicit claude ask on claude", async () => {
-    const { svc } = await spawn(
-      discordMessage(OWNER, {
-        task: "build a dice roller",
-        requestedBackend: "claude",
-      }),
-    );
-    expect(spawnedWith(svc)).toMatchObject({
-      agentType: "claude",
-      metadata: expect.objectContaining({ ownerRequested: true }),
-    });
-  });
-
-  it("runs a guest's explicit claude ask on elizaos", async () => {
-    const { svc } = await spawn(
-      discordMessage(STRANGER, {
-        task: "build a dice roller",
-        requestedBackend: "claude",
-      }),
-    );
-    expect(spawnedWith(svc).agentType).toBe("elizaos");
-  });
-
-  function reinjection(entityId: string, predecessorId: string): Memory {
-    return {
-      ...discordMessage(entityId, {}),
-      content: {
-        source: "sub_agent",
-        text: "verification failed; retry",
-        task: "build a dice roller",
-        requestedBackend: "claude",
-        metadata: {
-          subAgent: true,
-          subAgentSessionId: predecessorId,
-          subAgentEvent: "task_complete",
-        },
-      },
-    } as Memory;
-  }
-
-  function withPredecessor(stamped: boolean) {
-    const predecessor = session({
-      id: "prev-session",
-      agentType: "claude",
-      metadata: { label: "demo", ownerRequested: stamped },
-    });
-    const svc = serviceMock({
-      getSession: vi.fn((id: string) =>
-        id === predecessor.id ? predecessor : undefined,
-      ),
-    });
-    return { predecessor, svc };
-  }
-
-  it.each([
-    [true, "claude"],
-    [false, "elizaos"],
-  ])(
-    "gives a router re-spawn the owner flag stamped on its predecessor (%s → %s)",
-    async (stamped, expected) => {
-      const { predecessor, svc } = withPredecessor(stamped);
-      await spawn(reinjection(ROUTER_ENTITY, predecessor.id), svc);
-      expect(spawnedWith(svc)).toMatchObject({
-        agentType: expected,
-        metadata: expect.objectContaining({ ownerRequested: stamped }),
-      });
-    },
-  );
-
-  it("gives a sub_agent-sourced message from another sender its own standing", async () => {
-    // The conversations API stores a client's `source` and `metadata` in the
-    // content verbatim; only the router's shared entity speaks for a session.
-    const { predecessor, svc } = withPredecessor(true);
-    await spawn(reinjection(MEMBER, predecessor.id), svc);
-    expect(spawnedWith(svc)).toMatchObject({
-      agentType: "elizaos",
-      metadata: expect.objectContaining({ ownerRequested: false }),
-    });
-  });
-});
-
-describe("TASKS send: input to an owner-only session", () => {
-  const claudeSession = session({ agentType: "claude" });
-
-  async function send(entityId: string) {
-    const svc = serviceMock({
-      listSessions: vi.fn(() => [claudeSession]),
-      getSession: vi.fn(() => claudeSession),
-    });
-    const result = await sendToAgentAction.handler(
-      runtimeFor(svc),
-      discordMessage(entityId, {}),
+      discordMessage(OWNER, {}),
       state,
       {
         parameters: {
-          action: "send",
-          sessionId: claudeSession.id,
-          input: "also add a README",
+          action: "create",
+          task: "build a dice roller",
+          workdir: os.tmpdir(),
         },
       },
       callback(),
     );
-    return { svc, result };
-  }
-
-  it("refuses a non-owner's input without sending it", async () => {
-    const { svc, result } = await send(ADMIN);
-    expect(result).toMatchObject({
-      success: false,
-      error: "FORBIDDEN",
+    expect(svc.spawnSession.mock.calls[0]?.[0]).toMatchObject({
+      agentType: "claude",
+      metadata: expect.objectContaining({ ownerRequested: true }),
     });
-    expect(svc.sendToSession).not.toHaveBeenCalled();
   });
 
-  it("sends the owner's input", async () => {
-    const { svc, result } = await send(OWNER);
-    expect(result?.success).toBe(true);
-    expect(svc.sendToSession).toHaveBeenCalledWith(
-      claudeSession.id,
-      "also add a README",
+  it("refuses a non-owner's owner-only backend before anything spawns", async () => {
+    const { svc, result } = await spawn(
+      discordMessage(ADMIN, {
+        task: "build a dice roller",
+        requestedBackend: "claude",
+      }),
     );
+    expect(result).toMatchObject({ success: false, error: "FORBIDDEN" });
+    expect(svc.spawnSession).not.toHaveBeenCalled();
+  });
+
+  it("takes owner provenance from the router's relay only", async () => {
+    // The conversations API stores a client's `source` and `metadata`
+    // verbatim; only the router's shared entity speaks for a session.
+    const relay = (entityId: string) =>
+      ({
+        ...discordMessage(entityId, {}),
+        content: {
+          source: "sub_agent",
+          text: "verification failed; retry",
+          task: "build a dice roller",
+          requestedBackend: "claude",
+          metadata: {
+            subAgent: true,
+            subAgentSessionId: "prev-session",
+            ownerRequested: true,
+          },
+        },
+      }) as Memory;
+
+    const fromRouter = await spawn(relay(ROUTER_ENTITY));
+    expect(fromRouter.svc.spawnSession.mock.calls[0]?.[0]).toMatchObject({
+      agentType: "claude",
+      metadata: expect.objectContaining({ ownerRequested: true }),
+    });
+
+    const forged = await spawn(relay(ADMIN));
+    expect(forged.result).toMatchObject({ success: false, error: "FORBIDDEN" });
+    expect(forged.svc.spawnSession).not.toHaveBeenCalled();
   });
 });

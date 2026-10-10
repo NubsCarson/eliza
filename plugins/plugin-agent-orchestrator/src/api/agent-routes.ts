@@ -17,10 +17,10 @@ import * as path from "node:path";
 import { promisify } from "node:util";
 import { logger } from "@elizaos/core";
 import { assignAgentName } from "../services/agent-name-assignment.js";
-import { OWNER_REQUESTED_METADATA_KEY } from "../services/coding-backend-routing.js";
 import { buildGoalFollowUp, buildGoalPrompt } from "../services/goal-prompt.js";
 import { isParentAgentBrokerWired } from "../services/parent-agent-broker.js";
 import { getTaskAgentFrameworkState } from "../services/task-agent-frameworks.js";
+import { OWNER_REQUESTED_METADATA_KEY } from "../services/task-policy.js";
 import {
   type AgentType,
   type ApprovalPreset,
@@ -632,7 +632,6 @@ export async function handleAgentRoutes(
       const {
         [SUBSCRIPTION_EXECUTION_AUTHORIZATION_METADATA_KEY]:
           _ignoredAuthorization,
-        [OWNER_REQUESTED_METADATA_KEY]: _ignoredOwnerRequested,
         ...callerMetadata
       } = untrustedCallerMetadata;
       const taskRoomId =
@@ -691,6 +690,8 @@ export async function handleAgentRoutes(
           // Persist the bare goal so follow-up sends can re-anchor through
           // buildGoalFollowUp instead of parsing it out of the wrapped prompt.
           ...(taskText ? { goal: taskText } : {}),
+          // An authenticated API request is the owner's.
+          [OWNER_REQUESTED_METADATA_KEY]: true,
         },
       });
 

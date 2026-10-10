@@ -9,18 +9,20 @@
  * `active-session-forward.test.ts`).
  */
 import {
-  hasOwnerAccess,
   type IAgentRuntime,
   MESSAGE_SOURCE_SUB_AGENT,
   type Memory,
 } from "@elizaos/core";
 import { AcpService } from "./acp-service.js";
 import { markSessionAdministrativelyStopped } from "./admin-stop-marker.js";
-import { isOwnerOnlyBackend } from "./coding-backend-routing.js";
 import { decideInterruptionWithModel } from "./interruption-decider.js";
 import { sessionBoundRoomIds } from "./session-room-binding.js";
 import type { SubAgentInbox } from "./sub-agent-inbox.js";
-import { requireTaskAgentAccess } from "./task-policy.js";
+import {
+  isOwnerRequest,
+  ownerOnlyBackendRefusal,
+  requireTaskAgentAccess,
+} from "./task-policy.js";
 import {
   isSessionPromptInFlight,
   type SessionInfo,
@@ -115,20 +117,20 @@ export function createActiveSessionForwardHandler(
       // access could inject prompts into another user's sub-agent.
       const access = await requireTaskAgentAccess(runtime, message, "interact");
       if (!access.allowed) return;
-      // Owner-only sessions (routing.coding.ownerOnly) take input only from
-      // the owner, the same rule their spawn followed.
-      const ownerOnly = bound.filter((s) =>
-        isOwnerOnlyBackend(runtime, s.agentType),
-      );
-      const reachable =
-        ownerOnly.length > 0 && !(await hasOwnerAccess(runtime, message))
-          ? bound.filter((s) => !ownerOnly.includes(s))
-          : bound;
-      if (reachable.length < bound.length) {
-        runtime.logger?.debug?.(
-          { src: SRC, sessionIds: ownerOnly.map((s) => s.id) },
-          "owner-only sessions skipped for a non-owner sender",
+      // Input to an owner-only session is work on that backend.
+      let ownerCheck: Promise<boolean> | undefined;
+      const reachable: SessionInfo[] = [];
+      for (const s of bound) {
+        const refusal = await ownerOnlyBackendRefusal(
+          runtime,
+          s.agentType,
+          () => (ownerCheck ??= isOwnerRequest(runtime, message)),
         );
+        if (refusal) {
+          runtime.logger?.debug?.({ src: SRC, sessionId: s.id }, refusal);
+        } else {
+          reachable.push(s);
+        }
       }
 
       // "Crowded room": more than one live sub-agent bound to this room.

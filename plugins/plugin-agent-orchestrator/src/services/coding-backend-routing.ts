@@ -19,9 +19,6 @@
  *                   it routinely guesses from context tokens — the reason the pin
  *                   historically overrode it).
  *
- * Every step skips a backend outside the `allow` lock-list, and — unless the
- * origin sender is the OWNER — a backend on the `ownerOnly` list.
- *
  * Selection is identity-only: it returns a backend id, never a credential.
  * Credential materialization stays in the account/provider substrate. There is
  * NO inspection of message text here — `explicit` is a structurally-extracted
@@ -57,24 +54,14 @@ export interface BackendAxisRouting {
    */
   allow?: string[];
   /**
-   * Backends that run only for work an OWNER asked for — e.g. claude/codex on
-   * the owner's own subscription login, which other users must never spend.
-   * For any other origin every candidate in this list is skipped, an explicit
-   * ask included, and the ACP spawn boundary refuses one that still arrives
-   * without OWNER provenance (see {@link ownerOnlySpawnFallback}).
+   * Backends that run only work the OWNER asked for, e.g. claude/codex on the
+   * owner's own subscription login. Task policy enforces it
+   * (`ownerOnlyBackendRefusal`); selection does not skip them.
    */
   ownerOnly?: string[];
   /** Backend chosen instead of `default` when the OWNER asked for the work. */
   ownerDefault?: string;
 }
-
-/**
- * Session metadata key marking work the owner asked for. Stamped by the TASKS
- * spawn paths after any planner-supplied metadata, so it cannot be forged;
- * successor spawns (verify retries, failover, reattach) inherit it with the
- * rest of the session metadata.
- */
-export const OWNER_REQUESTED_METADATA_KEY = "ownerRequested";
 
 /** Where a resolved backend came from — surfaced in logs/trajectories. */
 export type CodingBackendSource =
@@ -91,8 +78,6 @@ export type CodingBackendSource =
 export interface CodingBackendResolution {
   agentType: string;
   source: CodingBackendSource;
-  /** An explicit ask skipped because the backend is owner-only. */
-  ownerOnlyDenied?: string;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -187,65 +172,6 @@ function asKnownAdapter(value: string | undefined): string | undefined {
     : undefined;
 }
 
-function knownAdapters(values: string[] | undefined): string[] {
-  return (values ?? [])
-    .map((v) => asKnownAdapter(v))
-    .filter((v): v is string => Boolean(v));
-}
-
-/** True when `backend` passes the operator's `allow` lock-list (unset = all). */
-function passesAllowList(
-  coding: BackendAxisRouting | undefined,
-  backend: string,
-): boolean {
-  return (
-    !Array.isArray(coding?.allow) ||
-    knownAdapters(coding.allow).includes(backend)
-  );
-}
-
-/** True when `agentType` is declared owner-only. */
-export function isOwnerOnlyBackend(
-  runtime: IAgentRuntime | undefined,
-  agentType: string | undefined,
-): boolean {
-  const backend = asKnownAdapter(agentType);
-  return Boolean(
-    backend &&
-      knownAdapters(readCodingRouting(runtime)?.ownerOnly).includes(backend),
-  );
-}
-
-/**
- * Fail-closed check for the ACP spawn boundary, where the stamped
- * {@link OWNER_REQUESTED_METADATA_KEY} is the only origin evidence. Returns
- * `undefined` when `agentType` may run; otherwise the backend to run instead
- * (the declared `default`, when it is allowed and not owner-only itself), or
- * `null` when no such backend is declared and the spawn must be refused.
- */
-export function ownerOnlySpawnFallback(
-  runtime: IAgentRuntime | undefined,
-  agentType: string,
-  metadata: Record<string, unknown> | undefined,
-): string | null | undefined {
-  if (
-    metadata?.[OWNER_REQUESTED_METADATA_KEY] === true ||
-    !isOwnerOnlyBackend(runtime, agentType)
-  ) {
-    return undefined;
-  }
-  const coding = readCodingRouting(runtime);
-  const fallback = asKnownAdapter(coding?.default);
-  if (
-    !fallback ||
-    knownAdapters(coding?.ownerOnly).includes(fallback) ||
-    !passesAllowList(coding, fallback)
-  ) {
-    return null;
-  }
-  return fallback;
-}
-
 /**
  * Resolve the coding backend for a spawn. Returns `undefined` only when nothing
  * applies (no explicit ask, no declared policy, no pin, no usable planner
@@ -254,8 +180,7 @@ export function ownerOnlySpawnFallback(
  * When the operator declares an `allow` lock-list, every candidate (including an
  * explicit user ask) is constrained to it; a disallowed candidate is skipped so
  * resolution continues down the precedence chain instead of escaping the lock.
- * `ownerOnly` constrains the same way for any origin but OWNER, and an OWNER
- * origin takes `ownerDefault` ahead of `default`.
+ * An OWNER request takes `ownerDefault` ahead of `default`.
  */
 export function resolveCodingBackend(args: {
   runtime: IAgentRuntime | undefined;
@@ -270,64 +195,55 @@ export function resolveCodingBackend(args: {
 }): CodingBackendResolution | undefined {
   const codingEntry = readCodingRoutingEntry(args.runtime);
   const coding = codingEntry?.routing;
-  const isOwner = args.ownerRequested === true;
-  const ownerOnly = isOwner ? [] : knownAdapters(coding?.ownerOnly);
+  const rawAllow = coding?.allow;
+  const allowConfigured = Array.isArray(rawAllow);
+  const allow = allowConfigured
+    ? rawAllow
+        .map((v) => asKnownAdapter(v))
+        .filter((v): v is string => Boolean(v))
+    : undefined;
   const allowed = (backend: string | undefined): string | undefined =>
-    backend && passesAllowList(coding, backend) && !ownerOnly.includes(backend)
+    backend && (!allowConfigured || allow?.includes(backend))
       ? backend
       : undefined;
-  const requested = asKnownAdapter(args.explicit);
-  const ownerOnlyDenied =
-    requested &&
-    ownerOnly.includes(requested) &&
-    passesAllowList(coding, requested)
-      ? requested
-      : undefined;
-  const resolved = (
-    agentType: string,
-    source: CodingBackendSource,
-  ): CodingBackendResolution =>
-    ownerOnlyDenied
-      ? { agentType, source, ownerOnlyDenied }
-      : { agentType, source };
 
-  const explicit = allowed(requested);
-  if (explicit) return resolved(explicit, "explicit");
+  const explicit = allowed(asKnownAdapter(args.explicit));
+  if (explicit) return { agentType: explicit, source: "explicit" };
 
   if (coding) {
     const tag = args.tag?.trim().toLowerCase();
     if (tag && coding.byTag) {
       const byTag = allowed(asKnownAdapter(coding.byTag[tag]));
       if (byTag) {
-        return resolved(
-          byTag,
-          `${codingEntry.source}:byTag` as CodingBackendSource,
-        );
+        return {
+          agentType: byTag,
+          source: `${codingEntry.source}:byTag` as CodingBackendSource,
+        };
       }
     }
-    const ownerDefault = isOwner
+    const ownerDefault = args.ownerRequested
       ? allowed(asKnownAdapter(coding.ownerDefault))
       : undefined;
     if (ownerDefault) {
-      return resolved(
-        ownerDefault,
-        `${codingEntry.source}:ownerDefault` as CodingBackendSource,
-      );
+      return {
+        agentType: ownerDefault,
+        source: `${codingEntry.source}:ownerDefault` as CodingBackendSource,
+      };
     }
     const fallback = allowed(asKnownAdapter(coding.default));
     if (fallback) {
-      return resolved(
-        fallback,
-        `${codingEntry.source}:default` as CodingBackendSource,
-      );
+      return {
+        agentType: fallback,
+        source: `${codingEntry.source}:default` as CodingBackendSource,
+      };
     }
   }
 
   const pin = allowed(resolvePinnedAdapter(args.runtime));
-  if (pin) return resolved(pin, "pin");
+  if (pin) return { agentType: pin, source: "pin" };
 
   const guess = allowed(asKnownAdapter(args.plannerGuess));
-  if (guess) return resolved(guess, "planner");
+  if (guess) return { agentType: guess, source: "planner" };
 
   return undefined;
 }
@@ -349,12 +265,8 @@ export function resolveCodingBackendLogged(args: {
       resolved.source === "character:byTag" && args.tag
         ? `, tag=${args.tag}`
         : "";
-    const originSuffix = args.ownerRequested ? ", owner" : "";
-    const deniedSuffix = resolved.ownerOnlyDenied
-      ? `, ${resolved.ownerOnlyDenied} is owner-only`
-      : "";
     logger.info(
-      `[backend-routing] coding → ${resolved.agentType} (${resolved.source}${tagSuffix}${originSuffix}${deniedSuffix})`,
+      `[backend-routing] coding → ${resolved.agentType} (${resolved.source}${tagSuffix})`,
     );
   }
   return resolved;

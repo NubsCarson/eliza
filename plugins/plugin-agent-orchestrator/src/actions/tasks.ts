@@ -24,8 +24,6 @@ import {
   completeUserReferenceView,
   logger as coreLogger,
   ElizaError,
-  hasOwnerAccess,
-  isAgentSelf,
   MESSAGE_SOURCE_SUB_AGENT,
   MESSAGE_SOURCE_TRIGGER_PROMPT,
   stringToUuid,
@@ -39,11 +37,7 @@ import {
   type OrchestratorTaskType,
 } from "../services/acceptance-criteria.js";
 import { augmentTaskWithDeployGuidance } from "../services/app-deploy-guidance.js";
-import {
-  isOwnerOnlyBackend,
-  OWNER_REQUESTED_METADATA_KEY,
-  resolveCodingBackendLogged,
-} from "../services/coding-backend-routing.js";
+import { resolveCodingBackendLogged } from "../services/coding-backend-routing.js";
 import {
   collisionProviderFromWorkspaceService,
   LanePlannerService,
@@ -74,7 +68,12 @@ import {
   type ResolvedWorkdirRoute,
   resolveSpawnWorkdir,
 } from "../services/task-agent-routing.js";
-import { requireTaskAgentAccess } from "../services/task-policy.js";
+import {
+  isOwnerRequest,
+  OWNER_REQUESTED_METADATA_KEY,
+  ownerOnlyBackendRefusal,
+  requireTaskAgentAccess,
+} from "../services/task-policy.js";
 import {
   type AgentType,
   createSubscriptionExecutionAuthorization,
@@ -497,50 +496,6 @@ export function subscriptionAuthorizationForMessage(
   return createSubscriptionExecutionAuthorization(message.id, message.entityId);
 }
 
-/**
- * Whether the owner asked for the work a spawn serves; stamped on the session
- * as {@link OWNER_REQUESTED_METADATA_KEY}. Only the router's own post inherits
- * its session's stamp: the conversations API stores a client's source and
- * metadata verbatim, so a sub_agent source is a router post only when the
- * memory belongs to the router's shared entity, which no inbound transport
- * mints. The agent's own turns and triggers have no sender to vouch for them.
- */
-async function isOwnerRequest(
-  runtime: IAgentRuntime,
-  message: Memory,
-  content: Record<string, unknown>,
-): Promise<boolean> {
-  if (
-    content.source === MESSAGE_SOURCE_SUB_AGENT &&
-    message.entityId ===
-      (
-        runtime.getService?.("ACPX_SUB_AGENT_ROUTER") as {
-          sharedSubAgentEntityId?: () => string;
-        } | null
-      )?.sharedSubAgentEntityId?.()
-  ) {
-    const sessionId = plainString(
-      objectValue(content.metadata)?.subAgentSessionId,
-    );
-    const session = sessionId
-      ? await getAcpService(runtime)?.getSession(sessionId)
-      : undefined;
-    return session?.metadata?.[OWNER_REQUESTED_METADATA_KEY] === true;
-  }
-  if (
-    content.source === MESSAGE_SOURCE_TRIGGER_PROMPT ||
-    isAgentSelf(runtime, message)
-  ) {
-    return false;
-  }
-  return hasOwnerAccess(runtime, message);
-}
-
-/** The fact a planner reads when an owner-only backend ask was not honoured. */
-function ownerOnlyFallbackNote(requested: string, used: string): string {
-  return ` The requested ${requested} backend runs only tasks the owner asks for, so this one runs on ${used}.`;
-}
-
 function pickRoutingString(
   params: Record<string, unknown>,
   content: Record<string, unknown>,
@@ -939,7 +894,7 @@ async function runCreateLegacy(
   // > operator pin > planner guess. Per-task `framework:` prefixes (e.g.
   // "claude: do X") still override this per-part in the parseAgentPrefix step
   // below — they are the most explicit per-subtask signal.
-  const ownerRequested = await isOwnerRequest(runtime, message, content);
+  const ownerRequested = await isOwnerRequest(runtime, message);
   const routedBase = resolveCodingBackendLogged({
     runtime,
     explicit: pickString(params, content, "requestedBackend"),
@@ -955,6 +910,14 @@ async function runCreateLegacy(
         subtaskCount: tasks.length,
       })) ?? "codex",
     );
+  for (const part of tasks) {
+    const refusal = await ownerOnlyBackendRefusal(
+      runtime,
+      parseAgentPrefix(part, baseAgentType).agentType,
+      async () => ownerRequested,
+    );
+    if (refusal) return errorResult("FORBIDDEN", refusal);
+  }
   const explicitWorkdir = pickString(params, content, "workdir");
   const fallbackWorkdir = explicitWorkdir ?? process.cwd();
   const model = pickString(params, content, "model");
@@ -1115,6 +1078,7 @@ async function runCreateLegacy(
           ...(objectValue(extraMetadata.lane)
             ? { waveId: extraMetadata.waveId, lane: extraMetadata.lane }
             : {}),
+          [OWNER_REQUESTED_METADATA_KEY]: ownerRequested,
         },
       });
       threadId = detail?.id ?? null;
@@ -1437,11 +1401,7 @@ async function runCreateLegacy(
   // handoff and ends the planner loop; the model phrases the ack.
   return {
     success: true,
-    text: `${createdText} The delegated work continues asynchronously — its verified result is not available yet and will arrive as a follow-up message.${
-      routedBase?.ownerOnlyDenied
-        ? ownerOnlyFallbackNote(routedBase.ownerOnlyDenied, baseAgentType)
-        : ""
-    }`,
+    text: `${createdText} The delegated work continues asynchronously — its verified result is not available yet and will arrive as a follow-up message.`,
     continueChain: false,
     data: {
       agents: results,
@@ -1915,7 +1875,7 @@ async function runSpawnAgent(
     // The pin does not unconditionally override: declared character routing or
     // an explicitly named backend takes precedence over it, while a bare
     // planner guess sits below the pin (it routinely guesses from context tokens).
-    const ownerRequested = await isOwnerRequest(runtime, message, content);
+    const ownerRequested = await isOwnerRequest(runtime, message);
     const routed = resolveCodingBackendLogged({
       runtime,
       explicit: pickString(params, content, "requestedBackend"),
@@ -1929,6 +1889,12 @@ async function runSpawnAgent(
         workdir: pickString(params, content, "workdir"),
       })) ??
       "codex") as AgentType;
+    const ownerOnlyRefusal = await ownerOnlyBackendRefusal(
+      runtime,
+      agentType,
+      async () => ownerRequested,
+    );
+    if (ownerOnlyRefusal) return errorResult("FORBIDDEN", ownerOnlyRefusal);
     // Resolve the spawn workdir. A matching `TASK_AGENT_WORKDIR_ROUTES`
     // route outranks the planner-supplied workdir — the planner just
     // guesses a path-shaped string from context, while a route is
@@ -2222,6 +2188,7 @@ async function runSpawnAgent(
             metadata: {
               ...(resolvedSpawnSource ? { source: resolvedSpawnSource } : {}),
               spawnPath: "spawn_agent",
+              [OWNER_REQUESTED_METADATA_KEY]: ownerRequested,
             },
           });
           durableTaskId = detail?.id ?? null;
@@ -2281,11 +2248,7 @@ async function runSpawnAgent(
     // imperatives here.
     return {
       success: true,
-      text: `Spawned coding sub-agent "${label}" (${session.agentType}). It is working asynchronously — its result is not available yet and will arrive as a follow-up message.${
-        routed?.ownerOnlyDenied
-          ? ownerOnlyFallbackNote(routed.ownerOnlyDenied, session.agentType)
-          : ""
-      }`,
+      text: `Spawned coding sub-agent "${label}" (${session.agentType}). It is working asynchronously — its result is not available yet and will arrive as a follow-up message.`,
       // Terminate the planner loop after the first spawn fires.
       //
       // TASKS_SPAWN_AGENT is fire-and-forget: the action returns the
@@ -2384,17 +2347,13 @@ async function runSend(
       );
     }
 
-    // Input to an owner-only session is work on that backend, so it needs an
-    // OWNER origin just like a spawn does.
-    if (
-      isOwnerOnlyBackend(runtime, target.session.agentType) &&
-      !(await isOwnerRequest(runtime, message, content))
-    ) {
-      return errorResult(
-        "FORBIDDEN",
-        `Nothing was sent: session ${target.session.id} runs on the ${target.session.agentType} backend, which takes input only from the owner.`,
-      );
-    }
+    // Input to an owner-only session is work on that backend.
+    const ownerOnlyRefusal = await ownerOnlyBackendRefusal(
+      runtime,
+      target.session.agentType,
+      () => isOwnerRequest(runtime, message),
+    );
+    if (ownerOnlyRefusal) return errorResult("FORBIDDEN", ownerOnlyRefusal);
 
     if (keys) {
       await service.sendKeysToSession(target.session.id, keys);

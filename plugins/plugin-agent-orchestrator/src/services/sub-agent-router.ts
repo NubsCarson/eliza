@@ -82,6 +82,7 @@ import {
   SsrfBlockedError,
   safeFetch,
 } from "./ssrf-guard.js";
+import { OWNER_REQUESTED_METADATA_KEY } from "./task-policy.js";
 import {
   lastUserInputAt,
   relayedSinceUserInput,
@@ -1898,6 +1899,10 @@ export class SubAgentRouter extends Service {
             ...(origin.source ? { originSource: origin.source } : {}),
             ...(sessionRouteId ? { workdirRouteId: sessionRouteId } : {}),
             ...(sessionRoute ? { workdirRoute: sessionRoute } : {}),
+            // The relay speaks for its session's owner provenance.
+            ...(sessionMeta?.[OWNER_REQUESTED_METADATA_KEY] === true
+              ? { [OWNER_REQUESTED_METADATA_KEY]: true }
+              : {}),
           } as Content["metadata"],
         },
         createdAt: Date.now(),
