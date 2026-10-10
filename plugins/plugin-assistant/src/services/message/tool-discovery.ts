@@ -331,9 +331,8 @@ export function createPlannerToolDiscoveryAction(
           intents,
           contexts: searchContexts,
         });
-        // A domain inferred from the query or the task intents scopes the
-        // search until it selects only tools the planner already holds; then
-        // the same text ranks the whole catalog. Explicit contexts never widen.
+        // A search without explicit contexts that selects only exposed tools
+        // ranks the whole catalog once by its full text, unless it already did.
         const exposed = options?.exposedToolNames?.();
         if (
           scopedContexts === undefined &&
