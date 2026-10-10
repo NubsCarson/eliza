@@ -24,7 +24,6 @@ import {
   registerChannelRegistry,
   registerDefaultChannelPack,
 } from "./lifeops/channels/index.ts";
-import { OwnerItemLookupService } from "./lifeops/owner-item-lookup.ts";
 import { registerLifeOpsScheduledTaskRunnerDeps } from "./lifeops/scheduled-task/runtime-wiring.ts";
 import { lifeOpsSchema } from "./lifeops/schema.ts";
 
@@ -42,7 +41,6 @@ export const personalAssistantRemindersPlugin: Plugin = {
     ownerRemindersAction,
     ownerRemindersPromotionOptions,
   ).map(ownerPrivateAction),
-  services: [OwnerItemLookupService],
   init: async (_config: Record<string, string>, runtime: IAgentRuntime) => {
     if (!getChannelRegistry(runtime)) {
       const channels = createChannelRegistry();

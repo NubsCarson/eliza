@@ -419,7 +419,6 @@ export * from "./types/messaging.js";
 export * from "./types/model.js";
 export * from "./types/model-pricing";
 export * from "./types/notification.js";
-export * from "./types/owner-item-lookup.js";
 export * from "./types/pairing.js";
 export * from "./types/payment.js";
 export {

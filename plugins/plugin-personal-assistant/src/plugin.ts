@@ -199,7 +199,6 @@ import {
   resolveConfiguredOwnerTimeZone,
 } from "./lifeops/owner/fact-store.js";
 import { ownerProfileExtractionEvaluator } from "./lifeops/owner/profile-extraction-evaluator.js";
-import { OwnerItemLookupService } from "./lifeops/owner-item-lookup.js";
 import {
   createParentingGuidanceAction,
   ParentingGuidanceRuntimeService,
@@ -810,7 +809,6 @@ const rawPersonalAssistantPlugin: Plugin = {
     SchoolSourceFactRuntimeService,
     FoodDomainRuntimeService,
     FamilyWorkflowRuntimeService,
-    OwnerItemLookupService,
     // The ScheduledTaskRunnerService is now registered by the always-loaded
     // @elizaos/plugin-scheduling. PA injects its production deps via
     // registerLifeOpsScheduledTaskRunnerDeps(runtime) in init() instead, so
