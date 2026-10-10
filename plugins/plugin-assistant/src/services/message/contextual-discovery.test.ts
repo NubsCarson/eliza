@@ -908,10 +908,12 @@ describe("contextual native discovery", () => {
   });
   it("bounds broad query loads while keeping deferred operations exactly discoverable", async () => {
     const actions: Action[] = Array.from({ length: 24 }, (_, index) => ({
-      name: `RECORDS_READ_${index}`,
-      description: "Read saved records",
-      contexts: ["records"],
-      tags: ["domain:records"],
+      name: `RECORDS_READ_${String(index).padStart(2, "0")}`,
+      // All tie on the calendar keyword; the last name's shorter description
+      // is BM25 evidence that a name-ordered keyword tie must not push out.
+      description: index === 23 ? "Read records" : "Read saved records",
+      contexts: ["calendar"],
+      tags: ["domain:calendar"],
       parameters: [{ name: "id", required: true, schema: { type: "string" } }],
     }));
     let loaded: Action[] = [];
@@ -923,9 +925,10 @@ describe("contextual native discovery", () => {
       async () => actions,
     );
     const result = await discovery.handler?.(runtime, message, undefined, {
-      parameters: { query: "read records" },
+      parameters: { query: "read calendar records" },
     });
     expect(loaded).toHaveLength(10);
+    expect(loaded).toContain(actions[23]);
     expect(result?.data).toMatchObject({
       matchCount: 24,
       selectedCount: 10,
