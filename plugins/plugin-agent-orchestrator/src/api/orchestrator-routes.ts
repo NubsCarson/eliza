@@ -679,6 +679,8 @@ async function dispatchOrchestratorRoutes(
         worldId: asString(body.worldId),
         projectId: asString(body.projectId),
         workdir: asString(body.workdir),
+        // An authenticated API request is the owner's.
+        metadata: { [OWNER_REQUESTED_METADATA_KEY]: true },
       });
       if (!forked) {
         sendError(res, "Task not found", 404);

@@ -1,13 +1,17 @@
 /**
- * Verifies that TASKS keeps owner-only coding backends (routing.coding.ownerOnly:
- * the owner's own Claude/Codex subscription logins) for work the OWNER asked
- * for. Roles resolve through core's role utilities against a stubbed world;
- * no live model.
+ * Verifies that TASKS and the authenticated REST task routes keep owner-only
+ * coding backends (routing.coding.ownerOnly: the owner's own Claude/Codex
+ * subscription logins) for work the OWNER asked for. Roles resolve through
+ * core's role utilities against a stubbed world; no live model.
  */
 import * as os from "node:os";
 import type { IAgentRuntime, Memory } from "@elizaos/core";
 import { describe, expect, it, vi } from "vitest";
 import { createTaskAction, spawnAgentAction } from "../actions/tasks.js";
+import { handleOrchestratorRoutes } from "../api/orchestrator-routes.js";
+import { AcpService } from "../services/acp-service.js";
+import { OrchestratorTaskService } from "../services/orchestrator-task-service.js";
+import { OrchestratorTaskStore } from "../services/orchestrator-task-store.js";
 import {
   callback,
   serviceMock,
@@ -87,7 +91,7 @@ async function spawn(message: Memory) {
   return { svc, result };
 }
 
-describe("TASKS: owner-only coding backends", () => {
+describe("owner-only coding backends", () => {
   it("runs an owner request on the owner default and stamps it", async () => {
     const svc = serviceMock();
     await createTaskAction.handler(
@@ -148,5 +152,51 @@ describe("TASKS: owner-only coding backends", () => {
     const forged = await spawn(relay(ADMIN));
     expect(forged.result).toMatchObject({ success: false, error: "FORBIDDEN" });
     expect(forged.svc.spawnSession).not.toHaveBeenCalled();
+  });
+
+  it("carries the owner stamp from an API-created task through its fork's spawn", async () => {
+    const acp = serviceMock();
+    let service: OrchestratorTaskService | undefined;
+    const runtime = {
+      ...runtimeFor(acp),
+      useModel: async () => "{}",
+      getService: (type: string) =>
+        type === OrchestratorTaskService.serviceType
+          ? service
+          : type === AcpService.serviceType
+            ? acp
+            : undefined,
+    } as unknown as IAgentRuntime;
+    service = new OrchestratorTaskService(runtime, {
+      store: new OrchestratorTaskStore({ backend: "memory" }),
+    });
+    const post = async (pathname: string, body: Record<string, unknown>) => {
+      let sent = "";
+      await handleOrchestratorRoutes(
+        { method: "POST", url: pathname, body } as never,
+        {
+          writeHead: () => undefined,
+          end: (data: string) => {
+            sent = data;
+          },
+        } as never,
+        pathname,
+        { runtime, acpService: null, workspaceService: null },
+      );
+      return JSON.parse(sent) as { id: string };
+    };
+
+    const created = await post("/api/orchestrator/tasks", {
+      title: "build a dice roller",
+      workdir: os.tmpdir(),
+      providerPolicy: { preferredFramework: "claude" },
+    });
+    const forked = await post(`/api/orchestrator/tasks/${created.id}/fork`, {});
+    await service.spawnAgentForTask(forked.id, { task: "continue" });
+
+    expect(acp.spawnSession.mock.calls[0]?.[0]).toMatchObject({
+      agentType: "claude",
+      metadata: expect.objectContaining({ ownerRequested: true }),
+    });
   });
 });
