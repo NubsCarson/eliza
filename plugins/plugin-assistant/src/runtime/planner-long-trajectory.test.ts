@@ -1248,7 +1248,25 @@ describe("long progressive planner trajectories", () => {
       data: { acceptance: "rejected", executionStatus: "not_started" },
     },
     { data: { parameterErrors: ["command must be a single line"] } },
-    { data: { coachingFailure: true } },
+    {
+      data: { coachingFailure: true },
+      effectReceipts: [
+        {
+          receiptId: "rejected-command",
+          operation: "terminal.run",
+          resource: { kind: "terminal.command", id: "rejected-command" },
+          artifacts: [],
+          idempotency: { key: null, replayed: false },
+          observedAt: "2026-10-10T00:00:00.000Z",
+          outcome: "failed",
+          failure: {
+            code: "TERMINAL_COMMAND_SINGLE_LINE_REQUIRED",
+            retryable: false,
+            acceptance: "rejected",
+          },
+        },
+      ],
+    },
   ] as const)(
     "repairs a pre-execution rejection before evaluating completion (%o)",
     async (rejection) => {

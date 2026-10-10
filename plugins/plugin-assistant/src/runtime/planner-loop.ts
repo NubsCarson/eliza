@@ -2896,7 +2896,12 @@ async function runPlannerLoopIterations(
     if (
       latestResult?.success === false &&
       !isDiscoveryActionName(toolCall.name) &&
-      !latestResult.effectReceipts?.length &&
+      // A rejected failure receipt proves nothing ran, like having no receipt.
+      (latestResult.effectReceipts ?? []).every(
+        (receipt) =>
+          receipt.outcome === "failed" &&
+          receipt.failure.acceptance === "rejected",
+      ) &&
       !hasExecutionPrerequisite(latestResult) &&
       ((latestResult.failureProvenance?.retryable === true &&
         latestResult.data?.acceptance === "rejected" &&
