@@ -114,7 +114,7 @@ type TrajectoryLoggerLike = {
   updateLatestLlmCall?: (
     stepId: string,
     patch: Record<string, unknown>,
-  ) => Promise<void> | void;
+  ) => void;
 };
 
 type RuntimeWithTrajectoryService = AgentRuntime & {
@@ -1474,7 +1474,7 @@ export function installPromptOptimizations(
       typeof trajectoryLogger.updateLatestLlmCall === "function"
     ) {
       try {
-        await trajectoryLogger.updateLatestLlmCall(normalizedTrajectoryStepId, {
+        trajectoryLogger.updateLatestLlmCall(normalizedTrajectoryStepId, {
           ...fallbackCall,
           // The provider has already recorded its actual model. A runtime
           // configuration or plugin label is only a fallback for missing
