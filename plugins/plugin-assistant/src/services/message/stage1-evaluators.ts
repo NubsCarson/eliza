@@ -526,9 +526,12 @@ export const BUILTIN_RESPONSE_HANDLER_EVALUATORS: readonly ResponseHandlerEvalua
       description:
         "Blocks simple-path replies that claim an already-completed scheduling/save side effect no tool performed; reroutes the turn to the planner.",
       priority: 30,
-      shouldRun: ({ messageHandler }) => {
+      shouldRun: ({ message, messageHandler }) => {
         if (messageHandler.processMessage !== "RESPOND") return false;
         if (messageHandler.plan.requiresTool === true) return false;
+        // A relay reports work the sub-agent already did; forcing a tool over it
+        // ends in a required-tool miss on a successful task.
+        if (isSubAgentCompletionArtifact(message)) return false;
         // A terminal no-effect decision cannot gain mutation authority from
         // its wording. Egress still validates the draft and, if necessary,
         // repairs it through the existing reply-only path without actions.
