@@ -84,7 +84,7 @@ function fixture() {
   const context = contextFor([original]);
   const projection: HistoryDiscovery = {
     sourceSetId: completionContextSources(context).sourceSetId,
-    scope: { agentId: "agent", roomId: "room", entityId: "user", roles: [] },
+    scope: { agentId: "agent", roomId: "room" },
     visibleEventIds: new Set(),
     loadedSourceIds: new Set(["h1"]),
   };
@@ -159,12 +159,7 @@ describe("stored source-backed reply references", () => {
       content: { text: `Unrelated exchange ${i}` },
     })) as Memory[];
     const context = f.contextFor([f.original, ...fillers, f.reply]);
-    const scope = {
-      agentId: "agent",
-      roomId: "room",
-      entityId: "user",
-      roles: [],
-    };
+    const scope = { agentId: "agent", roomId: "room" };
     const prepared = prepareHistoryRetention(
       context,
       scope,
@@ -193,7 +188,7 @@ describe("stored source-backed reply references", () => {
     const context = f.contextFor([f.original, f.reply]);
     const projection: HistoryDiscovery = {
       sourceSetId: completionContextSources(context).sourceSetId,
-      scope: { agentId: "agent", roomId: "room", entityId: "user", roles: [] },
+      scope: { agentId: "agent", roomId: "room" },
       visibleEventIds: new Set(),
       loadedSourceIds: new Set(),
     };
@@ -254,7 +249,7 @@ describe("stored source-backed reply references", () => {
     ).id;
     const projection: HistoryDiscovery = {
       sourceSetId: sources.sourceSetId,
-      scope: { agentId: "agent", roomId: "room", entityId: "user", roles: [] },
+      scope: { agentId: "agent", roomId: "room" },
       visibleEventIds: new Set(),
       loadedSourceIds: new Set(),
     };
@@ -293,7 +288,7 @@ describe("stored source-backed reply references", () => {
     const bound = completionContextSources(context);
     const projection: HistoryDiscovery = {
       sourceSetId: bound.sourceSetId,
-      scope: { agentId: "agent", roomId: "room", entityId: "user", roles: [] },
+      scope: { agentId: "agent", roomId: "room" },
       visibleEventIds: new Set(),
       loadedSourceIds: new Set(),
     };
