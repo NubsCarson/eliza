@@ -1583,11 +1583,8 @@ export class SubAgentRouter extends Service {
         return;
       }
     }
-    // One relay per user input; orchestrator-internal turns answer the
-    // orchestrator. Checked after URL verification so an internal turn's dead
-    // URLs still hand off to a verify-retry. The stamps live in session
-    // metadata, so this holds across a runtime restart; a user's follow-up
-    // re-arms it. Read fresh: `session` may be a turn-start snapshot.
+    // One relay per user input, read fresh from session metadata; checked after
+    // URL verification so an internal turn's dead URLs still hand off.
     const isTerminal = event === "task_complete" || event === "error";
     const relayMeta = isTerminal
       ? (await acp.getSession(sessionId))?.metadata
