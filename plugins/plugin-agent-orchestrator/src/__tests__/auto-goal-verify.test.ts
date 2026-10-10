@@ -365,6 +365,13 @@ describe("auto goal verification on task_complete", () => {
     expect(lastSent?.text).toMatch(/did not confirm the task is complete/);
     expect(lastSent?.text).toMatch(/Evidence checklist/i);
     expect(lastSent?.text).not.toMatch(/FINAL ATTEMPT/);
+    // Not an internal send: the corrected result replaces the one the user
+    // was given, so the router relays it.
+    expect(fake.service.sendToSession).toHaveBeenLastCalledWith(
+      sessionId,
+      lastSent?.text,
+      undefined,
+    );
     const doc = await store.getTask(taskId);
     expect(doc?.task.status).toBe("active");
     expect(doc?.task.metadata.autoVerifyAttempts).toBe(1);
