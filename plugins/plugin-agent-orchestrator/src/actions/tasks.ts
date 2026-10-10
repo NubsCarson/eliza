@@ -973,9 +973,8 @@ async function runCreateLegacy(
   // owner recorded in every Smithers run link, so a host restart can discover
   // the task/session pair and resume the same graph without reconstructing the
   // action call from transient planner state.
-  // Planner-supplied title/goal is unbounded free text (it can be a whole
-  // blob); clamp at the persist/display seam — the stored task title and the
-  // [TASK:] widget block both render it. labelFrom's fallback is already
+  // Planner-supplied title/goal is free text; the stored task title keeps it
+  // whole, with whitespace collapsed for display.
   const plannerTitle =
     pickString(params, content, "title") ?? pickString(params, content, "goal");
   const taskTitle = plannerTitle
