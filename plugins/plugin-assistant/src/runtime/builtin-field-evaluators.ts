@@ -258,20 +258,19 @@ export function normalizeReplyEffectStatus(value: unknown): ReplyEffectStatus {
     : "none";
 }
 
-// non_applied ends the turn, so it must exclude a reply that claims the change is done.
-const REPLY_EFFECT_STATUS_DESCRIPTION =
-  "Classify current-request work: pending=work executable now, including recording approval, rejection or cancellation of an existing pending request; applied=claims a completed state change, never proof; non_applied=claims no completed state change: failed, unavailable, preview, awaiting input or declining unstarted work with no persisted decision required; none=no current action decision. Historical recall alone is none.";
-
 export const replyEffectStatusFieldEvaluator: ResponseHandlerFieldEvaluator<ReplyEffectStatus> =
   {
     name: "replyEffectStatus",
-    description: REPLY_EFFECT_STATUS_DESCRIPTION,
-    descriptionCompressed: REPLY_EFFECT_STATUS_DESCRIPTION,
+    description:
+      "Classify current-request work: pending=work executable now, including recording approval, rejection or cancellation of an existing pending request; applied=claims a completed state change, never proof; non_applied=failed, unavailable, preview, awaiting input or declining unstarted work with no persisted decision required; none=no current action decision. Historical recall alone is none.",
+    descriptionCompressed:
+      "Classify current-request work: pending=work executable now, including recording approval, rejection or cancellation of an existing pending request; applied=claims a completed state change, never proof; non_applied=failed, unavailable, preview, awaiting input or declining unstarted work with no persisted decision required; none=no current action decision. Historical recall alone is none.",
     priority: 25,
     schema: {
       type: "string",
       enum: ["none", "applied", "non_applied", "pending"],
-      description: REPLY_EFFECT_STATUS_DESCRIPTION,
+      description:
+        "Classify current-request work: pending=work executable now, including recording approval, rejection or cancellation of an existing pending request; applied=claims a completed state change, never proof; non_applied=failed, unavailable, preview, awaiting input or declining unstarted work with no persisted decision required; none=no current action decision. Historical recall alone is none.",
     },
     parse: normalizeReplyEffectStatus,
   };
