@@ -716,9 +716,10 @@ export function repairableHistorySourceIds(
   return selected.every((id) => supplied.includes(id)) ? supplied : undefined;
 }
 
-/** Called only after ordinary context-request validation and fresh source/role
- * checks. An absent projection renders every current authorized original;
- * completed read evidence survives that restoration independently. */
+/** Called only after ordinary context-request validation and a context rebuilt
+ * for the freshly resolved role. An absent projection renders every current
+ * authorized original; completed read evidence survives that restoration
+ * independently. */
 export function loadHistoryReferences(
   context: ContextObject,
   projection: HistoryDiscovery | undefined,
