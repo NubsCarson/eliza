@@ -932,15 +932,6 @@ export class EvaluatorService extends BaseService {
               }),
         );
         if (!changed.length) return write();
-        const background = this.runtime.evaluators.filter((entry) =>
-          this.isBackground(entry),
-        );
-        const speakerLanes = background
-          .filter((entry) => entry.evidenceScope !== "room")
-          .map((entry) => entry.name);
-        const roomLanes = background
-          .filter((entry) => entry.evidenceScope === "room")
-          .map((entry) => entry.name);
         const intents: Task[] = [];
         for (const roomId of new Set(changed.map((row) => row.roomId))) {
           const roomChanged = changed.filter((row) => row.roomId === roomId);
@@ -974,38 +965,28 @@ export class EvaluatorService extends BaseService {
                 .filter((id) => id !== this.runtime.agentId),
             ),
           ];
-          const changedIds = roomChanged.map((row) => row.id as UUID);
-          const triggers = owners.flatMap((entityId) => {
+          for (const entityId of owners) {
             const trigger = transcript.find((row) => row.entityId === entityId);
-            return trigger?.id ? [trigger] : [];
-          });
-          const woken: Memory[] = [];
-          for (const trigger of triggers)
+            if (!trigger?.id) continue;
+            // Any owner job reconciles a room-wide journal, so only the room's
+            // latest speaker checks it: waking each ambient speaker would
+            // backfill their speaker lanes.
             if (
-              await hasEvaluatorSourceProgress(
+              !(await hasEvaluatorSourceProgress(
                 this.runtime,
                 trigger,
-                speakerLanes,
-                changedIds,
-              )
+                this.runtime.evaluators
+                  .filter(
+                    (entry) =>
+                      this.isBackground(entry) &&
+                      (entityId === owners[0] ||
+                        entry.evidenceScope !== "room"),
+                  )
+                  .map((entry) => entry.name),
+                roomChanged.map((row) => row.id as UUID),
+              ))
             )
-              woken.push(trigger);
-          // A room-wide journal matches every speaker and any owner job
-          // reconciles it, so it wakes one speaker only when no speaker lane
-          // did: waking each ambient speaker would backfill their speaker lanes.
-          if (
-            !woken.length &&
-            triggers[0] &&
-            (await hasEvaluatorSourceProgress(
-              this.runtime,
-              triggers[0],
-              roomLanes,
-              changedIds,
-            ))
-          )
-            woken.push(triggers[0]);
-          for (const trigger of woken) {
-            const { entityId } = trigger;
+              continue;
             const id = stringToUuid(
               `post-turn-memory:${this.runtime.agentId}:${roomId}:${entityId}:${trigger.id}`,
             );
