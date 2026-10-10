@@ -32,6 +32,7 @@ import {
   MAX_WELL_FORMED_DEPTH,
   MODEL_PROVIDER_ATTEMPTS,
   ModelType,
+  modelProviderErrorDetail,
   providerRetryAfterMs,
   recordLlmCall,
   resolveEffectiveSystemPrompt,
@@ -2591,16 +2592,6 @@ function fallbackTakesOver(route: ReturnType<typeof resolveModelRoute>): boolean
   );
 }
 
-/** The provider's own failure, taken out of an exhausted SDK retry envelope. */
-function providerFailure(error: unknown): unknown {
-  return RetryError.isInstance(error) ? error.lastError : error;
-}
-
-function providerErrorStatus(error: unknown): number | undefined {
-  const failure = providerFailure(error) as { statusCode?: number; status?: number } | undefined;
-  return failure?.statusCode ?? failure?.status;
-}
-
 /** Marks a streamed call's trajectory record as failed, keeping the provider's own finish reason. */
 function stampStreamError(
   runtime: IAgentRuntime,
@@ -3195,7 +3186,7 @@ async function generateTextByModelType(
       : params;
   const yieldRateLimit = (error: unknown) => {
     if (!canFallback || delivered || params.signal?.aborted) return false;
-    return providerErrorStatus(error) === 429;
+    return modelProviderErrorDetail(error)?.status === 429;
   };
   try {
     return await generateTextAtEndpoint(
@@ -3210,8 +3201,8 @@ async function generateTextByModelType(
     let error = primaryError;
     if (
       fallbackTakesOver(route) &&
-      providerErrorStatus(error) === 429 &&
-      !isPermanentQuotaError(providerFailure(error)) &&
+      modelProviderErrorDetail(error)?.status === 429 &&
+      !isPermanentQuotaError(RetryError.isInstance(error) ? error.lastError : error) &&
       !delivered &&
       !params.signal?.aborted
     ) {
@@ -3233,7 +3224,7 @@ async function generateTextByModelType(
     // error-policy:J4 operator-approved alternate inference preserves the
     // complete request after rate limiting, only before any output delivery.
     if (!canFallback || !modelName || !apiKey || delivered || params.signal?.aborted) throw error;
-    if (providerErrorStatus(error) !== 429) throw error;
+    if (modelProviderErrorDetail(error)?.status !== 429) throw error;
     logger.info(
       { src: "plugin:openai", modelType, model: modelName, provider: "openrouter" },
       "[OpenAI] Cerebras rate limited; retrying this model call through the configured OpenRouter fallback"
@@ -3801,7 +3792,7 @@ async function generateTextAtEndpoint(
         (getSetting(runtime, "OPENROUTER_FALLBACK_MODEL") &&
           getSetting(runtime, "OPENROUTER_API_KEY")))
     ) {
-      if (providerErrorStatus(capturedStreamError) === 429) {
+      if (modelProviderErrorDetail(capturedStreamError)?.status === 429) {
         // Record the failed attempt as the stream finalizer would have.
         stampStreamError(runtime, details, capturedStreamError);
         logActiveTrajectoryLlmCall(runtime, {
