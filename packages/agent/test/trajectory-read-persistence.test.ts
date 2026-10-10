@@ -728,7 +728,8 @@ it("records every planner and evaluator model call with its own usage and prompt
     { trajectoryId, trajectoryStepId: stepId },
     async () => {
       for (const prompt of prompts.slice(0, 2)) {
-        bridge.logProviderAccess({
+        // As in a real turn, a queued provider capture delays the call's write.
+        direct.logProviderAccess({
           stepId,
           providerName: "LEDGER_PROVIDER",
           purpose: "compose",
@@ -751,10 +752,10 @@ it("records every planner and evaluator model call with its own usage and prompt
       call.promptTokens,
       call.completionTokens,
       (
-        call.providerMetadata?.promptOptimization as
-          | { originalPromptChars?: number }
+        call.providerMetadata as
+          | { promptOptimization?: { originalPromptChars?: number } }
           | undefined
-      )?.originalPromptChars,
+      )?.promptOptimization?.originalPromptChars,
     ]),
   ).toEqual(prompts.map((prompt) => [prompt, 11, 5, prompt.length]));
   await direct.endTrajectory(trajectoryId, "completed");
