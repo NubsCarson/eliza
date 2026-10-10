@@ -1768,14 +1768,18 @@ describe("identical-duplicate notes", () => {
     ]);
   });
 
-  it("still refuses genuinely differing matches as ambiguous", async () => {
+  it("still refuses genuinely differing matches as ambiguous, naming each complete note", async () => {
     const runtime = await harness();
-    await run(runtime, { action: "create", content: "buy milk at aldi" });
-    await run(runtime, { action: "create", content: "buy milk for the cat" });
+    await run(runtime, { action: "create", content: "buy milk" });
+    await run(runtime, { action: "create", content: "buy milk\nat aldi" });
 
-    await expect(
-      run(runtime, { action: "delete", content: "milk" }),
-    ).rejects.toMatchObject({ code: "NOTES_AMBIGUOUS_NOTE" });
+    const rejected = run(runtime, { action: "delete", content: "buy milk" });
+    await expect(rejected).rejects.toMatchObject({
+      code: "NOTES_AMBIGUOUS_NOTE",
+    });
+    await expect(rejected).rejects.toThrow(
+      '"buy milk" matches multiple sticky notes: "buy milk\\nat aldi" (yellow), "buy milk" (yellow).',
+    );
   });
 
   it("updates one logical note and consolidates its identical stored copies", async () => {

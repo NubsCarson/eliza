@@ -106,8 +106,13 @@ function lookupError(
       ? `No sticky note matches "${target}".`
       : code === "NOTES_DELETE_NAME_MISMATCH"
         ? `The closest note is "${candidates[0]?.title ?? target}" — that isn't what you named, so nothing was deleted. Delete it?`
-        : `"${target}" matches multiple sticky notes: ${candidates
-            .map((note) => `${note.title} (${note.color})`)
+        : // Candidates may share a title, so each is named by its complete
+          // content: that is what the user can choose between.
+          `"${target}" matches multiple sticky notes: ${candidates
+            .map(
+              (note) =>
+                `${JSON.stringify(reconstructNoteContent(note))} (${note.color})`,
+            )
             .join(", ")}.`,
     {
       code,
