@@ -671,7 +671,7 @@ export class SubAgentRouter extends Service {
   // state_lost respawn cap), the cross-session completion-dedupe compare-
   // and-set and the one-failure-relay-per-lineage claim are consolidated into
   // one pure, fuzz-tested reducer. Every counter lives in `loopState`;
-  // `relayEvent` drives `routerLoopTransition` once per decision point and
+  // `handleEvent` drives `routerLoopTransition` once per decision point and
   // executes the returned decision. See router-loop-guard.ts and the fuzz test
   // (router-loop-guard.test.ts) for the invariants — no double-post, no early
   // force-stop, no leaked session (#9960, #7967).
@@ -723,7 +723,7 @@ export class SubAgentRouter extends Service {
 
   /** Keep the LONGEST non-empty result for an origin (full 479001600 wins over
    *  truncated 479). Longest-wins presumes every recorded result is relayable —
-   *  relayEvent gates verify-FAILED completions out upstream
+   *  handleEvent gates verify-FAILED completions out upstream
    *  (captureOriginResultForCompletion) so a failed build's verbose narration
    *  can never shadow a successful retry's shorter answer. */
   recordOriginResult(
@@ -1001,27 +1001,6 @@ export class SubAgentRouter extends Service {
     }
   }
 
-  /**
-   * Relay a stop the swarm coordinator found genuine (no handoff, no
-   * administrative or after-turn close) as facts for the parent model to
-   * phrase, like a failure.
-   * The router does not inject raw `stopped` events: the coordinator owns
-   * telling a real stop from teardown plumbing.
-   */
-  async relayStoppedSession(
-    sessionId: string,
-    facts: { exitCode?: number; signal?: string },
-  ): Promise<void> {
-    const eventAt = Date.now();
-    const acp = this.acp;
-    const session = await acp?.getSession(sessionId);
-    if (!acp || !session) return;
-    // Not a raw ACP event, so no delivered-event dedupe: the coordinator and
-    // the one-failure-relay rule already drop repeats of one stop.
-    await this.relayEvent(acp, session, "stopped", facts, eventAt);
-  }
-
-  /** Filter the raw ACP event stream down to the events worth a relay. */
   private async handleEvent(
     sessionId: string,
     event: SessionEventName,
@@ -1087,6 +1066,17 @@ export class SubAgentRouter extends Service {
     const session =
       sessionSnapshot ?? (await acp.getSession(sessionId)) ?? undefined;
     if (!session) return;
+    if (this.verifyRetryHandedOffSessions.has(sessionId)) {
+      this.log(
+        "debug",
+        "suppressing original session event after verify retry handoff",
+        {
+          sessionId,
+          event,
+        },
+      );
+      return;
+    }
     if (event === "error" && isUnsupportedAcpMethodError(data)) {
       this.log(
         "debug",
@@ -1102,36 +1092,6 @@ export class SubAgentRouter extends Service {
     if (this.delivered.has(dedupKey)) return;
     this.delivered.add(dedupKey);
     pruneDelivered(this.delivered, 256);
-
-    await this.relayEvent(acp, session, event, data, eventAt);
-  }
-
-  /**
-   * Compose one session event into a synthetic inbound message and post it to
-   * the rooms its routing kind selects, unless a recovery or dedupe rule
-   * settles it without a post. `eventAt` is the time the event was received:
-   * a relay stamps it, so user input sent after the event counts as a new
-   * request even while the relay is still being composed.
-   */
-  private async relayEvent(
-    acp: AcpService,
-    session: SessionInfo,
-    event: SessionEventName,
-    data: unknown,
-    eventAt: number,
-  ): Promise<void> {
-    const sessionId = session.id;
-    if (this.verifyRetryHandedOffSessions.has(sessionId)) {
-      this.log(
-        "debug",
-        "suppressing original session event after verify retry handoff",
-        {
-          sessionId,
-          event,
-        },
-      );
-      return;
-    }
 
     const origin = readOrigin(session);
     if (!origin) {
@@ -1397,8 +1357,7 @@ export class SubAgentRouter extends Service {
     // a runtime restart; a user's follow-up re-arms it.
     // Read fresh for the stamps (`session` may be a turn-start snapshot), and
     // only for the terminal events whose relay rules consult them.
-    const isTerminal =
-      event === "task_complete" || event === "error" || event === "stopped";
+    const isTerminal = event === "task_complete" || event === "error";
     const relayMeta = isTerminal
       ? (await acp.getSession(sessionId))?.metadata
       : undefined;
@@ -1500,7 +1459,7 @@ export class SubAgentRouter extends Service {
       })
       .catch((err) => {
         // error-policy:J7 background event-routing: createEntity failure is warned;
-        // the downstream memory insert self-guards, so it must not abort relayEvent.
+        // the downstream memory insert self-guards, so it must not abort handleEvent.
         this.log("warn", "createEntity for sub-agent failed", {
           sessionId,
           event,
@@ -1647,7 +1606,6 @@ export class SubAgentRouter extends Service {
     // the user once.
     const failureKey =
       event === "error" ||
-      event === "stopped" ||
       (event === "task_complete" &&
         deadUrls.length > 0 &&
         verifiedUrls.length === 0)
@@ -3338,7 +3296,7 @@ function swarmTargetsForRouting(
 ): SwarmRoomTarget[] {
   if (routingKind === QUESTION_FOR_TASK_CREATOR) {
     // ONE planner turn, in the task room only. The user-facing leg is a
-    // DIRECT origin-channel post (postQuestionToOriginRoom in relayEvent):
+    // DIRECT origin-channel post (postQuestionToOriginRoom in handleEvent):
     // adding the origin room here would run a second full handleMessage
     // planner turn whose reply callback targets the same origin room —
     // double-answering one question.
@@ -3673,22 +3631,6 @@ function composeNarration(
       pickPayloadString(data, "prompt") ??
       "sub-agent is blocked and waiting for input";
     return `${header}\n${stripRoutingKindBanner(message)}`;
-  }
-  if (event === "stopped") {
-    // Facts only (the coordinator's relayStoppedSession hands no transcript):
-    // the model phrases the outcome.
-    const exitCode =
-      data && typeof data === "object"
-        ? (data as Record<string, unknown>).exitCode
-        : undefined;
-    const signal = pickPayloadString(data, "signal");
-    const exit = [
-      typeof exitCode === "number" ? `exit code ${exitCode}` : "",
-      signal ? `signal ${signal}` : "",
-    ]
-      .filter(Boolean)
-      .join(", ");
-    return `${header}\nThe sub-agent session stopped before it reported a result for this task${exit ? ` (${exit})` : ""}; no completion or failure was delivered for it.`;
   }
   const response =
     pickPayloadString(data, "response") ?? pickPayloadString(data, "finalText");

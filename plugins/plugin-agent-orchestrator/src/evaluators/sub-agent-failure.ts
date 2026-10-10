@@ -27,11 +27,8 @@ const SUB_AGENT_SOURCE = MESSAGE_SOURCE_SUB_AGENT;
 // `task_complete`, none of these had a response-handler evaluator, so the
 // planner saw the error synthetic and frequently produced no reply — the user
 // was left staring at the spawn ack with no outcome ("working on it" → silence).
-// `stopped` is a stop the swarm coordinator judged genuine and handed to the
-// router as facts.
 const TERMINAL_FAILURE_EVENTS = new Set([
   "error",
-  "stopped",
   "state_lost_exhausted",
   "round_trip_cap_exceeded",
 ]);
@@ -108,7 +105,7 @@ function isTerminalSubAgentFailure(message: Memory): boolean {
 /**
  * Response-handler evaluator that guarantees a sub-agent terminal FAILURE never
  * lands as silence. The completion evaluator (`sub-agent-completion`) routes
- * `task_complete`; this is its failure-side twin for the `error` / `stopped` /
+ * `task_complete`; this is its failure-side twin for the `error` /
  * `state_lost_exhausted` / `round_trip_cap_exceeded` synthetics the router
  * emits but nothing handled. When the planner is taking a concrete follow-up of
  * its own (feeding the still-running session input, or a real next step) we
@@ -119,7 +116,7 @@ function isTerminalSubAgentFailure(message: Memory): boolean {
 export const subAgentFailureResponseEvaluator: ResponseHandlerEvaluator = {
   name: "agent-orchestrator.sub-agent-failure",
   description:
-    "Routes terminal sub-agent failure synthetics (error / stopped / state-lost / round-trip-cap) to one model-phrased user-facing message instead of silence.",
+    "Routes terminal sub-agent failure synthetics (error / state-lost / round-trip-cap) to one model-phrased user-facing message instead of silence.",
   priority: 10,
   shouldRun: ({ message, messageHandler }) => {
     if (!isTerminalSubAgentFailure(message)) return false;

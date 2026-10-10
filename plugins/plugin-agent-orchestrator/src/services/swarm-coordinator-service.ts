@@ -145,21 +145,6 @@ function readString(
     : undefined;
 }
 
-/** What a stop event states about how the session ended, without its output
- *  (`response` is the session's raw transcript, never relay text). */
-function stopFacts(record: Record<string, unknown>): {
-  exitCode?: number;
-  signal?: string;
-} {
-  const signal = readString(record, "signal");
-  return {
-    ...(typeof record.exitCode === "number"
-      ? { exitCode: record.exitCode }
-      : {}),
-    ...(signal ? { signal } : {}),
-  };
-}
-
 type StructuredCompletionProof = Record<string, unknown> & {
   kind: "APP_CREATE_DONE" | "PLUGIN_CREATE_DONE";
 };
@@ -576,19 +561,6 @@ export class SwarmCoordinatorService
       isActive?: () => boolean;
     } | null;
     return typeof router?.isActive === "function" && router.isActive() === true;
-  }
-
-  /** The router's facts relay for a genuine stop (duck-typed, see above). */
-  private routerStopRelay() {
-    const router = this.runtime.getService(SUB_AGENT_ROUTER_SERVICE_TYPE) as {
-      relayStoppedSession?: (
-        sessionId: string,
-        facts: { exitCode?: number; signal?: string },
-      ) => Promise<void>;
-    } | null;
-    return typeof router?.relayStoppedSession === "function"
-      ? router.relayStoppedSession.bind(router)
-      : undefined;
   }
 
   /**
@@ -1181,31 +1153,6 @@ export class SwarmCoordinatorService
     ) {
       this.routerCededTerminalSessions.add(sessionId);
       return;
-    }
-    // A genuine stop (every teardown guard above passed) on a router-owned
-    // session goes to the router as facts, so the parent model phrases it in
-    // the origin room. The synthesis callback below posts a fixed
-    // "<label> — stopped before completion." line. A router without the relay
-    // (or a failed relay) still falls through to synthesis: never silent.
-    if (
-      event === "stopped" &&
-      cedeGates.hasRouterOrigin &&
-      cedeGates.routerActive
-    ) {
-      const relayStop = this.routerStopRelay();
-      if (relayStop) {
-        try {
-          await relayStop(sessionId, stopFacts(record));
-          this.routerCededTerminalSessions.add(sessionId);
-          return;
-        } catch (err) {
-          logger.warn(
-            `[SwarmCoordinator] router stop relay failed; synthesizing (sessionId=${sessionId}): ${
-              err instanceof Error ? err.message : String(err)
-            }`,
-          );
-        }
-      }
     }
 
     // Synthesis will actually fire for this session/turn: claim the dedupe slot
