@@ -4,7 +4,8 @@
  * settings and environment credentials are redacted wherever a service keeps a
  * copy, including inside strings the snapshot truncates. Credentials minted at
  * runtime that no configured source holds (a Bearer header, URL userinfo) are
- * masked by the credential-pattern sweep. Non-secret settings stay readable.
+ * masked by the credential-pattern sweep. Non-secret settings and declared
+ * non-credential secrets (a time zone) stay readable.
  * No inference or external calls.
  */
 import { randomUUID } from "node:crypto";
@@ -70,7 +71,7 @@ beforeAll(async () => {
     character: {
       name: "Redaction agent",
       bio: [],
-      secrets: { OPENAI_API_KEY: characterSecret },
+      secrets: { OPENAI_API_KEY: characterSecret, TIMEZONE: "America/Denver" },
       settings: {
         CUSTOM_SERVICE_TOKEN: settingsSecret,
         MODEL_NAME: "visible-model-name",
@@ -118,6 +119,7 @@ it("redacts every secret copy and keeps non-secret settings", async () => {
   for (const secret of allSecrets) expect(body).not.toContain(secret);
   expect(body).toContain("401 for key ");
   expect(body).toContain("visible-model-name");
+  expect(body).toContain("America/Denver");
 });
 
 it("redacts before truncating long strings", async () => {

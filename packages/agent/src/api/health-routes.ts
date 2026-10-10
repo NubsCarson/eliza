@@ -112,37 +112,30 @@ interface RuntimeDebugSerializeOptions {
   maxStringLength: number;
 }
 /**
- * Masks every known secret value in snapshot text as `[REDACTED:<source>.<key>]`.
- * Services and clients keep their own copies of credentials, so values are
- * matched wherever they appear, then core's pattern sweep masks credentials
- * held only at runtime.
+ * Masks secret values in snapshot text. Core redacts the declared secrets and
+ * credential patterns; services also copy credentials held under sensitive
+ * keys of the character settings, the runtime's constructor settings and the
+ * process environment, so those values are matched wherever they appear.
  */
 function createRuntimeSecretRedactor(
   runtime: AgentRuntime,
 ): (text: string) => string {
-  const secrets: Record<string, string> = {};
-  const sources: Array<
-    [label: string, source: object | undefined, everyKey: boolean]
-  > = [
-    ["character.secrets", runtime.character.secrets, true],
-    ["character.settings.secrets", runtime.character.settings?.secrets, true],
-    ["character.settings", runtime.character.settings, false],
+  const held: Record<string, string> = {};
+  for (const [label, source] of [
+    ["character.settings", runtime.character.settings],
     [
       "runtime.settings",
       Object.getOwnPropertyDescriptor(runtime, "settings")?.value,
-      false,
     ],
-    ["env", process.env, false],
-  ];
-  for (const [label, source, everyKey] of sources) {
+    ["env", process.env],
+  ] as const) {
     for (const [key, value] of Object.entries(source ?? {})) {
-      if (!everyKey && !isSensitiveConfigKey(key)) continue;
-      if (typeof value === "string") secrets[`${label}.${key}`] = value;
-      const setting = runtime.getSetting(key);
-      if (typeof setting === "string") secrets[`setting.${key}`] = setting;
+      if (isSensitiveConfigKey(key) && typeof value === "string")
+        held[`${label}.${key}`] = value;
     }
   }
-  return createSecretsRedactor(secrets);
+  const redactHeld = createSecretsRedactor(held, false);
+  return (text) => runtime.redactSecrets(redactHeld(text));
 }
 /**
  * /api/runtime serializes the entire runtime object graph (six deep reflective
