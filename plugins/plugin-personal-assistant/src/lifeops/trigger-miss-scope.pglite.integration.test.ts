@@ -1,4 +1,4 @@
-/** A trigger miss names the owner family holding that title, through the real lookup service and PGlite store. */
+/** With the owner reminder family registered, a trigger miss makes no claim about the owner's reminders; real plugin and PGlite store. */
 import { type Memory, TaskService, type UUID } from "@elizaos/core";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { triggerAction } from "../../../../packages/agent/src/actions/trigger.ts";
@@ -31,9 +31,9 @@ function ownerMessage(text: string): Memory {
   } as Memory;
 }
 
-// A cancel routed to TRIGGER_DELETE finds no trigger; the miss must point at
-// the owner reminder instead of reporting that no reminder exists.
-it("names the owner reminder that a TRIGGER_DELETE miss was looking for", async () => {
+// A cancel routed to TRIGGER_DELETE finds no trigger; the miss must not tell
+// the owner that no reminder exists while their reminder is still set.
+it("scopes a TRIGGER_DELETE miss to triggers while the owner reminder is set", async () => {
   await seedOwnerReminder(service, "Pay the electric bill");
   const result = await triggerAction.handler(
     fixture.runtime,
@@ -48,7 +48,6 @@ it("names the owner reminder that a TRIGGER_DELETE miss was looking for", async 
     error: "TRIGGER_NOT_FOUND",
     data: { readOnlyOperation: true },
   });
-  expect(result?.text).toContain("OWNER_REMINDERS");
-  expect(result?.text).toContain("Pay the electric bill");
+  expect(result?.text).toContain("owner reminders");
   expect(result?.userFacingText).toBeUndefined();
 });

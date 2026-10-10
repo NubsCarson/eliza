@@ -22,7 +22,6 @@ import {
   type ActionExample,
   type ActionResult,
   type EffectReceipt,
-  getOwnerItemLookupService,
   type HandlerCallback,
   type HandlerOptions,
   type IAgentRuntime,
@@ -76,10 +75,14 @@ function isAutonomyRoomService(
   return typeof service === "object" && service !== null;
 }
 
-// With an owner-item family registered, an empty trigger read says nothing
-// about reminders, todos or alarms.
 const TRIGGER_SCOPE_NOTE =
   "This covers TRIGGER tasks only; owner reminders, todos and alarms are kept by separate families this read does not see.";
+
+// With OWNER_REMINDERS registered, the owner's reminders are not triggers, so
+// an empty or missed trigger read says nothing about them.
+function ownerRemindersKeptElsewhere(runtime: IAgentRuntime): boolean {
+  return runtime.actions.some((action) => action.name === "OWNER_REMINDERS");
+}
 
 const TRIGGER_OPS = [
   "create",
@@ -507,6 +510,7 @@ async function resolveTriggerRef(
   if (matches.length === 1) return matches[0];
 
   const names = all.map((c) => `"${c.trigger.displayName}"`).join(", ");
+  const ownerReminders = ownerRemindersKeptElsewhere(runtime);
   if (matches.length > 1) {
     const shown = matches.map((c) => `"${c.trigger.displayName}"`).join(", ");
     return failed(
@@ -514,51 +518,59 @@ async function resolveTriggerRef(
       `Several triggers match: ${shown}. Name one exactly.`,
       "TRIGGER_AMBIGUOUS",
       undefined,
-      `More than one reminder matches that: ${shown}. Which one?`,
+      `More than one ${ownerReminders ? "trigger" : "reminder"} matches that: ${shown}. Which one?`,
     );
   }
   // Nothing was changed by a miss, so the failure never outranks a later
   // successful call's reply (readOnlyOperation), and a call with no target
   // at all is a malformed call, not a lookup miss.
-  const ownerLookup = getOwnerItemLookupService(runtime);
-  const noTriggers = ownerLookup
-    ? `No triggers exist. ${TRIGGER_SCOPE_NOTE}`
-    : "No triggers exist.";
-  const noReminders = ownerLookup
-    ? undefined
-    : "You don't have any reminders set right now.";
+  if (ownerReminders) {
+    // A trigger miss is no evidence about the owner's reminders, so it claims
+    // nothing to the user and tells the planner what this read covers.
+    const triggers = all.length
+      ? `Active triggers: ${names}.`
+      : "No triggers exist.";
+    if (!query && !rawId) {
+      return failed(
+        op,
+        `taskId or displayName is required. ${triggers} ${TRIGGER_SCOPE_NOTE}`,
+        "TRIGGER_MISSING_TARGET",
+        { readOnlyOperation: true },
+        all.length
+          ? `Which trigger do you mean? The ones set are: ${names}.`
+          : undefined,
+      );
+    }
+    return failed(
+      op,
+      `No trigger matched. ${triggers} ${TRIGGER_SCOPE_NOTE}`,
+      "TRIGGER_NOT_FOUND",
+      { readOnlyOperation: true },
+    );
+  }
   if (!query && !rawId) {
     return failed(
       op,
-      `taskId or displayName is required. ${all.length ? `Active triggers: ${names}.` : noTriggers}`,
+      all.length
+        ? `taskId or displayName is required. Active triggers: ${names}.`
+        : "taskId or displayName is required. No triggers exist.",
       "TRIGGER_MISSING_TARGET",
       { readOnlyOperation: true },
       all.length
         ? `Which reminder do you mean? The ones set are: ${names}.`
-        : noReminders,
+        : "You don't have any reminders set right now.",
     );
   }
-  // A miss says nothing about items another family keeps; naming the family
-  // that holds the name lets the planner switch to it.
-  const held = (
-    ownerLookup && query && message
-      ? await ownerLookup.findActiveOwnerItems(message.entityId, query)
-      : []
-  )
-    .map((item) => `${item.family} item "${item.title}"`)
-    .join(", ");
   return failed(
     op,
-    held
-      ? `No trigger matched. That name is the owner's active ${held}, kept by a separate family that TRIGGER operations cannot change; use that family's operations (load it by name when it is not loaded).`
-      : all.length
-        ? `No trigger matched. Active triggers: ${names}. Pass taskId or a displayName fragment.`
-        : noTriggers,
+    all.length
+      ? `No trigger matched. Active triggers: ${names}. Pass taskId or a displayName fragment.`
+      : "No triggers exist.",
     "TRIGGER_NOT_FOUND",
     { readOnlyOperation: true },
-    all.length && !ownerLookup
+    all.length
       ? `I couldn't find a reminder matching that — it may have already gone off. The ones still set are: ${names}.`
-      : noReminders,
+      : "You don't have any reminders set right now.",
   );
 }
 
@@ -1141,17 +1153,17 @@ async function opList(
       )}${paused}`,
     );
   }
-  const scopeNote = getOwnerItemLookupService(runtime)
-    ? `\n${TRIGGER_SCOPE_NOTE}`
-    : "";
+  const ownerReminders = ownerRemindersKeptElsewhere(runtime);
+  const scheduled = ownerReminders
+    ? "agent triggers"
+    : "reminders or scheduled triggers";
+  const scopeNote = ownerReminders ? `\n${TRIGGER_SCOPE_NOTE}` : "";
   if (lines.length === 0) {
     return ok(
       "list",
       unreadable === 0
-        ? scopeNote
-          ? `No agent triggers are set.${scopeNote}`
-          : "No reminders or scheduled triggers are set."
-        : `No readable reminders or scheduled triggers. ${unreadable} tagged trigger task${unreadable === 1 ? "" : "s"} exist but their trigger config could not be read, so this is not proof that nothing is scheduled.${scopeNote}`,
+        ? `No ${scheduled} are set.${scopeNote}`
+        : `No readable ${scheduled}. ${unreadable} tagged trigger task${unreadable === 1 ? "" : "s"} exist but their trigger config could not be read, so this is not proof that nothing is scheduled.${scopeNote}`,
       { count: 0, unreadable },
     );
   }
