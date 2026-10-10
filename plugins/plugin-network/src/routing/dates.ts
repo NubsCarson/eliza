@@ -101,9 +101,16 @@ function nextDayOfMonth(n: number, today: Date): Date | null {
 }
 
 /** Next occurrence (today excluded) of month/day, or of the month's first day. */
-function nextMonthDay(m: number, n: number, today: Date): Date {
-  const thisYear = day(today.getUTCFullYear(), m, n);
-  return thisYear > today ? thisYear : day(today.getUTCFullYear() + 1, m, n);
+function nextMonthDay(m: number, n: number, today: Date): Date | null {
+  for (const year of [today.getUTCFullYear(), today.getUTCFullYear() + 1]) {
+    const candidate = day(year, m, n);
+    // Date.UTC rolls a day that does not exist in the month (Feb 30, Apr 31,
+    // day 0) into a neighbouring month. That rolled date is not the stated
+    // date, so skip it — the same existence check nextDayOfMonth applies.
+    if (candidate.getUTCMonth() !== m || candidate.getUTCDate() !== n) continue;
+    if (candidate > today) return candidate;
+  }
+  return null;
 }
 
 function nextWeekday(w: number, today: Date, nextWeek: boolean): Date {
@@ -196,11 +203,23 @@ export function resolveWindow(text: string, now: Date): DateWindow {
         ? addDays(today, n)
         : dur[2] === "week"
           ? addDays(today, 7 * n)
-          : day(
-              today.getUTCFullYear(),
-              today.getUTCMonth() + n,
-              today.getUTCDate(),
-            );
+          : (() => {
+              // Clamp to the last day of the target month: Date.UTC rolls a
+              // non-existent day (Jan 31 + 1 month = Feb 31) into the next
+              // month (Mar 3). Same rollover class fixed in nextMonthDay
+              // (#34651).
+              const target = today.getUTCMonth() + n;
+              const lastDay = day(
+                today.getUTCFullYear(),
+                target + 1,
+                0,
+              ).getUTCDate();
+              return day(
+                today.getUTCFullYear(),
+                target,
+                Math.min(today.getUTCDate(), lastDay),
+              );
+            })();
     return { from: null, until: iso(until) };
   }
   if (/\b(?:all\s+)?next\s+week\b/.test(t)) {
@@ -208,9 +227,13 @@ export function resolveWindow(text: string, now: Date): DateWindow {
     return { from: iso(nextMonday), until: iso(addDays(nextMonday, 6)) };
   }
   if (/\bthis\s+week\b/.test(t)) {
+    // "this week" ends on this Sunday (structured-field.ts). Weeks start on
+    // Monday, so on a Sunday this Sunday is today itself. The `|| 7`
+    // next-occurrence shift used for weekdays must not apply here: it would
+    // move the end to next Sunday and extend the window by a full week.
     return {
       from: null,
-      until: iso(addDays(today, (7 - today.getUTCDay()) % 7 || 7)),
+      until: iso(addDays(today, (7 - today.getUTCDay()) % 7)),
     };
   }
   return out;

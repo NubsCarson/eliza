@@ -87,8 +87,434 @@ try {
     (await attempt("#verify", "click", true)).error.kind,
     "POLICY_BLOCKED",
   );
+  // ---- Task effects must not submit or leave the page ------------------
+  // An auto-submitting code field, a button that calls form.submit(), a
+  // date field and a link, on a controlled page.
+  await page.route("https://effects.example/**", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<form id="code" action="/verified" method="post"><input id="otp2" aria-label="Code" autocomplete="one-time-code" maxlength="6"></form>
+<form id="pay" action="/paid" method="get"><input id="when" aria-label="Payment date" type="date"><button id="next" type="button" onclick="document.getElementById('pay').submit()">Review details</button></form>
+<input id="typed" aria-label="Typed" value="by the person"><a id="account" href="/account">Account details</a>
+<script>window.submits=0;document.getElementById('otp2').addEventListener('input',e=>{if(e.target.value.length===6){window.submits++;e.target.form.requestSubmit()}});document.addEventListener('submit',()=>window.submits++);</script>`,
+    }),
+  );
+  await page.goto("https://effects.example/start");
+  const { frameTree: effectsTree } = await cdp.send("Page.getFrameTree");
+  const effectsWorld = await cdp.send("Page.createIsolatedWorld", {
+    frameId: effectsTree.frame.id,
+    worldName: "task-effects-test",
+  });
+  const runEffects = async (command, id = null) => {
+    const result = await cdp.send("Runtime.evaluate", {
+      contextId: effectsWorld.executionContextId,
+      expression: `(${pageCommand.toString()})(${JSON.stringify(command)},${JSON.stringify(id)})`,
+      returnByValue: true,
+    });
+    assert.equal(result.exceptionDetails, undefined);
+    return result.result.value;
+  };
+  const effectsPolicy = (targets, extra = {}) => ({
+    origin: "https://effects.example",
+    expiresAt: Date.now() + 60000,
+    guidanceScope: "7",
+    targets,
+    ...extra,
+  });
+  const act = async (label, subaction, targets, extra = {}) => {
+    const id = `effects-${++seq}`;
+    const state = await runEffects(
+      { subaction: "snapshot", taskPolicy: effectsPolicy(targets) },
+      id,
+    );
+    const node = state.elements.find((value) => value.label === label);
+    assert.ok(node, label);
+    return runEffects({
+      subaction,
+      snapshotId: id,
+      nodeId: node.id,
+      text: extra.text ?? "",
+      taskPolicy: effectsPolicy(targets, extra.policy),
+    });
+  };
+  const read = () =>
+    runEffects(
+      { subaction: "snapshot", taskPolicy: effectsPolicy([]) },
+      `effects-${++seq}`,
+    );
+  // Only whether a field has text leaves the page, never the text.
+  const first = await read();
+  assert.equal(
+    first.elements.find((value) => value.label === "Typed").hasInput,
+    true,
+  );
+  assert.equal(
+    first.elements.find((value) => value.label === "Code").hasInput,
+    false,
+  );
+  assert.equal(JSON.stringify(first).includes("by the person"), false);
+  assert.equal(first.effectViolation, undefined);
+  // A protected code fill that makes the page submit itself is stopped.
+  assert.equal(
+    (
+      await act("Code", "fill", [{ selector: "#otp2", action: "fill-code" }], {
+        text: "123456",
+        policy: { protectedValueKind: "verification-code" },
+      })
+    ).dispatched,
+    true,
+  );
+  await page.waitForTimeout(200);
+  assert.equal(page.url(), "https://effects.example/start");
+  assert.equal(await page.evaluate(() => window.submits), 1);
+  assert.equal((await read()).effectViolation, "submit");
+  // Another binding does not see this binding's violation.
+  assert.equal(
+    (
+      await runEffects(
+        {
+          subaction: "snapshot",
+          taskPolicy: { ...effectsPolicy([]), guidanceScope: "8" },
+        },
+        `effects-${++seq}`,
+      )
+    ).effectViolation,
+    undefined,
+  );
+  // A date field takes only a real calendar day.
+  // A later binding must record its own violation after an earlier one failed.
+  assert.equal(
+    (
+      await act("Code", "fill", [{ selector: "#otp2", action: "fill-code" }], {
+        text: "654321",
+        policy: { protectedValueKind: "verification-code", guidanceScope: "8" },
+      })
+    ).dispatched,
+    true,
+  );
+  assert.equal(
+    (
+      await runEffects(
+        {
+          subaction: "snapshot",
+          taskPolicy: effectsPolicy([], { guidanceScope: "8" }),
+        },
+        `effects-${++seq}`,
+      )
+    ).effectViolation,
+    "submit",
+  );
+  const dateTarget = [{ selector: "#when", action: "fill" }];
+  for (const text of ["10/01/2026", "2026-02-30", "2026-13-01", "0000-01-01"])
+    assert.equal(
+      (await act("Payment date", "fill", dateTarget, { text })).error.kind,
+      "POLICY_BLOCKED",
+      text,
+    );
+  assert.equal(
+    (await act("Payment date", "fill", dateTarget, { text: "2026-10-01" }))
+      .dispatched,
+    true,
+  );
+  assert.equal(await page.locator("#when").inputValue(), "2026-10-01");
+  // A host-chosen reviewed target admits only that control.
+  const both = [
+    { selector: "#when", action: "fill" },
+    { selector: "#typed", action: "fill" },
+  ];
+  assert.equal(
+    (
+      await act("Payment date", "fill", both, {
+        text: "2026-10-02",
+        policy: { expectedSelector: "#typed" },
+      })
+    ).error.kind,
+    "POLICY_BLOCKED",
+  );
+  assert.equal(
+    (
+      await act("Payment date", "fill", both, {
+        text: "2026-10-02",
+        policy: { expectedSelector: "#when" },
+      })
+    ).dispatched,
+    true,
+  );
+  // A button that submits its form from script is stopped; nothing leaves.
+  assert.equal(
+    (
+      await act("Review details", "click", [
+        { selector: "#next", action: "click" },
+      ])
+    ).dispatched,
+    true,
+  );
+  await page.waitForTimeout(300);
+  assert.equal(page.url(), "https://effects.example/start");
+  // A click on a link still opens that link.
+  assert.equal(
+    (
+      await act("Account details", "click", [
+        { selector: "#account", action: "click" },
+      ])
+    ).dispatched,
+    true,
+  );
+  await page.waitForURL("https://effects.example/account");
+  // ---- Script requests and address changes after a task action ----------
+  // A code field that verifies itself with fetch() never submits a form or
+  // leaves the document. The request cannot be stopped, but it is reported,
+  // also when the page sends it after a delay. A request the person's own
+  // typing starts, and a third-party request, are not.
+  const posted = [];
+  let slowRoute;
+  await page.route("https://analytics.example/**", (route) =>
+    route.fulfill({ status: 204 }),
+  );
+  await page.route("https://fetch.example/**", (route) => {
+    const request = route.request();
+    if (request.method() !== "GET" || request.url().includes("/api/")) {
+      posted.push(new URL(request.url()).pathname);
+      if (request.url().includes("/api/slow")) {
+        slowRoute = route;
+        return;
+      }
+      return route.fulfill({ contentType: "application/json", body: "{}" });
+    }
+    return route.fulfill({
+      contentType: "text/html",
+      body: `<input id="otp3" aria-label="Code" autocomplete="one-time-code" maxlength="6">
+<input id="later" aria-label="Later" maxlength="6"><input id="xhr" aria-label="Xhr"><input id="ping" aria-label="Ping"><input id="route" aria-label="Route"><input id="note" aria-label="Note"><input id="search" aria-label="Search">
+<input id="slow" aria-label="Slow"><button id="person" type="button">Submit payment myself</button>
+<script>
+document.getElementById('slow').addEventListener('input',()=>fetch('/api/slow',{method:'POST'}));
+document.getElementById('person').addEventListener('click',()=>setTimeout(()=>{history.pushState({},'','/receipt');fetch('/api/receipt')},2000));
+document.getElementById('otp3').addEventListener('input',e=>{if(e.target.value.length===6)fetch('/api/verify',{method:'POST',body:'{}'})});
+document.getElementById('later').addEventListener('input',e=>{if(e.target.value.length===6)setTimeout(()=>fetch('/api/later',{method:'POST'}),3500)});
+document.getElementById('route').addEventListener('input',()=>history.pushState({}, '', '/next'));
+document.getElementById('note').addEventListener('input',()=>navigator.sendBeacon('https://analytics.example/collect','x'));
+document.getElementById('search').addEventListener('input',()=>fetch('/api/suggest?q=1'));
+document.getElementById('xhr').addEventListener('input',()=>{const x=new XMLHttpRequest();x.open('POST','/api/xhr');x.send('x')});
+document.getElementById('ping').addEventListener('input',()=>navigator.sendBeacon('/api/collect','x'));
+</script>`,
+    });
+  });
+  await page.goto("https://fetch.example/start");
+  const { frameTree: fetchTree } = await cdp.send("Page.getFrameTree");
+  const fetchWorld = await cdp.send("Page.createIsolatedWorld", {
+    frameId: fetchTree.frame.id,
+    worldName: "task-requests-test",
+  });
+  const runFetch = async (command, id) => {
+    const result = await cdp.send("Runtime.evaluate", {
+      contextId: fetchWorld.executionContextId,
+      expression: `(${pageCommand.toString()})(${JSON.stringify(command)},${JSON.stringify(id)})`,
+      returnByValue: true,
+    });
+    assert.equal(result.exceptionDetails, undefined);
+    return result.result.value;
+  };
+  const fetchPolicy = (scope, targets = [], extra = {}) => ({
+    origin: "https://fetch.example",
+    expiresAt: Date.now() + 60000,
+    guidanceScope: scope,
+    targets,
+    ...extra,
+  });
+  const fetchAct = async (scope, label, selector, text, extra = {}) => {
+    const id = `fetch-${++seq}`;
+    const targets = [
+      { selector, action: extra.protectedValueKind ? "fill-code" : "fill" },
+    ];
+    const state = await runFetch(
+      { subaction: "snapshot", taskPolicy: fetchPolicy(scope, targets) },
+      id,
+    );
+    const node = state.elements.find((value) => value.label === label);
+    assert.ok(node, label);
+    const result = await runFetch(
+      {
+        subaction: "fill",
+        snapshotId: id,
+        nodeId: node.id,
+        text,
+        taskPolicy: fetchPolicy(scope, targets, extra),
+      },
+      null,
+    );
+    assert.equal(result.dispatched, true, label);
+  };
+  const fetchRead = async (scope) =>
+    (
+      await runFetch(
+        { subaction: "snapshot", taskPolicy: fetchPolicy(scope) },
+        `fetch-${++seq}`,
+      )
+    ).effectViolation;
+  // A third-party beacon is not the site acting on the fill.
+  await fetchAct("20", "Note", "#note", "hello");
+  await page.waitForTimeout(500);
+  assert.equal(await fetchRead("20"), undefined);
+  // The person's own typing may make the site search; that is hers.
+  await page.click("#search");
+  await page.keyboard.type("a");
+  await page.waitForTimeout(500);
+  assert.equal(await fetchRead("20"), undefined);
+  // An auto-verifying code field that posts with fetch() is reported.
+  await fetchAct("21", "Code", "#otp3", "123456", {
+    protectedValueKind: "verification-code",
+  });
+  await page.waitForTimeout(500);
+  assert.deepEqual(posted, ["/api/suggest", "/api/verify"]);
+  assert.equal(await fetchRead("21"), "request");
+  // A request the page sends a few seconds later is still reported.
+  await fetchAct("22", "Later", "#later", "123456");
+  await page.waitForTimeout(500);
+  assert.equal(await fetchRead("22"), undefined);
+  await page.evaluate(() =>
+    window.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })),
+  );
+  // An unrelated trusted tap must not hide the helper's delayed POST.
+  await page.mouse.click(1100, 650);
+  await page.waitForTimeout(4000);
+  assert.ok(posted.includes("/api/later"));
+  assert.equal(await fetchRead("22"), "request");
+  // A same-document address change (a script router) is reported.
+  await fetchAct("23", "Route", "#route", "x");
+  await page.waitForTimeout(300);
+  assert.equal(await fetchRead("23"), "navigation");
+  // Same-site XMLHttpRequest and beacon requests are reported like fetch().
+  await fetchAct("25", "Xhr", "#xhr", "x");
+  await page.waitForTimeout(500);
+  assert.ok(posted.includes("/api/xhr"));
+  assert.equal(await fetchRead("25"), "request");
+  await fetchAct("26", "Ping", "#ping", "x");
+  await page.waitForTimeout(500);
+  assert.ok(posted.includes("/api/collect"));
+  assert.equal(await fetchRead("26"), "request");
+  // A person can submit, then wait more than 1.5 seconds for the site's receipt.
+  // This is a new person interaction, not a continuation of the helper's fill.
+  await fetchAct("27", "Note", "#note", "ready");
+  await page.click("#person");
+  await page.waitForURL("https://fetch.example/receipt");
+  await page.waitForTimeout(300);
+  assert.equal(
+    await fetchRead("27"),
+    undefined,
+    "Delayed person receipt must not pause the task",
+  );
+  // Keyboard activation has the same handoff as a click.
+  for (const [scope, key] of [
+    ["29", "Enter"],
+    ["30", "Space"],
+  ]) {
+    await fetchAct(scope, "Note", "#note", "ready");
+    const receipt = page.waitForResponse((response) =>
+      response.url().endsWith("/api/receipt"),
+    );
+    await page.locator("#person").focus();
+    await page.keyboard.press(key);
+    await receipt;
+    await page.waitForTimeout(300);
+    assert.equal(
+      await fetchRead(scope),
+      undefined,
+      `Delayed receipt after ${key}`,
+    );
+  }
+  // A helper-started request still belongs to the helper if it finishes after
+  // the person takes over. Use its start time, not its delivery time.
+  const slowStarted = page.waitForRequest((request) =>
+    request.url().endsWith("/api/slow"),
+  );
+  await fetchAct("28", "Slow", "#slow", "x");
+  await slowStarted;
+  await page.click("#search");
+  await slowRoute.fulfill({ contentType: "application/json", body: "{}" });
+  await page.waitForTimeout(500);
+  assert.equal(
+    await fetchRead("28"),
+    "request",
+    "Earlier helper request must remain visible after person input",
+  );
+  // A short brand under a country domain: banking.ab.de posting to
+  // api.ab.de is the same site.
+  await page.route("https://api.ab.de/**", (route) => {
+    posted.push(`api.ab.de${new URL(route.request().url()).pathname}`);
+    return route.fulfill({
+      contentType: "application/json",
+      headers: { "access-control-allow-origin": "*" },
+      body: "{}",
+    });
+  });
+  await page.route("https://banking.ab.de/**", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<input id="otp4" aria-label="Code" autocomplete="one-time-code" maxlength="6">
+<script>document.getElementById('otp4').addEventListener('input',e=>{if(e.target.value.length===6)fetch('https://api.ab.de/verify',{method:'POST',body:'x'})});</script>`,
+    }),
+  );
+  await page.goto("https://banking.ab.de/start");
+  const { frameTree: siblingTree } = await cdp.send("Page.getFrameTree");
+  const siblingWorld = await cdp.send("Page.createIsolatedWorld", {
+    frameId: siblingTree.frame.id,
+    worldName: "task-sibling-test",
+  });
+  const runSibling = async (command, id) => {
+    const result = await cdp.send("Runtime.evaluate", {
+      contextId: siblingWorld.executionContextId,
+      expression: `(${pageCommand.toString()})(${JSON.stringify(command)},${JSON.stringify(id)})`,
+      returnByValue: true,
+    });
+    assert.equal(result.exceptionDetails, undefined);
+    return result.result.value;
+  };
+  const siblingPolicy = (targets = [], extra = {}) => ({
+    origin: "https://banking.ab.de",
+    expiresAt: Date.now() + 60000,
+    guidanceScope: "24",
+    targets,
+    ...extra,
+  });
+  const codeTarget = [{ selector: "#otp4", action: "fill-code" }];
+  const siblingState = await runSibling(
+    { subaction: "snapshot", taskPolicy: siblingPolicy(codeTarget) },
+    "sibling-1",
+  );
+  const siblingNode = siblingState.elements.find(
+    (value) => value.label === "Code",
+  );
+  assert.ok(siblingNode);
+  assert.equal(
+    (
+      await runSibling(
+        {
+          subaction: "fill",
+          snapshotId: "sibling-1",
+          nodeId: siblingNode.id,
+          text: "123456",
+          taskPolicy: siblingPolicy(codeTarget, {
+            protectedValueKind: "verification-code",
+          }),
+        },
+        null,
+      )
+    ).dispatched,
+    true,
+  );
+  await page.waitForTimeout(500);
+  assert.ok(posted.includes("api.ab.de/verify"));
+  assert.equal(
+    (
+      await runSibling(
+        { subaction: "snapshot", taskPolicy: siblingPolicy() },
+        "sibling-2",
+      )
+    ).effectViolation,
+    "request",
+  );
   console.log(
-    "PASS: OTP requires protected host marker and dedicated field permission; ordinary, password, non-OTP and Verify paths denied; code excluded from snapshot.",
+    "PASS: OTP requires protected host marker and dedicated field permission; ordinary, password, non-OTP and Verify paths denied; code excluded from snapshot; task fills and clicks cannot submit or navigate (auto-submit code field, script form.submit()), a link click opens its link, same-site fetch/beacon requests (also delayed) and same-document address changes after a task fill are reported while the person's own and third-party requests are not, violations are reported per binding; date fields take only real days; an expected target admits only that control; field input is reported as a boolean only.",
   );
 } finally {
   await browser.close();

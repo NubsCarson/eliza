@@ -89,12 +89,25 @@ export function createCommandHandler(api) {
     const key = bindingKey(binding.tabId);
     const previous =
       bindings.get(binding.tabId) || (await api.storage.local.get(key))[key];
+    // The host renews an expired lease without changing task authorization.
+    // A newer binding revision may do that only for the identical live scope;
+    // a revoked binding still needs a new epoch and cannot be revived here.
+    const renewal =
+      previous &&
+      !previous.revoked &&
+      !binding.revoked &&
+      previous.expiresAt <= Date.now() &&
+      contextKeys.every((key) => binding[key] === previous[key]) &&
+      binding.origin === previous.origin &&
+      binding.assistantName === previous.assistantName &&
+      JSON.stringify(binding.targets) === JSON.stringify(previous.targets);
     if (
       !current() ||
       (previous &&
         (binding.bindingRevision <= previous.bindingRevision ||
           (previous.taskId === binding.taskId &&
-            binding.epoch <= previous.epoch)))
+            (binding.epoch < previous.epoch ||
+              (binding.epoch === previous.epoch && !renewal)))))
     )
       throw blocked();
     const next = structuredClone(binding);
@@ -127,7 +140,14 @@ export function createCommandHandler(api) {
         !command.taskContext)
     )
       throw blocked();
+    if (
+      command.expectedSelector !== undefined &&
+      (!command.taskContext ||
+        !["click", "fill", "scroll"].includes(command.subaction))
+    )
+      throw blocked();
     delete copy.taskPolicy;
+    delete copy.expectedSelector;
     // Only a bound task action carries the host's preview sentence.
     if (!command.taskContext) delete copy.actionText;
     if (!command.id) {
@@ -185,9 +205,21 @@ export function createCommandHandler(api) {
       throw blocked();
     if (command.selector && !/^[0-9a-f-]{36}:0:\d+$/.test(command.selector))
       throw blocked();
+    // The one reviewed control this action is for. It must be one of this
+    // binding's targets; the page then accepts no other target.
+    if (
+      command.expectedSelector !== undefined &&
+      !binding.targets.some(
+        (target) => target.selector === command.expectedSelector,
+      )
+    )
+      throw blocked();
     copy.taskPolicy = {
       origin: binding.origin,
       targets: binding.targets,
+      ...(command.expectedSelector === undefined
+        ? {}
+        : { expectedSelector: command.expectedSelector }),
       expiresAt,
       guidanceScope: String(binding.bindingRevision),
       protectedValueKind: command.protectedValueKind,
@@ -352,6 +384,8 @@ export function createCommandHandler(api) {
   dispatch.recordManualActivity = (message, sender) =>
     activity.record(message, sender);
   dispatch.answerGuide = (message, sender) => guidance.answer(message, sender);
+  dispatch.dismissGuide = (message, sender) =>
+    guidance.dismiss(message, sender);
   dispatch.disconnect = () => {
     for (const [tabId, binding] of bindings)
       bindings.set(tabId, { ...binding, revoked: true });

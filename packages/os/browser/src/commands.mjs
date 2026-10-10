@@ -27,6 +27,7 @@ export function pageCommand(command, snapshotId, validateOnly = false) {
     return denied();
   const key = "__elizaBrowserControlV1";
   const monitorKey = "__elizaBrowserObservationV1";
+  const watchKey = "__elizaTaskEffectWatchV1";
   let monitor = globalThis[monitorKey];
   if (!monitor || monitor.document !== document) {
     monitor = {
@@ -34,6 +35,7 @@ export function pageCommand(command, snapshotId, validateOnly = false) {
       domRevision: 0,
       inputRevision: 0,
       ownedHosts: new WeakSet(),
+      editedFields: new WeakSet(),
     };
     monitor.recordMutations = (records) => {
       if (
@@ -58,8 +60,13 @@ export function pageCommand(command, snapshotId, validateOnly = false) {
       attributes: true,
       characterData: true,
     });
-    const input = () => {
+    const input = (event) => {
       monitor.inputRevision++;
+      if (
+        ["input", "change"].includes(event?.type) &&
+        event.target instanceof Element
+      )
+        monitor.editedFields.add(event.target);
     };
     document.addEventListener("beforeinput", input, true);
     document.addEventListener("input", input, true);
@@ -201,6 +208,33 @@ export function pageCommand(command, snapshotId, validateOnly = false) {
             .filter(Boolean)
             .join(" ") || null,
         sensitive: sensitivity(node),
+        ...(node instanceof HTMLInputElement ||
+        node instanceof HTMLSelectElement ||
+        node instanceof HTMLTextAreaElement ||
+        node.isContentEditable
+          ? { edited: monitor.editedFields.has(node) }
+          : {}),
+        // Whether the person (or the page) already put text here. Only this
+        // boolean leaves the page; the text itself stays behind the boundary.
+        ...((node instanceof HTMLInputElement &&
+          ![
+            "button",
+            "submit",
+            "reset",
+            "image",
+            "checkbox",
+            "radio",
+            "file",
+            "hidden",
+            "range",
+            "color",
+          ].includes(node.type)) ||
+        node instanceof HTMLTextAreaElement ||
+        node instanceof HTMLSelectElement
+          ? { hasInput: node.value !== "" }
+          : node.isContentEditable
+            ? { hasInput: (node.textContent ?? "").trim() !== "" }
+            : {}),
       };
     };
     const nodes = new Map();
@@ -243,7 +277,13 @@ export function pageCommand(command, snapshotId, validateOnly = false) {
       inputRevision: monitor.inputRevision,
       viewport: viewport(),
     };
+    // A submit or page change that a task fill or click set off in this
+    // document, under this binding. The watch below stopped it.
+    const violation = globalThis[watchKey]?.violation;
     return {
+      ...(policy && violation && violation.scope === policy.guidanceScope
+        ? { effectViolation: violation.kind }
+        : {}),
       url: location.href,
       title: document.title,
       readyState: document.readyState,
@@ -292,6 +332,12 @@ export function pageCommand(command, snapshotId, validateOnly = false) {
     // grant an action. Re-check the actual node immediately before the effect.
     if (
       !policy.targets.some((target) => {
+        // A host can bind one action to the one reviewed control it chose.
+        if (
+          policy.expectedSelector !== undefined &&
+          target.selector !== policy.expectedSelector
+        )
+          return false;
         const permission =
           command.subaction === "fill" &&
           policy.protectedValueKind === "verification-code"
@@ -336,9 +382,17 @@ export function pageCommand(command, snapshotId, validateOnly = false) {
         node instanceof HTMLSelectElement
       ) ||
         (node instanceof HTMLInputElement &&
-          !["text", "email", "tel", "number", "search", "url"].includes(
+          !["text", "email", "tel", "number", "search", "url", "date"].includes(
             node.type,
           )) ||
+        // A date field takes only a real calendar day, as YYYY-MM-DD.
+        (node instanceof HTMLInputElement &&
+          node.type === "date" &&
+          (!/^\d{4}-\d{2}-\d{2}$/.test(command.text) ||
+            command.text.startsWith("0000-") ||
+            Number.isNaN(Date.parse(`${command.text}T00:00:00Z`)) ||
+            new Date(`${command.text}T00:00:00Z`).toISOString().slice(0, 10) !==
+              command.text)) ||
         (policy.protectedValueKind === "verification-code"
           ? !(node instanceof HTMLInputElement) ||
             node.autocomplete !== "one-time-code" ||
@@ -364,6 +418,136 @@ export function pageCommand(command, snapshotId, validateOnly = false) {
     feedback.markActed();
   }
   delete globalThis[key];
+  if (policy && ["click", "fill"].includes(command.subaction)) {
+    // A task fill or click must not submit a form or leave the page, also
+    // not through the page's own script (an auto-submitting code field, or
+    // a button that calls form.submit()). For 30 seconds, or until the next
+    // task fill or click, watch what the page does before the person takes
+    // over by activating a control:
+    // - a form submit or a page change to another document is stopped,
+    //   except a click on a link that opens that link;
+    // - a same-document address change (history.pushState) is recorded;
+    // - a fetch, XMLHttpRequest or beacon to the page's own site is recorded.
+    //   It cannot be stopped from here and may already have committed
+    //   something (a code field that verifies itself with fetch).
+    // Snapshots report the first of these, so the host treats the outcome as
+    // unknown and pauses the task. A request still in flight when a snapshot
+    // is read shows up in a later snapshot.
+    globalThis[watchKey]?.stop();
+    const anchor =
+      command.subaction === "click" ? node.closest("a[href]") : null;
+    let personAt = Number.NEGATIVE_INFINITY;
+    let activationAt = Number.POSITIVE_INFINITY;
+    const startedAt = performance.now();
+    const controller = new AbortController();
+    const watch = {
+      violation:
+        globalThis[watchKey]?.violation?.scope === policy.guidanceScope
+          ? (globalThis[watchKey]?.violation ?? null)
+          : null,
+      stop: () => controller.abort(),
+    };
+    // A person's activated control can finish after the short typing window.
+    // Stray taps, scrolling and ordinary typing do not create that handoff.
+    // Resource start times still expose older requests delivered afterward.
+    const byPerson = (at) =>
+      at >= activationAt || (at - personAt >= 0 && at - personAt <= 1500);
+    const record = (kind) => {
+      watch.violation ??= { kind, scope: policy.guidanceScope };
+    };
+    const report = (kind, event) => {
+      if (byPerson(performance.now())) return;
+      if (event.cancelable) event.preventDefault();
+      event.stopImmediatePropagation();
+      record(kind);
+    };
+    const options = { capture: true, signal: controller.signal };
+    const person = (event) => {
+      if (event.isTrusted) personAt = performance.now();
+    };
+    window.addEventListener("pointerdown", person, options);
+    window.addEventListener("keydown", person, options);
+    const activate = (event) => {
+      if (!event.isTrusted || !(event.target instanceof Element)) return;
+      const target = event.target;
+      const control = target.closest(
+        'button,input[type="submit"],input[type="button"],input[type="reset"],a[href],[role="button"],[role="link"]',
+      );
+      if (control?.matches(':disabled,[aria-disabled="true"]')) return;
+      const keyboard = event.type === "keydown";
+      const enterForm =
+        event.key === "Enter" &&
+        target instanceof HTMLInputElement &&
+        target.form;
+      const controlKey =
+        control &&
+        (event.key === "Enter" ||
+          (event.key === " " && !control.matches('a[href],[role="link"]')));
+      if (keyboard ? !controlKey && !enterForm : !control) return;
+      activationAt = Math.min(activationAt, performance.now());
+    };
+    window.addEventListener("click", activate, options);
+    window.addEventListener("keydown", activate, options);
+    window.addEventListener(
+      "submit",
+      (event) => report("submit", event),
+      options,
+    );
+    globalThis.navigation?.addEventListener(
+      "navigate",
+      (event) => {
+        if (
+          event.userInitiated ||
+          (anchor && !event.formData && event.destination.url === anchor.href)
+        )
+          return;
+        if (event.destination.sameDocument) {
+          // Recorded, not stopped: the page's own state has already moved.
+          if (!byPerson(performance.now())) record("navigation");
+          return;
+        }
+        report(event.formData ? "submit" : "navigation", event);
+      },
+      { signal: controller.signal },
+    );
+    // The page's own site, without public-suffix data: a request host counts
+    // when its last two or its last three labels match the page's. This errs
+    // toward recording (a.co.uk and b.co.uk match), never toward missing a
+    // sibling host such as api.dkb.de for banking.dkb.de.
+    const tail = (host, count) => host.split(".").slice(-count).join(".");
+    const sameSite = (host) =>
+      host === location.hostname ||
+      tail(host, 2) === tail(location.hostname, 2) ||
+      tail(host, 3) === tail(location.hostname, 3);
+    if (typeof PerformanceObserver === "function") {
+      const requests = new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          if (
+            entry.startTime < startedAt ||
+            !["fetch", "xmlhttprequest", "beacon"].includes(
+              entry.initiatorType,
+            ) ||
+            byPerson(entry.startTime)
+          )
+            continue;
+          let host = "";
+          try {
+            host = new URL(entry.name).hostname;
+          } catch {
+            continue;
+          }
+          if (sameSite(host)) {
+            record("request");
+            break;
+          }
+        }
+      });
+      requests.observe({ type: "resource" });
+      controller.signal.addEventListener("abort", () => requests.disconnect());
+    }
+    setTimeout(() => controller.abort(), 30000);
+    globalThis[watchKey] = watch;
+  }
   if (command.subaction === "click") {
     node.click();
   } else if (command.subaction === "fill") {
@@ -460,9 +644,10 @@ export async function executeCommand(
   };
   requireCurrent();
   const action = command.subaction;
-  if (action === "list")
+  if (action === "list") {
+    const all = await read(() => api.tabs.query({}));
     return {
-      tabs: (await read(() => api.tabs.query({})))
+      tabs: all
         .filter((tab) => /^https?:/.test(tab.url ?? ""))
         .map((tab) => ({
           id: String(tab.id),
@@ -471,7 +656,11 @@ export async function executeCommand(
           active: tab.active,
           windowId: tab.windowId,
         })),
+      // Windows counted before the filter: a window that holds only a new-tab,
+      // settings or PDF page is still a window she may be looking at.
+      windowCount: new Set(all.map((tab) => tab.windowId)).size,
     };
+  }
   if (action === "open") {
     const context =
       prepared ?? (await read(() => prepareCommand(api, command)));

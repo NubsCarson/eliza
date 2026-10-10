@@ -5,6 +5,11 @@ import {
   MAX_GMAIL_ATTACHMENT_BYTES,
 } from "@elizaos/plugin-google-workspace/gmail-attachments";
 import { gmailThreadSourceLink } from "@elizaos/plugin-google-workspace/gmail-source-link";
+import {
+  extractGmailHtmlLinks,
+  gmailHasAttachmentsHint,
+  gmailSearchIncludesTrash,
+} from "../../utils/gmail-mime-text";
 import { extractBody, sanitizeHeaderValue } from "../../utils/google-mcp-shared";
 import type { OAuthConnectionRole } from "../oauth/types";
 import {
@@ -175,13 +180,14 @@ function normalizeSnippet(value: string | undefined): string {
 function decodeHtmlEntities(value: string): string {
   const namedEntities: Record<string, string> = {
     amp: "&",
+    apos: "'",
     gt: ">",
     lt: "<",
     nbsp: " ",
     quot: '"',
     "#39": "'",
   };
-  return value.replace(/&(nbsp|amp|lt|gt|quot|#x[0-9a-f]+|#\d+);/gi, (entity, name: string) => {
+  return value.replace(/&(nbsp|amp|apos|lt|gt|quot|#x[0-9a-f]+|#\d+);/gi, (entity, name: string) => {
     const key = name.toLowerCase();
     const named = namedEntities[key];
     if (named !== undefined) return named;
@@ -344,6 +350,7 @@ export function normalizeGoogleGmailMessage(
     snippet: normalizeSnippet(message.snippet),
     receivedAt,
     isUnread: labels.includes("UNREAD"),
+    hasAttachments: gmailHasAttachmentsHint(message.payload),
     isImportant: triage.isImportant,
     likelyReplyNeeded: triage.likelyReplyNeeded,
     triageScore: triage.triageScore,
@@ -428,7 +435,7 @@ async function fetchManagedGoogleGmailMessages(args: {
     fail(400, "Invalid Gmail page token.");
   const listParams = new URLSearchParams({
     maxResults: String(Math.min(Math.max(args.maxResults, 1), 50)),
-    includeSpamTrash: "false",
+    includeSpamTrash: gmailSearchIncludesTrash(args.query) ? "true" : "false",
   });
   if (args.pageToken) listParams.set("pageToken", args.pageToken);
   for (const labelId of args.labelIds ?? []) {
@@ -695,6 +702,7 @@ export async function readManagedGoogleGmailMessage(args: {
   return {
     message,
     bodyText: normalizeManagedGmailBodyText(rawBody) || message.snippet,
+    links: parsed.payload ? extractGmailHtmlLinks(parsed.payload) : [],
     attachments: gmailAttachmentParts(parsed.payload).map((part) => part.descriptor),
   };
 }
