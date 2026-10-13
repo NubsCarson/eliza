@@ -331,7 +331,9 @@ export function createPlannerToolDiscoveryAction(
           contexts: searchContexts,
         });
         // A search without explicit contexts that selects only exposed tools
-        // ranks the whole catalog once by its full text, unless it already did.
+        // searches the hidden operations of the exposed families it selected.
+        // When none of them matches, it ranks the whole catalog once by its
+        // full text, unless it already did.
         const exposed = options?.exposedToolNames?.();
         if (
           scopedContexts === undefined &&
@@ -339,11 +341,31 @@ export function createPlannerToolDiscoveryAction(
           exposed &&
           selection.actions.length > 0 &&
           selection.actions.every((action) => exposed.includes(action.name))
-        )
-          selection = retrieveContextualPlannerActions({
-            actions: freshActions,
-            query: [query ?? taskQuery, ...(intents ?? [])].join("\n"),
+        ) {
+          const operations = retrieveContextualPlannerActions({
+            actions: scopedActions.filter(
+              (action) =>
+                !exposed.includes(action.name) &&
+                selection.actions.some((parent) =>
+                  parent.subActions?.some(
+                    (child) =>
+                      (typeof child === "string" ? child : child.name) ===
+                      action.name,
+                  ),
+                ),
+            ),
+            query: query ?? taskQuery,
+            intents,
+            contexts: searchContexts,
           });
+          selection =
+            operations.actions.length > 0
+              ? operations
+              : retrieveContextualPlannerActions({
+                  actions: freshActions,
+                  query: [query ?? taskQuery, ...(intents ?? [])].join("\n"),
+                });
+        }
         const selected = selection.actions;
         if (mode !== "describe" && selected.length > 0)
           onDiscover(

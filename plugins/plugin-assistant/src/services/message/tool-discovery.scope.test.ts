@@ -1,10 +1,12 @@
 /** Discovery scope for routing tiers, current-task searches and query-named domains. */
 
-import type { Action, Memory } from "@elizaos/core";
-import { promoteSubactionsToActions } from "@elizaos/core";
+import type { Action, IAgentRuntime, Memory } from "@elizaos/core";
+import { ContextRegistry, promoteSubactionsToActions } from "@elizaos/core";
 import { describe, expect, it } from "vitest";
+import { notesPlugin } from "../../../../plugin-notes/src/plugin";
 import { memoryAction } from "../../actions/memories.ts";
 import { discoveryHarness } from "../__tests__/discovery-harness.ts";
+import { createPlannerToolDiscoveryAction } from "./tool-discovery.ts";
 
 const message = {
   content: { text: "Remember that my favorite tea is gyokuro." },
@@ -134,5 +136,79 @@ describe("search for a web page build", () => {
         buildCatalog.find((action) => action.name === name)?.contexts,
       ).toContain("web");
     expect(exposed).not.toContain("TASKS");
+  });
+});
+
+describe("search past a held family umbrella", () => {
+  it("loads the umbrella's own operations instead of catalog-wide matches", async () => {
+    const runtime = { contexts: new ContextRegistry() } as IAgentRuntime;
+    await notesPlugin.init?.({}, runtime);
+    const notes = notesPlugin.actions ?? [];
+    const catalog: Action[] = [
+      ...notes,
+      {
+        name: "WEB_FETCH",
+        description: "Fetch a web page and keep a saved copy as a note.",
+        contexts: ["web"],
+      },
+      {
+        name: "SHELL",
+        description: "Run shell commands and jot their output into a file.",
+        contexts: ["code"],
+      },
+      {
+        name: "CALENDAR",
+        description: "Create calendar events with a saved note.",
+        contexts: ["calendar"],
+      },
+    ];
+    const loaded: string[] = [];
+    const discovery = createPlannerToolDiscoveryAction(
+      catalog,
+      (actions) => loaded.push(...actions.map((action) => action.name)),
+      async () => catalog,
+      {
+        exposedToolNames: () => [
+          "NOTES",
+          "DISCOVER_ACTIONS",
+          "RESTORE_CONTEXT",
+        ],
+      },
+    );
+    const result = await discovery.handler?.(runtime, message, undefined, {
+      parameters: { query: "jot something onto the saved note" },
+    });
+    const operations = notes
+      .map((action) => action.name)
+      .filter((name) => name !== "NOTES");
+    expect(result?.data?.inferredContexts).toEqual(["notes"]);
+    expect(loaded.sort()).toEqual(operations.sort());
+    expect(result?.data?.matchCount).toBe(operations.length);
+  });
+
+  it("ranks the whole catalog when no hidden operation of the umbrella matches", async () => {
+    const catalog: Action[] = [
+      {
+        name: "PLANTS",
+        description: "Garden beds: frost cover and soil care.",
+        contexts: ["garden"],
+        subActions: ["PLANTS_WATER"],
+      },
+      {
+        name: "PLANTS_WATER",
+        description: "Water one plant.",
+        contexts: ["garden"],
+      },
+      {
+        name: "WEATHER",
+        description: "Frost forecast and cover advice for garden beds.",
+        contexts: ["weather"],
+      },
+    ];
+    const result = await discoveryHarness(catalog, message, {
+      exposed: ["PLANTS", "DISCOVER_ACTIONS"],
+    }).call({ query: "frost cover for the garden beds" });
+    expect(result?.data?.inferredContexts).toEqual(["garden"]);
+    expect(result?.data?.loadedTools).toContain("WEATHER");
   });
 });
