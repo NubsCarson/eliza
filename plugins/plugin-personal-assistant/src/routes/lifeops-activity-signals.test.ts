@@ -171,9 +171,7 @@ describe("activity-signal ingestion e2e (real runtime + PGlite)", () => {
       createdBy: "agent",
       ownerVisible: true,
     };
-    const prepare = createDossierActivityMutationPolicy({
-      ownerFacts: () => ({ timezone: "UTC" }),
-    });
+    const prepare = createDossierActivityMutationPolicy(runtime);
     const initialized = await prepare({
       previous: null,
       proposed: seed,

@@ -82,10 +82,7 @@ import { getChannelRegistry } from "../channels/index.js";
 import type { DispatchResult } from "../connectors/contract.js";
 import { decideDispatchPolicy } from "../connectors/dispatch-policy.js";
 import { getConnectorRegistry } from "../connectors/registry.js";
-import {
-  resolveConfiguredTimeZone,
-  resolveDefaultTimeZone,
-} from "../defaults.js";
+import { resolveConfiguredTimeZone } from "../defaults.js";
 import { FAMILY_BACKUP_CLEANUP_OPERATION } from "../family-workflows/backup-cleanup-schedule.js";
 import {
   FAMILY_MONTHLY_SYSTEM_OPERATION,
@@ -99,6 +96,7 @@ import { HouseholdCoordinationRepository } from "../household/repository.js";
 import {
   ownerFactsToView,
   resolveOwnerFactStore,
+  resolveOwnerTimeZone,
 } from "../owner/fact-store.js";
 import { getEventKindRegistry } from "../registries/event-kind-registry.js";
 import { LifeOpsRepository } from "../repository.js";
@@ -130,6 +128,7 @@ import {
   createDossierActivityMutationPolicy,
   prepareDossierAutomaticFire,
   resolveOwnerDossierActivityAnchor,
+  resolveOwnerDossierDay,
 } from "./dossier-activity-runtime.js";
 import { getHostExecutionCapabilities } from "./host-capabilities.js";
 import { registerModelMomentCheckGate } from "./moment-judge.js";
@@ -364,7 +363,8 @@ function defaultOwnerFactsProvider(
     // With no owner timezone on file, owner_local triggers use the zone saved
     // in the scheduling plugin settings instead of UTC.
     view.timezone ??= configuredDefaultTimeZone(runtime);
-    const timezone = view.timezone ?? resolveDefaultTimeZone();
+    // The schedule writers key the merged state by the owner zone.
+    const timezone = await resolveOwnerTimeZone(runtime, new Date());
     try {
       const repo = new LifeOpsRepository(runtime);
       const [local, cloud] = await Promise.all([
@@ -1409,7 +1409,11 @@ function resolveRuntimeAnchorRegistry(runtime: IAgentRuntime) {
 export interface CreateRuntimeRunnerOptions {
   runtime: IAgentRuntime;
   agentId: string;
-  /** Override the default runtime providers as agents wire up. */
+  /**
+   * Override the default runtime providers as agents wire up. The dossier day
+   * does not read `ownerFacts`: it reads the owner fact store, as the activity
+   * ingress does.
+   */
   ownerFacts?: () => OwnerFactsView | Promise<OwnerFactsView>;
   globalPause?: GlobalPauseView;
   activity?: ActivitySignalBusView;
@@ -1491,18 +1495,14 @@ function buildLifeOpsRunnerDeps(
 
   return {
     store: stores.store,
-    prepareMutation: createDossierActivityMutationPolicy({ ownerFacts }),
+    prepareMutation: createDossierActivityMutationPolicy(opts.runtime),
     prepareAutomaticFire: prepareDossierAutomaticFire,
     automaticAdmission: admitDossierAutomaticExecution,
     prepareExecution: async ({ task, nowIso }) => {
       if (!isManagedDossierTask(task)) return;
-      const facts = await ownerFacts();
       await reconcileOwnerDossierActivity(stores.store, {
         nowIso,
-        day: {
-          timezone: facts.timezone ?? resolveDefaultTimeZone(),
-          boundaryMinutes: 240,
-        },
+        day: await resolveOwnerDossierDay(opts.runtime, nowIso),
       });
     },
 
