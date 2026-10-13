@@ -85,7 +85,6 @@ import {
   validateUuid,
   withStandaloneTrajectory,
 } from "@elizaos/core";
-import { webChatWorldId } from "@elizaos/host";
 import {
   type ElizaConfig,
   LOCAL_VOICE_RUNTIME_AGENT_HEADER,
@@ -1332,8 +1331,7 @@ function captureConversationConnection(
   const agentName = runtime.character.name ?? "Eliza";
   const identityName = agentIdentityName(runtime.character) ?? "Eliza";
   const ownerId = ensureAdminEntityIdForRuntime(state, runtime);
-  // Connecting a room restored from a legacy name-keyed world moves it here.
-  const worldId = webChatWorldId(runtime.agentId);
+  const worldId = stringToUuid(`${identityName}-web-chat-world`);
   const messageServerId = stringToUuid(`${identityName}-web-server`) as UUID;
   const descriptor = captureConversationConnectionDescriptor({
     runtime,

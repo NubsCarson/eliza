@@ -6,7 +6,6 @@ import {
   OPTIMIZED_PROMPT_SERVICE,
   stringToUuid,
 } from "@elizaos/core";
-import { webChatWorldId } from "@elizaos/host";
 import { installHttpPluginLifecycle } from "@elizaos/host/protocol";
 import { createAssistantPlugin } from "@elizaos/plugin-assistant";
 import { plugin as sqlPlugin } from "@elizaos/plugin-sql";
@@ -116,7 +115,7 @@ it("keeps the compat chat routes on the identity world after a rename and restar
       );
       expect(messages.status).toBe(200);
       expect(
-        await runtime.getWorld(webChatWorldId(runtime.agentId)),
+        await runtime.getWorld(stringToUuid("Eliza-web-chat-world")),
       ).toBeTruthy();
       expect(
         await runtime.getWorld(stringToUuid("Nova-web-chat-world")),
@@ -137,7 +136,7 @@ it("keeps the chat world and agent id when first-run names a running agent", asy
     expect(runtime.character.name).toBe("Luna");
     expect((await chatCompletion(port)).status).toBe(200);
     expect(
-      await runtime.getWorld(webChatWorldId(runtime.agentId)),
+      await runtime.getWorld(stringToUuid(`${bootName}-web-chat-world`)),
     ).toBeTruthy();
 
     // The next boot builds the character from the saved config.

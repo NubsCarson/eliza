@@ -25,7 +25,6 @@ import {
   stringToUuid,
   type UUID,
 } from "@elizaos/core";
-import { webChatWorldId } from "@elizaos/host";
 import { sanitizeCompletionRelay } from "@elizaos/plugin-agent-orchestrator";
 import { agentIdentityName } from "../runtime/build-character-config.ts";
 import { generateChatResponse as generateChatResponseFromChatRoutes } from "./chat-routes.ts";
@@ -891,7 +890,9 @@ export function wireCoordinatorEventRouting(st: ServerState): boolean {
             st.chatRoomId =
               st.chatRoomId ??
               (stringToUuid(`${identityName}-web-chat-room`) as UUID);
-            const worldId = webChatWorldId(runtime.agentId);
+            const worldId = stringToUuid(
+              `${identityName}-web-chat-world`,
+            ) as UUID;
             const messageServerId = stringToUuid(
               `${identityName}-web-server`,
             ) as UUID;

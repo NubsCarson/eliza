@@ -213,7 +213,7 @@ it("restores an evicted conversation so it stays readable and deletable", async 
   }
 }, 120_000);
 
-it("does not restore a conversation from a room outside the web-chat world", async () => {
+it("does not restore a conversation from a room that is not a web chat", async () => {
   const { adapter, dataDir, runtime, state } = await createFixture();
   try {
     const convId = "not-a-web-chat";
@@ -243,28 +243,30 @@ it("does not restore a conversation from a room outside the web-chat world", asy
   }
 }, 120_000);
 
-it("restores a conversation stored in the world keyed by an earlier agent name", async () => {
+it("restores a conversation of the same agent id from the world of an earlier name", async () => {
   const { adapter, dataDir, runtime, state } = await createFixture();
   try {
-    const convId = "from-earlier-name";
-    const roomId = stringToUuid(`web-conv-${convId}`);
-    await runtime.createRooms([
-      {
-        id: roomId,
-        agentId: runtime.agentId,
-        name: "Earlier chat",
-        source: "client_chat",
-        type: "DM",
-        channelId: `web-conv-${convId}`,
-        // The fixture's agent entity is named "Agent"; its character is "Evict Agent".
-        worldId: stringToUuid("Agent-web-chat-world"),
-      } as never,
-    ]);
+    const created = await call(state, "POST", "/api/conversations", {
+      title: "Chat before the rename",
+    });
+    const { conversation } = created.payload as {
+      conversation: { id: string; roomId: UUID };
+    };
+    runtime.character.name = "Renamed Agent";
+    expect((await runtime.getEntityById(runtime.agentId))?.names).not.toContain(
+      "Evict Agent",
+    );
+    state.conversations.clear();
+
     expect(await restoreConversationsFromDb(runtime, state)).toBe(1);
+    expect(state.conversations.get(conversation.id)?.roomId).toBe(
+      conversation.roomId,
+    );
     state.conversations.clear();
     expect(
-      (await restoreConversationFromDb(runtime, state, convId))?.roomId,
-    ).toBe(roomId);
+      (await restoreConversationFromDb(runtime, state, conversation.id))
+        ?.roomId,
+    ).toBe(conversation.roomId);
   } finally {
     await adapter.close();
     fs.rmSync(dataDir, { recursive: true, force: true });

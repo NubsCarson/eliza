@@ -13,9 +13,14 @@
  */
 
 import type { ConversationMetadata, ConversationScope, WorkbenchTask } from '@elizaos/contracts';
-import { type AgentRuntime, ElizaError, type Room, type Task } from '@elizaos/core';
+import {
+  type AgentRuntime,
+  ElizaError,
+  getWebChatRooms,
+  type Room,
+  type Task,
+} from '@elizaos/core';
 
-import { webChatWorldIds } from '@elizaos/host';
 import { toWorkbenchTask } from '@elizaos/host/protocol';
 import { getRouteOwnerEntityId } from '../routes/_helpers';
 import { EMBEDDED_WORKFLOW_SERVICE_TYPE } from '../services/embedded-workflow-service';
@@ -252,7 +257,7 @@ async function listAutomationRooms(
   runtime: AgentRuntime,
   ownerEntityId: string
 ): Promise<AutomationRoomRecord[]> {
-  const rooms = await runtime.getRoomsByWorlds(await webChatWorldIds(runtime));
+  const rooms = await getWebChatRooms(runtime);
   return rooms
     .map((room) => readAutomationRoomRecord(room))
     .filter(
