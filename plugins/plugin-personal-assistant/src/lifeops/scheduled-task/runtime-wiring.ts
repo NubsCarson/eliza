@@ -361,12 +361,10 @@ function defaultOwnerFactsProvider(
     // whether the owner is inside a booked/declared travel window at this
     // instant, which is exactly what the `during_travel` gate needs each tick.
     const view = ownerFactsToView(await store.read(), new Date());
-    // Without an owner timezone fact, owner_local triggers use the zone saved
-    // in the scheduling plugin settings, else the configured zone, as reminders
-    // do (resolveOwnerTimeZone).
-    view.timezone ??=
-      configuredDefaultTimeZone(runtime) ?? resolveConfiguredTimeZone(runtime);
-    const timezone = view.timezone;
+    // With no owner timezone on file, owner_local triggers use the zone saved
+    // in the scheduling plugin settings instead of UTC.
+    view.timezone ??= configuredDefaultTimeZone(runtime);
+    const timezone = view.timezone ?? resolveDefaultTimeZone();
     try {
       const repo = new LifeOpsRepository(runtime);
       const [local, cloud] = await Promise.all([

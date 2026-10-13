@@ -434,7 +434,7 @@ describe("first-run config validation", () => {
     const runtime = createMinimalRuntimeStub({
       agentId: "00000000-0000-4000-8000-0000000000a1" as UUID,
       getSetting: (key: string) =>
-        key === "TIMEZONE" ? "Europe/Berlin" : undefined,
+        key === "DEFAULT_TIMEZONE" ? "Europe/Berlin" : undefined,
     });
 
     const facts = await createRuntimeScheduledTaskRunner({
