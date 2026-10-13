@@ -226,9 +226,14 @@ describe("promoted Notes execution", () => {
       patch.parameters?.find((p) => p.name === "expectedRevision")?.required,
     ).toBe(true);
     expect(patch.description).toMatch(/NOTES_UPDATE with textEdit/);
+    const update = operation("NOTES_UPDATE");
+    expect(update.description).toMatch(/never both/);
+    expect(update.description).toMatch(/The new text never goes in content/);
     expect(
-      operation("NOTES_UPDATE").parameters?.find((p) => p.name === "textEdit")
-        ?.description,
+      update.parameters?.find((p) => p.name === "content")?.description,
+    ).not.toMatch(/^For list/);
+    expect(
+      update.parameters?.find((p) => p.name === "textEdit")?.description,
     ).toMatch(/unique literal match atomically/);
   });
   it("requires an update selector on the provider wire and preserves unrelated text through real admission", async () => {
