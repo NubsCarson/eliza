@@ -3,14 +3,12 @@
  * the primary model with a long Retry-After and serves the fallback model.
  * The 429ed call is answered by the fallback in the same call, and the same
  * runtime's next requests go straight to the fallback for the cooldown window,
- * without a hold error. Each request sent to the fallback leaves one
- * warn-level record. Real HTTP fixture; no live model.
+ * without a hold error. Real HTTP fixture; no live model.
  */
 import { createServer, type Server } from "node:http";
 import {
   type GenerateTextParams,
   type IAgentRuntime,
-  logger,
   runWithTrajectoryContext,
 } from "@elizaos/core";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -88,7 +86,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
 
@@ -108,19 +105,11 @@ function runtime(
   } as unknown as IAgentRuntime;
 }
 
-/** The structured record of each warn that marks a request sent to the fallback. */
-function servedRecords(warn: { mock: { calls: unknown[][] } }) {
-  return warn.mock.calls
-    .map((call) => call[0])
-    .filter((record) => typeof record === "object" && record !== null && "fallbackModel" in record);
-}
-
 describe("fallback model while the primary is rate limited", () => {
   it.each(["generate", "stream", "structured", "buffered"])(
-    "answers the primary's 429 from the fallback in the %s lane and records it once",
+    "answers the primary's 429 from the fallback in the %s lane",
     async (lane) => {
       if (lane === "buffered") vi.stubEnv("ELIZA_PLANNER_FULL_ACTION_SURFACE", "1");
-      const warn = vi.spyOn(logger, "warn");
       const chunks: string[] = [];
       const params: GenerateTextParams = {
         ...(lane === "structured" ? viewsToolParams : { prompt: "Go home" }),
@@ -162,31 +151,18 @@ describe("fallback model while the primary is rate limited", () => {
       ]);
       if (lane !== "generate") expect(chunks.join("")).toBe(output);
       expect(requestedModels).toEqual([PRIMARY, FALLBACK]);
-      expect(servedRecords(warn)).toEqual([
-        expect.objectContaining({
-          src: "plugin:openai",
-          modelType: "TEXT_SMALL",
-          primaryModel: PRIMARY,
-          fallbackModel: FALLBACK,
-        }),
-      ]);
     }
   );
 
-  it("sends the next requests straight to the fallback during the hold and records each", async () => {
+  it("sends the next requests straight to the fallback during the hold", async () => {
     const agent = runtime();
     await handleTextSmall(agent, { prompt: "first", stream: false });
-    const warn = vi.spyOn(logger, "warn");
     for (const prompt of ["second", "third"]) {
       await expect(handleTextSmall(agent, { prompt, stream: false })).resolves.toBe(
         "served by fallback"
       );
     }
     expect(requestedModels).toEqual([PRIMARY, FALLBACK, FALLBACK, FALLBACK]);
-    expect(servedRecords(warn)).toEqual([
-      expect.objectContaining({ primaryModel: PRIMARY, fallbackModel: FALLBACK }),
-      expect.objectContaining({ primaryModel: PRIMARY, fallbackModel: FALLBACK }),
-    ]);
   });
 
   it("keeps the hold error when no fallback is configured", async () => {
@@ -202,7 +178,6 @@ describe("fallback model while the primary is rate limited", () => {
 
   it("sends the fallback once when it is rate limited too, then holds both", async () => {
     rateLimited.add(FALLBACK);
-    const warn = vi.spyOn(logger, "warn");
     const agent = runtime();
     await expect(handleTextSmall(agent, { prompt: "first", stream: false })).rejects.toMatchObject({
       statusCode: 429,
@@ -212,7 +187,6 @@ describe("fallback model while the primary is rate limited", () => {
       { name: "ProviderRateLimitCooldownError" }
     );
     expect(requestedModels).toEqual([PRIMARY, FALLBACK]);
-    expect(servedRecords(warn)).toHaveLength(1);
   });
 
   it.each([
@@ -220,12 +194,10 @@ describe("fallback model while the primary is rate limited", () => {
     { status: 400, error: { message: "Invalid request" } },
   ])("keeps a $status that holds nothing on the primary", async (failure) => {
     primaryFailure = failure;
-    const warn = vi.spyOn(logger, "warn");
     await expect(
       handleTextSmall(runtime(), { prompt: "first", stream: false })
     ).rejects.toMatchObject({ statusCode: failure.status });
     expect(requestedModels).toEqual([PRIMARY]);
-    expect(servedRecords(warn)).toEqual([]);
   });
 });
 

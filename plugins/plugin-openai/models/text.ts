@@ -3253,7 +3253,7 @@ async function generateTextAtEndpoint(
   const onExhausted = endpointRetryBudget(params, modelCooldowns, modelName);
 
   if (modelName !== primaryModelName) {
-    logger.warn(
+    logger.info(
       { src: "plugin:openai", modelType, primaryModel: primaryModelName, fallbackModel: modelName },
       "[OpenAI] primary model is rate limited; serving this request with the configured fallback model"
     );
