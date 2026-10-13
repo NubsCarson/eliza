@@ -2541,6 +2541,106 @@ describe("field patch literal alternative", () => {
   });
 });
 
+describe("literal edits without a field", () => {
+  it.each<[string, string, (noteId: string) => PlannerToolCall, object]>([
+    [
+      "NOTES_UPDATE with noteId",
+      "book the oil change",
+      (noteId) => ({
+        name: "NOTES_UPDATE",
+        params: {
+          noteId,
+          textEdit: {
+            oldText: "book the oil change",
+            newText: "book the oil change for next week",
+          },
+        },
+      }),
+      { title: "book the oil change for next week", body: "" },
+    ],
+    [
+      "NOTES_UPDATE with content",
+      "book the oil change for next week",
+      () => ({
+        name: "NOTES_UPDATE",
+        params: {
+          content: "book the oil change for next week",
+          textEdit: {
+            oldText: "book the oil change for next week",
+            newText: "book the oil change for next week\nat the shop on 5th",
+          },
+        },
+      }),
+      {
+        title: "book the oil change for next week",
+        body: "\nat the shop on 5th",
+      },
+    ],
+    [
+      "NOTES patch with noteId",
+      "water the plants on sunday",
+      (noteId) => ({
+        name: "NOTES",
+        params: {
+          action: "patch",
+          noteId,
+          textEdit: {
+            oldText: "sunday",
+            newText: "sunday and the balcony ones",
+          },
+        },
+      }),
+      { title: "water the plants on sunday and the balcony ones", body: "" },
+    ],
+  ])(
+    "edits a one-line note through %s",
+    async (_label, content, call, expected) => {
+      const runtime = await executorHarness();
+      const service = getNotesService(runtime);
+      const note = await service.createNote({ content });
+      const result = await execute(runtime, call(note.id));
+      expect(result.success, JSON.stringify(result)).toBe(true);
+      expect(service.getNote(note.id)).toMatchObject(expected);
+    },
+  );
+
+  it("limits a literal edit to a named field", async () => {
+    const runtime = await executorHarness();
+    const service = getNotesService(runtime);
+    const oneLine = await service.createNote({
+      content: "book the oil change",
+    });
+    const twoLines = await service.createNote({
+      content: "green folder\ngreen pen",
+    });
+    const before = service.snapshot();
+    const edit = (noteId: string, textEdit: Record<string, string>) =>
+      execute(runtime, { name: "NOTES_UPDATE", params: { noteId, textEdit } });
+    expect(
+      await edit(oneLine.id, {
+        field: "body",
+        oldText: "book the oil change",
+        newText: "book the oil change for next week",
+      }),
+    ).toMatchObject({ success: false, error: "NOTES_EDIT_TEXT_NOT_FOUND" });
+    expect(
+      await edit(twoLines.id, { oldText: "green", newText: "blue" }),
+    ).toMatchObject({ success: false, error: "NOTES_EDIT_TEXT_AMBIGUOUS" });
+    expect(service.snapshot()).toEqual(before);
+    expect(
+      await edit(twoLines.id, {
+        field: "body",
+        oldText: "green",
+        newText: "blue",
+      }),
+    ).toMatchObject({ success: true });
+    expect(service.getNote(twoLines.id)).toMatchObject({
+      title: "green folder",
+      body: "\nblue pen",
+    });
+  });
+});
+
 describe("selected timestamp display", () => {
   it.each([
     [

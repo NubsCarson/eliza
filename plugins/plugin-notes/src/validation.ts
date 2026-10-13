@@ -273,9 +273,10 @@ export function parseUpdateNoteInput(value: unknown): UpdateNoteInput {
     }
     const edit = requireRecord(record.textEdit, "textEdit");
     assertOnlyKeys(edit, ["field", "oldText", "newText"], "textEdit");
-    if (edit.field !== "title" && edit.field !== "body") {
+    const field = edit.field;
+    if (field !== undefined && field !== "title" && field !== "body") {
       throw validationError(
-        "textEdit.field must be title or body.",
+        "textEdit.field must be title or body when supplied.",
         "textEdit.field",
       );
     }
@@ -292,10 +293,10 @@ export function parseUpdateNoteInput(value: unknown): UpdateNoteInput {
       );
     }
     // Whitespace is part of the literal match and replacement, never an
-    // omission sentinel. Validate the resulting field inside the transaction.
+    // omission sentinel. Validate the resulting note inside the transaction.
     return {
       textEdit: {
-        field: edit.field,
+        ...(field === undefined ? {} : { field }),
         oldText: edit.oldText,
         newText: edit.newText,
       },

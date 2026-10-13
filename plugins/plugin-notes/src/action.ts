@@ -949,7 +949,7 @@ export const notesAction: Action = {
     {
       name: "textEdit",
       description:
-        "For an exact substitution, prefer this instead of reading and rewriting the full note. For update, noteId or content identifies the existing note; patch names it with target. field selects title or body; oldText and newText are the exact user-requested strings, with no grammar correction or added context. The service replaces one unique literal match atomically and preserves every other character and field. A missing or repeated match fails without changes; read the note and use a unique surrounding phrase if needed. Omit replacementContent.",
+        "For an exact substitution, prefer this instead of reading and rewriting the full note. For update, noteId or content identifies the existing note; patch names it with target. oldText and newText are the exact user-requested strings, with no grammar correction or added context. The match runs on the complete note text, so omit field unless the same text occurs in both title and body; then field selects one. The service replaces one unique literal match atomically and preserves every other character. A missing or repeated match fails without changes; read the note and use a unique surrounding phrase if needed. Omit replacementContent.",
       subactions: ["update", "patch"],
       required: false,
       schema: {
@@ -959,7 +959,7 @@ export const notesAction: Action = {
           oldText: { type: "string", minLength: 1 },
           newText: { type: "string" },
         },
-        required: ["field", "oldText", "newText"],
+        required: ["oldText", "newText"],
         additionalProperties: false,
       },
     },

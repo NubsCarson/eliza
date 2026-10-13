@@ -56,7 +56,9 @@ Saved-note prompt rows are JSON pairs `[exact ID, complete content]`. Keep canon
 
 Direct-text planner/completion context can use the provider-owned exact title/count index. Complete note bodies remain in the authorized provider result and are retrieved through the shared context-restoration protocol or NOTES before body recall or replacement. Never turn labels into inferred body text; keep full JSON-string line boundaries on retrieval.
 
-Literal chat updates may supply textEdit with a field, exact oldText and newText.
+Literal chat updates may supply textEdit with exact oldText and newText. Without
+a field the match runs on the complete note text and the result is split again
+into title and body; a field is needed only when the text is in both.
 Validate this alternative at the existing boundary and match under the store
 write barrier. Require a unique current match and preserve every other character;
 reject ambiguous, absent, conflicting or normalization-dependent edits without a
