@@ -1,12 +1,11 @@
-/**
- * RESTORE_CONTEXT offers only scopes that can still be read. Restoration is
- * one-shot per scope, and a request for an already-restored scope is rejected
- * as repeated restoration, which ends the turn.
- */
+/** RESTORE_CONTEXT stops offering a scope once it has been restored. */
 
 import type { ContextObject, PlannerRuntime } from "@elizaos/core";
 import { describe, expect, it } from "vitest";
-import { stageOneEvent } from "./__tests__/planner-fixtures.ts";
+import {
+  plannerToolCall,
+  stageOneEvent,
+} from "./__tests__/planner-fixtures.ts";
 import { runPlannerLoop } from "./planner-loop.ts";
 
 function restoreScopes(params: unknown): unknown {
@@ -54,29 +53,11 @@ describe("RESTORE_CONTEXT scope exposure", () => {
         offered.push(restoreScopes(params));
         if (offered.length > 2) throw new Error("Unexpected extra model call");
         return offered.length === 1
-          ? {
-              text: "",
-              toolCalls: [
-                {
-                  id: "restore-providers",
-                  name: "RESTORE_CONTEXT",
-                  arguments: {
-                    scope: "providers",
-                    reason: "Need the complete FACTS references.",
-                  },
-                },
-              ],
-            }
-          : {
-              text: "",
-              toolCalls: [
-                {
-                  id: "reply",
-                  name: "REPLY",
-                  arguments: { text: "checked." },
-                },
-              ],
-            };
+          ? plannerToolCall("RESTORE_CONTEXT", {
+              scope: "providers",
+              reason: "Need the complete FACTS references.",
+            })
+          : plannerToolCall("REPLY", { text: "checked." });
       },
     };
     await runPlannerLoop({

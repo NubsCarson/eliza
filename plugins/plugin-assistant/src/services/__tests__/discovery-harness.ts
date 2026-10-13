@@ -11,15 +11,13 @@ import { createPlannerToolDiscoveryAction } from "../message/tool-discovery.ts";
 export function discoveryHarness(
   catalog: Action[],
   turn: Memory,
-  options: Omit<
-    NonNullable<Parameters<typeof createPlannerToolDiscoveryAction>[3]>,
-    "exposedToolNames"
-  > & {
+  options: {
+    taskIntents?: readonly string[];
     /** The planner's tool list; a load appends the tools it adds. */
     exposed?: string[];
   } = {},
 ) {
-  const { exposed, ...discoveryOptions } = options;
+  const { exposed, taskIntents } = options;
   const loads: string[][] = [];
   const discovery = createPlannerToolDiscoveryAction(
     catalog,
@@ -31,7 +29,7 @@ export function discoveryHarness(
     },
     async () => catalog,
     {
-      ...discoveryOptions,
+      taskIntents,
       ...(exposed && { exposedToolNames: () => [...exposed] }),
     },
   );

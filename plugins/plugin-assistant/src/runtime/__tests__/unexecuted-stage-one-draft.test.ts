@@ -8,7 +8,7 @@ import {
 } from "@elizaos/core";
 import { describe, expect, it } from "vitest";
 import { runPlannerLoop } from "../planner-loop";
-import { stageOneEvent } from "./planner-fixtures";
+import { plannerToolCall, stageOneEvent } from "./planner-fixtures";
 
 const DRAFT = "There is nothing to cancel.";
 
@@ -45,33 +45,15 @@ async function runDraftTurn(
       useModel: async () => {
         order.push("planner");
         return ++plannerCalls === 1
-          ? {
-              text: "",
-              toolCalls: [
-                {
-                  id: "cancel",
-                  name: "OWNER_REMINDERS",
-                  arguments: {
-                    action: "cancel",
-                    title: "bill",
-                    eliza_turn_scope: "final",
-                  },
-                },
-              ],
-            }
-          : {
-              text: "",
-              toolCalls: [
-                {
-                  id: "reply",
-                  name: "REPLY",
-                  arguments: {
-                    text: "Cancelled the bill reminder.",
-                    eliza_turn_scope: "final",
-                  },
-                },
-              ],
-            };
+          ? plannerToolCall("OWNER_REMINDERS", {
+              action: "cancel",
+              title: "bill",
+              eliza_turn_scope: "final",
+            })
+          : plannerToolCall("REPLY", {
+              text: "Cancelled the bill reminder.",
+              eliza_turn_scope: "final",
+            });
       },
     },
     context,

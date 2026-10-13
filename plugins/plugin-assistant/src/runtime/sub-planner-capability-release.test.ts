@@ -24,6 +24,7 @@ import {
   buildV5ExecutorContext,
   subPlannerResultToPlannerToolResult,
 } from "../services/message/planned-tool.ts";
+import { plannerToolCall } from "./__tests__/planner-fixtures.ts";
 import {
   type PlannerRuntime,
   type PlannerToolCall,
@@ -95,20 +96,6 @@ function toolNames(params: unknown): string[] {
   return tools.map((tool) => tool.name ?? "");
 }
 
-function call(name: string, args: Record<string, unknown>, scope: string) {
-  return {
-    text: "",
-    toolCalls: [
-      {
-        id: `${name}-call`,
-        name,
-        arguments: { ...args, eliza_turn_scope: scope },
-      },
-    ],
-    usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
-  };
-}
-
 const unavailable: ActionResult = {
   success: false,
   text: 'Browser action failed: No browser target is available for subaction "navigate".',
@@ -140,15 +127,21 @@ function harness() {
       }
       if (surfaces.length > 3) throw new Error("Unexpected extra model call");
       if (!names.includes("WEB_FETCH")) {
-        return call(
-          "BROWSER",
-          { action: "navigate", url: RELEASES_URL },
-          "more_work_pending",
-        );
+        return plannerToolCall("BROWSER", {
+          action: "navigate",
+          url: RELEASES_URL,
+          eliza_turn_scope: "more_work_pending",
+        });
       }
       return surfaces.length === 1
-        ? call("BROWSER", { url: RELEASES_URL }, "final")
-        : call("WEB_FETCH", { url: RELEASES_URL }, "final");
+        ? plannerToolCall("BROWSER", {
+            url: RELEASES_URL,
+            eliza_turn_scope: "final",
+          })
+        : plannerToolCall("WEB_FETCH", {
+            url: RELEASES_URL,
+            eliza_turn_scope: "final",
+          });
     }),
   };
   const executorCtx = buildV5ExecutorContext({

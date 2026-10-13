@@ -8,7 +8,7 @@ import {
   stage1Response,
   useModelCalls,
 } from "../../__tests__/stage1/fixtures.js";
-import { ACCEPTED_SPAWN_RECEIPT } from "../../runtime/__tests__/receipts";
+import { ACCEPTED_SPAWN_RECEIPT } from "../../runtime/__tests__/planner-fixtures";
 
 describe("accepted async handoff through the message pipeline", () => {
   it("delivers the held Stage-1 ack with one planner call", async () => {

@@ -151,7 +151,10 @@ async function execute(runtime: AgentRuntime, task: Task) {
     throw error;
   }
 }
-/** Run queued memory jobs until none remain. */
+/**
+ * Run queued memory jobs until none remain; 64 rounds is far above any test's
+ * job count, so hitting it means a requeue loop rather than a hang.
+ */
 async function drain(runtime: AgentRuntime) {
   const results: unknown[] = [];
   for (let round = 0; round < 64; round += 1) {
@@ -160,6 +163,31 @@ async function drain(runtime: AgentRuntime) {
     results.push(await execute(runtime, task));
   }
   throw new Error("Memory jobs did not settle");
+}
+/**
+ * Size the evidence page budget so each stored room message fills one page;
+ * returns those messages.
+ */
+async function onePagePerMessage(
+  runtime: AgentRuntime,
+  roomId: Memory["roomId"],
+) {
+  const stored = await runtime.getMemories({
+    tableName: "messages",
+    roomId,
+    unique: false,
+    includeEmbedding: false,
+  });
+  const budget =
+    Math.max(
+      ...stored.map(
+        (row) => new TextEncoder().encode(JSON.stringify(row)).byteLength,
+      ),
+    ) + 1;
+  vi.spyOn(runtime, "getSetting").mockImplementation((key) =>
+    key === "MEMORY_EVIDENCE_BATCH_BYTES" ? String(budget) : null,
+  );
+  return stored;
 }
 
 function retentionAnswer(
@@ -506,21 +534,7 @@ describe("durable background memory", () => {
       { ...message, id: stringToUuid("credit-outage-earlier"), createdAt: 5 },
       "messages",
     );
-    const stored = await runtime.getMemories({
-      tableName: "messages",
-      roomId: message.roomId,
-      unique: false,
-      includeEmbedding: false,
-    });
-    const budget =
-      Math.max(
-        ...stored.map(
-          (row) => new TextEncoder().encode(JSON.stringify(row)).byteLength,
-        ),
-      ) + 1;
-    vi.spyOn(runtime, "getSetting").mockImplementation((key) =>
-      key === "MEMORY_EVIDENCE_BATCH_BYTES" ? String(budget) : null,
-    );
+    await onePagePerMessage(runtime, message.roomId);
     const process = vi.fn(async () => undefined);
     runtime.registerEvaluator(evaluator(process));
     // One more than the worker's maxFailures: parking must not auto-pause.
@@ -1633,21 +1647,7 @@ describe("durable background memory", () => {
         },
       };
       await runtime.upsertMemory(old, "messages");
-      const stored = await runtime.getMemories({
-        tableName: "messages",
-        roomId: message.roomId,
-        unique: false,
-        includeEmbedding: false,
-      });
-      const budget =
-        Math.max(
-          ...stored.map(
-            (row) => new TextEncoder().encode(JSON.stringify(row)).byteLength,
-          ),
-        ) + 1;
-      vi.spyOn(runtime, "getSetting").mockImplementation((key) =>
-        key === "MEMORY_EVIDENCE_BATCH_BYTES" ? String(budget) : null,
-      );
+      await onePagePerMessage(runtime, message.roomId);
       runtime.registerEvaluator({ ...evaluator(), inputScope });
       runtime.useModel = vi.fn(
         async () => '{"memory":{"ok":true}}',
@@ -1722,21 +1722,7 @@ describe("durable background memory", () => {
       content: { text: "The complete next source, with its detail intact." },
     };
     await runtime.upsertMemory(next, "messages");
-    const stored = await runtime.getMemories({
-      tableName: "messages",
-      roomId: message.roomId,
-      unique: false,
-      includeEmbedding: false,
-    });
-    const budget =
-      Math.max(
-        ...stored.map(
-          (row) => new TextEncoder().encode(JSON.stringify(row)).byteLength,
-        ),
-      ) + 1;
-    vi.spyOn(runtime, "getSetting").mockImplementation((key) =>
-      key === "MEMORY_EVIDENCE_BATCH_BYTES" ? String(budget) : null,
-    );
+    await onePagePerMessage(runtime, message.roomId);
     runtime.registerEvaluator(lane("lag"));
     await service.enqueue(next, state, { phase: "post_turn" });
     const task = await job(runtime);
@@ -1811,21 +1797,7 @@ describe("durable background memory", () => {
         },
         "messages",
       );
-    const stored = await runtime.getMemories({
-      tableName: "messages",
-      roomId: message.roomId,
-      unique: false,
-      includeEmbedding: false,
-    });
-    const budget =
-      Math.max(
-        ...stored.map(
-          (row) => new TextEncoder().encode(JSON.stringify(row)).byteLength,
-        ),
-      ) + 1;
-    vi.spyOn(runtime, "getSetting").mockImplementation((key) =>
-      key === "MEMORY_EVIDENCE_BATCH_BYTES" ? String(budget) : null,
-    );
+    await onePagePerMessage(runtime, message.roomId);
     runtime.registerEvaluator(factMemoryEvaluator);
     runtime.useModel = vi.fn(async () =>
       JSON.stringify({
@@ -1880,21 +1852,7 @@ describe("durable background memory", () => {
         record(`room-lane-history:${i}`, i),
         "messages",
       );
-    const stored = await runtime.getMemories({
-      tableName: "messages",
-      roomId: message.roomId,
-      unique: false,
-      includeEmbedding: false,
-    });
-    const budget =
-      Math.max(
-        ...stored.map(
-          (row) => new TextEncoder().encode(JSON.stringify(row)).byteLength,
-        ),
-      ) + 1;
-    vi.spyOn(runtime, "getSetting").mockImplementation((key) =>
-      key === "MEMORY_EVIDENCE_BATCH_BYTES" ? String(budget) : null,
-    );
+    await onePagePerMessage(runtime, message.roomId);
     runtime.registerEvaluator(relationshipEvaluator);
     runtime.registerEvaluator(successEvaluator);
     const prompts: string[] = [];
@@ -2222,22 +2180,7 @@ describe("durable background memory", () => {
     }));
     for (const source of earlier)
       await runtime.upsertMemory(source, "messages");
-    const stored = await runtime.getMemories({
-      tableName: "messages",
-      roomId: message.roomId,
-      unique: false,
-      includeEmbedding: false,
-      orderDirection: "asc",
-    });
-    const budget =
-      Math.max(
-        ...stored.map(
-          (row) => new TextEncoder().encode(JSON.stringify(row)).byteLength,
-        ),
-      ) + 1;
-    vi.spyOn(runtime, "getSetting").mockImplementation((key) =>
-      key === "MEMORY_EVIDENCE_BATCH_BYTES" ? String(budget) : null,
-    );
+    const stored = await onePagePerMessage(runtime, message.roomId);
     const observed: Memory[] = [];
     const item = evaluator();
     item.processors = [
@@ -2285,22 +2228,7 @@ describe("durable background memory", () => {
         },
       };
       await runtime.upsertMemory(earlier, "messages");
-      const stored = await runtime.getMemories({
-        tableName: "messages",
-        roomId: message.roomId,
-        unique: false,
-        includeEmbedding: false,
-        orderDirection: "asc",
-      });
-      const budget =
-        Math.max(
-          ...stored.map(
-            (row) => new TextEncoder().encode(JSON.stringify(row)).byteLength,
-          ),
-        ) + 1;
-      vi.spyOn(runtime, "getSetting").mockImplementation((key) =>
-        key === "MEMORY_EVIDENCE_BATCH_BYTES" ? String(budget) : null,
-      );
+      await onePagePerMessage(runtime, message.roomId);
       const transport = { reply: "REFERENCE_RECOVERY_CANARY".repeat(10_000) };
       if (recoveryCarrier)
         await runtime.updateMemory({
@@ -2881,36 +2809,33 @@ describe("source mutations past the evidence frontier", () => {
       roomScans.mock.calls.some(([params]) => params.roomId === turn.roomId);
     return { runtime, message, scanned };
   }
-  const later = (name: string, createdAt: number, agentId: Memory["agentId"]) =>
-    ({
-      ...turn,
-      agentId,
-      id: stringToUuid(`frontier-${name}`),
-      createdAt,
-      content: { text: `A ${name} message.` },
-    }) as Memory;
+  const later = (name: string) => ({
+    ...turn,
+    id: stringToUuid(`frontier-${name}`),
+    createdAt: 20,
+    content: { text: `A ${name} message.` },
+  });
 
   it("rewrites a source no background capture has seen without scanning the room", async () => {
     const { runtime, scanned } = await capturedRoom();
-    const fresh = later("fresh", 20, runtime.agentId);
+    const fresh = later("fresh");
     await runtime.upsertMemory(fresh, "messages");
     await runtime.updateMemory({
-      id: fresh.id as NonNullable<Memory["id"]>,
+      id: fresh.id,
       content: { text: "<envelope>A fresh message.</envelope>" },
     });
     expect(scanned()).toBe(false);
     expect(await runtime.getTasksByName("POST_TURN_MEMORY")).toHaveLength(0);
-    expect(
-      (await runtime.getMemoryById(fresh.id as NonNullable<Memory["id"]>))
-        ?.content.text,
-    ).toBe("<envelope>A fresh message.</envelope>");
+    expect((await runtime.getMemoryById(fresh.id))?.content.text).toBe(
+      "<envelope>A fresh message.</envelope>",
+    );
   });
 
   it("wakes the owner of a newer source a capture already took into its journal", async () => {
-    const early = later("captured", 20, undefined);
+    const early = later("captured");
     const { runtime, message } = await capturedRoom([early]);
     await runtime.updateMemory({
-      id: early.id as NonNullable<Memory["id"]>,
+      id: early.id,
       content: { text: "A rewritten captured message." },
     });
     expect(

@@ -1,7 +1,8 @@
 /** A planner REPLY that cites a committed receipt keeps that receipt as its proof. */
-import type { EffectReceipt, JsonValue } from "@elizaos/core";
+import type { EffectReceipt } from "@elizaos/core";
 import { describe, expect, it } from "vitest";
 import { runPlannerLoop } from "../planner-loop";
+import { plannerToolCall } from "./planner-fixtures";
 
 const receiptId = "lifeops.owner.update:reminder-1";
 
@@ -29,14 +30,6 @@ describe("planner REPLY receipt citations", () => {
     "binds the planner's %s REPLY citation to the exact receipt",
     async (kind) => {
       let plans = 0;
-      const call = (
-        id: string,
-        name: string,
-        args: Record<string, JsonValue>,
-      ) => ({
-        text: "",
-        toolCalls: [{ id, name, arguments: args }],
-      });
       const result = await runPlannerLoop({
         context: { id: "reminder-cancel", events: [] },
         tools: [
@@ -44,22 +37,21 @@ describe("planner REPLY receipt citations", () => {
           { name: "OWNER_REMINDERS" },
         ],
         runtime: {
-          redactSecrets: (text) => text,
           useModel: async () => {
             plans++;
             const pending = { eliza_turn_scope: "more_work_pending" };
             if (plans === 1)
-              return call("cancel", "OWNER_REMINDERS_CANCEL", {
+              return plannerToolCall("OWNER_REMINDERS_CANCEL", {
                 target: "sample reminder",
                 ...pending,
               });
             // The terminal REPLY follows the committed cancel with no verdict.
             if (plans === 2 && kind === "released")
-              return call("list", "OWNER_REMINDERS", {
+              return plannerToolCall("OWNER_REMINDERS", {
                 action: "list",
                 ...pending,
               });
-            return call("reply", "REPLY", {
+            return plannerToolCall("REPLY", {
               text: "Cancelled the sample reminder.",
               effectReceiptIds: [receiptId],
               eliza_turn_scope: "final",

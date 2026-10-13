@@ -8,8 +8,11 @@ import type { PlannerToolResult } from "@elizaos/core";
 import { describe, expect, it } from "vitest";
 import { runPlannerLoop } from "../planner-loop";
 import { runSubPlanner } from "../sub-planner";
-import { stageOneEvent } from "./planner-fixtures";
-import { ACCEPTED_SPAWN_RECEIPT } from "./receipts";
+import {
+  ACCEPTED_SPAWN_RECEIPT,
+  plannerToolCall,
+  stageOneEvent,
+} from "./planner-fixtures";
 
 const DRAFT = "Starting the build now; the link follows when it is ready.";
 const SYNTHESIZED = "The build is running in the background.";
@@ -34,19 +37,10 @@ async function runSpawnTurn(options: {
       useModel: async (modelType: unknown) => {
         calls.push(String(modelType));
         if (calls.length === 1)
-          return {
-            text: "",
-            toolCalls: [
-              {
-                id: "spawn",
-                name: "TASKS_SPAWN_AGENT",
-                arguments: {
-                  task: "Build a small demo page.",
-                  eliza_turn_scope: "final",
-                },
-              },
-            ],
-          };
+          return plannerToolCall("TASKS_SPAWN_AGENT", {
+            task: "Build a small demo page.",
+            eliza_turn_scope: "final",
+          });
         if (calls.length === 2)
           // The forced no-tools synthesis pass.
           return JSON.stringify({

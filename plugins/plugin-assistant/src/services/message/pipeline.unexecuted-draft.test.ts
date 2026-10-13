@@ -45,9 +45,12 @@ function failedPlanningTurn(intents: string[]) {
 
 describe("planner failure after a draft beside declared work", () => {
   it("fails the turn instead of delivering the unexecuted draft", async () => {
-    await expect(
-      failedPlanningTurn(["cancel the bill reminder"]).turn,
-    ).rejects.toThrow("Unexpected useModel call");
+    const { runtime, turn } = failedPlanningTurn(["cancel the bill reminder"]);
+    await expect(turn).rejects.toThrow("Unexpected useModel call");
+    expect(useModelCalls(runtime).map(([type]) => type)).toEqual([
+      ModelType.RESPONSE_HANDLER,
+      ModelType.ACTION_PLANNER,
+    ]);
   });
 
   it("still degrades to a complete answer that declared no work", async () => {
