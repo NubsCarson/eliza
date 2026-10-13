@@ -9,8 +9,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
-  activateDeferredChildStep,
   type AgentRuntime,
+  activateDeferredChildStep,
   assertActiveTrajectoryForLlmCall,
   type ContextObject,
   ElizaError,
