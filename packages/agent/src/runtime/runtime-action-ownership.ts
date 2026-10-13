@@ -1,5 +1,7 @@
 /**
- * Resolves the agent host's intentional action ownership overlaps without
+ * Action-registry checks for the agent host. Core keys its action registry by
+ * exact name, so these checks match names the same way. The host registers a
+ * fallback action only when no loaded plugin owns that name, without
  * weakening core's warning policy for unrelated plugins that claim the same
  * action name.
  */
@@ -7,14 +9,19 @@ import type { Action, IAgentRuntime } from "@elizaos/core";
 
 type ActionRegistryRuntime = Pick<IAgentRuntime, "actions" | "registerAction">;
 
+export function hasActionNamed(
+  runtime: Pick<IAgentRuntime, "actions">,
+  name: string,
+): boolean {
+  return runtime.actions.some((action) => action.name === name);
+}
+
 /** Register a host fallback action only when no loaded plugin already owns it. */
 export function registerFallbackActionIfAbsent(
   runtime: ActionRegistryRuntime,
   action: Action,
 ): boolean {
-  if (runtime.actions.some((registered) => registered.name === action.name)) {
-    return false;
-  }
+  if (hasActionNamed(runtime, action.name)) return false;
   runtime.registerAction(action);
   return true;
 }
