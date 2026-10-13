@@ -12,7 +12,7 @@ import type {
   WorkspaceFinalization,
   WorkspaceService,
 } from "git-workspace-service";
-import { hardenedGitSpawn } from "./workspace-diff.js";
+import { hardenedGitSpawn } from "./hardened-git.js";
 import type {
   CommitOptions,
   PROptions,

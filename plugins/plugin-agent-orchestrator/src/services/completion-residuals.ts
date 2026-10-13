@@ -24,11 +24,11 @@
  */
 import { spawnSync } from "node:child_process";
 import { statSync } from "node:fs";
+import { hardenedGitSpawn } from "./hardened-git.js";
 import {
   type OrchestratorOwnedArtifact,
   ownedArtifactStillMatches,
 } from "./orchestrator-artifact-ownership.js";
-import { hardenedGitSpawn } from "./workspace-diff.js";
 
 const GIT_TIMEOUT_MS = 10_000;
 const GIT_MAX_BUFFER = 8 * 1024 * 1024;

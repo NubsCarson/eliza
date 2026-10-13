@@ -101,6 +101,7 @@ import {
   reviewDiff,
   summarizeDiffGate,
 } from "./diff-review-gate.js";
+import { GIT_ALLOWED_PROTOCOLS } from "./hardened-git.js";
 import type {
   OrchestratorTaskDocument,
   OrchestratorTaskSession,
@@ -110,10 +111,7 @@ import {
   assertSafeGitRemote,
   normalizeRepositoryInput,
 } from "./repo-input.js";
-import {
-  capturePrGateChangeSet,
-  GIT_ALLOWED_PROTOCOLS,
-} from "./workspace-diff.js";
+import { capturePrGateChangeSet } from "./workspace-diff.js";
 import {
   commit as gitCommit,
   createPR as gitCreatePR,

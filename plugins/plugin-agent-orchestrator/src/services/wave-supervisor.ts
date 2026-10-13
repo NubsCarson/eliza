@@ -22,10 +22,10 @@ import {
   requireConfirmedSendHandlerDelivery,
   Service,
 } from "@elizaos/core";
+import { hardenedGitSpawn } from "./hardened-git.js";
 import type { TaskThreadDetailDto } from "./orchestrator-task-mapper.js";
 import type { CreateTaskInput } from "./orchestrator-task-types.js";
 import { OWNER_REQUESTED_METADATA_KEY } from "./task-policy.js";
-import { hardenedGitSpawn } from "./workspace-diff.js";
 import { parseOwnerRepo } from "./workspace-github.js";
 import { preserveRegisteredWorkspace } from "./workspace-lifecycle.js";
 import type { WorkspaceRegistry } from "./workspace-registry.js";
