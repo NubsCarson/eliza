@@ -111,10 +111,6 @@ import {
   getZonedDateParts,
 } from "../lifeops/time.js";
 import {
-  normalizeLifeInputText,
-  normalizeTitle,
-} from "../lifeops/title-match.js";
-import {
   extractGoalCreatePlanWithLlm,
   extractGoalUpdatePlanWithLlm,
   mergeGoalMetadataWithGrounding,
@@ -831,6 +827,13 @@ function requestedOwnership(domain?: LifeOpsDomain) {
   return { domain: "user_lifeops" as const, subjectType: "owner" as const };
 }
 
+function normalizeLifeInputText(value: string): string {
+  return value
+    .replace(/[\u00a0\u1680\u2000-\u200b\u202f\u205f\u3000]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function extractPrimaryLifeInputText(value: string): string {
   const startMarker = "<<<EXTERNAL_UNTRUSTED_CONTENT>>>";
   const endMarker = "<<<END_EXTERNAL_UNTRUSTED_CONTENT>>>";
@@ -845,6 +848,10 @@ function extractPrimaryLifeInputText(value: string): string {
   const delimiter = block.lastIndexOf("\n---");
   const payload = (delimiter >= 0 ? block.slice(delimiter + 4) : block).trim();
   return payload.length > 0 ? payload : value;
+}
+
+function normalizeTitle(value: string): string {
+  return normalizeLifeInputText(value).toLowerCase();
 }
 
 function goalSuccessCriteriaLooksConcrete(
@@ -865,7 +872,7 @@ function goalSuccessCriteriaLooksConcrete(
 }
 
 function ownerTextHasConcreteGoalCriteria(value: string): boolean {
-  const text = normalizeLifeInputText(value).toLowerCase();
+  const text = normalizeTitle(value);
   return (
     /(?:\$|€|£)\s*\d/.test(text) ||
     /\b\d+\s*(?:x|times?|sessions?|blocks?|minutes?|mins?|hours?|days?|weeks?|months?|years?|percent|%)\b/.test(
@@ -6079,10 +6086,10 @@ async function runLifeOperationHandlerInner(
       };
     }
 
-    // A missing update target is evidence for the turn's final reply, not a
-    // verbatim line: the persona voices it.
-    const updateTargetNotFound = async (
-      kind: LifeKind,
+    // A missing target, whatever the operation, is evidence for the turn's
+    // final reply, not a verbatim line: the persona voices it.
+    const targetNotFound = async (
+      fallback: string,
     ): Promise<PendingLifeActionResult> => ({
       success: false,
       text: await renderLifeActionReply({
@@ -6091,12 +6098,9 @@ async function runLifeOperationHandlerInner(
         state,
         intent,
         scenario: "reply_only",
-        fallback:
-          kind === "goal"
-            ? "I could not find that goal to update."
-            : "I could not find that item to update.",
+        fallback,
         context: {
-          reason: "update_target_not_found",
+          reason: "target_not_found",
           target: targetName ?? null,
         },
       }),
@@ -6115,37 +6119,41 @@ async function runLifeOperationHandlerInner(
     // carried here as data.
     const ambiguousTarget = async (
       ambiguousCandidates: string[],
-      question = "which one?",
-      context: Record<string, unknown> = {},
-    ): Promise<PendingLifeActionResult> => ({
-      success: false,
-      text: await renderLifeActionReply({
-        runtime,
-        message,
-        state,
-        intent,
-        scenario: "reply_only",
-        fallback: `Multiple items match — ${question}\n${ambiguousCandidates.map((title) => `  - ${title}`).join("\n")}`,
-        context: {
-          reason: "ambiguous_target",
-          target: targetName ?? null,
-          candidates: ambiguousCandidates,
-          ...context,
-        },
-      }),
-      values: {
+      timeZoneNeededFor?: string,
+    ): Promise<PendingLifeActionResult> => {
+      const question = timeZoneNeededFor
+        ? `which reminder do you mean, and what timezone should I use for ${timeZoneNeededFor}?`
+        : "which one?";
+      return {
         success: false,
-        error: "LIFEOPS_TARGET_AMBIGUOUS",
-      },
-      data: {
-        actionName: ownerSurfaceActionName,
-        error: "LIFEOPS_TARGET_AMBIGUOUS",
-        target: targetName ?? null,
-        ambiguousCandidates,
-        // A settled ambiguous lookup must not run again with the same arguments.
-        retryable: false,
-      },
-    });
+        text: await renderLifeActionReply({
+          runtime,
+          message,
+          state,
+          intent,
+          scenario: "reply_only",
+          fallback: `Multiple items match — ${question}\n${ambiguousCandidates.map((title) => `  - ${title}`).join("\n")}`,
+          context: {
+            reason: "ambiguous_target",
+            target: targetName ?? null,
+            candidates: ambiguousCandidates,
+            ...(timeZoneNeededFor ? { timeZoneNeededFor } : {}),
+          },
+        }),
+        values: {
+          success: false,
+          error: "LIFEOPS_TARGET_AMBIGUOUS",
+        },
+        data: {
+          actionName: ownerSurfaceActionName,
+          error: "LIFEOPS_TARGET_AMBIGUOUS",
+          target: targetName ?? null,
+          ambiguousCandidates,
+          // A settled ambiguous lookup must not run again with the same arguments.
+          retryable: false,
+        },
+      };
+    };
 
     if (internalOp === "update_definition") {
       const requestedTime = detailString(details, "time");
@@ -6162,7 +6170,7 @@ async function runLifeOperationHandlerInner(
           archiveOnlyReminder,
         );
       if (!target && ambiguousCandidates.length === 0) {
-        return updateTargetNotFound("definition");
+        return targetNotFound("I could not find that item to update.");
       }
       if (!target)
         return ambiguousCandidates.some((title) =>
@@ -6172,11 +6180,7 @@ async function runLifeOperationHandlerInner(
         ) &&
           requestedTime !== undefined &&
           requestedTimeZone === null
-          ? ambiguousTarget(
-              ambiguousCandidates,
-              `which reminder do you mean, and what timezone should I use for ${requestedTime}?`,
-              { timeZoneNeededFor: requestedTime },
-            )
+          ? ambiguousTarget(ambiguousCandidates, requestedTime)
           : ambiguousTarget(ambiguousCandidates);
       if (archiveOnlyReminder) {
         const updated = await service.updateDefinition(target.definition.id, {
@@ -6394,7 +6398,8 @@ async function runLifeOperationHandlerInner(
 
     if (internalOp === "update_goal") {
       const target = await resolveGoal(service, targetName, domain);
-      if (!target) return updateTargetNotFound("goal");
+      if (!target)
+        return targetNotFound("I could not find that goal to update.");
       const request: UpdateLifeOpsGoalRequest = {
         ownership,
         title: params.title !== target.goal.title ? params.title : undefined,
@@ -6601,12 +6606,11 @@ async function runLifeOperationHandlerInner(
               retryable: true,
             },
           };
+        if (ambiguousCandidates.length === 0)
+          return targetNotFound("I could not find that item to delete.");
         return {
           success: false,
-          text:
-            ambiguousCandidates.length > 0
-              ? `I found ${ambiguousCandidates.length === 1 ? "a similarly named item" : "similarly named items"} but not an exact match — delete ${ambiguousCandidates.length === 1 ? "it" : "which one"}?\n${ambiguousCandidates.map((title) => `  - ${title}`).join("\n")}`
-              : "I could not find that item to delete.",
+          text: `I found ${ambiguousCandidates.length === 1 ? "a similarly named item" : "similarly named items"} but not an exact match — delete ${ambiguousCandidates.length === 1 ? "it" : "which one"}?\n${ambiguousCandidates.map((title) => `  - ${title}`).join("\n")}`,
         };
       }
       await service.deleteDefinition(target.definition.id);
@@ -6664,10 +6668,7 @@ async function runLifeOperationHandlerInner(
       }
       const target = await resolveGoal(service, targetName, domain);
       if (!target)
-        return {
-          success: false,
-          text: "I could not find that goal to delete.",
-        };
+        return targetNotFound("I could not find that goal to delete.");
       await service.deleteGoal(target.goal.id);
       const fallback = `Deleted goal "${target.goal.title}".`;
       return {
@@ -6734,10 +6735,9 @@ async function runLifeOperationHandlerInner(
         };
       }
       if (internalOp === "reopen_definition")
-        return {
-          success: false,
-          text: "I could not find that completed undated todo to reopen.",
-        };
+        return targetNotFound(
+          "I could not find that completed undated todo to reopen.",
+        );
     }
 
     if (internalOp === "complete_occurrence") {
@@ -6760,10 +6760,9 @@ async function runLifeOperationHandlerInner(
           if (ambiguousCandidates.length > 0) {
             return ambiguousTarget(ambiguousCandidates);
           }
-          return {
-            success: false,
-            text: "I could not find that active item to complete.",
-          };
+          return targetNotFound(
+            "I could not find that active item to complete.",
+          );
         }
         resolvedTargetId = target.id;
       }
@@ -6856,10 +6855,7 @@ async function runLifeOperationHandlerInner(
         if (ambiguousCandidates.length > 0) {
           return ambiguousTarget(ambiguousCandidates);
         }
-        return {
-          success: false,
-          text: "I could not find that active item to skip.",
-        };
+        return targetNotFound("I could not find that active item to skip.");
       }
       const skipped = await service.skipOccurrence(target.id);
       const fallback = `Skipped "${skipped.title}".`;
@@ -6904,10 +6900,7 @@ async function runLifeOperationHandlerInner(
           if (ambiguousCandidates.length > 0) {
             return ambiguousTarget(ambiguousCandidates);
           }
-          return {
-            success: false,
-            text: "I could not find that active item to snooze.",
-          };
+          return targetNotFound("I could not find that active item to snooze.");
         }
         resolvedTargetId = target.id;
       }
