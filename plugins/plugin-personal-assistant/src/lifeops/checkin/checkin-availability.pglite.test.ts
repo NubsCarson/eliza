@@ -396,15 +396,32 @@ describe("check-in source availability and generation failures", () => {
   });
 
   it.each([
-    { ownerTimezone: "America/Los_Angeles", configuredTimezone: "Asia/Tokyo" },
-    { ownerTimezone: undefined, configuredTimezone: "America/Los_Angeles" },
+    {
+      ownerTimezone: "America/Los_Angeles",
+      defaultTimezone: undefined,
+      configuredTimezone: "Asia/Tokyo",
+    },
+    {
+      ownerTimezone: undefined,
+      defaultTimezone: undefined,
+      configuredTimezone: "America/Los_Angeles",
+    },
+    {
+      ownerTimezone: undefined,
+      defaultTimezone: "America/Los_Angeles",
+      configuredTimezone: "Europe/London",
+    },
   ])(
-    "composes the scheduled brief with owner zone $ownerTimezone before configured zone $configuredTimezone",
-    async ({ ownerTimezone, configuredTimezone }) => {
+    "composes the scheduled brief with owner zone $ownerTimezone, then scheduling zone $defaultTimezone, then configured zone $configuredTimezone",
+    async ({ ownerTimezone, defaultTimezone, configuredTimezone }) => {
       vi.stubEnv("TZ", "UTC");
       const now = new Date("2026-10-02T18:30:00.000Z");
       runtime.getSetting = (key) =>
-        key === "TIMEZONE" ? configuredTimezone : undefined;
+        key === "DEFAULT_TIMEZONE"
+          ? defaultTimezone
+          : key === "TIMEZONE"
+            ? configuredTimezone
+            : undefined;
       if (ownerTimezone) {
         await resolveOwnerFactStore(runtime).update(
           { timezone: ownerTimezone },

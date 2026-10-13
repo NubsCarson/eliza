@@ -930,8 +930,10 @@ function formatToolCallForHuman(tc: AcpToolCall | undefined): string {
  * `_runServiceStart` awaits `runtime.initPromise` (which only resolves after
  * all plugin.init() complete). The fire-and-forget chain in init() schedules
  * us for after that promise settles.
+ *
+ * Exported for unit tests; not part of the plugin's public API contract.
  */
-function registerProgressHook(runtime: IAgentRuntime): () => void {
+export function registerProgressHook(runtime: IAgentRuntime): () => void {
   const acp = runtime.getService<AcpService>(AcpService.serviceType);
   runtime.logger?.debug?.(
     { src: "@elizaos/plugin-agent-orchestrator" },

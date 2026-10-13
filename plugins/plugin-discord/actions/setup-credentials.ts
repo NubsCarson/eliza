@@ -15,7 +15,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { ElizaError, logger } from "@elizaos/core";
+import { ElizaError, isJsonContentType, logger } from "@elizaos/core";
 
 export interface CredentialPreset {
 	name: string;
@@ -72,14 +72,6 @@ class CredentialInputError extends ElizaError {
 			severity: "fatal",
 		});
 	}
-}
-
-function isJsonContentType(contentType: string | null): boolean {
-	if (!contentType) return false;
-	const mediaType = contentType.split(";", 1)[0]?.trim().toLowerCase();
-	return (
-		mediaType === "application/json" || mediaType?.endsWith("+json") === true
-	);
 }
 
 function parseContentLength(value: string | null): number | null {

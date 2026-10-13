@@ -36,6 +36,7 @@ import {
 } from "@elizaos/core";
 import { composePrompt } from "@elizaos/plugin-assistant/text/template-rendering";
 import { observationExtractionTemplate } from "./observation-prompt.js";
+import { hasActionNamed } from "./runtime-action-ownership.js";
 
 export { asRecord };
 // ---------------------------------------------------------------------------
@@ -342,15 +343,6 @@ export function enrichTrajectoryLlmCall<T extends Record<string, unknown>>(
     ...(stepType ? { stepType } : {}),
     ...(tags.length > 0 ? { tags } : {}),
   };
-}
-export function hasActionNamed(runtime: IAgentRuntime, name: string): boolean {
-  const actions = runtime.actions;
-  if (!Array.isArray(actions)) return false;
-  const target = name.trim().toUpperCase();
-  return actions.some((action) => {
-    const actionName = action.name.trim().toUpperCase();
-    return actionName === target;
-  });
 }
 export function readRecordValue(
   record: Record<string, unknown>,

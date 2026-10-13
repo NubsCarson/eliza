@@ -44,7 +44,7 @@ import {
   AUTONOMY_SERVICE_TYPE,
   resolveMessageTimeZone,
 } from "@elizaos/plugin-assistant";
-import { hasActionNamed } from "../runtime/trajectory-internals.ts";
+import { hasActionNamed } from "../runtime/runtime-action-ownership.ts";
 import {
   describeCronSchedule,
   describeIntervalMs,

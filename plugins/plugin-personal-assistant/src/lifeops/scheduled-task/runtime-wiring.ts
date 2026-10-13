@@ -612,7 +612,10 @@ export async function composeOwnerFacingScheduledTaskText(
     );
     const { LifeOpsService } = await import("../service.js");
     const assembled = await assembleMorningBrief(runtime, {
-      timezone: facts.timezone ?? resolveConfiguredTimeZone(runtime),
+      timezone:
+        facts.timezone ??
+        configuredDefaultTimeZone(runtime) ??
+        resolveConfiguredTimeZone(runtime),
       now,
       sources: new LifeOpsService(runtime),
     });
