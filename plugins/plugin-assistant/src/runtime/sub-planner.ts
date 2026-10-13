@@ -461,17 +461,15 @@ export async function runSubPlanner(
         rawResult,
         resolvedChildAction.name,
       );
-      const plannerResult = actionResultToPlannerToolResult(result, {
+      return actionResultToPlannerToolResult(result, {
         summary: summarizeActionResultForPlanner(
           resolvedChildAction,
           result,
           toolCall.params,
           params.runtime,
         ),
+        asyncHandoff: resolvedChildAction.asyncHandoff,
       });
-      if (resolvedChildAction.asyncHandoff === true)
-        plannerResult.asyncHandoff = true;
-      return plannerResult;
     },
   });
 }

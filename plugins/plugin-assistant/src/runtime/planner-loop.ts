@@ -10982,7 +10982,7 @@ function ensureToolCallId(
  */
 export function actionResultToPlannerToolResult(
   result: ActionResult,
-  options: { summary?: string } = {},
+  options: { summary?: string; asyncHandoff?: boolean } = {},
 ): PlannerToolResult {
   const data: Record<string, unknown> = {};
   if (result.data) {
@@ -11021,6 +11021,7 @@ export function actionResultToPlannerToolResult(
   if (options.summary) {
     plannerResult.summary = options.summary;
   }
+  if (options.asyncHandoff === true) plannerResult.asyncHandoff = true;
   return plannerResult;
 }
 

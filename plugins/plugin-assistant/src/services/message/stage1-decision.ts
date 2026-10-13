@@ -1061,24 +1061,24 @@ export async function generateStage1Decision(
         true,
       );
       Object.assign(args.state, refreshed);
+      const refreshedRole = await resolveStage1SenderRole(
+        args.runtime,
+        args.message,
+      );
       if (history || historyReadEvidence) {
-        const currentRole = await resolveStage1SenderRole(
-          args.runtime,
-          args.message,
-        );
-        if (currentRole !== senderRole) {
-          senderRole = currentRole;
+        if (refreshedRole !== senderRole) {
+          senderRole = refreshedRole;
           availableContexts = await listAvailableContextsForTurn(
             args.runtime,
             args.message,
             args.state,
-            currentRole,
+            refreshedRole,
           );
           responseHandlerFieldPrompt =
             await args.runtime.responseHandlerFieldRegistry.composePromptSlices(
               {
                 ...responseHandlerFieldContext,
-                senderRole: currentRole as ResponseHandlerSenderRole,
+                senderRole: refreshedRole as ResponseHandlerSenderRole,
               },
               fieldSelection,
             );
@@ -1101,10 +1101,6 @@ export async function generateStage1Decision(
           historyReadEvidence = undefined;
         }
       }
-      const refreshedRole = await resolveStage1SenderRole(
-        args.runtime,
-        args.message,
-      );
       // Every reference read rechecks admission, even without a history projection.
       // The refreshed role also owns the next native schema and field dispatch.
       if (refreshedRole !== senderRole) {

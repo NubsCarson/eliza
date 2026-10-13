@@ -2123,17 +2123,9 @@ export async function runV5MessageRuntimeStage1(
                 "Post-tool reply synthesis cannot execute another tool",
               );
             },
-            evaluate: ({
-              runtime: plannerRuntimeForEval,
-              context,
-              trajectory,
-              ...loopInputs
-            }) =>
+            evaluate: (loopInputs) =>
               runEvaluator({
                 ...loopInputs,
-                runtime: plannerRuntimeForEval,
-                context,
-                trajectory,
                 effects: evaluatorEffects,
                 recorder,
                 trajectoryId,
@@ -2342,18 +2334,10 @@ export async function runV5MessageRuntimeStage1(
               { tool: toolCall.name },
             );
           },
-          evaluate: ({
-            runtime: plannerRuntimeForEval,
-            context,
-            trajectory,
-            ...loopInputs
-          }) =>
+          evaluate: (loopInputs) =>
             timeInferenceSpan("evaluators:planner", () =>
               runEvaluator({
                 ...loopInputs,
-                runtime: plannerRuntimeForEval,
-                context,
-                trajectory,
                 effects: evaluatorEffects,
                 recorder,
                 trajectoryId,

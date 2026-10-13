@@ -407,8 +407,8 @@ export async function executeV5PlannedToolCall(
       dispatchCall.params,
       args.runtime,
     ),
+    asyncHandoff: action?.asyncHandoff,
   });
-  if (action?.asyncHandoff === true) plannerResult.asyncHandoff = true;
   const parentName = action ? promotedSubactionParent(action) : undefined;
   const parent = parentName
     ? args.runtime.actions.find((candidate) => candidate.name === parentName)

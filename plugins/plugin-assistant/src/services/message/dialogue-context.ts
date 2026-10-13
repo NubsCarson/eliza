@@ -110,7 +110,7 @@ export function priorDialogueContent(text: string, speaker?: string): string {
 
 /** A reply based on web reads names them after its text, so a later turn can
  * say where the answer came from instead of inventing a site. */
-export function webReadsNote(memory: Memory): string {
+function webReadsNote(memory: Memory): string {
   const reads = Array.isArray(memory.content.webSources)
     ? memory.content.webSources
     : [];

@@ -238,7 +238,6 @@ export function createPlannerToolDiscoveryAction(
             (typeof query !== "string" || !query.trim())) ||
           (contexts !== undefined &&
             (!Array.isArray(contexts) ||
-              contexts.length === 0 ||
               !contexts.every(
                 (context): context is string =>
                   typeof context === "string" && context.trim().length > 0,
