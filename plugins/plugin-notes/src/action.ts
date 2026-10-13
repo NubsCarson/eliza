@@ -388,7 +388,16 @@ export const notesAction: Action = {
         "NOTES_UNKNOWN_OP",
       );
     }
-    const op: NotesOp = parsed?.op ?? "list";
+    // A literal textEdit that names its note by noteId is an update whichever
+    // edit the umbrella call chose: patch itself takes target and changes.
+    const op: NotesOp =
+      parsed?.op === "patch" &&
+      params.target === undefined &&
+      params.changes === undefined &&
+      params.noteId !== undefined &&
+      params.textEdit !== undefined
+        ? "update"
+        : (parsed?.op ?? "list");
     const alternatives = readAlternatives(params, [
       "content",
       "text",
