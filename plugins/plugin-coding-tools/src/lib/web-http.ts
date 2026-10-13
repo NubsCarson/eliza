@@ -7,6 +7,7 @@
 import {
   fetchWithSsrfGuard,
   type GuardedFetchOptions,
+  isJsonContentType,
   type LookupFn,
   nodeLookupFn,
   nodePinnedFetch,
@@ -64,11 +65,6 @@ export interface GuardedTextHttpResult {
   contentType: string;
   text: string;
   truncated: false;
-}
-
-function isJsonContentType(contentType: string): boolean {
-  const normalized = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
-  return normalized === "application/json" || normalized.endsWith("+json");
 }
 
 function isTextualContentType(contentType: string): boolean {

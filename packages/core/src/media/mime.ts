@@ -169,6 +169,14 @@ export function isVoiceCompatibleAudio(opts: {
 }
 
 /**
+ * Check if a Content-Type header names JSON (application/json or a +json type).
+ */
+export function isJsonContentType(contentType: string | null): boolean {
+	const mime = normalizeHeaderMime(contentType);
+	return mime === "application/json" || mime?.endsWith("+json") === true;
+}
+
+/**
  * Get media kind from MIME type.
  */
 export function mediaKindFromMime(mime?: string | null): MediaKind {
