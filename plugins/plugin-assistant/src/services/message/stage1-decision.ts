@@ -1065,42 +1065,6 @@ export async function generateStage1Decision(
         args.runtime,
         args.message,
       );
-      if (history || historyReadEvidence) {
-        if (refreshedRole !== senderRole) {
-          senderRole = refreshedRole;
-          availableContexts = await listAvailableContextsForTurn(
-            args.runtime,
-            args.message,
-            args.state,
-            refreshedRole,
-          );
-          responseHandlerFieldPrompt =
-            await args.runtime.responseHandlerFieldRegistry.composePromptSlices(
-              {
-                ...responseHandlerFieldContext,
-                senderRole: refreshedRole as ResponseHandlerSenderRole,
-              },
-              fieldSelection,
-            );
-          if (contextCatalog) {
-            const freshCatalog = createContextCatalogReference(
-              args.runtime,
-              availableContexts,
-            );
-            contextCatalog = freshCatalog
-              ? { ...freshCatalog, loaded: contextCatalog.loaded }
-              : undefined;
-          }
-        }
-        if (
-          args.runtime.providers?.some((provider) =>
-            provider.name.startsWith(HISTORY_REFERENCE_PREFIX),
-          )
-        ) {
-          history = undefined;
-          historyReadEvidence = undefined;
-        }
-      }
       // Every reference read rechecks admission, even without a history projection.
       // The refreshed role also owns the next native schema and field dispatch.
       if (refreshedRole !== senderRole) {
@@ -1111,6 +1075,23 @@ export async function generateStage1Decision(
           args.state,
           refreshedRole,
         );
+        if (contextCatalog) {
+          const freshCatalog = createContextCatalogReference(
+            args.runtime,
+            availableContexts,
+          );
+          contextCatalog = freshCatalog
+            ? { ...freshCatalog, loaded: contextCatalog.loaded }
+            : undefined;
+        }
+      }
+      if (
+        args.runtime.providers?.some((provider) =>
+          provider.name.startsWith(HISTORY_REFERENCE_PREFIX),
+        )
+      ) {
+        history = undefined;
+        historyReadEvidence = undefined;
       }
       const refreshedContext = await createV5MessageContextObject({
         ...args,
