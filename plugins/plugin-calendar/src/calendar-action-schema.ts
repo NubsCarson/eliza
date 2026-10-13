@@ -243,35 +243,38 @@ export const CALENDAR_DETAILS_PARAMETER_SCHEMA: ActionParameterSchema = {
   additionalProperties: false,
 };
 
+function pickDetailProperties(keys: readonly string[]) {
+  return Object.fromEntries(
+    Object.entries(CALENDAR_DETAILS_PARAMETER_SCHEMA.properties ?? {}).filter(
+      ([key]) => keys.includes(key),
+    ),
+  );
+}
+
 /** Creation advertises one spelling per field and no existing-event selectors.
  * The umbrella schema and runtime normalizer retain legacy aliases. All source
  * dialogue remains available; this changes argument syntax, not user context. */
 export const CALENDAR_CREATE_DETAILS_PARAMETER_SCHEMA: ActionParameterSchema = {
   type: "object",
-  properties: Object.fromEntries(
-    Object.entries(CALENDAR_DETAILS_PARAMETER_SCHEMA.properties ?? {}).filter(
-      ([key]) =>
-        [
-          "calendarId",
-          "timeZone",
-          "start",
-          "end",
-          "durationMinutes",
-          "windowPreset",
-          "description",
-          "location",
-          "mode",
-          "side",
-          "grantId",
-          "travelOriginAddress",
-          "allowPast",
-          "notifyAttendees",
-          "recurrence",
-          "attendees",
-          "sourceNote",
-        ].includes(key),
-    ),
-  ),
+  properties: pickDetailProperties([
+    "calendarId",
+    "timeZone",
+    "start",
+    "end",
+    "durationMinutes",
+    "windowPreset",
+    "description",
+    "location",
+    "mode",
+    "side",
+    "grantId",
+    "travelOriginAddress",
+    "allowPast",
+    "notifyAttendees",
+    "recurrence",
+    "attendees",
+    "sourceNote",
+  ]),
   additionalProperties: false,
 };
 
@@ -281,19 +284,14 @@ export const CALENDAR_CREATE_DETAILS_PARAMETER_SCHEMA: ActionParameterSchema = {
 export const CALENDAR_NEXT_EVENT_DETAILS_PARAMETER_SCHEMA: ActionParameterSchema =
   {
     type: "object",
-    properties: Object.fromEntries(
-      Object.entries(CALENDAR_DETAILS_PARAMETER_SCHEMA.properties ?? {}).filter(
-        ([key]) =>
-          [
-            "calendarId",
-            "calendarid",
-            "calendar_id",
-            "timeZone",
-            "timezone",
-            "time_zone",
-          ].includes(key),
-      ),
-    ),
+    properties: pickDetailProperties([
+      "calendarId",
+      "calendarid",
+      "calendar_id",
+      "timeZone",
+      "timezone",
+      "time_zone",
+    ]),
     additionalProperties: false,
   };
 
@@ -338,11 +336,7 @@ export const CALENDAR_FEED_DETAILS_PARAMETER_SCHEMA: ActionParameterSchema = {
       description:
         "Final included YYYY-MM-DD date for a whole-day range beginning at date. Omit for a single day. Requires date; never combine with timeMin/timeMax or windowDays.",
     },
-    ...Object.fromEntries(
-      Object.entries(CALENDAR_DETAILS_PARAMETER_SCHEMA.properties ?? {}).filter(
-        ([key]) => CALENDAR_READ_DETAIL_KEYS.some((name) => name === key),
-      ),
-    ),
+    ...pickDetailProperties(CALENDAR_READ_DETAIL_KEYS),
     calendarId: {
       type: "string",
       description:
@@ -388,14 +382,13 @@ export const CALENDAR_SEARCH_DETAILS_PARAMETER_SCHEMA: ActionParameterSchema = {
       description:
         "Omit to search all connected calendars, including hidden ones. Set false only when the user restricts the search to calendars selected in the Calendar view.",
     },
-    ...Object.fromEntries(
-      Object.entries(CALENDAR_DETAILS_PARAMETER_SCHEMA.properties ?? {}).filter(
-        ([key]) =>
-          ["query", "queries", "oldTitle", "oldtitle", "old_title"].includes(
-            key,
-          ),
-      ),
-    ),
+    ...pickDetailProperties([
+      "query",
+      "queries",
+      "oldTitle",
+      "oldtitle",
+      "old_title",
+    ]),
   },
   additionalProperties: false,
 };
@@ -412,11 +405,7 @@ export const CALENDAR_DELETE_DETAILS_PARAMETER_SCHEMA: ActionParameterSchema = {
       description:
         "Local YYYY-MM-DD day the target event is on now, only when the user named it; never a move's destination day. A bare weekday means its next occurrence.",
     },
-    ...Object.fromEntries(
-      Object.entries(CALENDAR_DETAILS_PARAMETER_SCHEMA.properties ?? {}).filter(
-        ([key]) => ["timeZone", "mode", "side"].includes(key),
-      ),
-    ),
+    ...pickDetailProperties(["timeZone", "mode", "side"]),
     recurrenceScope: {
       type: "string",
       description:
@@ -445,20 +434,15 @@ export const CALENDAR_UPDATE_DETAILS_PARAMETER_SCHEMA: ActionParameterSchema = {
   type: "object",
   properties: {
     ...CALENDAR_DELETE_DETAILS_PARAMETER_SCHEMA.properties,
-    ...Object.fromEntries(
-      Object.entries(CALENDAR_DETAILS_PARAMETER_SCHEMA.properties ?? {}).filter(
-        ([key]) =>
-          [
-            "start",
-            "end",
-            "durationMinutes",
-            "description",
-            "location",
-            "clearFields",
-            "recurrence",
-          ].includes(key),
-      ),
-    ),
+    ...pickDetailProperties([
+      "start",
+      "end",
+      "durationMinutes",
+      "description",
+      "location",
+      "clearFields",
+      "recurrence",
+    ]),
     newTitle: {
       type: "string",
       description:

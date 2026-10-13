@@ -6203,8 +6203,9 @@ export class CalendarService extends Service {
   }
 
   /**
-   * Local rule (upstream refuses): true when the reference names another agent
-   * or a note this agent's Notes lacks; without Notes, dispatch still refuses.
+   * True when the reference names another agent, or a note id this agent's
+   * Notes does not hold. Without a Notes service it returns false and
+   * validateNoteSource refuses.
    */
   isInventedNoteSource(source: CalendarNoteSourceReference): boolean {
     if (source.agentId !== this.agentId()) return true;

@@ -4011,22 +4011,21 @@ function selectedActionSources(state: State | undefined) {
 export function formatCreateEventRecentConversation(
   state: State | undefined,
 ): string {
-  const selected = state?.values?.selectedActionConversation;
-  if (typeof selected === "string") {
+  const sources = selectedActionSources(state);
+  if (sources) {
     // The model reads each source complete: when it was said, by which side,
     // and its whole text with continuation lines. Identifiers, room and entity
     // bindings and hashes serve only the code-side authority check.
-    const sources = selectedActionSources(state);
-    return sources
-      ? JSON.stringify(
-          sources.map((source) => ({
-            createdAt: source.createdAt,
-            label: source.segment.label,
-            content: source.segment.content,
-          })),
-        )
-      : selected;
+    return JSON.stringify(
+      sources.map((source) => ({
+        createdAt: source.createdAt,
+        label: source.segment.label,
+        content: source.segment.content,
+      })),
+    );
   }
+  const selected = state?.values?.selectedActionConversation;
+  if (typeof selected === "string") return selected;
   const conversation = state?.values?.recentMessages;
   if (typeof conversation === "string" && conversation.length > 0)
     return conversation;
@@ -5851,8 +5850,8 @@ const calendarAction: CalendarHandlerAction = {
             },
           });
         }
-        // Local rule (upstream refuses): planners attach made-up sourceNote
-        // values to plain creates; create those events unlinked and report it.
+        // A planner-invented sourceNote is dropped: the event is created
+        // unlinked and the reply reports it.
         const sourceNoteNotLinked =
           request.sourceNote && service.isInventedNoteSource(request.sourceNote)
             ? request.sourceNote.noteId
@@ -6025,12 +6024,18 @@ const calendarAction: CalendarHandlerAction = {
             approvalRequestId: approval.requestId,
             approvalState: approval.state,
             request: requestToApprove,
+            ...(attendeesNotAdded.length > 0 ? { attendeesNotAdded } : {}),
             ...(sourceNoteNotLinked ? { sourceNoteNotLinked } : {}),
             ...(travelBuffer ? { travelBuffer } : {}),
           },
         });
       }
 
+      const explicitSourceQuery =
+        suppliedParams.targetKind === "query" &&
+        typeof suppliedParams.target === "string"
+          ? suppliedParams.target
+          : undefined;
       if (subaction === "update_event") {
         const explicitEventId = detailString(details, "eventId");
         let resolvedEventId = explicitEventId;
@@ -6063,11 +6068,6 @@ const calendarAction: CalendarHandlerAction = {
               },
             });
           }
-          const explicitSourceQuery =
-            suppliedParams.targetKind === "query" &&
-            typeof suppliedParams.target === "string"
-              ? suppliedParams.target
-              : undefined;
           const feedRequest =
             !explicitSourceQuery &&
             plannerWindowUsable(details, llmPlan, planningTimeZone)
@@ -6628,8 +6628,7 @@ const calendarAction: CalendarHandlerAction = {
               timeZone: planningTimeZone,
             }),
             plannerAuthoredDate:
-              (suppliedParams.targetKind === "query" &&
-                typeof suppliedParams.target === "string") ||
+              explicitSourceQuery !== undefined ||
               detailString(details, "date") !== undefined,
             nonPlannerDateTexts: mutationTargetTexts({
               details,
