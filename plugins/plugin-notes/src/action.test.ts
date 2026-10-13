@@ -2646,6 +2646,73 @@ describe("literal edits without a field", () => {
   });
 });
 
+describe("conflicting update and list arguments", () => {
+  it.each<[string, (noteId: string) => PlannerToolCall, string, string]>([
+    [
+      "NOTES_UPDATE with content beside noteId",
+      (noteId) => ({
+        name: "NOTES_UPDATE",
+        params: {
+          content: "buy bike lights saturday\nbring a helmet",
+          noteId,
+        },
+      }),
+      "NOTES_CONFLICTING_LOOKUP",
+      "content",
+    ],
+    [
+      "NOTES update with replacementContent beside textEdit",
+      (noteId) => ({
+        name: "NOTES",
+        params: {
+          action: "update",
+          noteId,
+          replacementContent: "buy bike lights saturday\nbring a helmet",
+          textEdit: {
+            field: "title",
+            oldText: "saturday",
+            newText: "saturday and a helmet",
+          },
+        },
+      }),
+      "NOTES_CONFLICTING_PATCH",
+      "replacementContent",
+    ],
+    [
+      "NOTES_LIST with content beside noteId",
+      (noteId) => ({
+        name: "NOTES_LIST",
+        params: { content: "bike", noteId },
+      }),
+      "NOTES_CONFLICTING_LOOKUP",
+      "content",
+    ],
+  ])(
+    "rejects the %s call with the argument and the note",
+    async (_label, call, code, argument) => {
+      const runtime = await executorHarness();
+      const service = getNotesService(runtime);
+      const note = await service.createNote({
+        content: "buy bike lights saturday",
+      });
+      const before = service.snapshot();
+      const result = await execute(runtime, call(note.id));
+      expect(result).toMatchObject({
+        success: false,
+        error: code,
+        data: {
+          coachingFailure: true,
+          invalidParameterNames: [argument],
+          parameterErrors: [`Conflicting argument '${argument}'`],
+        },
+      });
+      expect(result.promptData?.notes).toEqual([projectNoteForModel(note)]);
+      expect(result.promptData?.notesRevision).toBe(before.revision);
+      expect(service.snapshot()).toEqual(before);
+    },
+  );
+});
+
 describe("selected timestamp display", () => {
   it.each([
     [

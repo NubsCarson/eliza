@@ -62,15 +62,17 @@ function readAlternatives(
   names: readonly string[],
 ) {
   let value: string | undefined;
+  const supplied: string[] = [];
   const conflicts: string[] = [];
   for (const name of names) {
     const candidate = params[name];
     if (typeof candidate !== "string" || candidate.trim().length === 0)
       continue;
+    supplied.push(name);
     if (value === undefined) value = candidate;
     else if (candidate !== value) conflicts.push(name);
   }
-  return { value, conflicts };
+  return { value, supplied, conflicts };
 }
 
 // Names each rejected argument as core validation does, so the planner can
@@ -523,9 +525,14 @@ export const notesAction: Action = {
         return failure("Supply a nonempty exact note ID.", "NOTES_INVALID_ID");
       }
       if (noteId && topic) {
-        return failure(
-          "Use noteId for an exact ID lookup or content for a text search, not both.",
-          "NOTES_CONFLICTING_LOOKUP",
+        return coachingRejection(
+          service,
+          conflictingArguments(
+            alternatives.supplied,
+            "Use noteId for an exact ID lookup or content for a text search, not both.",
+            "NOTES_CONFLICTING_LOOKUP",
+          ),
+          noteId,
         );
       }
       const snapshot = service.snapshot();
@@ -691,15 +698,22 @@ export const notesAction: Action = {
       );
     }
     if (noteId && content) {
-      return failure(
-        "Use noteId for an exact ID lookup or content for a text search, not both.",
-        "NOTES_CONFLICTING_LOOKUP",
+      return coachingRejection(
+        service,
+        conflictingArguments(
+          alternatives.supplied,
+          "Name the existing note with noteId or content, not both. The new text goes in textEdit or replacementContent. Nothing changed.",
+          "NOTES_CONFLICTING_LOOKUP",
+        ),
+        noteId,
       );
     }
     const target = noteId ?? content;
     if (!target) {
       return failure(
-        "Tell me what the note should say.",
+        op === "update"
+          ? "Name the existing note with noteId or content."
+          : "Tell me what the note should say.",
         "NOTES_MISSING_TEXT",
         "content",
       );
@@ -759,9 +773,14 @@ export const notesAction: Action = {
     const hasTextEdit =
       params.textEdit !== undefined && params.textEdit !== null;
     if (hasTextEdit && replacement) {
-      return failure(
-        "Pass either textEdit or replacementContent, not both. Nothing changed.",
-        "NOTES_CONFLICTING_PATCH",
+      return coachingRejection(
+        service,
+        conflictingArguments(
+          replacements.supplied,
+          "Pass either textEdit or replacementContent, not both. Nothing changed.",
+          "NOTES_CONFLICTING_PATCH",
+        ),
+        noteId,
       );
     }
     if (!hasTextEdit && !replacement) {
