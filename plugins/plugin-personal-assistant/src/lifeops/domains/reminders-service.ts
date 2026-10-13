@@ -135,7 +135,6 @@ import { createFamilySchedulingStores } from "../family-workflows/scheduled-stor
 import type { LifeOpsContext } from "../lifeops-context.js";
 import { REMINDER_DISPATCH_INSTRUCTIONS } from "../optimized-prompt-instructions.js";
 import {
-  ownerFactsToView,
   resolveOwnerFactStore,
   resolveOwnerTimeZone,
 } from "../owner/fact-store.js";
@@ -165,7 +164,10 @@ import {
   scheduleObservationSyncInput,
 } from "../schedule-state.js";
 import { DOSSIER_ACTIVITY_METADATA_KEY } from "../scheduled-task/dossier-activity-policy.js";
-import { admitOwnerDossierActivity } from "../scheduled-task/dossier-activity-runtime.js";
+import {
+  admitOwnerDossierActivity,
+  resolveOwnerDossierDay,
+} from "../scheduled-task/dossier-activity-runtime.js";
 import { classifyDossierActivitySignal } from "../scheduled-task/dossier-activity-signal.js";
 import {
   type ProcessDueScheduledTasksResult,
@@ -5552,14 +5554,10 @@ export class RemindersDomain {
           signalId: signal.id,
           kind: activityKind,
         },
-        {
-          timezone:
-            ownerFactsToView(
-              await resolveOwnerFactStore(this.ctx.runtime).read(),
-              new Date(ownerActivity.receivedAtIso),
-            ).timezone ?? resolveDefaultTimeZone(),
-          boundaryMinutes: 240,
-        },
+        await resolveOwnerDossierDay(
+          this.ctx.runtime,
+          ownerActivity.receivedAtIso,
+        ),
       );
     }
     return signal;

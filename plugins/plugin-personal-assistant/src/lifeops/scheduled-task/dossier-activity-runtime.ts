@@ -4,16 +4,16 @@
  * Automatic day consumption is returned to the runner for its atomic claim;
  * this adapter never dispatches work or commits that consumption separately.
  */
-import { ElizaError, stableStringify } from "@elizaos/core";
+import { ElizaError, type IAgentRuntime, stableStringify } from "@elizaos/core";
 import type {
-  OwnerFactsView,
   ScheduledTask,
   ScheduledTaskAutomaticAdmission,
   ScheduledTaskAutomaticFirePolicy,
   ScheduledTaskMutationPolicy,
   ScheduledTaskStore,
 } from "@elizaos/plugin-scheduling";
-import { resolveDefaultTimeZone } from "../defaults.js";
+import { resolveConfiguredTimeZone } from "../defaults.js";
+import { resolveConfiguredOwnerTimeZone } from "../owner/fact-store.js";
 import {
   isLegacyManagedDossierDefault,
   reconcileOwnerDossierActivity,
@@ -86,12 +86,28 @@ function invalidControl(message: string): never {
   throw new ElizaError(message, { code: "DOSSIER_ACTIVITY_CONTROL_INVALID" });
 }
 
-/** The runner supplies the clock instant; absent owner timezone uses the canonical deployment default. */
-export function createDossierActivityMutationPolicy(options: {
-  ownerFacts: () => OwnerFactsView | Promise<OwnerFactsView>;
-  boundaryMinutes?: number;
-  fallbackTimezone?: () => string;
-}): ScheduledTaskMutationPolicy {
+/**
+ * The owner day for every dossier writer: a zone that differs from the stored
+ * one starts a new generation and drops the admission. The configured zone
+ * applies only when no owner zone is stored: a failed fact-store read throws,
+ * and `dossierOwnerDay` rejects an invalid stored zone.
+ */
+export async function resolveOwnerDossierDay(
+  runtime: IAgentRuntime,
+  atIso: string,
+): Promise<DossierDay> {
+  return {
+    timezone:
+      (await resolveConfiguredOwnerTimeZone(runtime, new Date(atIso))) ??
+      resolveConfiguredTimeZone(runtime),
+    boundaryMinutes: 240,
+  };
+}
+
+/** The runner supplies the clock instant. */
+export function createDossierActivityMutationPolicy(
+  runtime: IAgentRuntime,
+): ScheduledTaskMutationPolicy {
   return async ({ previous, proposed, nowIso }) => {
     const metadata = { ...proposed.metadata };
     const key = DOSSIER_ACTIVITY_METADATA_KEY;
@@ -125,17 +141,11 @@ export function createDossierActivityMutationPolicy(options: {
         "A migrated dossier supports activity admission or manual pause only",
       );
     }
-    const facts = await options.ownerFacts();
     const state = updateDossierActivityControl({
       previous,
       next: proposed,
       nowIso,
-      day: {
-        timezone:
-          facts.timezone ??
-          (options.fallbackTimezone ?? resolveDefaultTimeZone)(),
-        boundaryMinutes: options.boundaryMinutes ?? 240,
-      },
+      day: await resolveOwnerDossierDay(runtime, nowIso),
     });
     if (!state)
       invalidControl(
@@ -212,7 +222,7 @@ export async function resolveOwnerDossierActivityAnchor(
 export async function admitOwnerDossierActivity(
   store: ScheduledTaskStore,
   activity: TrustedDossierActivity,
-  day?: DossierDay,
+  day: DossierDay,
 ): Promise<DossierActivityAdmissionResult> {
   if (
     !activity.authenticated ||
@@ -222,13 +232,11 @@ export async function admitOwnerDossierActivity(
   ) {
     return { kind: "not_admitted", reason: "untrusted_activity" };
   }
-  const reconciled = day
-    ? await reconcileOwnerDossierActivity(store, {
-        nowIso: activity.receivedAtIso,
-        day,
-      })
-    : null;
-  if (reconciled && reconciled.deferred.length > 0) {
+  const reconciled = await reconcileOwnerDossierActivity(store, {
+    nowIso: activity.receivedAtIso,
+    day,
+  });
+  if (reconciled.deferred.length > 0) {
     throw new ElizaError(
       "Dossier delivery must be reconciled before admitting new owner activity",
       {
@@ -237,9 +245,7 @@ export async function admitOwnerDossierActivity(
       },
     );
   }
-  const selected = selectOwnerDossierTask(
-    reconciled?.tasks ?? (await store.list()),
-  );
+  const selected = selectOwnerDossierTask(reconciled.tasks);
   if ("reason" in selected)
     return { kind: "not_admitted", reason: selected.reason };
   const { task, state } = selected;
