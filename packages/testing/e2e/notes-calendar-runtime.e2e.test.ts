@@ -741,6 +741,37 @@ test("NOTE-14 runtime: content-bound note becomes one event and stale source can
   );
   expect(await s.events()).toEqual(rows);
   expect((await s.notes()).bytes).toEqual(revisedNotes.bytes);
+  const foreignSource = { ...refreshedSource, agentId: randomUUID() };
+  const foreignStart = `${date}T13:00:00-07:00`;
+  const foreignEnd = `${date}T13:30:00-07:00`;
+  await s.turn(
+    `Create Ada review from another agent's copy of note ${note.id} on ${date}, 13:00–13:30 America/Los_Angeles. Preserve the old description.`,
+    "CALENDAR",
+    calendarArgs(
+      "Ada review",
+      description,
+      foreignStart,
+      foreignEnd,
+      foreignSource,
+    ),
+    "Created Ada review for October 8, 2030, 13:00–13:30 America/Los_Angeles. That note is not one of your saved notes, so the event is not linked to it.",
+    {
+      extraction: extraction(
+        "Ada review",
+        description,
+        foreignStart,
+        foreignEnd,
+      ),
+      inspect: (receipt) =>
+        expect(record(receipt.data).sourceNoteNotLinked).toBe(note.id),
+    },
+  );
+  const foreign = (await s.events()).filter((row) => row.id !== rows[0].id);
+  expect(foreign).toHaveLength(1);
+  expect(
+    JSON.parse(String(foreign[0].metadata_json)).sourceNote,
+  ).toBeUndefined();
+  expect((await s.notes()).bytes).toEqual(revisedNotes.bytes);
   await s.turn(
     `Delete only the note whose exact body is: ${replacement}`,
     "NOTES_DELETE",
@@ -773,7 +804,9 @@ test("NOTE-14 runtime: content-bound note becomes one event and stale source can
         expect(record(receipt.data).sourceNoteNotLinked).toBe(note.id),
     },
   );
-  const unlinked = (await s.events()).filter((row) => row.id !== rows[0].id);
+  const unlinked = (await s.events()).filter(
+    (row) => row.id !== rows[0].id && row.id !== foreign[0].id,
+  );
   expect(unlinked).toHaveLength(1);
   expect(
     JSON.parse(String(unlinked[0].metadata_json)).sourceNote,
@@ -816,7 +849,7 @@ test("NOTE-14 runtime: content-bound note becomes one event and stale source can
     (await calendar.getCalendarEventById(savedEvent.id))?.metadata,
   ).toEqual(expectedMetadata);
   const refreshedRows = (await s.events()).filter(
-    (row) => row.id !== unlinked[0].id,
+    (row) => row.id !== unlinked[0].id && row.id !== foreign[0].id,
   );
   expect(refreshedRows).toHaveLength(1);
   expect(JSON.parse(String(refreshedRows[0].metadata_json))).toEqual(
