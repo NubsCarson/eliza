@@ -367,12 +367,17 @@ export type StructuredFailureCause =
 
 /**
  * Classify the error that aborted the message runtime into a
- * `StructuredFailureCause`. Trajectory-limit aborts are the only errors
- * that structurally identify their cause today. Only
- * `unavailable_tool_calls` proves a capability is absent. A
- * `required_tool_misses` limit can occur with a registered tool when the model
- * repeatedly emits no usable call, so it is planner exhaustion and retryable.
- * Everything else stays `transient`.
+ * `StructuredFailureCause`. These errors structurally identify their cause:
+ *
+ * - Trajectory-limit aborts. Only `unavailable_tool_calls` proves a
+ * capability is absent. A `required_tool_misses` limit can occur with a
+ * registered tool when the model repeatedly emits no usable call, so it is
+ * planner exhaustion and retryable.
+ * - Output-limit stops, which are `planner_exhaustion`.
+ * - Provider context overflow, which is `context_overflow`.
+ * - Action failure provenance, which carries its own cause.
+ *
+ * Everything else is `transient`.
  */
 export function classifyStructuredFailureCause(
 	error: unknown,
@@ -397,8 +402,6 @@ export function classifyStructuredFailureCause(
 			}
 		}
 	}
-	// A response stopped at its output ceiling exhausted budget; it is not a
-	// transient outage.
 	if (isModelOutputLimitError(error)) return "planner_exhaustion";
 	// A provider context-length rejection — raw, or wrapped in the planner
 	// loop's typed PROVIDER_CONTEXT_OVERFLOW error — is a designed protocol
