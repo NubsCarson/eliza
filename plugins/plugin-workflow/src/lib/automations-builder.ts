@@ -13,9 +13,15 @@
  */
 
 import type { ConversationMetadata, ConversationScope, WorkbenchTask } from '@elizaos/contracts';
-import { type AgentRuntime, ElizaError, type Room, type Task } from '@elizaos/core';
+import {
+  type AgentRuntime,
+  ElizaError,
+  type Room,
+  stringToUuid,
+  type Task,
+  type UUID,
+} from '@elizaos/core';
 
-import { webChatWorldIds } from '@elizaos/host';
 import { toWorkbenchTask } from '@elizaos/host/protocol';
 import { getRouteOwnerEntityId } from '../routes/_helpers';
 import { EMBEDDED_WORKFLOW_SERVICE_TYPE } from '../services/embedded-workflow-service';
@@ -92,6 +98,20 @@ function normalizeDateValue(value: unknown): string | null {
     return value.toISOString();
   }
   return null;
+}
+
+// The web-chat world id is derived from the agent's identity name, which
+// stays the same after a rename (settings.identityName, set by the agent host;
+// core character validation moves it to settings.extra.identityName).
+function resolveAgentName(runtime: AgentRuntime): string {
+  const settings = runtime.character.settings;
+  const extra = settings?.extra as Record<string, unknown> | undefined;
+  for (const identityName of [settings?.identityName, extra?.identityName]) {
+    if (typeof identityName === 'string' && identityName.trim()) {
+      return identityName.trim();
+    }
+  }
+  return runtime.character.name?.trim() || 'Eliza';
 }
 
 function isSystemTask(task: WorkbenchTask): boolean {
@@ -250,9 +270,11 @@ function readAutomationRoomRecord(
 
 async function listAutomationRooms(
   runtime: AgentRuntime,
+  agentName: string,
   ownerEntityId: string
 ): Promise<AutomationRoomRecord[]> {
-  const rooms = await runtime.getRoomsByWorlds(await webChatWorldIds(runtime));
+  const worldId = stringToUuid(`${agentName}-web-chat-world`) as UUID;
+  const rooms = await runtime.getRooms(worldId);
   return rooms
     .map((room) => readAutomationRoomRecord(room))
     .filter(
@@ -540,7 +562,8 @@ export async function buildAutomationListResponse(
   runtime: AgentRuntime,
   ownerEntityId = getRouteOwnerEntityId(runtime)
 ): Promise<AutomationListResponse> {
-  const rooms = await listAutomationRooms(runtime, ownerEntityId);
+  const agentName = resolveAgentName(runtime);
+  const rooms = await listAutomationRooms(runtime, agentName, ownerEntityId);
   const taskRooms = new Map(
     rooms
       .filter((room) => room.metadata.taskId)

@@ -74,7 +74,6 @@ import {
   type UUID,
   withRoomDeliverySettlement,
 } from "@elizaos/core";
-import { webChatWorldId } from "@elizaos/host";
 import {
   type ElizaConfig,
   isLinkedAccountProviderId,
@@ -3605,7 +3604,7 @@ export async function ensureCompatChatConnection(
   const roomId = stringToUuid(
     `${identityName}-${channelIdPrefix}-room-${principalScopedRoomKey}`,
   ) as UUID;
-  const worldId = webChatWorldId(runtime.agentId);
+  const worldId = stringToUuid(`${identityName}-web-chat-world`) as UUID;
   const messageServerId = stringToUuid(`${identityName}-web-server`) as UUID;
   await runtime.ensureConnection({
     entityId: userId,
