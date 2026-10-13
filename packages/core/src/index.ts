@@ -559,3 +559,4 @@ export {
 	ttsDebugTextPreview,
 } from "./utils/tts-debug.js";
 export { validateUuid } from "./utils/uuid.js";
+export { getWebChatRooms } from "./web-chat-rooms.js";
