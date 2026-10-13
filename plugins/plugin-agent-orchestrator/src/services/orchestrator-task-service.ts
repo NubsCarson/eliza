@@ -1023,7 +1023,7 @@ interface StreamBuffer {
   text: string;
   timestamp: number;
   createdAt: string;
-  timer?: ReturnType<typeof setTimeout>;
+  timer: ReturnType<typeof setTimeout>;
 }
 
 /** The session state a liveness event sets, written with the event row. */
@@ -1915,22 +1915,20 @@ export class OrchestratorTaskService extends Service {
       // The event row and the session state it implies are one task write.
       await this.store.recordSessionEvent({
         taskId,
-        events: [
-          {
-            id: randomUUID(),
-            taskId,
-            sessionId,
-            ...(turnId ? { turnId } : {}),
-            eventType: event,
-            summary: describeEvent(event, data),
-            data: {
-              ...rawData,
-              ...(childTerminalResult ? { childTerminalResult } : {}),
-            },
-            timestamp: Date.now(),
-            createdAt: nowIso(),
+        event: {
+          id: randomUUID(),
+          taskId,
+          sessionId,
+          ...(turnId ? { turnId } : {}),
+          eventType: event,
+          summary: describeEvent(event, data),
+          data: {
+            ...rawData,
+            ...(childTerminalResult ? { childTerminalResult } : {}),
           },
-        ],
+          timestamp: Date.now(),
+          createdAt: nowIso(),
+        },
         ...liveSessionWrite(sessionId, event, data),
       });
       await this.applySessionEvent(taskId, sessionId, event, data);
@@ -2027,6 +2025,11 @@ export class OrchestratorTaskService extends Service {
       return;
     }
     if (pending) void this.flushStreamChunks(sessionId);
+    const timer = setTimeout(
+      () => void this.flushStreamChunks(sessionId),
+      STREAM_WRITE_INTERVAL_MS,
+    );
+    timer.unref?.();
     const buffer: StreamBuffer = {
       taskId,
       sessionId,
@@ -2035,13 +2038,9 @@ export class OrchestratorTaskService extends Service {
       text,
       timestamp: Date.now(),
       createdAt: nowIso(),
+      timer,
     };
     this.streamBuffers.set(sessionId, buffer);
-    buffer.timer = setTimeout(
-      () => void this.flushStreamChunks(sessionId),
-      STREAM_WRITE_INTERVAL_MS,
-    );
-    buffer.timer.unref?.();
   }
 
   /** Write the session's buffered chunks; resolves once every write queued
@@ -2050,7 +2049,7 @@ export class OrchestratorTaskService extends Service {
     const buffer = this.streamBuffers.get(sessionId);
     if (buffer) {
       this.streamBuffers.delete(sessionId);
-      if (buffer.timer) clearTimeout(buffer.timer);
+      clearTimeout(buffer.timer);
       const write = (this.streamWrites.get(sessionId) ?? Promise.resolve())
         .then(() => this.writeStreamBuffer(buffer))
         .finally(() => {
@@ -2070,37 +2069,33 @@ export class OrchestratorTaskService extends Service {
     try {
       await this.store.recordSessionEvent({
         taskId,
-        events: [
-          {
-            id: randomUUID(),
-            taskId,
-            sessionId,
-            ...(turnId ? { turnId } : {}),
-            eventType,
-            summary: describeEvent(eventType, { text }),
-            data: { text },
-            timestamp,
-            createdAt,
-          },
-        ],
+        event: {
+          id: randomUUID(),
+          taskId,
+          sessionId,
+          ...(turnId ? { turnId } : {}),
+          eventType,
+          summary: describeEvent(eventType, { text }),
+          data: { text },
+          timestamp,
+          createdAt,
+        },
         // Reasoning is not part of the deliverable transcript; only message
         // text becomes a stdout message (the message DTO's direction union
         // has no reasoning member).
         ...(eventType === "message"
           ? {
-              messages: [
-                messageRow(
-                  taskId,
-                  {
-                    content: text,
-                    senderKind: "sub_agent",
-                    sessionId,
-                    direction: "stdout",
-                  },
-                  timestamp,
-                  createdAt,
-                ),
-              ],
+              message: messageRow(
+                taskId,
+                {
+                  content: text,
+                  senderKind: "sub_agent",
+                  sessionId,
+                  direction: "stdout",
+                },
+                timestamp,
+                createdAt,
+              ),
             }
           : {}),
       });

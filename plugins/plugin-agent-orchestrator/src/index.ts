@@ -1213,7 +1213,8 @@ function registerProgressHook(runtime: IAgentRuntime): () => void {
     source: string,
     roomId: `${string}-${string}-${string}-${string}-${string}`,
   ): void => {
-    if (progressPolicy.mode === "silent") return;
+    if (progressPolicy.mode === "silent" || progressPolicy.mode === "ack")
+      return;
     if (heartbeatTimers.has(sessionId)) return;
     const intervalMs = resolveCanEdit(source)
       ? HEARTBEAT_INTERVAL_FAST_MS

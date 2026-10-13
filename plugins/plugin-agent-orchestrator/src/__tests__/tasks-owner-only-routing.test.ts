@@ -22,9 +22,7 @@ const OWNER = "11111111-1111-4111-8111-111111111111";
 const ADMIN = "22222222-2222-4222-8222-222222222222";
 const ROUTER_ENTITY = "55555555-5555-4555-8555-555555555555";
 
-type Svc = ReturnType<typeof serviceMock>;
-
-function runtimeFor(svc: Svc): IAgentRuntime {
+function runtimeFor(svc: ReturnType<typeof serviceMock>): IAgentRuntime {
   return {
     agentId: "agent1",
     character: {

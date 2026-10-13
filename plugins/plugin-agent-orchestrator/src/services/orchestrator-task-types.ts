@@ -496,15 +496,16 @@ export interface TaskListFilter {
   projectId?: string;
 }
 
-/** One durable write for a session event: its timeline rows plus the session
- * patch and liveness promotion it implies, applied to a single read of the
- * task document instead of one read-and-rewrite per piece. */
+/** One durable write for a session event: its timeline row (and stdout message)
+ * plus the session patch and liveness promotion it implies, applied to a single
+ * read of the task document instead of one read-and-rewrite per piece. */
 export interface TaskEventWrite {
   taskId: string;
-  events: readonly OrchestratorTaskEvent[];
-  messages?: readonly OrchestratorTaskMessage[];
-  /** A liveness event's session state, which also promotes the task through
-   *  {@link sessionEventTaskStatus}. Skipped when the task has no such session. */
+  event: OrchestratorTaskEvent;
+  message?: OrchestratorTaskMessage;
+  /** A liveness event's session patch (skipped when the task has no such
+   *  session); its presence also promotes the task through
+   *  {@link sessionEventTaskStatus}. */
   session?: {
     sessionId: string;
     patch: Partial<OrchestratorTaskSession>;

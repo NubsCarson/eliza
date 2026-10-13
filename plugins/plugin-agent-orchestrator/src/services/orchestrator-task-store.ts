@@ -703,8 +703,8 @@ export class InMemoryTaskStore {
 
   async recordSessionEvent(write: TaskEventWrite): Promise<void> {
     await this.appendChild(write.taskId, (doc) => {
-      doc.events.push(...write.events);
-      doc.messages.push(...(write.messages ?? []));
+      doc.events.push(write.event);
+      if (write.message) doc.messages.push(write.message);
       const target = write.session;
       if (target) {
         const session = doc.sessions.find(

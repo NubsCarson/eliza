@@ -6482,7 +6482,7 @@ function withoutInlineImageBytes(value: unknown): unknown {
       typeof record.mimeType === "string" ? record.mimeType : "image";
     return {
       ...record,
-      data: `[${mime} data omitted: ${record.data.length} base64 chars; the image is this tool call's source, named in its input]`,
+      data: `[${mime} data omitted: ${record.data.length} base64 chars]`,
     };
   }
   const out: Record<string, unknown> = {};

@@ -1403,13 +1403,11 @@ async function runCreateLegacy(
     };
   }
 
-  const createdText = `Created task agent${results.length > 1 ? "s" : ""}.`;
-
   // Planner-facing only, like spawn_agent's result: it states the async
   // handoff and ends the planner loop; the model phrases the ack.
   return {
     success: true,
-    text: `${createdText} The delegated work continues asynchronously — its verified result is not available yet and will arrive as a follow-up message.`,
+    text: `Created task agent${results.length > 1 ? "s" : ""}. The delegated work continues asynchronously — its verified result is not available yet and will arrive as a follow-up message.`,
     continueChain: false,
     data: {
       agents: results,
