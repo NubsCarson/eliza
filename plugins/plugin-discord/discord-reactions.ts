@@ -21,6 +21,11 @@ import type {
 	TextChannel,
 	User,
 } from "discord.js";
+import type { DiscordAccountConfig } from "./accounts";
+import {
+	resolveDiscordGuildEntry,
+	shouldEmitDiscordReactionNotification,
+} from "./allowlist";
 import { buildDiscordWorldMetadata } from "./identity";
 import type { DiscordService } from "./service";
 import { DiscordEventTypes, type DiscordReactionPayload } from "./types";
@@ -32,6 +37,7 @@ import { normalizeDiscordMessageText } from "./utils";
 export interface ReactionServiceInternals {
 	accountId?: string;
 	runtime: DiscordService["runtime"];
+	guildEntries?: DiscordAccountConfig["guilds"];
 	resolveDiscordEntityId(userId: string): UUID;
 	isOwnerAliasedDiscordUser(userId: string): boolean;
 	getChannelType(channel: Channel): Promise<ChannelType>;
@@ -86,6 +92,29 @@ export async function handleReaction(
 			}
 		}
 
+		// Name the reactor only from its own account, never from the author of
+		// the reacted-to message. A partial user has no name.
+		const userName = user.partial ? undefined : user.username;
+		const name = user.partial ? undefined : user.displayName;
+
+		const guildEntry = resolveDiscordGuildEntry({
+			guild: reaction.message.guild,
+			guildEntries: service.guildEntries,
+		});
+		if (
+			!shouldEmitDiscordReactionNotification({
+				mode: guildEntry?.reactionNotifications,
+				botId: reaction.client.user.id,
+				messageAuthorId: reaction.message.author?.id,
+				userId: user.id,
+				userName,
+				userTag: user.tag ?? undefined,
+				allowlist: guildEntry?.users,
+			})
+		) {
+			return;
+		}
+
 		// Generate IDs with timestamp to ensure uniqueness
 		const timestamp = Date.now();
 		const roomId = createUniqueUuid(
@@ -116,11 +145,6 @@ export async function handleReaction(
 		const messageContent = reaction.message.content || "";
 		const reactionMessage = `*${actionText} <${emoji}> ${preposition}: \\"${messageContent}\\"*`;
 
-		// Only the reactor's own identity; a partial user stays unnamed rather
-		// than borrowing the reacted-to author's name.
-		const userName = user.partial ? undefined : user.username;
-		const name = user.partial ? undefined : user.displayName;
-
 		// Get channel type once and reuse
 		const channelType = await service.getChannelType(
 			reaction.message.channel as Channel,
@@ -135,8 +159,8 @@ export async function handleReaction(
 					? reaction.message.channel.name
 					: name,
 			// An owner-aliased reactor resolves to the canonical owner entity and
-			// must not write its wire identity onto it. The name fields are
-			// attached only when the user is not partial.
+			// must not write its wire identity onto it. A partial reactor keeps its
+			// id and sends no name fields.
 			...(service.isOwnerAliasedDiscordUser(user.id)
 				? {}
 				: { userId: user.id as UUID, ...(userName ? { userName, name } : {}) }),

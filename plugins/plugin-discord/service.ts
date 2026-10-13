@@ -1555,6 +1555,7 @@ export class DiscordService extends Service implements IDiscordService {
 			admitInboundMessage: (messageId: string, channelId: string) =>
 				parent.admitInboundMessage(messageId, channelId, accountId()),
 			accountToken: state?.account.token,
+			guildEntries: state?.account.config.guilds,
 		};
 		return facade;
 	}
