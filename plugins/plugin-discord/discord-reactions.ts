@@ -135,10 +135,11 @@ export async function handleReaction(
 					? reaction.message.channel.name
 					: name,
 			// An owner-aliased reactor resolves to the canonical owner entity and
-			// must not write its wire identity onto it.
-			...(userName && !service.isOwnerAliasedDiscordUser(user.id)
-				? { userName, name, userId: user.id as UUID }
-				: {}),
+			// must not write its wire identity onto it. The name fields are
+			// attached only when the user is not partial.
+			...(service.isOwnerAliasedDiscordUser(user.id)
+				? {}
+				: { userId: user.id as UUID, ...(userName ? { userName, name } : {}) }),
 			worldId: createUniqueUuid(
 				service.runtime,
 				reaction.message.guild?.id ?? roomId,
