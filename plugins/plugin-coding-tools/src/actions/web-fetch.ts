@@ -390,6 +390,7 @@ function pagedBodyResult(body: FetchedBody, offset: number): ActionResult {
   });
   return successActionResult(`${header}\n\n${page}`, {
     ...bodyResultData(body),
+    truncated: hasMore,
     readView,
   });
 }
