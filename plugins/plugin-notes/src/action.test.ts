@@ -2505,6 +2505,62 @@ describe("field patch literal alternative", () => {
     });
     expect(service.getNote(note.id)).toEqual(before);
   });
+
+  // Live 2026-10-13 (step-1791864597837-ibrnqh): the planner held only the
+  // NOTES umbrella, whose schema cannot require patch's own arguments.
+  it("lets an umbrella patch rejected for its shape succeed on the next call", async () => {
+    const runtime = await executorHarness();
+    const service = getNotesService(runtime);
+    const note = await service.createNote({ title: "buy more coffee filters" });
+    const textEdit = {
+      field: "title",
+      oldText: "buy more coffee filters",
+      newText: "buy more coffee filters and oat milk",
+    };
+    const before = service.snapshot();
+    const byNoteId = await execute(runtime, {
+      name: "NOTES",
+      params: { action: "patch", noteId: note.id, textEdit },
+    });
+    const untargeted = await execute(runtime, {
+      name: "NOTES",
+      params: { action: "patch", textEdit },
+    });
+    expect(byNoteId.data).toMatchObject({
+      error: "NOTES_CONFLICTING_PATCH",
+      invalidParameterNames: ["noteId"],
+      coachingFailure: true,
+    });
+    expect(untargeted).toMatchObject({
+      success: false,
+      error: "NOTES_VALIDATION_FAILED",
+      data: { coachingFailure: true },
+    });
+    expect(untargeted.failureProvenance).toBeUndefined();
+    for (const rejected of [byNoteId, untargeted])
+      expect(rejected.text).toContain('target {"kind":"id"|"text","value"}');
+    expect(service.snapshot()).toEqual(before);
+    const wire = projectToolResultForModel(
+      actionResultToPlannerToolResult(byNoteId),
+    );
+    expect(wire.promptData?.notes).toEqual([projectNoteForModel(note)]);
+    expect(wire.promptData?.notesRevision).toBe(before.revision);
+    const named = (wire.promptData?.notes as StickyNote[] | undefined)?.[0];
+    const retried = await execute(runtime, {
+      name: "NOTES",
+      params: {
+        action: "patch",
+        target: { kind: "id", value: named?.id },
+        changes: [],
+        textEdit,
+        expectedRevision: wire.promptData?.notesRevision,
+      },
+    });
+    expect(retried.success, JSON.stringify(retried)).toBe(true);
+    expect(service.getNote(note.id).title).toBe(
+      "buy more coffee filters and oat milk",
+    );
+  });
 });
 
 describe("selected timestamp display", () => {

@@ -218,6 +218,35 @@ function committed(data: Record<string, unknown>): ActionResult {
   };
 }
 
+/**
+ * A rejection the planner can correct in one call: it carries the named note
+ * and the revision of the same snapshot beside the error.
+ */
+function coachingRejection(
+  service: NotesService,
+  rejected: ActionResult,
+  noteId: string | undefined,
+): ActionResult {
+  const snapshot = service.snapshot();
+  const note = snapshot.notes.find((candidate) => candidate.id === noteId);
+  return {
+    ...rejected,
+    data: { ...rejected.data, coachingFailure: true },
+    ...(note
+      ? {
+          promptData: notesPromptData({
+            notes: [note],
+            notesRevision: snapshot.revision,
+          }),
+        }
+      : {}),
+  };
+}
+
+/** The NOTES umbrella schema cannot require patch's own arguments, so a patch rejected for its shape states them. */
+const PATCH_SHAPE =
+  'A patch names its note with target {"kind":"id"|"text","value"} (noteId and content are not patch arguments) and takes changes ([] with textEdit), optional textEdit, and expectedRevision copied from notesRevision. Nothing changed.';
+
 /** Preserve a title reference when the planner substitutes an index ID. */
 function updateNoteFromChatReference(
   service: NotesService,
@@ -289,18 +318,12 @@ async function updateNoteResult(
         "NOTES_EDIT_NORMALIZATION_REQUIRED",
       ].includes(error.code)
     ) {
-      const rejected = failure(error.message, error.code);
-      // Correcting any of these needs the current note, so answer with the
-      // complete note and the revision of the same snapshot, beside the error.
-      const snapshot = service.snapshot();
-      return {
-        ...rejected,
-        data: { ...rejected.data, coachingFailure: true },
-        promptData: notesPromptData({
-          notes: [service.getNote(error.context?.noteId, snapshot)],
-          notesRevision: snapshot.revision,
-        }),
-      };
+      // Correcting any of these needs the current note.
+      return coachingRejection(
+        service,
+        failure(error.message, error.code),
+        readString(error.context?.noteId),
+      );
     }
     throw error;
   }
@@ -427,18 +450,43 @@ export const notesAction: Action = {
             "textEdit",
           ].includes(key),
       );
+      const patchNoteId =
+        readString(params.noteId) ??
+        (isObjectRecord(params.target) && params.target.kind === "id"
+          ? readString(params.target.value)
+          : undefined);
       if (unexpected.length > 0) {
-        return conflictingArguments(
-          unexpected,
-          "Use target, changes, and optional textEdit for a patch.",
-          "NOTES_CONFLICTING_PATCH",
+        return coachingRejection(
+          service,
+          conflictingArguments(
+            unexpected,
+            PATCH_SHAPE,
+            "NOTES_CONFLICTING_PATCH",
+          ),
+          patchNoteId,
         );
       }
-      const { target, change } = parseNoteFieldPatch(
-        params.target,
-        params.changes,
-        params.textEdit,
-      );
+      let parsedPatch: ReturnType<typeof parseNoteFieldPatch>;
+      try {
+        parsedPatch = parseNoteFieldPatch(
+          params.target,
+          params.changes,
+          params.textEdit,
+        );
+      } catch (error) {
+        // error-policy:J3 a malformed patch is untrusted planner input.
+        if (
+          !(error instanceof ElizaError) ||
+          error.code !== "NOTES_VALIDATION_FAILED"
+        )
+          throw error;
+        return coachingRejection(
+          service,
+          failure(`${error.message} ${PATCH_SHAPE}`, error.code),
+          patchNoteId,
+        );
+      }
+      const { target, change } = parsedPatch;
       return updateNoteResult(
         () =>
           target.kind === "id"
@@ -892,7 +940,7 @@ export const notesAction: Action = {
     {
       name: "textEdit",
       description:
-        "For an exact substitution, prefer this instead of reading and rewriting the full note. noteId or content identifies the existing note; field selects title or body; oldText and newText are the exact user-requested strings, with no grammar correction or added context. The service replaces one unique literal match atomically and preserves every other character and field. A missing or repeated match fails without changes; read the note and use a unique surrounding phrase if needed. Omit replacementContent.",
+        "For an exact substitution, prefer this instead of reading and rewriting the full note. For update, noteId or content identifies the existing note; patch names it with target. field selects title or body; oldText and newText are the exact user-requested strings, with no grammar correction or added context. The service replaces one unique literal match atomically and preserves every other character and field. A missing or repeated match fails without changes; read the note and use a unique surrounding phrase if needed. Omit replacementContent.",
       subactions: ["update", "patch"],
       required: false,
       schema: {
