@@ -1585,9 +1585,9 @@ export class SubAgentRouter extends Service {
     const relayMeta = isTerminal
       ? (await acp.getSession(sessionId))?.metadata
       : undefined;
-    const isStatusRelay =
-      isTerminal && routingKindForEvent(event, data, false) === "TASK_STATUS";
-    if (isStatusRelay && !capExceeded && relayedSinceUserInput(relayMeta)) {
+    const routingKind = routingKindForEvent(event, data, capExceeded);
+    const isStatusRelay = isTerminal && routingKind === "TASK_STATUS";
+    if (isStatusRelay && relayedSinceUserInput(relayMeta)) {
       this.log(
         "info",
         "suppressing relay: this session's result already reached the user and no user input followed",
@@ -1605,23 +1605,22 @@ export class SubAgentRouter extends Service {
         verifiedUrls.length === 0)
         ? completionLineageKey(session, origin)
         : null;
-    if (failureKey) {
-      const claim = routerLoopTransition(this.loopState, {
-        type: "claim_failure",
-        lineageKey: failureKey,
-        eventAt,
-        lastUserInputAt: lastUserInputAt(relayMeta),
-      });
-      this.loopState = claim.state;
-      if (claim.decision.kind === "already_claimed") {
-        this.log(
-          "info",
-          "suppressing failure relay: this task already reported a failure",
-          { sessionId, event },
-        );
-        rollbackRoundTrip();
-        return;
-      }
+    const failureClaim = failureKey
+      ? routerLoopTransition(this.loopState, {
+          type: "claim_failure",
+          lineageKey: failureKey,
+          eventAt,
+          lastUserInputAt: lastUserInputAt(relayMeta),
+        })
+      : undefined;
+    if (failureClaim?.decision.kind === "already_claimed") {
+      this.log(
+        "info",
+        "suppressing failure relay: this task already reported a failure",
+        { sessionId, event },
+      );
+      rollbackRoundTrip();
+      return;
     }
     // Origin-message dedupe: if a DIFFERENT sub-agent session for the
     // SAME user prompt has already posted a task_complete to the user,
@@ -1642,34 +1641,35 @@ export class SubAgentRouter extends Service {
     // cannot both pass the check and double-post (eliza#7967). The reducer's
     // claim is a synchronous compare-and-set — there is no await between the
     // get and the set, so the TOCTOU window is closed by construction.
-    if (completionKey) {
-      const claim = routerLoopTransition(this.loopState, {
-        type: "claim_completion",
-        completionKey,
-        sessionId,
-      });
-      this.loopState = claim.state;
-      if (claim.decision.kind === "already_claimed") {
-        this.log(
-          "debug",
-          "suppressing duplicate sub-agent task_complete for lineage; another session already claimed this task",
-          {
-            sessionId,
-            completionKey,
-            event,
-          },
-        );
-        this.captureOriginResultForCompletion(
-          origin,
-          session,
-          text,
-          deliverable,
-          deadUrls,
-        );
-        rollbackRoundTrip();
-        return;
-      }
+    const completionClaim = completionKey
+      ? routerLoopTransition(failureClaim?.state ?? this.loopState, {
+          type: "claim_completion",
+          completionKey,
+          sessionId,
+        })
+      : undefined;
+    if (completionClaim?.decision.kind === "already_claimed") {
+      this.log(
+        "debug",
+        "suppressing duplicate sub-agent task_complete for lineage; another session already claimed this task",
+        {
+          sessionId,
+          completionKey,
+          event,
+        },
+      );
+      this.captureOriginResultForCompletion(
+        origin,
+        session,
+        text,
+        deliverable,
+        deadUrls,
+      );
+      rollbackRoundTrip();
+      return;
     }
+    this.loopState =
+      completionClaim?.state ?? failureClaim?.state ?? this.loopState;
     if (event === "task_complete" && verifiedUrls.length > 0) {
       text = verifiedUrlCompletionFallback(text, verifiedUrls);
       // A built app was fire-and-forget before this: the verified live URL
@@ -1751,7 +1751,6 @@ export class SubAgentRouter extends Service {
         );
       }
     }
-    const routingKind = routingKindForEvent(event, data, capExceeded);
     const targets = swarmTargetsForRouting(origin, routingKind);
     // User-facing leg of a blocked sub-agent's question: with per-task GROUP
     // rooms on by default the task room maps to no live connector channel, so
