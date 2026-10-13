@@ -831,6 +831,25 @@ export function preferredOperationNames(
     )
   )
     wanted.add("create");
+  // "Add X to the note" can create a note or edit an existing one, and so can
+  // append, prepend and insert ("insert a meeting into my calendar"). This
+  // wording names the create and the update and patch operations of the same
+  // record; a family without a create (PERSONALITY_ADD_DIRECTIVE) gains
+  // nothing. A line break separates clauses, so the phrase stays on one line.
+  const recordOf = (name: string, verbs: readonly string[]) => {
+    const terms = tokenizeActionSearchText(name);
+    return terms.some((term) => verbs.includes(term))
+      ? [terms.filter((term) => !verbs.includes(term)).join(" ")]
+      : [];
+  };
+  const addsToRecord =
+    /\b(?:add|append|prepend|insert)\b[^.?!;\n]*\b(?:to|into|onto)\s+(?:the|my|this|that|our)\b/iu.test(
+      query,
+    );
+  if (addsToRecord) wanted.add("create");
+  const addedTo = new Set(
+    addsToRecord ? names.flatMap((name) => recordOf(name, ["create"])) : [],
+  );
   for (const [operation, terms] of Object.entries(operationTerms)) {
     if (!terms.some((term) => words.has(term))) continue;
     wanted.add(operation);
@@ -850,8 +869,12 @@ export function preferredOperationNames(
     if (operation === "open") wanted.add("show");
   }
   return new Set(
-    names.filter((name) =>
-      tokenizeActionSearchText(name).some((term) => wanted.has(term)),
+    names.filter(
+      (name) =>
+        tokenizeActionSearchText(name).some((term) => wanted.has(term)) ||
+        recordOf(name, ["update", "patch"]).some((record) =>
+          addedTo.has(record),
+        ),
     ),
   );
 }
