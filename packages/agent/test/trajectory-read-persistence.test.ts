@@ -780,6 +780,60 @@ it("records every planner and evaluator model call with its own usage and prompt
   await direct.endTrajectory(trajectoryId, "completed");
 });
 
+it("keeps a model call's enrichment when another writer commits between its read and its save", async () => {
+  const trajectoryId = await direct.startTrajectory(fixture.runtime.agentId, {
+    source: "enrichment-conflict",
+    roomId: randomUUID(),
+  });
+  const stepId = direct.startStep(trajectoryId, { kind: "llm" });
+  direct.logLlmCall({
+    stepId,
+    model: "fixture",
+    purpose: "action",
+    actionType: "runtime.useModel",
+    userPrompt: "request",
+    response: "result",
+  });
+  await direct.flushWriteQueue(trajectoryId);
+  const db = fixture.runtime.adapter.db as {
+    execute(query: { queryChunks: { value?: string[] }[] }): Promise<unknown>;
+  };
+  const execute = db.execute.bind(db);
+  let concurrentWritePending = true;
+  const spy = vi.spyOn(db, "execute").mockImplementation(async (query) => {
+    const result = await execute(query);
+    const sqlText = query.queryChunks
+      .flatMap((chunk) => chunk.value ?? [])
+      .join("");
+    if (
+      concurrentWritePending &&
+      sqlText.startsWith("SELECT * FROM trajectories") &&
+      sqlText.includes(trajectoryId)
+    ) {
+      concurrentWritePending = false;
+      await executeRawSql(
+        fixture.runtime,
+        `UPDATE trajectories
+         SET updated_at = ${sqlQuote(new Date(Date.now() + 60_000).toISOString())}
+         WHERE id = ${sqlQuote(trajectoryId)}`,
+      );
+    }
+    return result;
+  });
+  try {
+    direct.updateLatestLlmCall(stepId, { promptTokens: 42 });
+    await direct.flushWriteQueue(trajectoryId);
+  } finally {
+    spy.mockRestore();
+  }
+  expect(concurrentWritePending).toBe(false);
+  const calls = (
+    await direct.getTrajectoryDetail(trajectoryId)
+  )?.steps?.flatMap((step) => step.llmCalls ?? []);
+  expect(calls?.map((call) => call.promptTokens)).toEqual([42]);
+  await direct.endTrajectory(trajectoryId, "completed");
+});
+
 it("serves the viewer's config, export and delete requests from the registered service", async () => {
   const send = (method: string, path: string, body?: unknown) =>
     fetch(`${origin}${path}`, {
