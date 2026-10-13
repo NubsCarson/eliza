@@ -1656,30 +1656,40 @@ function enqueueLlmCallPatch(
   const trajectoryId = resolveBridgeTrajectoryId(runtime, stepId);
   const writePromise = enqueueStepWrite(runtime, trajectoryId, async () => {
     if (!isEnabled() || !(await ensureTrajectoriesTable(runtime))) return;
-    const trajectory = await loadTrajectoryByStepId(runtime, trajectoryId);
-    const calls = trajectory?.steps.find(
-      (step) => step.stepId === stepId,
-    )?.llmCalls;
-    const call = calls?.[calls.length - 1];
-    if (!trajectory || !call || !applyLlmCallPatch(call, patch)) return;
-    const expectedUpdatedAt = trajectory.updatedAt;
-    trajectory.updatedAt = nextTrajectoryUpdatedAt(
-      expectedUpdatedAt,
-      Date.now(),
-    );
-    const saveResult = await saveActiveTrajectoryCapture(
-      runtime,
-      trajectory,
-      stepId,
-      "llm",
-      expectedUpdatedAt,
-    );
-    if (saveResult === "conflict") {
-      throw new ElizaError("Trajectory changed during model-call enrichment", {
-        code: "TRAJECTORY_WRITE_CONFLICT",
-        context: { trajectoryId: trajectory.id, stepId },
-      });
+    for (
+      let attempt = 0;
+      attempt < MAX_ACTIVE_CAPTURE_WRITE_ATTEMPTS;
+      attempt++
+    ) {
+      const trajectory = await loadTrajectoryByStepId(runtime, trajectoryId);
+      const calls = trajectory?.steps.find(
+        (step) => step.stepId === stepId,
+      )?.llmCalls;
+      const call = calls?.[calls.length - 1];
+      if (!trajectory || !call || !applyLlmCallPatch(call, patch)) return;
+      const expectedUpdatedAt = trajectory.updatedAt;
+      trajectory.updatedAt = nextTrajectoryUpdatedAt(
+        expectedUpdatedAt,
+        Date.now(),
+      );
+      const saveResult = await saveActiveTrajectoryCapture(
+        runtime,
+        trajectory,
+        stepId,
+        "llm",
+        expectedUpdatedAt,
+      );
+      if (saveResult !== "conflict") return;
+      await yieldTrajectoryWriteRetry();
     }
+    throw new ElizaError("Trajectory changed during model-call enrichment", {
+      code: "TRAJECTORY_WRITE_CONFLICT",
+      context: {
+        trajectoryId,
+        stepId,
+        attempts: MAX_ACTIVE_CAPTURE_WRITE_ATTEMPTS,
+      },
+    });
   });
   lastWritePromises.set(runtime as object, writePromise);
 }

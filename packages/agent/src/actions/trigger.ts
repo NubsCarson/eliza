@@ -44,6 +44,7 @@ import {
   AUTONOMY_SERVICE_TYPE,
   resolveMessageTimeZone,
 } from "@elizaos/plugin-assistant";
+import { hasActionNamed } from "../runtime/trajectory-internals.ts";
 import {
   describeCronSchedule,
   describeIntervalMs,
@@ -79,12 +80,6 @@ function isAutonomyRoomService(
 
 const TRIGGER_SCOPE_NOTE =
   "This covers TRIGGER tasks only; owner reminders, todos and alarms are kept by separate families this read does not see.";
-
-// With OWNER_REMINDERS registered, the owner's reminders are not triggers, so
-// an empty or missed trigger read says nothing about them.
-function ownerRemindersKeptElsewhere(runtime: IAgentRuntime): boolean {
-  return runtime.actions.some((action) => action.name === "OWNER_REMINDERS");
-}
 
 const TRIGGER_OPS = [
   "create",
@@ -540,7 +535,7 @@ async function resolveTriggerRef(
   if (matches.length === 1) return matches[0];
 
   const names = all.map((c) => `"${c.trigger.displayName}"`).join(", ");
-  const ownerReminders = ownerRemindersKeptElsewhere(runtime);
+  const ownerReminders = hasActionNamed(runtime, "OWNER_REMINDERS");
   if (matches.length > 1) {
     const shown = matches.map((c) => `"${c.trigger.displayName}"`).join(", ");
     return failed(
@@ -1294,7 +1289,7 @@ async function opList(
       )}${paused}`,
     );
   }
-  const ownerReminders = ownerRemindersKeptElsewhere(runtime);
+  const ownerReminders = hasActionNamed(runtime, "OWNER_REMINDERS");
   const scheduled = ownerReminders
     ? "agent triggers"
     : "reminders or scheduled triggers";
