@@ -12,14 +12,19 @@ import type {
   IAgentRuntime,
   Memory,
 } from "@elizaos/core";
-import { getActionReplyOwner, Semaphore } from "@elizaos/core";
-import type { ScheduledTaskTrigger } from "@elizaos/plugin-scheduling";
+import { ElizaError, getActionReplyOwner, Semaphore } from "@elizaos/core";
+import {
+  type ScheduledTask,
+  type ScheduledTaskTrigger,
+  ScheduledTaskValidationError,
+} from "@elizaos/plugin-scheduling";
 import { hasLifeOpsAccess } from "../lifeops/access.js";
 import { getScheduledTaskRunner } from "../lifeops/scheduled-task/service.js";
 import { OptimisticLockError, withOptimisticRetry } from "../lifeops/sql.js";
 import {
   createWorkThreadStore,
   type ThreadSourceRef,
+  type UpdateWorkThreadInput,
   type WorkThread,
   type WorkThreadStatus,
 } from "../lifeops/work-threads/index.js";
@@ -226,11 +231,18 @@ function hasCurrentMutableRef(
   );
 }
 
-function isCurrentChannelMutableSourceRef(
+// A source ref is accepted only for the current channel, and only as a
+// mutable ref. Each refusal names the field the planner must change.
+function sourceRefRefusal(
   ref: ThreadSourceRef,
   roomId: string | null,
-): boolean {
-  return !!roomId && ref.roomId === roomId && ref.canMutate !== false;
+):
+  | "SOURCE_REF_NOT_CURRENT_CHANNEL"
+  | "SOURCE_REF_READ_ONLY_NOT_SUPPORTED"
+  | null {
+  if (!roomId || ref.roomId !== roomId) return "SOURCE_REF_NOT_CURRENT_CHANNEL";
+  if (ref.canMutate === false) return "SOURCE_REF_READ_ONLY_NOT_SUPPORTED";
+  return null;
 }
 
 function operationType(value: unknown): ThreadOperationType | null {
@@ -320,7 +332,6 @@ export const workThreadAction: Action & {
     "SCHEDULE_THREAD_FOLLOWUP",
     // PRD action-catalog alias. The PRD's "group handoff" maps to thread
     // lifecycle ops (create + attach_source) on WORK_THREAD.
-    // See packages/docs/action-prd-map.md.
     "MESSAGE_CREATE_GROUP_HANDOFF",
   ],
   description:
@@ -376,7 +387,7 @@ export const workThreadAction: Action & {
               type: "object" as const,
               additionalProperties: true,
               description:
-                "attach_source: authorized channel reference. Omit on create to use the actual current channel; never invent grants.",
+                "create or attach_source: omit to use the current channel. Only the current channel is accepted: roomId must equal the room of this message. A reference to another channel fails with SOURCE_REF_NOT_CURRENT_CHANNEL. canMutate false fails with SOURCE_REF_READ_ONLY_NOT_SUPPORTED.",
               properties: {
                 connector: { type: "string" as const },
                 channelName: { type: "string" as const },
@@ -384,11 +395,10 @@ export const workThreadAction: Action & {
                 roomId: { type: "string" as const },
                 externalThreadId: { type: "string" as const },
                 accountId: { type: "string" as const },
-                grantId: { type: "string" as const },
                 canRead: { type: "boolean" as const },
                 canMutate: { type: "boolean" as const },
               },
-              required: ["connector"],
+              required: ["connector", "roomId"],
             },
             trigger: {
               type: "object" as const,
@@ -434,6 +444,35 @@ export const workThreadAction: Action & {
           const store = createWorkThreadStore(runtime);
           const roomId =
             typeof message.roomId === "string" ? message.roomId : null;
+          const updateMutableThread = (
+            workThreadId: string,
+            input: UpdateWorkThreadInput,
+          ) =>
+            withOptimisticRetry(async () => {
+              const current = await store.get(workThreadId);
+              if (!current)
+                throw new ElizaError("Work thread no longer exists", {
+                  code: "WORK_THREAD_NOT_FOUND",
+                });
+              if (isTerminalThreadStatus(current.status))
+                throw new ElizaError("Work thread is no longer active", {
+                  code: "WORK_THREAD_NOT_ACTIVE",
+                });
+              if (!hasCurrentMutableRef(current, roomId))
+                throw new ElizaError(
+                  "Work thread is no longer mutable from this channel",
+                  { code: "WORK_THREAD_READ_ONLY" },
+                );
+              const updated = await store.update(workThreadId, {
+                ...input,
+                expectedVersion: current.version,
+              });
+              if (!updated)
+                throw new ElizaError("Work thread no longer exists", {
+                  code: "WORK_THREAD_NOT_FOUND",
+                });
+              return updated;
+            });
           const sourceRef = sourceRefFromMessage(message);
           const results: Array<Record<string, unknown>> = [];
 
@@ -445,15 +484,11 @@ export const workThreadAction: Action & {
             }
             if (type === "create") {
               const initialSourceRef = operation.sourceRef ?? sourceRef;
-              if (
-                operation.sourceRef &&
-                !isCurrentChannelMutableSourceRef(operation.sourceRef, roomId)
-              ) {
-                results.push({
-                  success: false,
-                  type,
-                  error: "SOURCE_REF_NOT_CURRENT_CHANNEL",
-                });
+              const sourceRefError = operation.sourceRef
+                ? sourceRefRefusal(operation.sourceRef, roomId)
+                : null;
+              if (sourceRefError) {
+                results.push({ success: false, type, error: sourceRefError });
                 continue;
               }
               const activeThreads = await store.list({
@@ -558,9 +593,9 @@ export const workThreadAction: Action & {
                 });
                 continue;
               }
-              await store.update(workThreadId, {
+              await updateMutableThread(workThreadId, {
                 currentPlanSummary: instruction,
-                summary: operation.summary ?? current.summary,
+                summary: operation.summary,
                 lastMessageMemoryId:
                   typeof message.id === "string" ? message.id : null,
                 eventType: "steered",
@@ -647,7 +682,7 @@ export const workThreadAction: Action & {
                     sourceWorkThreadIds,
                     mergeRequestId,
                     patch: {
-                      summary: operation.summary ?? current.summary,
+                      summary: operation.summary,
                       instruction: operation.instruction ?? null,
                       lastMessageMemoryId:
                         typeof message.id === "string" ? message.id : null,
@@ -690,12 +725,13 @@ export const workThreadAction: Action & {
 
             if (type === "attach_source") {
               const ref = operation.sourceRef ?? sourceRef;
-              if (!isCurrentChannelMutableSourceRef(ref, roomId)) {
+              const sourceRefError = sourceRefRefusal(ref, roomId);
+              if (sourceRefError) {
                 results.push({
                   success: false,
                   type,
                   workThreadId,
-                  error: "SOURCE_REF_NOT_CURRENT_CHANNEL",
+                  error: sourceRefError,
                 });
                 continue;
               }
@@ -732,35 +768,81 @@ export const workThreadAction: Action & {
               const runner = getScheduledTaskRunner(runtime, {
                 agentId: runtime.agentId,
               });
-              const task = await runner.schedule({
-                kind: "followup",
-                promptInstructions: instruction,
-                trigger: operation.trigger,
-                priority: "medium",
-                respectsGlobalPause: true,
-                source: "user_chat",
-                createdBy: runtime.agentId,
-                ownerVisible: true,
-                subject: { kind: "thread", id: workThreadId },
-                ...(roomId
-                  ? {
-                      output: {
-                        destination: "channel",
-                        target: `in_app:${roomId}`,
-                      },
-                    }
-                  : {}),
-                metadata: {
+              let task: ScheduledTask;
+              try {
+                task = await runner.schedule({
+                  kind: "followup",
+                  promptInstructions: instruction,
+                  trigger: operation.trigger,
+                  priority: "medium",
+                  respectsGlobalPause: true,
+                  source: "user_chat",
+                  createdBy: runtime.agentId,
+                  ownerVisible: true,
+                  subject: { kind: "thread", id: workThreadId },
+                  ...(roomId
+                    ? {
+                        output: {
+                          destination: "channel",
+                          target: `in_app:${roomId}`,
+                        },
+                      }
+                    : {}),
+                  metadata: {
+                    workThreadId,
+                    ...(roomId ? { pendingPromptRoomId: roomId } : {}),
+                  },
+                });
+              } catch (err) {
+                // A rejected trigger fails this operation only; earlier
+                // operations in the batch are already stored and reported.
+                if (!(err instanceof ScheduledTaskValidationError)) {
+                  throw err;
+                }
+                results.push({
+                  success: false,
+                  type,
                   workThreadId,
-                  ...(roomId ? { pendingPromptRoomId: roomId } : {}),
-                },
-              });
-              await store.update(workThreadId, {
-                currentScheduledTaskId: task.taskId,
-                eventType: "followup_scheduled",
-                reason: operation.reason,
-                detail: { taskId: task.taskId },
-              });
+                  error: "INVALID_TRIGGER",
+                  message: err.message,
+                  issues: err.issues,
+                });
+                continue;
+              }
+              try {
+                // Retry the link only: rescheduling here would create another task.
+                await updateMutableThread(workThreadId, {
+                  currentScheduledTaskId: task.taskId,
+                  eventType: "followup_scheduled",
+                  reason: operation.reason,
+                  detail: { taskId: task.taskId },
+                });
+              } catch (error) {
+                try {
+                  // An event write can fail after the link committed. Keep that
+                  // recorded task; otherwise remove the unlinked durable effect.
+                  const persisted = await store.get(workThreadId);
+                  if (
+                    persisted?.currentScheduledTaskId !== task.taskId &&
+                    !(await runner.remove?.(task.taskId))
+                  ) {
+                    throw new ElizaError(
+                      "Follow-up removal could not be confirmed",
+                      { code: "WORK_THREAD_FOLLOWUP_REMOVE_UNCONFIRMED" },
+                    );
+                  }
+                } catch (cleanupError) {
+                  throw new ElizaError(
+                    "Follow-up link failed and its task requires reconciliation",
+                    {
+                      code: "WORK_THREAD_FOLLOWUP_RECONCILIATION_REQUIRED",
+                      cause: new AggregateError([error, cleanupError]),
+                      context: { workThreadId, taskId: task.taskId },
+                    },
+                  );
+                }
+                throw error;
+              }
               results.push({
                 success: true,
                 type,
@@ -772,7 +854,7 @@ export const workThreadAction: Action & {
 
             const status = statusForOperation(type);
             if (status) {
-              await store.update(workThreadId, {
+              await updateMutableThread(workThreadId, {
                 status,
                 eventType:
                   type === "stop"

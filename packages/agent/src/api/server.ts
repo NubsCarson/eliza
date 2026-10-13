@@ -5,7 +5,7 @@ import "./waifu-chat-role-resolver.ts";
  *
  * Exposes HTTP endpoints that the UI frontend expects, backed by the
  * elizaOS AgentRuntime. Default port: 2138. In dev mode, the Vite UI
- * dev server proxies /api and /ws here (see eliza/packages/app/scripts/dev-ui.ts).
+ * dev server proxies /api and /ws here (see packages/app/scripts/dev-ui.ts).
  */
 import fs from "node:fs";
 import http from "node:http";
@@ -55,7 +55,11 @@ import {
   resolveTradePermissionMode,
 } from "@elizaos/plugin-wallet/transactions";
 import { WebSocket, WebSocketServer } from "ws";
-import { loadElizaConfig, saveElizaConfig } from "../config/config.ts";
+import {
+  loadElizaConfig,
+  resolveConfigWritePath,
+  saveElizaConfig,
+} from "../config/config.ts";
 import {
   createDevCloudConfigAuthorityView,
   materializeDevCloudConfigAuthorityView,
@@ -159,7 +163,10 @@ import {
 } from "./blocked-object-keys.ts";
 import { resolveRegisteredTokenRoleAccess } from "./boundary-role-resolver.ts";
 import { handleStandaloneCloudPairRoute } from "./cloud-pair-route.ts";
-import { replaceConfigInPlace } from "./config-state.ts";
+import {
+  replaceConfigInPlace,
+  setLiveElizaConfigSource,
+} from "./config-state.ts";
 import { resolveConnectorHealthIntervalMs } from "./connector-health.ts";
 import { handleContextInspectorRoute } from "./context-inspector-routes.ts";
 import { restoreConversationsFromDb as restoreConversationsFromDbImpl } from "./conversation-restore.ts";
@@ -341,6 +348,7 @@ import {
   handleRemoteCapabilityRoutes,
   handleSandboxRouteGroup,
   handleSubscriptionRoutes,
+  handleTrajectoryManagementRoutes,
   handleUpdateRoutes,
   handleViewsRoutes,
   handleWorkbenchRoutes,
@@ -551,7 +559,7 @@ function wireNativeBrowserPageReader(runtime: AgentRuntime | null): void {
   bindReader();
 }
 // On mobile the agent bundle aliases `@elizaos/plugin-browser` to a null-stub
-// (scripts/mobile-stubs/null-plugin.ts): the module imports fine but its
+// (packages/agent/scripts/mobile-stubs/null-plugin.ts): the module imports fine but its
 // workspace functions are absent, so calling one throws an uncaught TypeError
 // that surfaces as a 500 (and a raw "X is not a function" in the /browser view).
 // The browser workspace is desktop-only, so resolve the plugin only when it
@@ -597,7 +605,6 @@ async function getX402Plugin(): Promise<X402PluginModule | null> {
 // real specifier rather than the short key. See optional-plugin-fallback.ts.
 const optionalPluginSpecifiers = {
   capacitor: "@elizaos/plugin-native-inference/host-bridge",
-  computerUse: "@elizaos/plugin-computeruse",
   cloud: "@elizaos/plugin-elizacloud",
   imessage: "@elizaos/plugin-imessage",
   mcp: "@elizaos/plugin-mcp",
@@ -605,7 +612,6 @@ const optionalPluginSpecifiers = {
 } as const;
 const optionalPluginImports = {
   capacitor: () => importOptionalPlugin(optionalPluginSpecifiers.capacitor),
-  computerUse: () => importOptionalPlugin(optionalPluginSpecifiers.computerUse),
   cloud: () => importOptionalPlugin(optionalPluginSpecifiers.cloud),
   imessage: () => importOptionalPlugin(optionalPluginSpecifiers.imessage),
   mcp: () => importOptionalPlugin(optionalPluginSpecifiers.mcp),
@@ -966,12 +972,14 @@ export interface RuntimeRestartOptions {
   disposeCurrentBeforeBuild?: boolean;
 }
 interface RequestContext {
+  getAuthenticationRuntime?: () => AgentRuntime | null;
   composeStatus?: ApiStatusComposer;
   hostRuntimeMode?: RuntimeModeSnapshot;
   restartRequiresRuntimeDisposal?: boolean;
   onRestart:
     | ((options?: RuntimeRestartOptions) => Promise<AgentRuntime | null>)
     | null;
+  onStop: ((runtime: AgentRuntime) => Promise<void>) | null;
   onRuntimeSwapped?: () => void;
   onRuntimeActivated?: (
     previousRuntime: AgentRuntime | null,
@@ -1078,6 +1086,9 @@ async function applyRuntimeRestart(
     options = { ...options, disposeCurrentBeforeBuild: true };
   }
   if (!ctx?.onRestart) {
+    return false;
+  }
+  if (state.runtimeStopPromise) {
     return false;
   }
   if (state.agentState === "restarting") {
@@ -1225,6 +1236,10 @@ async function handleRequestForViewClient(
   ctx?: RequestContext,
 ): Promise<void> {
   bindViewRequestHost(req, state);
+  const authenticationRuntime = () =>
+    ctx?.getAuthenticationRuntime
+      ? ctx.getAuthenticationRuntime()
+      : state.runtime;
   const method = req.method ?? "GET";
   let url: URL;
   try {
@@ -1294,7 +1309,7 @@ async function handleRequestForViewClient(
       else if (typeof resolveAuthorization === "function") {
         hostSessionAuthorization = await resolveAuthorization(
           req,
-          state.runtime,
+          authenticationRuntime(),
           {
             allowCookieAuth: allowHostCookieAuth,
             allowTrustedLocalBypass: !requiresDeviceIdentity(req, pathname),
@@ -1308,7 +1323,7 @@ async function handleRequestForViewClient(
         // standalone bearer schemes are evaluated by the normal server gates.
         const authorized =
           allowHostCookieAuth && typeof authorize === "function"
-            ? await authorize(req, state.runtime)
+            ? await authorize(req, authenticationRuntime())
             : false;
         // Legacy boolean-only hosts can still pass the coarse request gate, but
         // cannot claim OWNER authority for a sensitive account-selection action.
@@ -1551,7 +1566,7 @@ async function handleRequestForViewClient(
     const strictResolver = getAgentHostBridge().resolveHttpRequestAuthorization;
     const ownerAuthorization = hasPresentedCredential
       ? strictResolver
-        ? await strictResolver(req, state.runtime, {
+        ? await strictResolver(req, authenticationRuntime(), {
             allowCookieAuth: allowHostCookieAuth,
             allowTrustedLocalBypass: false,
             allowBearerAuth: true,
@@ -1796,6 +1811,7 @@ async function handleRequestForViewClient(
       pathname.startsWith("/api/tts/local-inference") ||
       pathname.startsWith("/api/asr/local-inference") ||
       pathname.startsWith("/api/voice/audio-frames") ||
+      pathname === "/api/voice/native-pcm-turn" ||
       pathname === "/api/voice/playback-frames" ||
       pathname === "/api/voice/aec-capture") &&
     (await (async () => {
@@ -1849,17 +1865,6 @@ async function handleRequestForViewClient(
     })
   ) {
     return;
-  }
-  if (!isMobilePlatform() && pathname.startsWith("/api/computer-use/")) {
-    const { handleComputerUseRoutes } = await getOptionalPluginApi<{
-      handleComputerUseRoutes: (
-        req: http.IncomingMessage,
-        res: http.ServerResponse,
-        pathname: string,
-        method: string,
-      ) => Promise<boolean>;
-    }>("computerUse");
-    if (await handleComputerUseRoutes(req, res, pathname, method)) return;
   }
   if (method === "POST" && pathname === "/api/provider/switch") {
     if (
@@ -2013,6 +2018,7 @@ async function handleRequestForViewClient(
       // (fresh-install deferred boot / stopped host) instead of fake-flipping
       // the reported state to "running" with nothing behind it.
       onRestart: ctx?.onRestart ?? undefined,
+      onStop: ctx?.onStop ?? undefined,
       onRuntimeSwapped: ctx?.onRuntimeSwapped,
       onRuntimeActivated: ctx?.onRuntimeActivated,
     })
@@ -2096,7 +2102,6 @@ async function handleRequestForViewClient(
       removeStateDir: (resolvedState) => {
         fs.rmSync(resolvedState, { recursive: true, force: true });
       },
-      logWarn: (message) => logger.warn(message),
     })
   ) {
     return;
@@ -3153,6 +3158,19 @@ async function handleRequestForViewClient(
   ) {
     return;
   }
+  // ── Trajectory management routes (config, export, delete) ───────────────
+  // The owner gate above already covers every /api/trajectories method.
+  if (
+    await handleTrajectoryManagementRoutes({
+      req,
+      res,
+      method,
+      pathname,
+      runtime: state.runtime,
+    })
+  ) {
+    return;
+  }
   // ── Trajectory read routes (owned by core TrajectoriesService) ──────────
   // Serves GET /api/trajectories[/:id|/stats] from the core TrajectoriesService
   // so the realtime trajectory viewer works from the core service on every
@@ -3274,6 +3292,10 @@ export async function startApiServer(opts?: {
    * If omitted the endpoint returns 501 (not supported in this mode).
    */
   onRestart?: (options?: RuntimeRestartOptions) => Promise<AgentRuntime | null>;
+  /** Fully disposes a live runtime before the lifecycle route reports stopped. */
+  onStop?: (runtime: AgentRuntime) => Promise<void>;
+  /** Host-owned session storage while services are stopped. Never used for runtime work. */
+  getAuthenticationRuntime?: () => AgentRuntime | null;
   /** A replacement shares the exact physical store and cannot overlap its predecessor. */
   restartRequiresRuntimeDisposal?: boolean;
   /** Runs after the server atomically publishes the replacement runtime. */
@@ -3383,6 +3405,7 @@ export async function startApiServer(opts?: {
   );
   logger.debug(`[eliza-api] Token check done (${Date.now() - apiStartTime}ms)`);
   let config: ElizaConfig;
+  const configWritePath = resolveConfigWritePath();
   try {
     config = hostConfig ?? loadElizaConfig();
   } catch (err) {
@@ -3548,6 +3571,7 @@ export async function startApiServer(opts?: {
   };
   // Store the restart callback on the state so the route handler can access it.
   const onRestart = opts?.onRestart ?? null;
+  const onStop = opts?.onStop ?? null;
   const restartRequiresRuntimeDisposal =
     opts?.restartRequiresRuntimeDisposal === true;
   const onRuntimeActivated = opts?.onRuntimeActivated;
@@ -3555,11 +3579,15 @@ export async function startApiServer(opts?: {
     `[eliza-api] Creating http server (${Date.now() - apiStartTime}ms)`,
   );
   apiLap("pre-createServer (route imports + middleware setup done)");
+  const getAuthenticationRuntime =
+    opts?.getAuthenticationRuntime ?? (() => state.runtime);
   const requestContext: RequestContext = {
+    getAuthenticationRuntime,
     composeStatus: opts?.composeStatus,
     hostRuntimeMode:
       hostConfig === undefined ? undefined : resolveRuntimeMode(hostConfig),
     onRestart,
+    onStop,
     restartRequiresRuntimeDisposal,
     onRuntimeActivated,
     onRuntimeSwapped: () => {
@@ -3756,7 +3784,7 @@ export async function startApiServer(opts?: {
         const generation = session.generation;
         const authorized = await isWebSocketSessionTokenAuthorized(
           session.token,
-          state.runtime,
+          getAuthenticationRuntime(),
         );
         if (
           !authorized ||
@@ -3875,7 +3903,11 @@ export async function startApiServer(opts?: {
           if (!active) return;
           const setup = service as ConnectorSetupServiceInstance;
           setup.setBroadcastWs(broadcastWs);
-          unsubscribe.push(() => setup.setBroadcastWs(null));
+          setup.setLiveConfig(() => state.config);
+          unsubscribe.push(() => {
+            setup.setBroadcastWs(null);
+            setup.setLiveConfig(null);
+          });
         })
         .catch((error) => runtime.reportError("api.connectorBroadcast", error));
     }
@@ -4138,7 +4170,7 @@ export async function startApiServer(opts?: {
             if (
               await isWebSocketSessionTokenAuthorized(
                 handshakeToken,
-                state.runtime,
+                getAuthenticationRuntime(),
               )
             ) {
               markWebSocketUpgradeSessionAuthorized(request);
@@ -4459,7 +4491,7 @@ export async function startApiServer(opts?: {
             try {
               authorized = await isWebSocketSessionTokenAuthorized(
                 providedToken,
-                state.runtime,
+                getAuthenticationRuntime(),
               );
               if (authorized)
                 wsSessions.set(ws, {
@@ -5197,9 +5229,16 @@ export async function startApiServer(opts?: {
       logger.debug({ error, helper }, `[eliza-api] ${helper} failed`);
     },
   });
+  const releaseLiveConfigSource =
+    hostConfig === undefined
+      ? setLiveElizaConfigSource(() => state.config, configWritePath)
+      : undefined;
   return {
     port: listener.port,
-    close: listener.close,
+    close: async () => {
+      releaseLiveConfigSource?.();
+      await listener.close();
+    },
     updateRuntime,
     runtimeOperations,
     reloadConfigFromDisk,

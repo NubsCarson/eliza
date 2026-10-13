@@ -487,7 +487,11 @@ export function createDesktopBrowserWorkspaceCommandScript(
   const findTarget = () => {
     if (command.selector) {
       const selectorChain = normalizeSelectorSyntax(command.selector)
-        .split(/s*>>s*/)
+        // NOTE: this script is built inside a template literal. The whitespace
+        // class in the split pattern needs a double backslash in this source
+        // so the generated page script sees a single-backslash whitespace
+        // class. A lone letter s here would match literal s characters.
+        .split(/\\s*>>\\s*/)
         .map((segment) => segment.trim())
         .filter(Boolean);
       if (selectorChain.length > 1) {
@@ -1433,7 +1437,7 @@ export function createDesktopBrowserWorkspaceUtilityScript(
       }
       const frame = command.selector ? document.querySelector(command.selector) : null;
       if (!frame || frame.tagName !== "IFRAME") throw new Error("Eliza browser workspace frame select requires an iframe selector.");
-      state.currentFrame = buildSelector(frame);
+      state.currentFrame = command.selector;
       return { frame: state.currentFrame };
     }
     default:

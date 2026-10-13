@@ -6,6 +6,7 @@ import {
 } from "@elizaos/plugin-google-workspace/gmail-attachments";
 import { gmailThreadSourceLink } from "@elizaos/plugin-google-workspace/gmail-source-link";
 import {
+  decodeEntities,
   extractGmailHtmlLinks,
   gmailHasAttachmentsHint,
   gmailSearchIncludesTrash,
@@ -25,6 +26,7 @@ import {
 
 const GOOGLE_GMAIL_MESSAGES_ENDPOINT = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
 const GOOGLE_GMAIL_SEND_ENDPOINT = `${GOOGLE_GMAIL_MESSAGES_ENDPOINT}/send`;
+const GOOGLE_GMAIL_PROFILE_ENDPOINT = "https://gmail.googleapis.com/gmail/v1/users/me/profile";
 const GMAIL_METADATA_HEADERS = [
   "Subject",
   "From",
@@ -177,42 +179,12 @@ function normalizeSnippet(value: string | undefined): string {
   return value?.replace(/\s+/g, " ").trim() || "";
 }
 
-function decodeHtmlEntities(value: string): string {
-  const namedEntities: Record<string, string> = {
-    amp: "&",
-    apos: "'",
-    gt: ">",
-    lt: "<",
-    nbsp: " ",
-    quot: '"',
-    "#39": "'",
-  };
-  return value.replace(
-    /&(nbsp|amp|apos|lt|gt|quot|#x[0-9a-f]+|#\d+);/gi,
-    (entity, name: string) => {
-      const key = name.toLowerCase();
-      const named = namedEntities[key];
-      if (named !== undefined) return named;
-      // Gmail HTML writes apostrophes as &#x27;. Named &#39; is already covered.
-      const hex = /^#x([0-9a-f]+)$/i.exec(key);
-      const decimal = hex ? null : /^#(\d+)$/.exec(key);
-      const digits = hex?.[1] ?? decimal?.[1];
-      if (!digits) return entity;
-      const code = Number.parseInt(digits, hex ? 16 : 10);
-      if (!Number.isInteger(code) || code <= 0 || code > 0x10ffff) return entity;
-      if (code >= 0xd800 && code <= 0xdfff) return entity;
-      if (code === 0xa0) return " ";
-      return String.fromCodePoint(code);
-    },
-  );
-}
-
 function htmlToPlainText(value: string): string {
-  return decodeHtmlEntities(
+  return decodeEntities(
     stripHtmlRawTextElements(value)
       .replace(/<br\s*\/?>/gi, "\n")
       .replace(/<\/(?:p|div|section|article|li|tr|table|h[1-6])>/gi, "\n")
-      .replace(/<(?:li)[^>]*>/gi, "- ")
+      .replace(/<li(?=[\s/>])[^>]*>/gi, "- ")
       .replace(/<[^>]+>/g, " "),
   )
     .replace(/\r/g, "")
@@ -227,7 +199,7 @@ export function normalizeManagedGmailBodyText(value: string): string {
   if (!trimmed) {
     return "";
   }
-  if (/<\/?[a-z][\s\S]*>/i.test(trimmed)) {
+  if (/<\/?[a-z][a-z0-9:-]*(?:\s[^<>]*|\/?)>/i.test(trimmed)) {
     return htmlToPlainText(trimmed);
   }
   return trimmed.replace(/\r\n/g, "\n").trim();
@@ -575,6 +547,23 @@ export async function fetchManagedGoogleGmailSearch(args: {
       ? connectorStatus.identity.email
       : null;
 
+  // Read the mailbox revision before the page. A later page that reports a
+  // different revision was listed from a changed mailbox, so the client knows
+  // that a row can be missing between the two pages.
+  const profileResponse = await googleFetch({
+    organizationId: args.organizationId,
+    userId: args.userId,
+    side: args.side,
+    grantId: args.grantId,
+    personalContextRead: args.personalContextRead,
+    url: `${GOOGLE_GMAIL_PROFILE_ENDPOINT}?fields=historyId`,
+  });
+  const { historyId: mailboxHistoryId } = (await profileResponse.json()) as {
+    historyId?: unknown;
+  };
+  if (typeof mailboxHistoryId !== "string" || !/^\d{1,20}$/.test(mailboxHistoryId))
+    fail(502, "Invalid Gmail mailbox revision.");
+
   return {
     ...(await fetchManagedGoogleGmailMessages({
       organizationId: args.organizationId,
@@ -587,6 +576,7 @@ export async function fetchManagedGoogleGmailSearch(args: {
       query,
       pageToken: args.pageToken,
     })),
+    mailboxHistoryId,
     syncedAt: new Date().toISOString(),
   };
 }

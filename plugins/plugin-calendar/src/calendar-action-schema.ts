@@ -148,7 +148,7 @@ const CALENDAR_DETAIL_STRING_DESCRIPTIONS: Partial<
   oldTitle:
     "Existing event title to locate for update_event; keep separate from the replacement title in newTitle.",
   newTitle:
-    "Replacement event title for update_event, never a lookup selector. Identify the existing event with query, oldTitle, or eventId.",
+    "Proposed replacement title for update_event, never a lookup selector; the applied rename is extracted from the user's request. Identify the existing event with query, oldTitle, or eventId.",
   eventId:
     "For update_event/delete_event only: the exact externalId from a Calendar feed/search result, not the row's composite id; takes precedence over title/query lookup. Never invent it or derive it from a title; when unknown, use query and date.",
 };
@@ -177,7 +177,7 @@ export const CALENDAR_DETAILS_PARAMETER_SCHEMA: ActionParameterSchema = {
       type: "array",
       items: { type: "string", enum: ["description", "location"] },
       description:
-        "For update_event only: fields the user explicitly requests to remove. Omit for unchanged or unknown fields. Do not include a field that also has a replacement value. Title, timing and recurrence cannot be cleared this way.",
+        "For update_event only: fields the user explicitly requests to remove. The applied removal is extracted from the user's request, not from this list. Omit for unchanged or unknown fields. Do not include a field that also has a replacement value. Title, timing and recurrence cannot be cleared this way.",
     },
     ...Object.fromEntries(
       CALENDAR_DETAIL_STRING_KEYS.map((key) => {
@@ -331,7 +331,7 @@ export const CALENDAR_FEED_DETAILS_PARAMETER_SCHEMA: ActionParameterSchema = {
     date: {
       type: "string",
       description:
-        "For whole-day reads, use the first local YYYY-MM-DD date and timeZone. For multiple days, also set endDate to the final included date. Code calculates midnight boundaries and DST. Omit timeMin/timeMax and windowDays; use those only for partial-day reads.",
+        "For whole-day reads, use the first local YYYY-MM-DD date and timeZone. For multiple days, also set endDate to the final included date. Code calculates midnight boundaries and DST. Omit timeMin/timeMax and windowDays: use timeMin with timeMax only for partial-day reads, or windowDays alone for the next N local days starting today.",
     },
     endDate: {
       type: "string",

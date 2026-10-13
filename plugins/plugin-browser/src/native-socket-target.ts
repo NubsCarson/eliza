@@ -214,6 +214,12 @@ async function removeStaleSocket(path: string): Promise<void> {
   if (stale) await rm(path, { force: true });
 }
 
+/** A registration receipt is valid only while its exact connection is current. */
+export interface NativeProfileRegistration {
+  profileId: string;
+  isCurrent(): boolean;
+}
+
 export class NativeSocketBrowserTarget implements BrowserTarget {
   readonly id = "chromium-device";
   readonly name = "This device's Chromium";
@@ -233,6 +239,9 @@ export class NativeSocketBrowserTarget implements BrowserTarget {
   >();
   private answerListeners = new Set<
     (answer: NativeTaskGuideAnswerEvent) => void
+  >();
+  private registrationListeners = new Set<
+    (registration: NativeProfileRegistration) => void | Promise<void>
   >();
   private stopped = false;
   private reconnect: ReturnType<typeof setTimeout> | null = null;
@@ -272,6 +281,39 @@ export class NativeSocketBrowserTarget implements BrowserTarget {
     return !this.stopped && this.socket && !this.socket.destroyed
       ? this.profileId
       : null;
+  }
+
+  /** Trusted host lifecycle hook. Recheck isCurrent after asynchronous account reads.
+   * Registration is not account authentication and grants no browser action. */
+  onProfileRegistered(
+    listener: (registration: NativeProfileRegistration) => void | Promise<void>,
+  ): () => void {
+    this.registrationListeners.add(listener);
+    this.notifyRegistration(listener);
+    return () => {
+      this.registrationListeners.delete(listener);
+    };
+  }
+
+  private notifyRegistration(
+    listener: (registration: NativeProfileRegistration) => void | Promise<void>,
+  ): void {
+    const socket = this.socket;
+    const profileId = this.getProfileId();
+    if (!socket || !profileId) return;
+    const isCurrent = () =>
+      this.registrationListeners.has(listener) &&
+      this.socket === socket &&
+      this.getProfileId() === profileId;
+    void Promise.resolve()
+      .then(() => {
+        if (isCurrent()) return listener({ profileId, isCurrent });
+      })
+      .catch((error) =>
+        this.reportConnectionError(
+          error instanceof Error ? error : new Error(String(error)),
+        ),
+      );
   }
 
   /** Wait only for registration; no browser command is queued, retried or sent. */
@@ -494,6 +536,8 @@ export class NativeSocketBrowserTarget implements BrowserTarget {
           nonce: message.nonce,
           profileId: this.profileId,
         });
+      for (const listener of this.registrationListeners)
+        this.notifyRegistration(listener);
       return;
     }
     if (message.type === "ping") {
@@ -632,6 +676,7 @@ export class NativeSocketBrowserTarget implements BrowserTarget {
     signal?: AbortSignal,
     binding?: NativeTaskBinding,
     guidance?: NativeTaskGuidance,
+    protection?: { owner: string | null },
   ): Promise<unknown> {
     const socket = this.socket;
     const sender = this.sender;
@@ -726,7 +771,9 @@ export class NativeSocketBrowserTarget implements BrowserTarget {
             ? { type: "task-bind", id, binding }
             : guidance
               ? { type: "task-guide", id, guidance }
-              : { type: "command", id, command },
+              : protection
+                ? { type: "protection-owner", id, owner: protection.owner }
+                : { type: "command", id, command },
         )
         .catch((cause) => {
           const pending = this.pending.get(id);
@@ -743,6 +790,51 @@ export class NativeSocketBrowserTarget implements BrowserTarget {
           socket.destroy();
         });
     });
+  }
+
+  /** Trusted host account context, independent of any task. Never a model subaction.
+   * Call after each registration and account transition; disconnect retires it.
+   * The receipt counts page updates, not navigation or task permissions. */
+  async setProtectionOwner(
+    owner: string | null,
+  ): Promise<{ updated: number; unavailable: number }> {
+    if (
+      owner !== null &&
+      (typeof owner !== "string" || !/^[A-Za-z0-9_.:@-]{1,256}$/.test(owner))
+    )
+      throw new TypeError("Invalid protection account context");
+    if (!this.advertised.has("protection-owner"))
+      throw new BrowserDispatchFailure(
+        "UNSUPPORTED",
+        "This browser does not support account-scoped website advice.",
+        { targetId: this.id },
+      );
+    const receipt = await this.request(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { owner },
+    );
+    if (
+      !receipt ||
+      typeof receipt !== "object" ||
+      !("updated" in receipt) ||
+      !("unavailable" in receipt) ||
+      !Number.isSafeInteger(receipt.updated) ||
+      !Number.isSafeInteger(receipt.unavailable) ||
+      Number(receipt.updated) < 0 ||
+      Number(receipt.unavailable) < 0
+    )
+      throw new BrowserDispatchFailure(
+        "UNCERTAIN_OUTCOME",
+        "Invalid website advice receipt.",
+        { targetId: this.id },
+      );
+    return {
+      updated: Number(receipt.updated),
+      unavailable: Number(receipt.unavailable),
+    };
   }
 
   /** Trusted host only: not exposed as a model browser subaction. */
@@ -943,6 +1035,7 @@ export class NativeSocketBrowserTarget implements BrowserTarget {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    this.registrationListeners.clear();
     if (this.reconnect) clearTimeout(this.reconnect);
     this.socket?.destroy();
     if (this.server)

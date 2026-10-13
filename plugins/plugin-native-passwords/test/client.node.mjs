@@ -12,6 +12,8 @@ import {
   passwordsError,
 } from "../src/client.ts";
 
+import { createTransferClient } from "../src/transfer.ts";
+
 const SYNTHETIC = "synthetic-value-not-a-secret";
 const entry = (id, label, username, facets) => ({
   id,
@@ -44,11 +46,34 @@ test("website input normalizes to the same exact origin as native code", () => {
     "https://xn--bcher-kva.example",
   );
   assert.equal(normalizeWebsite("example.com."), "https://example.com");
+  assert.equal(
+    normalizeWebsite("example.com:8443"),
+    "https://example.com:8443",
+  );
+  assert.equal(normalizeWebsite("Example.COM:443"), "https://example.com");
+  assert.equal(
+    normalizeWebsite("sub.example.com:8080/login?next=1"),
+    "https://sub.example.com:8080",
+  );
+  assert.equal(normalizeWebsite("localhost:3000"), "https://localhost:3000");
+  assert.equal(
+    normalizeWebsite("example.com.:8443"),
+    "https://example.com:8443",
+  );
   for (const bad of [
     "",
     "http://example.com",
     "https://user:pw@example.com",
     "javascript:alert(1)",
+    "javascript:1+alert(1)",
+    "tel:123456",
+    "tel:123",
+    "javascript:123",
+    "javascript:80/",
+    "http:8080",
+    "data:1",
+    "example.com:99999",
+    "example.com:demo",
     "file:///etc/passwd",
     "https://exa_mple.com",
     "ftp://example.com",
@@ -294,4 +319,72 @@ test("vault binding metadata is complete or explicitly rejected", () => {
       }),
     { code: "unavailable" },
   );
+});
+
+test("transfer clients accept counts and reject malformed or leaking bridge results", async () => {
+  const client = (result) =>
+    createTransferClient({
+      async exportVault() {
+        return result;
+      },
+      async importVault() {
+        return result;
+      },
+    });
+  assert.deepEqual(await client({ exported: 2 }).exportVault(), {
+    exported: 2,
+  });
+  assert.deepEqual(await client({ imported: 1, skipped: 2 }).importVault(), {
+    imported: 1,
+    skipped: 2,
+  });
+  for (const result of [
+    null,
+    {},
+    { exported: -1 },
+    { exported: 1.5 },
+    { exported: Infinity },
+    { exported: 1, password: SYNTHETIC },
+  ]) {
+    await assert.rejects(
+      client(result).exportVault(),
+      (error) => !error.message.includes(SYNTHETIC),
+    );
+  }
+  for (const result of [
+    null,
+    {},
+    { imported: 1 },
+    { imported: 1, skipped: -1 },
+    { imported: 1, skipped: 0, rows: [{ password: SYNTHETIC }] },
+  ]) {
+    await assert.rejects(
+      client(result).importVault(),
+      (error) => !error.message.includes(SYNTHETIC),
+    );
+  }
+});
+
+test("native editor returns only creation receipt and rejects secret-bearing responses", async () => {
+  let response = { status: "saved", id: "native-entry", extra: "ignored" };
+  const client = createPasswordsClient({
+    openEditor: async (...args) => {
+      assert.deepEqual(args, []);
+      return response;
+    },
+  });
+  assert.deepEqual(await client.openEditor(), {
+    status: "saved",
+    id: "native-entry",
+  });
+  response = { status: "cancelled", id: "discarded" };
+  assert.deepEqual(await client.openEditor(), { status: "cancelled" });
+  for (const invalid of [
+    { status: "saved" },
+    { status: "unknown" },
+    { status: "saved", id: "x", nested: { password: SYNTHETIC } },
+  ]) {
+    response = invalid;
+    await assert.rejects(client.openEditor(), { code: "unavailable" });
+  }
 });

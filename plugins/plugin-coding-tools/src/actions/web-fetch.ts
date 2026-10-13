@@ -50,24 +50,32 @@ export function isCodingWebFetchEnabled(): boolean {
   return !(raw === "0" || raw === "false" || raw === "off");
 }
 
+// The five C1 slots that windows-1252 leaves unassigned. The entities
+// decoder maps them to the raw C1 control character; leave them as written
+// instead, like the reference decoder does.
+const UNASSIGNED_C1_CODES = new Set([0x81, 0x8d, 0x8f, 0x90, 0x9d]);
+
 function decodeHtmlEntity(entity: string): string {
   if (entity.startsWith("#")) {
-    const code = entity.startsWith("#x")
-      ? Number.parseInt(entity.slice(2), 16)
-      : Number.parseInt(entity.slice(1), 10);
+    // The hex marker is case-insensitive in HTML (&#X27; === &#x27;), as both
+    // in-repo reference decoders (plugin-assistant, cloud gmail) accept.
+    const code =
+      entity[1] === "x" || entity[1] === "X"
+        ? Number.parseInt(entity.slice(2), 16)
+        : Number.parseInt(entity.slice(1), 10);
     // Exclude the UTF-16 surrogate range as well as values outside Unicode.
-    // Once this scalar-value guard passes, String.fromCodePoint cannot throw.
     const isUnicodeScalarValue =
       Number.isInteger(code) &&
-      code >= 0 &&
+      code > 0 &&
       code <= 0x10ffff &&
       (code < 0xd800 || code > 0xdfff);
-    // The numeric spellings of U+00A0 (&#160; / &#xA0;) decode to the same
-    // character as &nbsp;, so they must become the same readable plain space.
-    return isUnicodeScalarValue
-      ? String.fromCodePoint(code).replace(/\u00a0/g, " ")
-      : `&${entity};`;
+    if (!isUnicodeScalarValue) return `&${entity};`;
+    if (UNASSIGNED_C1_CODES.has(code)) return `&${entity};`;
   }
+  // decodeHTML decodes numeric references through the WHATWG windows-1252
+  // table (&#150; -> U+2013, &#128; -> U+20AC). The numeric spellings of
+  // U+00A0 (&#160; / &#xA0;) decode to the same character as &nbsp;, so they
+  // must become the same readable plain space.
   return decodeHTML(`&${entity};`).replace(/\u00a0/g, " ");
 }
 
@@ -94,14 +102,14 @@ export function htmlToReadableText(html: string): string {
     )
     .replace(/<[^>]+>/g, " ")
     .replace(
-      /&([a-zA-Z][a-zA-Z0-9]+|#[0-9]+|#x[0-9a-fA-F]+);/g,
+      /&([a-zA-Z][a-zA-Z0-9]+|#[0-9]+|#[xX][0-9a-fA-F]+);/g,
       (_m, entity: string) => decodeHtmlEntity(entity),
     );
   const body = normalizeWhitespace(text);
   const normalizedTitle = title
     ? normalizeWhitespace(
         title.replace(
-          /&([a-zA-Z][a-zA-Z0-9]+|#[0-9]+|#x[0-9a-fA-F]+);/g,
+          /&([a-zA-Z][a-zA-Z0-9]+|#[0-9]+|#[xX][0-9a-fA-F]+);/g,
           (_m, entity: string) => decodeHtmlEntity(entity),
         ),
       )

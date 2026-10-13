@@ -112,33 +112,73 @@ function normalizeLookup(value: string): string {
   return value.toLowerCase().replace(/\s+/g, " ").trim();
 }
 
-async function resolveRelationshipIdByName(
+/** Outcome of matching one caller-supplied name against the contact directory. */
+type NamedContactResolution =
+  | { kind: "matched"; relationshipId: string }
+  | { kind: "ambiguous" }
+  | { kind: "unmatched" };
+
+async function resolveNamedContact(
   service: LifeOpsService,
   rawName: string,
-): Promise<string | null> {
+): Promise<NamedContactResolution> {
   const needle = normalizeLookup(rawName);
   if (!needle) {
-    return null;
+    return { kind: "unmatched" };
   }
 
   const relationships = await service.listRelationships();
-  const exactMatch =
-    relationships.find(
-      (relationship) => normalizeLookup(relationship.name) === needle,
-    ) ??
-    relationships.find(
-      (relationship) =>
-        normalizeLookup(relationship.primaryHandle).includes(needle) ||
-        normalizeLookup(relationship.email ?? "").includes(needle),
-    );
-  if (exactMatch) {
-    return exactMatch.id;
+
+  // A durable write needs one identified contact. Inside every tier a tie
+  // is ambiguous input: picking the list-order winner would log the
+  // interaction against a contact the caller did not name, so a tie fails
+  // closed instead (same contract as the free-text stages below).
+  const uniqueMatch = (
+    matches: typeof relationships,
+  ): NamedContactResolution => {
+    const [soleMatch] = matches;
+    if (matches.length === 1 && soleMatch) {
+      return { kind: "matched", relationshipId: soleMatch.id };
+    }
+    // Zero matches and a tie are different inputs: only a tie is ambiguous
+    // input. A zero-match tier must report `unmatched` so the caller keeps
+    // falling through to the next tier and, last, the free-text fallback.
+    return matches.length === 0 ? { kind: "unmatched" } : { kind: "ambiguous" };
+  };
+
+  const exactName = relationships.filter(
+    (relationship) => normalizeLookup(relationship.name) === needle,
+  );
+  if (exactName.length > 0) {
+    return uniqueMatch(exactName);
   }
 
-  return (
-    relationships.find((relationship) =>
+  // A whole name part is stronger evidence than a substring in another
+  // contact's name or address. Preserve ambiguity within this tier.
+  const wholeNamePattern = new RegExp(
+    `(?<![\\p{L}\\p{M}\\p{N}])${escapeRegExp(needle)}(?![\\p{L}\\p{M}\\p{N}])`,
+    "u",
+  );
+  const wholeName = relationships.filter((relationship) =>
+    wholeNamePattern.test(normalizeLookup(relationship.name)),
+  );
+  if (wholeName.length > 0) {
+    return uniqueMatch(wholeName);
+  }
+
+  const byAddress = relationships.filter(
+    (relationship) =>
+      normalizeLookup(relationship.primaryHandle).includes(needle) ||
+      normalizeLookup(relationship.email ?? "").includes(needle),
+  );
+  if (byAddress.length > 0) {
+    return uniqueMatch(byAddress);
+  }
+
+  return uniqueMatch(
+    relationships.filter((relationship) =>
       normalizeLookup(relationship.name).includes(needle),
-    )?.id ?? null
+    ),
   );
 }
 
@@ -203,12 +243,18 @@ async function resolveRelationshipId(
       return explicitRelationshipId;
     }
 
-    const resolvedFromRelationshipId = await resolveRelationshipIdByName(
+    const aliasContact = await resolveNamedContact(
       service,
       explicitRelationshipId,
     );
-    if (resolvedFromRelationshipId) {
-      return resolvedFromRelationshipId;
+    if (aliasContact.kind === "matched") {
+      return aliasContact.relationshipId;
+    }
+    // An ambiguous relationshipId alias is the same fail-closed case as an
+    // ambiguous name: the only stages left below are free-text ones, and a
+    // directory tie that survives there is a false sole candidate.
+    if (aliasContact.kind === "ambiguous") {
+      return null;
     }
   }
 
@@ -226,9 +272,15 @@ async function resolveRelationshipId(
     return null;
   }
 
-  const resolvedFromName = await resolveRelationshipIdByName(service, name);
-  if (resolvedFromName) {
-    return resolvedFromName;
+  const named = await resolveNamedContact(service, name);
+  if (named.kind === "matched") {
+    return named.relationshipId;
+  }
+  // An ambiguous name must not be laundered into a one-sided resolution by
+  // the free-text token stage: token shapes differ per contact, so a tie
+  // in the structured tiers can survive there as a false sole candidate.
+  if (named.kind === "ambiguous") {
+    return null;
   }
 
   return resolveRelationshipIdFromText(service, name);
@@ -385,7 +437,7 @@ async function resolveEntityPlanWithLlm(args: {
     "When shouldAct=false, response must be a short clarifying question in the user's language.",
     "Extract only values stated or clearly implied by the request or recent conversation. Do not invent ids, handles, or notes.",
     "For create, extract name plus channel and handle when present.",
-    "For set_relationship, extract fromEntityId/toEntityId or names plus relationshipType.",
+    "For set_relationship, extract toEntityId, fromEntityId when stated, and relationshipType. toEntityId and fromEntityId are entity ids; a name is not resolved to an id, so leave toEntityId null when only a name is known.",
     "",
     `Current request:\n${currentMessage}`,
     `Resolved intent:\n${args.intent}`,
@@ -872,12 +924,14 @@ export const entityAction: Action & {
     },
     {
       name: "toEntityId",
-      description: "Target Entity id for set_relationship.",
+      description:
+        "Target Entity id for set_relationship, as returned by KNOWLEDGE_GRAPH. Stored as given; a display name is not resolved to an id.",
       schema: { type: "string" as const },
     },
     {
       name: "fromEntityId",
-      description: "Source Entity id for set_relationship; default 'self'.",
+      description:
+        "Source Entity id for set_relationship, stored as given; default 'self'.",
       schema: { type: "string" as const },
     },
     {
@@ -942,12 +996,12 @@ export const entityAction: Action & {
     [
       {
         name: "{{name1}}",
-        content: { text: "Pat is my manager." },
+        content: { text: "Record that I report to entity ent_pat." },
       },
       {
         name: "{{agentName}}",
         content: {
-          text: "Recorded self -[manages]-> Pat.",
+          text: "Recorded self -[managed_by]-> ent_pat.",
           action: "ENTITY",
         },
       },

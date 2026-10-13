@@ -11,11 +11,13 @@ import { nativeJsonRequestData as directCloudBodyData } from "./native-http-code
  */
 
 import { Capacitor, CapacitorHttp } from "@capacitor/core";
+import { DEDICATED_COMPUTE_PRICE_HEADER } from "@elizaos/cloud-sdk/browser-contracts";
 import { ElizaError } from "@elizaos/core/protocol";
 import {
   DEFAULT_DIRECT_CLOUD_APP_BASE_URL,
   DEFAULT_DIRECT_CLOUD_BASE_URL,
   DIRECT_ELIZA_CLOUD_API_BY_HOST,
+  resolveDirectCloudAppBase,
   resolveDirectCloudAuthApiBase,
   resolveDirectCloudWebBase,
   stripTrailingSlashes,
@@ -61,7 +63,6 @@ import type {
   CloudCompatAgent,
   CloudCompatAgentProvisionResponse,
   CloudCompatAgentStatus,
-  CloudCompatDiscordConfig,
   CloudCompatJob,
   CloudCompatLaunchResult,
   CloudCompatManagedDiscordStatus,
@@ -1776,6 +1777,13 @@ declare module "./client-base.js" {
       agentConfig?: Record<string, unknown>;
       environmentVars?: Record<string, string>;
       /**
+       * The Dedicated price the owner accepted for this paid start
+       * (`getDedicatedComputePriceAcceptance()`). Sent as the price header the
+       * Cloud API requires before it starts Dedicated compute. Pass it only
+       * after the owner confirmed the price.
+       */
+      dedicatedPriceAcceptance?: string;
+      /**
        * Phase-0 tier flip. When true, omit `alwaysOn` so the backend derives a
        * SHARED (container-free, instant) agent instead of a DEDICATED always-on
        * one. Default (undefined/false) keeps the dedicated request unchanged.
@@ -1848,17 +1856,6 @@ declare module "./client-base.js" {
     disconnectCloudCompatAgentManagedDiscord(agentId: string): Promise<{
       success: boolean;
       data: CloudCompatManagedDiscordStatus;
-    }>;
-    getCloudCompatAgentDiscordConfig(agentId: string): Promise<{
-      success: boolean;
-      data: CloudCompatDiscordConfig;
-    }>;
-    updateCloudCompatAgentDiscordConfig(
-      agentId: string,
-      config: CloudCompatDiscordConfig,
-    ): Promise<{
-      success: boolean;
-      data: CloudCompatDiscordConfig;
     }>;
     getCloudCompatAgentManagedGithub(agentId: string): Promise<{
       success: boolean;
@@ -1954,7 +1951,11 @@ declare module "./client-base.js" {
       success: boolean;
       data: { jobId: string; status: string; message: string };
     }>;
-    resumeCloudCompatAgent(agentId: string): Promise<{
+    resumeCloudCompatAgent(
+      agentId: string,
+      /** See `createCloudCompatAgent` for `dedicatedPriceAcceptance`. */
+      options?: { dedicatedPriceAcceptance?: string },
+    ): Promise<{
       success: boolean;
       data: { jobId: string; status: string; message: string };
     }>;
@@ -2110,6 +2111,11 @@ declare module "./client-base.js" {
       preferAgentId?: string | null;
       /** Skip reuse and always create a new agent (explicit "Create new"). */
       forceCreate?: boolean;
+      /**
+       * The Dedicated price the owner accepted. Sent on the paid create and on
+       * the start of a stopped Dedicated agent. See `createCloudCompatAgent`.
+       */
+      dedicatedPriceAcceptance?: string;
       /**
        * Phase-0 tier flip. When true, a freshly created agent is requested as
        * SHARED (instant, container-free) instead of DEDICATED always-on. Only
@@ -2439,6 +2445,12 @@ ElizaClient.prototype.getCloudBillingSummary = async function (
         typeof pricing.x402Enabled === "boolean" ? pricing.x402Enabled : false,
       low: typeof balance === "number" ? balance < 2 : undefined,
       critical: typeof balance === "number" ? balance < 0.5 : undefined,
+      // Same top-level fields as the plugin-elizacloud proxy summary.
+      hasPaymentMethod:
+        typeof organization.hasPaymentMethod === "boolean"
+          ? organization.hasPaymentMethod
+          : undefined,
+      minimumTopUp: numberOrNull(pricing.minimumTopUp) ?? undefined,
     };
   }
   return this.fetch("/api/cloud/billing/summary");
@@ -2502,8 +2514,45 @@ ElizaClient.prototype.createCloudBillingCheckout = async function (
   this: ElizaClient,
   request,
 ) {
+  const idempotencyKey = ElizaClient.generateMessageId();
+  // A Shared agent base and the Cloud API itself serve no /api/cloud/* proxy,
+  // so checkout must reach the control plane the same way the summary does.
+  const directBase = resolveDirectCloudClientApiBase(this);
+  if (directBase) {
+    // Same return URLs the plugin-elizacloud checkout proxy sends upstream.
+    const appBase = resolveDirectCloudAppBase(directBase);
+    const successUrl = new URL("/cloud/billing/success", `${appBase}/`);
+    successUrl.searchParams.set("from", "eliza");
+    const cancelUrl = new URL("/cloud/billing", `${appBase}/`);
+    cancelUrl.searchParams.set("from", "eliza");
+    cancelUrl.searchParams.set("tab", "billing");
+    cancelUrl.searchParams.set("canceled", "1");
+    const direct = await directCloudRequest<Record<string, unknown>>(
+      this,
+      "/api/v1/credits/checkout",
+      {
+        method: "POST",
+        headers: { "Idempotency-Key": idempotencyKey },
+        body: JSON.stringify({
+          amountUsd: request.amountUsd,
+          success_url: successUrl.toString(),
+          cancel_url: cancelUrl.toString(),
+        }),
+      },
+    );
+    if (direct) {
+      return {
+        success: true,
+        provider: "stripe",
+        mode: "hosted",
+        checkoutUrl: requireString(direct.url, "url"),
+        sessionId: requireString(direct.sessionId, "sessionId"),
+      };
+    }
+  }
   return this.fetch("/api/cloud/billing/checkout", {
     method: "POST",
+    headers: { "Idempotency-Key": idempotencyKey },
     body: JSON.stringify(request),
   });
 };
@@ -2600,6 +2649,7 @@ ElizaClient.prototype.createCloudCompatAgent = async function (
   // the demo flag drops `alwaysOn` to request shared. `tierFields` is spread
   // into both create bodies so the dedicated path stays byte-identical to before.
   const tierFields = opts.preferSharedTier ? {} : { alwaysOn: true };
+  const priceHeaders = dedicatedPriceHeaders(opts.dedicatedPriceAcceptance);
   const direct = await directCloudRequest<{
     success: boolean;
     // `created: false` means a non-forced request reused an existing
@@ -2611,6 +2661,7 @@ ElizaClient.prototype.createCloudCompatAgent = async function (
     error?: string;
   }>(this, "/api/v1/eliza/agents", {
     method: "POST",
+    ...(priceHeaders ? { headers: priceHeaders } : {}),
     body: JSON.stringify({
       agentName: opts.agentName,
       // The Eliza app provisions a DEDICATED (own-container, always-on) agent —
@@ -2677,6 +2728,7 @@ ElizaClient.prototype.createCloudCompatAgent = async function (
       error?: string;
     }>("/api/v1/eliza/agents", {
       method: "POST",
+      ...(priceHeaders ? { headers: priceHeaders } : {}),
       body: JSON.stringify({
         agentName: opts.agentName,
         // Dedicated (own-container, always-on) agent — see the direct-path note.
@@ -2719,16 +2771,17 @@ ElizaClient.prototype.createCloudCompatAgent = async function (
     );
   }
 
+  const { dedicatedPriceAcceptance: _accepted, ...compatBody } = opts;
   return this.fetch("/api/cloud/compat/agents", {
     method: "POST",
-    body: JSON.stringify(opts),
+    body: JSON.stringify(compatBody),
   });
 };
 
 ElizaClient.prototype.ensureCloudCompatManagedDiscordAgent = async function (
   this: ElizaClient,
 ) {
-  return this.fetch("/api/cloud/v1/app/discord/gateway-agent", {
+  return this.fetch("/api/cloud/v1/eliza/discord/gateway-agent", {
     method: "POST",
   });
 };
@@ -2823,14 +2876,14 @@ ElizaClient.prototype.getCloudCompatAgentManagedDiscord = async function (
   agentId,
 ) {
   return this.fetch(
-    `/api/cloud/v1/app/agents/${encodeURIComponent(agentId)}/discord`,
+    `/api/cloud/v1/eliza/agents/${encodeURIComponent(agentId)}/discord`,
   );
 };
 
 ElizaClient.prototype.createCloudCompatAgentManagedDiscordOauth =
   async function (this: ElizaClient, agentId, request = {}) {
     return this.fetch(
-      `/api/cloud/v1/app/agents/${encodeURIComponent(agentId)}/discord/oauth`,
+      `/api/cloud/v1/eliza/agents/${encodeURIComponent(agentId)}/discord/oauth`,
       {
         method: "POST",
         body: JSON.stringify(request),
@@ -2841,42 +2894,19 @@ ElizaClient.prototype.createCloudCompatAgentManagedDiscordOauth =
 ElizaClient.prototype.disconnectCloudCompatAgentManagedDiscord =
   async function (this: ElizaClient, agentId) {
     return this.fetch(
-      `/api/cloud/v1/app/agents/${encodeURIComponent(agentId)}/discord`,
+      `/api/cloud/v1/eliza/agents/${encodeURIComponent(agentId)}/discord`,
       {
         method: "DELETE",
       },
     );
   };
 
-ElizaClient.prototype.getCloudCompatAgentDiscordConfig = async function (
-  this: ElizaClient,
-  agentId,
-) {
-  return this.fetch(
-    `/api/cloud/v1/app/agents/${encodeURIComponent(agentId)}/discord/config`,
-  );
-};
-
-ElizaClient.prototype.updateCloudCompatAgentDiscordConfig = async function (
-  this: ElizaClient,
-  agentId,
-  config,
-) {
-  return this.fetch(
-    `/api/cloud/v1/app/agents/${encodeURIComponent(agentId)}/discord/config`,
-    {
-      method: "PATCH",
-      body: JSON.stringify(config),
-    },
-  );
-};
-
 ElizaClient.prototype.getCloudCompatAgentManagedGithub = async function (
   this: ElizaClient,
   agentId,
 ) {
   return this.fetch(
-    `/api/cloud/v1/app/agents/${encodeURIComponent(agentId)}/github`,
+    `/api/cloud/v1/eliza/agents/${encodeURIComponent(agentId)}/github`,
   );
 };
 
@@ -2884,7 +2914,7 @@ ElizaClient.prototype.createCloudCompatAgentManagedGithubOauth =
   async function (this: ElizaClient, agentId, request = {}) {
     try {
       return await this.fetch(
-        `/api/cloud/v1/app/agents/${encodeURIComponent(agentId)}/github/oauth`,
+        `/api/cloud/v1/eliza/agents/${encodeURIComponent(agentId)}/github/oauth`,
         {
           method: "POST",
           body: JSON.stringify(request),
@@ -2927,7 +2957,7 @@ ElizaClient.prototype.linkCloudCompatAgentManagedGithub = async function (
   connectionId,
 ) {
   return this.fetch(
-    `/api/cloud/v1/app/agents/${encodeURIComponent(agentId)}/github/link`,
+    `/api/cloud/v1/eliza/agents/${encodeURIComponent(agentId)}/github/link`,
     {
       method: "POST",
       body: JSON.stringify({ connectionId }),
@@ -2940,7 +2970,7 @@ ElizaClient.prototype.disconnectCloudCompatAgentManagedGithub = async function (
   agentId,
 ) {
   return this.fetch(
-    `/api/cloud/v1/app/agents/${encodeURIComponent(agentId)}/github`,
+    `/api/cloud/v1/eliza/agents/${encodeURIComponent(agentId)}/github`,
     {
       method: "DELETE",
     },
@@ -3019,7 +3049,7 @@ ElizaClient.prototype.getCloudCompatAgentGithubToken = async function (
   agentId,
 ) {
   return this.fetch(
-    `/api/cloud/v1/app/agents/${encodeURIComponent(agentId)}/github/token`,
+    `/api/cloud/v1/eliza/agents/${encodeURIComponent(agentId)}/github/token`,
   );
 };
 
@@ -3174,7 +3204,7 @@ ElizaClient.prototype.getCloudCompatAgentStatus = async function (
         bridgeUrl: a.bridge_url,
         webUiUrl: a.webUiUrl,
         currentNode: null,
-        suspendedReason: null,
+        suspendedReason: a.error_message ?? null,
         databaseStatus: a.database_status,
       },
     };
@@ -3210,6 +3240,17 @@ ElizaClient.prototype.getCloudCompatAgentLogs = async function (
     `/api/cloud/compat/agents/${encodeURIComponent(agentId)}/logs?tail=${tail}`,
   );
 };
+
+/**
+ * The price header the Cloud API requires before it starts Dedicated compute.
+ * Absent when the caller holds no owner acceptance, so the request stays
+ * unaccepted and the control plane answers 428 without starting compute.
+ */
+function dedicatedPriceHeaders(
+  acceptance: string | undefined,
+): Record<string, string> | null {
+  return acceptance ? { [DEDICATED_COMPUTE_PRICE_HEADER]: acceptance } : null;
+}
 
 /**
  * Normalize a cloud lifecycle (suspend/resume) response into the
@@ -3260,15 +3301,21 @@ async function runCloudLifecycleAction(
   client: ElizaClient,
   agentId: string,
   action: "suspend" | "resume",
+  dedicatedPriceAcceptance?: string,
 ): Promise<{ success: boolean; error?: string; data: LifecycleResult }> {
   const encoded = encodeURIComponent(agentId);
   const directPath = `/api/v1/eliza/agents/${encoded}/${action}`;
+  const priceHeaders = dedicatedPriceHeaders(dedicatedPriceAcceptance);
+  const directInit: RequestInit = {
+    method: "POST",
+    ...(priceHeaders ? { headers: priceHeaders } : {}),
+  };
 
   const direct = await directCloudRequest<{
     success: boolean;
     data?: { jobId?: string; status?: string; message?: string };
     error?: string;
-  }>(client, directPath, { method: "POST" });
+  }>(client, directPath, directInit);
   if (direct) return normalizeCloudLifecycleResponse(direct, action);
 
   if (isDirectCloudAuthMissing(client)) {
@@ -3288,7 +3335,7 @@ async function runCloudLifecycleAction(
       success: boolean;
       data?: { jobId?: string; status?: string; message?: string };
       error?: string;
-    }>(directPath, { method: "POST" }, { allowNonOk: true });
+    }>(directPath, directInit, { allowNonOk: true });
     return normalizeCloudLifecycleResponse(response, action);
   }
 
@@ -3322,8 +3369,14 @@ ElizaClient.prototype.suspendCloudCompatAgent = async function (
 ElizaClient.prototype.resumeCloudCompatAgent = async function (
   this: ElizaClient,
   agentId,
+  options,
 ) {
-  return runCloudLifecycleAction(this, agentId, "resume");
+  return runCloudLifecycleAction(
+    this,
+    agentId,
+    "resume",
+    options?.dedicatedPriceAcceptance,
+  );
 };
 
 ElizaClient.prototype.launchCloudCompatAgent = async function (
@@ -4242,6 +4295,8 @@ export async function waitForCloudAgentRunning(
     timeoutMs?: number;
     onProgress?: (status: string, detail?: string) => void;
     signal?: AbortSignal;
+    /** The Dedicated price the owner accepted for this start. */
+    dedicatedPriceAcceptance?: string;
   },
 ): Promise<CloudCompatAgent> {
   const { agentId, onProgress } = options;
@@ -4261,7 +4316,12 @@ export async function waitForCloudAgentRunning(
     "Starting your agent — a cold boot can take a few minutes...",
   );
   const resume = await client
-    .resumeCloudCompatAgent(agentId)
+    .resumeCloudCompatAgent(
+      agentId,
+      options.dedicatedPriceAcceptance
+        ? { dedicatedPriceAcceptance: options.dedicatedPriceAcceptance }
+        : undefined,
+    )
     .catch((cause: unknown) => {
       const hard = nonTransientWakeFailure(cause);
       if (hard) {
@@ -5502,6 +5562,7 @@ ElizaClient.prototype.selectOrProvisionCloudAgent = async function (
     preferSharedTier,
     knownAgents,
     preferStewardAgentAdapter,
+    dedicatedPriceAcceptance,
   } = options;
   const onProgress = options.onProgress;
   const resolvedCloudApiBase = resolveDirectCloudAuthApiBase(cloudApiBase);
@@ -5590,6 +5651,7 @@ ElizaClient.prototype.selectOrProvisionCloudAgent = async function (
             : {}),
           ...(onProgress ? { onProgress } : {}),
           ...(options.signal ? { signal: options.signal } : {}),
+          ...(dedicatedPriceAcceptance ? { dedicatedPriceAcceptance } : {}),
         });
       }
       const hasDedicatedBase = Boolean(
@@ -5641,6 +5703,7 @@ ElizaClient.prototype.selectOrProvisionCloudAgent = async function (
     ...(bio?.length ? { agentConfig: { bio } } : {}),
     ...(mustForceCreate ? { forceCreate: true } : {}),
     ...(preferSharedTier ? { preferSharedTier: true } : {}),
+    ...(dedicatedPriceAcceptance ? { dedicatedPriceAcceptance } : {}),
   });
   if (!created.success || !created.data.agentId) {
     throw new Error(created.data.message || "Failed to create cloud agent");
@@ -5739,6 +5802,7 @@ ElizaClient.prototype.selectOrProvisionCloudAgent = async function (
         timeoutMs: remainingWakeMs(),
         ...(onProgress ? { onProgress } : {}),
         ...(options.signal ? { signal: options.signal } : {}),
+        ...(dedicatedPriceAcceptance ? { dedicatedPriceAcceptance } : {}),
       });
     } catch (error) {
       if (options.signal?.aborted && error === options.signal.reason) {

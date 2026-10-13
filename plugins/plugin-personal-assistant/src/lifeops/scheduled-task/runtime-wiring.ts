@@ -48,6 +48,7 @@ import type {
   TaskGateContribution,
 } from "@elizaos/plugin-scheduling";
 import {
+  configuredDefaultTimeZone,
   createAnchorRegistry,
   createCompletionCheckRegistry,
   createConsolidationRegistry,
@@ -360,9 +361,11 @@ function defaultOwnerFactsProvider(
     // whether the owner is inside a booked/declared travel window at this
     // instant, which is exactly what the `during_travel` gate needs each tick.
     const view = ownerFactsToView(await store.read(), new Date());
-    // Without an owner timezone fact the configured zone stands in, as it
-    // does for reminders (resolveOwnerTimeZone).
-    view.timezone ??= resolveConfiguredTimeZone(runtime);
+    // Without an owner timezone fact, owner_local triggers use the zone saved
+    // in the scheduling plugin settings, else the configured zone, as reminders
+    // do (resolveOwnerTimeZone).
+    view.timezone ??=
+      configuredDefaultTimeZone(runtime) ?? resolveConfiguredTimeZone(runtime);
     const timezone = view.timezone;
     try {
       const repo = new LifeOpsRepository(runtime);
@@ -660,11 +663,18 @@ function isFamilyMonthlyDispatch(record: ScheduledTaskDispatchRecord): boolean {
 const TARGET_RESOLUTION_RETRY_MINUTES = 5;
 
 function targetNeedsOwnerResolution(
+  runtime: IAgentRuntime,
   channelKey: string,
   target: string | undefined,
 ): boolean {
   const normalized = normalizeChannelTarget(channelKey, target);
-  return !normalized || normalized === channelKey;
+  if (!normalized || normalized === channelKey) return true;
+  if (normalized !== target) return false;
+  const [targetChannelKey] = normalized.split(":", 1);
+  return (
+    normalized.includes(":") &&
+    getChannelRegistry(runtime)?.get(targetChannelKey) != null
+  );
 }
 
 async function resolveOwnerChannelTarget(
@@ -720,7 +730,13 @@ async function resolveScheduledTaskChannelTarget(
   runtime: IAgentRuntime,
   record: ScheduledTaskDispatchRecord,
 ): Promise<string | null> {
-  if (!targetNeedsOwnerResolution(record.channelKey, record.output?.target)) {
+  if (
+    !targetNeedsOwnerResolution(
+      runtime,
+      record.channelKey,
+      record.output?.target,
+    )
+  ) {
     return (
       normalizeChannelTarget(record.channelKey, record.output?.target) ?? null
     );
@@ -1518,7 +1534,15 @@ function buildLifeOpsRunnerDeps(
       try {
         const status = await connector.status();
         return status.state !== "disconnected";
-      } catch {
+      } catch (error) {
+        // error-policy:J1 boundary translation — a connector whose status
+        // probe throws cannot carry the escalation step, so the ladder skips
+        // it. Report the probe failure so the skipped channel has a cause.
+        opts.runtime.reportError(
+          "lifeops:scheduled-task:channel-status",
+          error,
+          { channelKey, connectorKind: channel.connectorKind },
+        );
         return false;
       }
     },

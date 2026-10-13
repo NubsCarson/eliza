@@ -21,12 +21,27 @@ A dispatch receipt requires fresh observation to establish the website result.
 Snapshots include document identity, target bounds, viewport, DOM revision and
 input revision. Effects reject changed URLs, page mutations, user input, field
 values or target geometry; read again after manual progress. Form/editable values
-are excluded from snapshot text and labels. Text fields and dropdowns report
+are excluded from snapshot text and labels. A page can copy what was typed in a
+password, one-time-code or card field into its own text, title or control
+names; every copy of such a value of four or more characters is replaced by
+`[hidden]` in the snapshot text, title, labels, descriptions and headings.
+Link addresses are not rewritten, and a field the page does not mark (by
+`type=password` or `autocomplete`) is not covered. Text fields and dropdowns report
 only whether they have input; fields also report whether an input/change event
 was observed in this document. These flags do not prove a value is correct or
 that a person caused the event. The value comparison stays inside
 the isolated page realm. These freshness checks do not classify a button as safe
 for a particular task or replace the host's action policy.
+Snapshots list native controls, widget roles and plain elements made
+pressable by a click handler, a tab stop or a pointer cursor. Each element
+carries facts that locate it when its name is empty or repeated: placeholder,
+title, field name, image text, nearby text, row text, form and group names,
+whether it submits its form, whether it is in the viewport, and
+`targetSelector`, a CSS selector that matches only that node at read time.
+A field is secret (`sensitive`) by its type and autocomplete tokens, or by
+words in its name, id, placeholder or label: password and PIN, one-time code,
+card, bank account and government ID numbers. Task fills never reach a secret
+field, even when a host grants it.
 Large native messages use ordered lossless chunks below the Android Binder limit.
 Incomplete or out-of-order messages never execute. Repeated
 request IDs fail closed; interrupted effects are never replayed automatically.
@@ -170,6 +185,10 @@ The cursor travels from where it was last seen and hides before the ring and
 label appear. A show-only guide never plays a tap, because the person presses
 that control. An action cursor stays on its target, and the 800 ms readiness
 starts after it arrives. Reduced motion shows everything in place.
+When no label position is clear of the control, a show-only guide keeps only
+its ring: there is no label, cursor or Dismiss, `visible` stays false, and the
+ring ends with the request's expiry or the host's `hide`. An action guide shows
+nothing in that case, so it never becomes ready.
 The binding's optional `assistantName` (default "Eliza") names the cursor tag and
 label mark. A bound task action may carry the host's own preview sentence
 (`actionText`, at most 200 characters); otherwise the preview uses a generic line.
@@ -305,7 +324,7 @@ main-frame GET; navigation failure, commit, expiry or tab removal revokes it.
 
 `createWebsiteReputation` requires explicit feeds and accepts an optional private
 cache directory. It downloads the configured lists, never visited URLs, and never
-reports missing/expired feed data as clean. Feed configuration is trusted host
+reports missing/expired feed data as clean. Set `waitForRefresh: false` for a local-cache lookup that starts refreshes in the background and returns unavailable when current data is missing. `warmup()` still waits for refresh completion. Feed configuration is trusted host
 policy, not model input. The Phishing.Database mirror adapter pins fallback bytes
 to an official commit. Hosts must ship the selected feeds' required attribution.
 
@@ -348,3 +367,35 @@ as an automated helper effect. Requests that started before the handoff remain
 reportable when they finish afterward. Synthetic page events do not end the
 interval, and a new helper action starts a new interval. This observation rule
 does not grant permission to execute payment or sign-in controls.
+
+The protection builder accepts optional `advisory: {referenceDomains, copy}`.
+It renders a nonblocking yellow in-page bar for unavailable lists and local
+lookalike signals. The default is disabled. The engine exposes
+`advisory.setOwner(opaqueOwnerOrNull)` only to trusted worker composition. An
+owner is required before an acknowledgement can be saved. Hosts must set or
+retire that context on every account transition and transport loss. This is
+connected to native host account transport only when the browser-control asset
+composition selects `nativeAccountTransport: true`. That option requires advice
+and the shared browser-control worker. It advertises `protection-owner`; older
+or disabled peers reject this capability. Trusted hosts call
+`NativeSocketBrowserTarget.setProtectionOwner(opaqueOwnerOrNull)` after profile
+registration and each account transition. Disconnect and worker recovery retire
+the context. The receipt counts updated and unavailable tabs; it is not a task
+permission. Consumer account-lifecycle and Android qualification remain required.
+
+Acknowledgements stay in worker memory, scoped to exact origin and evidence;
+owner changes, worker restart and a later blacklist warning clear them.
+Undo is available. Messages bind the extension, main frame, document and display
+nonce, and only trusted clicks submit. No exception rule or task binding is
+changed. The closed shadow tree keeps warning text out of ordinary page reads;
+it is an in-page advisory, not tamper-proof browser chrome. The existing DNR
+rules remain the request-time blacklist enforcement. Generated resources include
+licenses for the bundled domain parser and Unicode decoder.
+
+Run `test:browser:protection:advisory` for the real Chromium extension flow,
+keyboard-accessible controls, account reset, offline visits and narrow layout.
+`node browser/protection/test-advisory.mjs --baseline` captures the disabled
+baseline. Run `bun --conditions=eliza-source browser/protection/test-advisory.mjs --native`
+from `packages/os` to exercise the same flow through the actual Linux native host
+and socket target, including disconnect reset. These controlled pages do not
+establish Android, TalkBack, or a full owned Chromium build.

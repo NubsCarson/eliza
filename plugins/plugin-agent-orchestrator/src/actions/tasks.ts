@@ -81,6 +81,7 @@ import {
   type SpawnResult,
   TERMINAL_SESSION_STATUSES,
 } from "../services/types.js";
+import { wordTokens } from "../services/word-tokens.js";
 import type {
   AuthPromptCallback,
   CodingWorkspaceService,
@@ -700,6 +701,15 @@ function taskWithResolvedRoute(
 // unambiguous build/deploy/view signals — a bare personal to-do never trips them.
 const SPECIALIZED_CODING_TASK_TYPES: ReadonlySet<OrchestratorTaskType> =
   new Set(["view-create", "app-build", "deploy"]);
+
+const PLANNER_CODING_TARGET_FIELDS = [
+  "repo",
+  "workdir",
+  "agents",
+  "sessionId",
+  "threadId",
+  "taskId",
+] as const;
 
 function looksLikePersonalLifeOpsTask(text: string): boolean {
   if (
@@ -1417,6 +1427,15 @@ async function runCreate(
   content: Record<string, unknown>,
   callback: HandlerCallback | undefined,
 ): Promise<ActionResult> {
+  // create does not clone or select a repository. Refuse a `repo` argument
+  // before any spawn, so the sub-agent never starts in an unrelated directory.
+  if (typeof params.repo === "string" && params.repo.trim()) {
+    return errorResult(
+      "REPO_NOT_SUPPORTED",
+      "action=create does not take repo. Call action=provision_workspace with repo first, then action=create with workdir set to the returned path.",
+    );
+  }
+
   // Fail fast on empty/derived-only tasks BEFORE any planner or ACP work; this
   // single gate covers the lane-planner path and every runCreateLegacy fallback.
   // A missing ACP service still wins (SERVICE_UNAVAILABLE) — capability absence
@@ -1436,8 +1455,25 @@ async function runCreate(
     if (createGuard) return createGuard;
   }
 
+  // Every non-lane path below starts all task parts at once. Refuse an
+  // ordering it cannot honor before any spawn. Without ACP nothing spawns and
+  // the legacy path owns the SERVICE_UNAVAILABLE refusal.
+  const createWithoutLanes = (): Promise<ActionResult> | ActionResult => {
+    const refusal = getAcpService(runtime)
+      ? unsupportedLaneOrdering(
+          params,
+          content,
+          taskParts(params, content, requestText(message)).length,
+        )
+      : undefined;
+    return (
+      refusal ??
+      runCreateLegacy(runtime, message, state, params, content, callback)
+    );
+  };
+
   if (!shouldUseLanePlanner(runtime)) {
-    return runCreateLegacy(runtime, message, state, params, content, callback);
+    return createWithoutLanes();
   }
 
   let plan: Awaited<ReturnType<LanePlannerService["plan"]>>;
@@ -1488,20 +1524,13 @@ async function runCreate(
         error instanceof Error ? error.message : String(error)
       }`,
     );
-    return runCreateLegacy(runtime, message, state, params, content, callback);
+    return createWithoutLanes();
   }
 
   if (plan.lanes.length <= 1) {
     const lane = plan.lanes[0];
     if (!lane || lane.scopePaths.length === 0) {
-      return runCreateLegacy(
-        runtime,
-        message,
-        state,
-        params,
-        content,
-        callback,
-      );
+      return createWithoutLanes();
     }
   }
 
@@ -1716,6 +1745,29 @@ function readLaneDependencies(
     );
   }
   return deps;
+}
+
+/** The non-lane create path starts every task part at once. Return a refusal
+ * when the caller asked for a dependency edge or a parallel limit below the
+ * part count, since neither would be honored. */
+function unsupportedLaneOrdering(
+  params: Record<string, unknown>,
+  content: Record<string, unknown>,
+  partCount: number,
+): ActionResult | undefined {
+  const dependencies = readLaneDependencies(params, content);
+  const hasEdges =
+    dependencies !== undefined &&
+    Object.values(dependencies).some((edges) => edges.length > 0);
+  const maxParallel = readPositiveInteger(
+    params.maxParallel ?? content.maxParallel,
+  );
+  const overLimit = maxParallel !== undefined && maxParallel < partCount;
+  if (!hasEdges && !overLimit) return undefined;
+  return errorResult(
+    "LANE_PLANNER_UNAVAILABLE",
+    "action=create could not apply dependencies/maxParallel: the lane planner is disabled or could not plan this request, and without it every task part starts at once. Nothing was started. Call action=create without dependencies and maxParallel, or create the tasks one at a time in the required order.",
+  );
 }
 
 /** Parse numeric planner parameters only when they are explicit positive
@@ -2313,6 +2365,21 @@ async function runSpawnAgent(
 
 // ── action: send (SEND_TO_AGENT) ────────────────────────────────────────────
 
+/**
+ * The task selector a planner passed to a session-only operation without a
+ * session id. The umbrella declares taskId/threadId for every operation, so
+ * send and stop_agent must refuse it instead of acting on an unrelated session.
+ */
+function taskSelectorWithoutSession(
+  params: Record<string, unknown>,
+  sessionId: string | undefined,
+): "threadId" | "taskId" | undefined {
+  if (sessionId) return undefined;
+  if (textValue(params.threadId)) return "threadId";
+  if (textValue(params.taskId)) return "taskId";
+  return undefined;
+}
+
 async function runSend(
   runtime: IAgentRuntime,
   message: Memory,
@@ -2336,6 +2403,15 @@ async function runSend(
     const input = pickString(params, content, "input");
     const task = pickString(params, content, "task");
     const keys = pickString(params, content, "keys");
+    // send addresses one session. A task id is not a session selector here,
+    // so it must not fall through to the newest session of another task.
+    const taskSelector = taskSelectorWithoutSession(params, sessionId);
+    if (taskSelector) {
+      return errorResult(
+        "SESSION_ID_REQUIRED",
+        `action=send takes sessionId, not ${taskSelector}. Nothing was sent. To send a follow-up to a task use action=control with controlAction=continue, ${taskSelector} and instruction.`,
+      );
+    }
     const target = await resolveSession(service, sessionId, state);
 
     if (!target.session) {
@@ -2457,7 +2533,24 @@ async function runStopAgent(
 
   try {
     const all = pickBoolean(params, content, "all") ?? false;
-    const sessions = await Promise.resolve(service.listSessions());
+    // stop_agent addresses one session (or all). A task id is not a session
+    // selector here, so it must not fall through to the newest session of
+    // another task.
+    const taskSelector = all
+      ? undefined
+      : taskSelectorWithoutSession(
+          params,
+          pickString(params, content, "sessionId"),
+        );
+    if (taskSelector) {
+      return errorResult(
+        "SESSION_ID_REQUIRED",
+        `action=stop_agent takes sessionId, not ${taskSelector}. Nothing was stopped. To stop a task by id use action=cancel with ${taskSelector}.`,
+      );
+    }
+    const sessions = (await Promise.resolve(service.listSessions())).filter(
+      (session) => !TERMINAL_SESSION_STATUSES.has(session.status.toLowerCase()),
+    );
 
     if (all) {
       await Promise.all(
@@ -2607,6 +2700,43 @@ async function runListAgents(
 
 // ── action: cancel (CANCEL_TASK) ────────────────────────────────────────────
 
+type TaskSessionLookup =
+  | { sessions: SessionInfo[] }
+  | { error: "UNSUPPORTED_OPERATION" | "TASK_NOT_FOUND"; text: string };
+
+/**
+ * The ACP sessions that belong to one durable task. A task id names a durable
+ * task, not a session, so only the task service can map it: without the
+ * service or the task the lookup reports that instead of letting the caller
+ * act on an unrelated session.
+ */
+async function sessionsOfTask(
+  runtime: IAgentRuntime,
+  service: NonNullable<ReturnType<typeof getAcpService>>,
+  taskId: string,
+): Promise<TaskSessionLookup> {
+  const taskService = runtime.getService?.(
+    OrchestratorTaskService.serviceType,
+  ) as OrchestratorTaskService | null | undefined;
+  if (!taskService) {
+    return {
+      error: "UNSUPPORTED_OPERATION",
+      text: `Task ${taskId} cannot be resolved without the orchestrator task service; pass sessionId instead.`,
+    };
+  }
+  const detail = await taskService.getTask(taskId);
+  if (!detail) {
+    return { error: "TASK_NOT_FOUND", text: `Task ${taskId} not found.` };
+  }
+  const owned = new Set(detail.sessions.map((session) => session.sessionId));
+  const sessions = await Promise.resolve(service.listSessions());
+  return { sessions: sessions.filter((session) => owned.has(session.id)) };
+}
+
+function isLiveSession(session: SessionInfo): boolean {
+  return !TERMINAL_SESSION_STATUSES.has(session.status.toLowerCase());
+}
+
 async function runCancel(
   runtime: IAgentRuntime,
   _message: Memory,
@@ -2622,13 +2752,14 @@ async function runCancel(
 
   try {
     const all = pickBoolean(params, content, "all") ?? false;
-    const threadId = pickString(params, content, "threadId");
-    const sessionId =
-      pickString(params, content, "sessionId") ??
-      (state as { codingSession?: { id?: string } } | undefined)?.codingSession
-        ?.id;
+    const taskId =
+      pickString(params, content, "threadId") ??
+      pickString(params, content, "taskId");
+    const requestedSessionId = pickString(params, content, "sessionId");
     const search = pickString(params, content, "search")?.toLowerCase();
-    const sessions = await Promise.resolve(service.listSessions());
+    const sessions = (await Promise.resolve(service.listSessions())).filter(
+      isLiveSession,
+    );
 
     if (all) {
       const stoppedSessions: string[] = [];
@@ -2651,6 +2782,47 @@ async function runCancel(
       };
     }
 
+    // A task id selects that task's running sub-agents. It never falls back
+    // to another session: the reply names the task as canceled.
+    if (taskId && !requestedSessionId) {
+      const owned = await sessionsOfTask(runtime, service, taskId);
+      if ("error" in owned) return errorResult(owned.error, owned.text);
+      const running = owned.sessions.filter(isLiveSession);
+      if (running.length === 0) {
+        return errorResult(
+          "NO_SESSION",
+          `Task ${taskId} has no running sub-agent to cancel.`,
+        );
+      }
+      for (const session of running) {
+        await (service.cancelSession?.(session.id) ??
+          service.stopSession(session.id));
+      }
+      const text = `Canceled task ${taskId}.`;
+      await callbackText(callback, text);
+      return {
+        success: true,
+        text,
+        userFacingText: text,
+        verifiedUserFacing: true,
+        turnComplete: true,
+        data: {
+          threadId: taskId,
+          sessionId: running[0].id,
+          stoppedSessions: running.map((session) => session.id),
+          status: "canceled",
+        },
+      };
+    }
+
+    // A search term is an explicit selector, so it wins over the session
+    // remembered in state.
+    const sessionId =
+      requestedSessionId ??
+      (search
+        ? undefined
+        : (state as { codingSession?: { id?: string } } | undefined)
+            ?.codingSession?.id);
     const target = sessionId
       ? await Promise.resolve(service.getSession(sessionId))
       : search
@@ -2675,8 +2847,7 @@ async function runCancel(
 
     await (service.cancelSession?.(target.id) ??
       service.stopSession(target.id));
-    const id = threadId ?? target.id;
-    const text = `Canceled task ${id}.`;
+    const text = `Canceled task ${target.id}.`;
     await callbackText(callback, text);
     return {
       success: true,
@@ -2685,7 +2856,6 @@ async function runCancel(
       verifiedUserFacing: true,
       turnComplete: true,
       data: {
-        ...(threadId ? { threadId } : {}),
         sessionId: target.id,
         stoppedSessions: [target.id],
         status: "canceled",
@@ -2795,19 +2965,29 @@ function normalizeHistoryStatus(
   return undefined;
 }
 
-function historyStatusesValue(value: unknown): OrchestratorTaskStatus[] {
+/**
+ * The status filter of a history query. A value that names no task status is
+ * returned in `unknown`: dropping it would widen the query to every task and
+ * report the wrong list or count.
+ */
+function historyStatusesValue(value: unknown): {
+  statuses: OrchestratorTaskStatus[];
+  unknown: string[];
+} {
   const raw = Array.isArray(value)
     ? value
     : typeof value === "string"
       ? value.split(",")
       : [];
   const statuses = new Set<OrchestratorTaskStatus>();
+  const unknown: string[] = [];
   for (const item of raw) {
-    if (typeof item !== "string") continue;
+    if (typeof item !== "string" || !item.trim()) continue;
     const status = normalizeHistoryStatus(item);
     if (status) statuses.add(status);
+    else if (item.trim().toLowerCase() !== "all") unknown.push(item.trim());
   }
-  return Array.from(statuses);
+  return { statuses: Array.from(statuses), unknown };
 }
 
 function buildWindowFilters(window: HistoryWindow | undefined): {
@@ -2995,12 +3175,7 @@ export const DUPLICATE_SPAWN_FORCE_RE =
   /\b(?:again|another|fresh|new one|restart|retry|redo|re-?run|one more|from scratch)\b/i;
 
 function goalTokenSet(text: string): Set<string> {
-  return new Set(
-    text
-      .toLowerCase()
-      .split(/[^a-z0-9]+/)
-      .filter((token) => token.length > 2),
-  );
+  return new Set(wordTokens(text).filter((token) => token.length > 2));
 }
 
 /** Overlap over the smaller token set — the composed duplicate goal is often a
@@ -3199,7 +3374,17 @@ async function runHistory(
   const fallbackLimit = metric === "detail" ? 1 : 10;
   const limit = parseHistoryLimit(params.limit ?? content.limit, fallbackLimit);
   const window = historyWindowValue(params.window ?? content.window);
-  const statuses = historyStatusesValue(params.statuses ?? content.statuses);
+  const { statuses, unknown: unknownStatuses } = historyStatusesValue(
+    params.statuses ?? content.statuses,
+  );
+  if (unknownStatuses.length > 0) {
+    return failureResult(
+      "TASKS:history",
+      "INVALID_STATUS",
+      `Unknown task status: ${unknownStatuses.join(", ")}. Valid statuses: ${[...TASK_HISTORY_STATUSES].join(", ")}.`,
+      { reason: "invalid_status", statuses: unknownStatuses },
+    );
+  }
   const search = textValue(params.search) ?? textValue(content.search);
   // Session-scoped history resolves through the durable session index. A task
   // may have several sessions, so comparing only its latest session would make
@@ -3210,8 +3395,16 @@ async function runHistory(
   // one project (the store filters on the indexed/structural `projectId`).
   const projectId =
     filterIdValue(params.projectId) ?? filterIdValue(content.projectId);
+  // The umbrella declares threadId/taskId for every operation. An explicit
+  // sessionId wins, as it does for the other task-scoped operations.
+  const taskId = sessionId
+    ? undefined
+    : (filterIdValue(params.threadId) ?? filterIdValue(params.taskId));
   const includeArchived =
     pickBoolean(params, content, "includeArchived") ?? false;
+  // The store drops archived tasks before the status filter runs, so a request
+  // for the archived status has to list them.
+  const listArchived = includeArchived || statuses.includes("archived");
   const windowFilters = buildWindowFilters(window);
   const taskService = runtime.getService?.(
     OrchestratorTaskService.serviceType,
@@ -3221,14 +3414,27 @@ async function runHistory(
       const sessionTask = sessionId
         ? await taskService.getTaskForSession(sessionId)
         : undefined;
-      const taskCandidates =
+      const listedTasks =
         sessionId && !sessionTask
           ? []
           : await taskService.listTasks({
-              includeArchived,
+              includeArchived: listArchived,
               ...(search ? { search } : {}),
               ...(projectId ? { projectId } : {}),
             });
+      const taskCandidates = taskId
+        ? listedTasks.filter((task) => task.id === taskId)
+        : listedTasks;
+      if (taskId && taskCandidates.length === 0) {
+        return failureResult(
+          "TASKS:history",
+          "TASK_NOT_FOUND",
+          listArchived
+            ? `Task ${taskId} not found.`
+            : `Task ${taskId} not found among tasks that are not archived. Pass includeArchived=true to include archived tasks.`,
+          { reason: "task_not_found", taskId },
+        );
+      }
       const allTasks = taskCandidates.filter(
         (task) =>
           taskMatchesHistoryFilters(task, statuses, windowFilters, search) &&
@@ -3241,6 +3447,7 @@ async function runHistory(
         statuses.length > 0 ? `statuses ${statuses.join(", ")}` : undefined,
         search ? `search "${search}"` : undefined,
         projectId ? `project ${projectId}` : undefined,
+        taskId ? `task ${taskId}` : undefined,
         // The raw session uuid is planner/log detail (kept in data.filters);
         // user-bound text refers to it in plain words.
         sessionId ? "that session" : undefined,
@@ -3281,7 +3488,9 @@ async function runHistory(
         responseText = [
           sessionId
             ? `The orchestrator task for that session is "${task.title}" [${task.status}].`
-            : `The most recent orchestrator task is "${task.title}" [${task.status}].`,
+            : taskId
+              ? `Orchestrator task ${taskId} is "${task.title}" [${task.status}].`
+              : `The most recent orchestrator task is "${task.title}" [${task.status}].`,
           `Task id: ${task.id}`,
           `Latest session: ${task.latestSessionLabel ?? task.latestSessionId ?? "none"}`,
           `Workspace: ${task.latestWorkdir ?? "none"}`,
@@ -3324,6 +3533,7 @@ async function runHistory(
             ...(search ? { search } : {}),
             ...(projectId ? { projectId } : {}),
             ...(sessionId ? { sessionId } : {}),
+            ...(taskId ? { taskId } : {}),
             includeArchived,
             limit,
           },
@@ -3338,6 +3548,15 @@ async function runHistory(
     }
   }
 
+  if (taskId) {
+    // Durable tasks live in the task service; ACP sessions have no task id.
+    return failureResult(
+      "TASKS:history",
+      "SERVICE_UNAVAILABLE",
+      `The orchestrator task service is not available, so task ${taskId} cannot be read.`,
+      { reason: "task_service_unavailable", taskId },
+    );
+  }
   const service = getAcpService(runtime);
   if (!service) {
     const msg = "ACP service is not available.";
@@ -3475,9 +3694,10 @@ async function runControl(
     return runTaskLifecycleControl(runtime, params, content, callback, action);
   }
 
+  const explicitInstruction =
+    textValue(params.instruction) ?? textValue(content.instruction);
   const instruction =
-    textValue(params.instruction) ??
-    textValue(content.instruction) ??
+    explicitInstruction ??
     (action === "continue" || action === "resume" ? text : undefined);
 
   // Resume/continue must clear the durable paused flag before any ACP send:
@@ -3486,15 +3706,14 @@ async function runControl(
   // session send can never unpause the task (and after a pause there is
   // usually no live session left to send to), so without this pause would be
   // a one-way door from the action surface. Session-only calls (no
-  // taskId/threadId, or no task service) keep the plain ACP-send fallback.
+  // taskId/threadId) keep the plain ACP-send path.
   const controlTaskId =
-    action === "resume" || action === "continue"
-      ? (pickString(params, content, "taskId") ??
-        pickString(params, content, "threadId"))
-      : undefined;
+    pickString(params, content, "taskId") ??
+    pickString(params, content, "threadId");
+  const requestedSessionId = pickString(params, content, "sessionId");
   let resumedTask: Awaited<ReturnType<OrchestratorTaskService["resumeTask"]>> =
     null;
-  if (controlTaskId) {
+  if (controlTaskId && action !== "stop") {
     const taskService = runtime.getService?.(
       OrchestratorTaskService.serviceType,
     ) as OrchestratorTaskService | null | undefined;
@@ -3515,13 +3734,51 @@ async function runControl(
     }
   }
 
-  const target = await resolveSession(
-    service,
-    pickString(params, content, "sessionId"),
-    state,
-  );
+  // A task id selects that task's running sessions. It never falls back to the
+  // newest session, which can belong to a different task.
+  let targets: SessionInfo[];
+  let missingId: string | undefined;
+  if (controlTaskId && !requestedSessionId) {
+    const owned = await sessionsOfTask(runtime, service, controlTaskId);
+    if ("error" in owned) {
+      return failureResult("TASKS:control", owned.error, owned.text, {
+        reason: owned.error.toLowerCase(),
+        action,
+        taskId: controlTaskId,
+      });
+    }
+    const running = owned.sessions.filter(isLiveSession);
+    const newest = newestSession(running);
+    targets = action === "stop" ? running : newest ? [newest] : [];
+  } else {
+    const resolved = await resolveSession(service, requestedSessionId, state);
+    targets = resolved.session ? [resolved.session] : [];
+    missingId = resolved.missingId;
+  }
+  const target = { session: targets[0], missingId };
   if (!target.session) {
     if (resumedTask && controlTaskId) {
+      // No live session means nothing received the instruction. Say so: the
+      // task is resumed, the follow-up is still pending.
+      if (explicitInstruction) {
+        const out =
+          "Resumed the coding task. Your follow-up instruction was not delivered because the task has no running coding agent yet.";
+        if (callback) await callback({ text: out });
+        return {
+          success: true,
+          text: `Resumed coding task ${controlTaskId}. The instruction was NOT delivered: the task has no running coding session. Send it again with action=control, controlAction=continue, taskId and instruction once a session is running.`,
+          userFacingText: out,
+          verifiedUserFacing: true,
+          data: {
+            actionName: "TASKS:control",
+            action,
+            taskId: controlTaskId,
+            task: resumedTask,
+            instruction: explicitInstruction,
+            instructionDelivered: false,
+          },
+        };
+      }
       const out = "Resumed the coding task.";
       if (callback) await callback({ text: out });
       return {
@@ -3544,7 +3801,9 @@ async function runControl(
     // in-voice reply was a double message.
     const msg = target.missingId
       ? `Session ${target.missingId} not found.`
-      : "No active ACP session found.";
+      : controlTaskId && !requestedSessionId
+        ? `Task ${controlTaskId} has no running coding session.`
+        : "No active ACP session found.";
     return failureResult("TASKS:control", "SESSION_NOT_FOUND", msg, {
       reason: "session_not_found",
       action,
@@ -3556,13 +3815,13 @@ async function runControl(
     sessionId: target.session.id,
     action,
   };
-  if (resumedTask && controlTaskId) {
+  if (controlTaskId && (resumedTask || !requestedSessionId)) {
     data = { ...data, taskId: controlTaskId };
   }
 
   let responseText = "";
   if (action === "stop") {
-    await service.stopSession(target.session.id);
+    for (const session of targets) await service.stopSession(session.id);
     responseText = "Stopped the coding task.";
   } else {
     const nextInstruction =
@@ -3608,13 +3867,27 @@ async function runShare(
     return { success: false, error: "SERVICE_UNAVAILABLE" };
   }
 
-  const target = await resolveSession(
-    service,
-    pickString(params, _content, "sessionId"),
-    state,
-  );
+  const requestedSessionId = pickString(params, _content, "sessionId");
+  const taskId =
+    pickString(params, _content, "taskId") ??
+    pickString(params, _content, "threadId");
+  // A task id selects that task's latest session. It never falls back to the
+  // newest session, which can belong to a different task.
+  let target: { session?: SessionInfo };
+  if (taskId && !requestedSessionId) {
+    const owned = await sessionsOfTask(runtime, service, taskId);
+    if ("error" in owned) {
+      return { success: false, error: owned.error, text: owned.text };
+    }
+    target = { session: newestSession(owned.sessions) };
+  } else {
+    target = await resolveSession(service, requestedSessionId, state);
+  }
   if (!target.session) {
-    const text = "I could not find an active ACP session to share.";
+    const text =
+      taskId && !requestedSessionId
+        ? `Task ${taskId} has no ACP session to share.`
+        : "I could not find an active ACP session to share.";
     if (callback) await callback({ text });
     return { success: false, error: "SESSION_NOT_FOUND", text };
   }
@@ -4035,6 +4308,17 @@ export function extractBulkItems(
   return [];
 }
 
+const ISSUE_ACTIONS = [
+  "create",
+  "list",
+  "get",
+  "update",
+  "comment",
+  "close",
+  "reopen",
+  "add_labels",
+] as const;
+
 function inferIssueAction(text: string): string {
   const lower = text.toLowerCase();
 
@@ -4126,9 +4410,10 @@ async function handleIssueAction(
         const body = params.body as string | undefined;
 
         if (!title) {
-          const items = extractBulkItems(
-            (params.text as string) ?? originalText,
-          );
+          // `params` carries the message content, whose `text` is still in
+          // the security envelope for external sources. `text` is not a
+          // declared parameter; the request text is `originalText`.
+          const items = extractBulkItems(originalText);
           if (items.length > 0) {
             if (items.length > MAX_BULK_ISSUE_CREATE) {
               return {
@@ -4351,9 +4636,13 @@ async function handleIssueAction(
       default:
         if (callback)
           await callback({
-            text: `Unknown issue action: ${action}. Use: create, list, get, update, comment, close, reopen, add_labels`,
+            text: `Unknown issue action: ${action}. Use: ${ISSUE_ACTIONS.join(", ")}`,
           });
-        return { success: false, error: "UNKNOWN_OPERATION" };
+        return {
+          success: false,
+          error: "UNKNOWN_OPERATION",
+          text: `Unknown issueAction '${action}'. Valid values: ${ISSUE_ACTIONS.join(", ")}.`,
+        };
     }
   } catch (error) {
     // error-policy:J1 issue-operation boundary → in-voice user line +
@@ -4419,20 +4708,24 @@ async function runManageIssues(
   const repo = (params.repo as string) ?? (content.repo as string);
 
   if (!repo) {
-    const urlMatch = text.match(
-      /(?:https?:\/\/github\.com\/)?([a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+)/,
-    );
-    if (!urlMatch) {
+    // Only a repository URL in the request names a repository. Any other
+    // "x/y" token ("open/closed", "src/index.ts") is not one.
+    const urlInText = extractRepositoryUrlFromText(text);
+    if (!urlInText) {
       if (callback)
         await callback({
           text: "Please specify a repository (e.g., owner/repo or a GitHub URL).",
         });
-      return { success: false, error: "MISSING_REPO" };
+      return {
+        success: false,
+        error: "MISSING_REPO",
+        text: "No repository was given; ask the user which repository (owner/repo or a GitHub URL) and pass it as repo.",
+      };
     }
     return (
       (await handleIssueAction(
         workspaceService,
-        urlMatch[1],
+        normalizeRepositoryInput(urlInText),
         action,
         { ...content, ...params },
         text,
@@ -4579,6 +4872,7 @@ const TASKS_REJECTED_FAILURE_CODES: ReadonlySet<string> = new Set([
   "FORBIDDEN",
   "INVALID_CREDENTIALS",
   "INVALID_REPO_DOMAIN",
+  "INVALID_STATUS",
   "LINK_SHARE_NOT_A_TASK",
   "MISSING_INPUT",
   "MISSING_ISSUE_NUMBER",
@@ -4591,6 +4885,7 @@ const TASKS_REJECTED_FAILURE_CODES: ReadonlySet<string> = new Set([
   "CHILD_TASK_REQUIRED",
   "NO_SESSION",
   "NO_WORKSPACE",
+  "REPO_NOT_SUPPORTED",
   "SESSION_NOT_FOUND",
   "SERVICE_UNAVAILABLE",
   "SMITHERS_DURABLE_TASK_UNAVAILABLE",
@@ -5269,7 +5564,7 @@ export const tasksAction: Action & {
   description:
     "Planner surface for orchestrator workspace operations and coding task delegation to dedicated ACP coding sub-agents (elizaos / pi-agent / claude / codex). " +
     "Available operations (pick via `action`): create or spawn_agent (delegate new coding work), send (forward a message to an existing coding sub-agent), list_agents / history (read state), " +
-    "control (pause | resume | continue | archive | reopen a task), share (surface task output), provision_workspace / submit_workspace (workspace setup and PR submission), manage_issues (GitHub issue operations), cancel / stop_agent (end a coding sub-agent run when the user asks to). " +
+    "control (pause | stop | resume | continue | archive | reopen a task), share (report a task session's id, agent, status and workspace path), provision_workspace / submit_workspace (workspace setup and PR submission), manage_issues (GitHub issue operations), cancel / stop_agent (end a coding sub-agent run when the user asks to). " +
     "Choose this when the user asks to delegate coding work, use a coding adapter by name, or run multi-step development work — it is the canonical path for coding sub-agents and is preferred over inline FILE / BASH for delegated work. " +
     "Also the path for a web app/page/site/interactive HTML the user wants built and hosted with a live link: use either create or spawn_agent — the same spawn contract publishes it to the configured host and reports the live URL.",
   descriptionCompressed:
@@ -5325,7 +5620,7 @@ export const tasksAction: Action & {
     {
       name: "agentType",
       description:
-        "Heuristic backend guess (elizaos, pi-agent, codex, or claude) for create / spawn_agent / control.resume. This is a weak hint — it loses to the operator default/pin and to character routing. To honor an EXPLICIT user request use requestedBackend instead.",
+        "Heuristic backend guess (elizaos, pi-agent, codex, or claude) for create / spawn_agent. This is a weak hint — it loses to the operator default/pin and to character routing. To honor an EXPLICIT user request use requestedBackend instead.",
       required: false,
       schema: { type: "string" as const },
     },
@@ -5366,21 +5661,27 @@ export const tasksAction: Action & {
     {
       name: "dependencies",
       description:
-        'Lane dependency graph for gated action=create, shaped as {"lane-2":["lane-1"]}. References must use generated lane ids.',
+        'Lane dependency graph for gated action=create, shaped as {"lane-2":["lane-1"]}. References must use generated lane ids. Needs the lane planner: when it is disabled or cannot plan the request, create fails and starts nothing.',
       required: false,
-      schema: { type: "object" as const },
+      schema: {
+        type: "object" as const,
+        additionalProperties: {
+          type: "array" as const,
+          items: { type: "string" as const },
+        },
+      },
     },
     {
       name: "maxParallel",
       description:
-        "Maximum concurrently launched lanes for gated action=create; ready backlog remains queued until dependencies and capacity allow launch.",
+        "Maximum concurrently launched lanes for gated action=create; ready backlog remains queued until dependencies and capacity allow launch. Needs the lane planner: when it is disabled or cannot plan the request, a limit below the number of task parts makes create fail and start nothing.",
       required: false,
       schema: { type: "integer" as const, minimum: 1 },
     },
     {
       name: "repo",
       description:
-        "Repository URL/slug for action=create / action=manage_issues / action=provision_workspace.",
+        "Repository URL/slug for action=manage_issues / action=provision_workspace. action=create does not take repo: provision the workspace first, then pass its path as workdir.",
       required: false,
       schema: { type: "string" as const },
     },
@@ -5399,8 +5700,7 @@ export const tasksAction: Action & {
     },
     {
       name: "label",
-      description:
-        "Task label for action=create / action=spawn_agent / action=send.",
+      description: "Task label for action=create / action=spawn_agent.",
       required: false,
       schema: { type: "string" as const },
     },
@@ -5444,14 +5744,13 @@ export const tasksAction: Action & {
     {
       name: "threadId",
       description:
-        "Target task-thread id for action=cancel / action=control / action=share / action=archive / action=reopen.",
+        "Durable task id for action=cancel / action=control / action=share / action=archive / action=reopen / action=history. Selects that task's sessions; for history, restricts the answer to that task. An explicit sessionId wins.",
       required: false,
       schema: { type: "string" as const },
     },
     {
       name: "taskId",
-      description:
-        "Alias for threadId; preferred for action=archive / action=reopen.",
+      description: "Alias for threadId.",
       required: false,
       schema: { type: "string" as const },
     },
@@ -5465,13 +5764,7 @@ export const tasksAction: Action & {
     {
       name: "search",
       description:
-        "Free-text search for thread/task lookup in action=cancel / action=control / action=history / action=share.",
-      required: false,
-      schema: { type: "string" as const },
-    },
-    {
-      name: "reason",
-      description: "Cancellation reason for action=cancel.",
+        "Free-text search for thread/task lookup in action=cancel / action=history.",
       required: false,
       schema: { type: "string" as const },
     },
@@ -5494,7 +5787,8 @@ export const tasksAction: Action & {
     },
     {
       name: "statuses",
-      description: "Status filter list for action=history.",
+      description:
+        "Status filter list for action=history: open, active, waiting_on_user, blocked, validating, done, failed, archived, interrupted. Any other value is an error.",
       required: false,
       schema: { type: "array" as const, items: { type: "string" as const } },
     },
@@ -5530,14 +5824,7 @@ export const tasksAction: Action & {
       description:
         "Child action for action=manage_issues: create | list | get | update | comment | close | reopen | add_labels.",
       required: false,
-      schema: { type: "string" as const },
-    },
-    {
-      name: "note",
-      description:
-        "Optional note for action=control with controlAction=pause|stop.",
-      required: false,
-      schema: { type: "string" as const },
+      schema: { type: "string" as const, enum: [...ISSUE_ACTIONS] },
     },
     {
       name: "instruction",
@@ -5630,7 +5917,12 @@ export const tasksAction: Action & {
       description:
         "Labels (csv string or array) for action=manage_issues with issueAction=create|update|add_labels|list.",
       required: false,
-      schema: { type: "string" as const },
+      schema: {
+        anyOf: [
+          { type: "string" as const },
+          { type: "array" as const, items: { type: "string" as const } },
+        ],
+      },
     },
     {
       name: "state",
@@ -5642,9 +5934,17 @@ export const tasksAction: Action & {
     // misc
     {
       name: "validator",
-      description: "Optional verifier for action=create.",
+      description:
+        'Optional verifier for action=create, shaped as {"service":"app-verification","method":"verifyApp","params":{"workdir":"/path"}}.',
       required: false,
-      schema: { type: "object" as const },
+      schema: {
+        type: "object" as const,
+        properties: {
+          service: { type: "string" as const },
+          method: { type: "string" as const },
+          params: { type: "object" as const, additionalProperties: true },
+        },
+      },
     },
     {
       name: "maxRetries",
@@ -5666,11 +5966,15 @@ export const tasksAction: Action & {
       description:
         "Additional metadata for action=create / action=spawn_agent.",
       required: false,
-      schema: { type: "object" as const },
+      schema: { type: "object" as const, additionalProperties: true },
     },
   ],
-  validate: async (runtime, message) => {
+  validate: async (runtime, message, _state, options) => {
     const content = contentRecord(message);
+    // The executor passes the validated planner arguments in options. A user
+    // chat message carries none of these fields in its own content.
+    const params = paramsRecord(options as HandlerOptionsLike | undefined);
+    const op = readOp(params);
     // Registration starts services asynchronously. Validation is the first
     // consumer on a cold plugin load, so it owns the readiness wait before the
     // planner decides whether TASKS exists.
@@ -5679,7 +5983,7 @@ export const tasksAction: Action & {
         OrchestratorTaskService.serviceType,
       ) as OrchestratorTaskService | null | undefined;
       return (
-        readOp(content) === "history" &&
+        (op ?? readOp(content)) === "history" &&
         typeof taskService?.listTasks === "function"
       );
     }
@@ -5716,6 +6020,17 @@ export const tasksAction: Action & {
         "threadId",
         "taskId",
       ])
+    )
+      return true;
+    // Planner arguments that cannot describe a personal to-do: an operation on
+    // existing orchestrator work, or a named coding target. agentType is not
+    // one: the planner guesses it for any create, so a create / spawn_agent
+    // with only task text and a backend guess stays under the text check.
+    if (op !== null && op !== "create" && op !== "spawn_agent") return true;
+    if (
+      PLANNER_CODING_TARGET_FIELDS.some(
+        (field) => typeof params[field] === "string",
+      )
     )
       return true;
     // Availability gate only: the orchestrator service is present and this is
@@ -5898,7 +6213,7 @@ export const tasksAction: Action & {
           text: "Creating the task and dispatching a coding sub-agent.",
           actions: ["TASKS"],
           thought:
-            "User asked to delegate a coding job; TASKS action=create with kind=coding routes to the orchestrator's spawn path.",
+            "User asked to delegate a coding job; TASKS action=create with the task text routes to the orchestrator's spawn path.",
         },
       },
     ],
@@ -5916,7 +6231,7 @@ export const tasksAction: Action & {
           text: "Listing active tasks.",
           actions: ["TASKS"],
           thought:
-            "Status check maps to TASKS action=list_agents filtering for in_progress / queued tasks.",
+            "Status check maps to TASKS action=list_agents, which lists every task-agent session with its status.",
         },
       },
     ],

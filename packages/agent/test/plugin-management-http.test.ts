@@ -3,7 +3,11 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { type Memory, promoteSubactionsToActions } from "@elizaos/core";
+import {
+  type Memory,
+  promoteSubactionsToActions,
+  validateToolArgs,
+} from "@elizaos/core";
 import { createTestRuntime } from "@elizaos/testing/runtime";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import {
@@ -12,6 +16,7 @@ import {
 } from "../src/actions/plugin.ts";
 import { runtimeAction } from "../src/actions/runtime.ts";
 import { startApiServer } from "../src/api/server.ts";
+import { loadElizaConfig } from "../src/config/config.ts";
 
 let directory: string;
 let server: Awaited<ReturnType<typeof startApiServer>>;
@@ -248,6 +253,8 @@ it("normalizes npm-name configuration on enable and clears every persisted crede
     enabled: true,
     config: { OPENAI_API_KEY: secret },
   });
+  // Boot copies the saved key into process.env, where providers fall back.
+  process.env.OPENAI_API_KEY = secret;
   const cleared = await request("/api/secrets", "PUT", {
     secrets: { OPENAI_API_KEY: "" },
   });
@@ -262,12 +269,67 @@ it("normalizes npm-name configuration on enable and clears every persisted crede
   );
   expect(config.env.vars.OPENAI_API_KEY).toBeUndefined();
   expect(config.plugins.entries.openai.config.OPENAI_API_KEY).toBe("");
+  expect(process.env.OPENAI_API_KEY).toBeUndefined();
   const secrets = await (await request("/api/secrets")).json();
   expect(
     secrets.secrets.find(
       (entry: { key: string }) => entry.key === "OPENAI_API_KEY",
     ),
   ).toMatchObject({ isSet: false, maskedValue: null });
+}, 120_000);
+
+it("replaces a saved connector token so the next boot uses the new value", async () => {
+  const previous = `${secret}-connector`;
+  const replacement = `${secret}-rotated`;
+  for (const container of ["connectors", "channels"]) {
+    await server.close();
+    await writeFile(
+      path.join(directory, "eliza.json"),
+      JSON.stringify({ [container]: { discord: { token: previous } } }),
+    );
+    server = await startApiServer({ port: 0, skipDeferredStartupWork: true });
+    const response = await request("/api/plugins/discord", "PUT", {
+      config: { DISCORD_API_TOKEN: replacement },
+    });
+    expect(response.status, await response.clone().text()).toBe(200);
+    const saved = JSON.parse(
+      await readFile(path.join(directory, "eliza.json"), "utf8"),
+    );
+    expect(saved[container].discord.token, container).toBe(replacement);
+    // Boot applies config.env first and connector fields last.
+    vi.stubEnv("DISCORD_API_TOKEN", undefined);
+    vi.stubEnv("DISCORD_BOT_TOKEN", undefined);
+    loadElizaConfig();
+    expect(process.env.DISCORD_API_TOKEN, container).toBe(replacement);
+  }
+}, 120_000);
+
+it("keeps the type of a list or true/false connector field it replaces", async () => {
+  await server.close();
+  await writeFile(
+    path.join(directory, "eliza.json"),
+    JSON.stringify({
+      connectors: {
+        discord: { allowFrom: ["1"] },
+        imessage: { enabled: true },
+      },
+    }),
+  );
+  server = await startApiServer({ port: 0, skipDeferredStartupWork: true });
+  for (const [plugin, config] of [
+    ["discord", { DISCORD_ALLOW_FROM: "1, 2" }],
+    ["imessage", { IMESSAGE_ENABLED: "false" }],
+  ] as const) {
+    const response = await request(`/api/plugins/${plugin}`, "PUT", {
+      config,
+    });
+    expect(response.status, await response.clone().text()).toBe(200);
+  }
+  const saved = JSON.parse(
+    await readFile(path.join(directory, "eliza.json"), "utf8"),
+  );
+  expect(saved.connectors.discord.allowFrom).toEqual(["1", "2"]);
+  expect(saved.connectors.imessage.enabled).toBe(false);
 }, 120_000);
 
 it("applies saved secrets to a live plugin's cached configuration", async () => {
@@ -399,16 +461,25 @@ it("executes narrow promoted plugin schemas through authenticated HTTP without c
     expect(
       configure.parameters?.some((parameter) => parameter.name === "enabled"),
     ).toBe(false);
+    const configureParameters = {
+      connectorId: "openai",
+      config: { OPENAI_API_KEY: secret },
+    };
+    // The planner path validates arguments before the handler runs, so the
+    // config map the handler requires must pass the declared schema.
+    for (const action of [configure, pluginAction]) {
+      expect(
+        validateToolArgs(action, {
+          ...(action === pluginAction ? { action: "configure" } : {}),
+          ...configureParameters,
+        }),
+      ).toMatchObject({ valid: true, errors: [] });
+    }
     const configured = await configure.handler(
       fixture.runtime,
       message,
       undefined,
-      {
-        parameters: {
-          connectorId: "openai",
-          config: { OPENAI_API_KEY: secret },
-        },
-      },
+      { parameters: configureParameters },
     );
     expect(configured).toMatchObject({ success: true });
     expect(JSON.stringify(configured)).not.toContain(secret);
@@ -456,6 +527,24 @@ it("executes narrow promoted plugin schemas through authenticated HTTP without c
       JSON.parse(await readFile(path.join(directory, "eliza.json"), "utf8"))
         .plugins.entries.openai.config.OPENAI_API_KEY,
     ).toBe(secret);
+
+    // The bot connector is stopped by disabling it, not by the
+    // personal-account cancel route.
+    expect(
+      await operation("PLUGIN_DISCONNECT").handler(
+        fixture.runtime,
+        message,
+        undefined,
+        { parameters: { connectorId: "telegram" } },
+      ),
+    ).toMatchObject({
+      success: true,
+      data: { connectorId: "telegram", fallback: "plugin-disable" },
+    });
+    expect(
+      JSON.parse(await readFile(path.join(directory, "eliza.json"), "utf8"))
+        .plugins.entries.telegram.enabled,
+    ).toBe(false);
   } finally {
     await fixture.cleanup();
   }

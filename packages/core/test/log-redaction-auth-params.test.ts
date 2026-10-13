@@ -55,5 +55,10 @@ describe("log redaction bot tokens", () => {
 				`id 123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw receipt ${receiptId}`,
 			),
 		).toBe(`id 123456…Dsaw receipt ${receiptId}`);
+		expect(
+			redactSensitiveLogText(
+				"bot-123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw",
+			),
+		).toBe("bot-123456…Dsaw");
 	});
 });

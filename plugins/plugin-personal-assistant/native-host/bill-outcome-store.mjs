@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import {
   closeSync,
+  fstatSync,
   fsyncSync,
+  ftruncateSync,
   openSync,
   readFileSync,
   renameSync,
@@ -16,11 +18,28 @@ import { BillHostError } from "./errors.mjs";
  * a process exit does not lose the provider reference or the attempt.
  */
 function outcomeJournal(path) {
+  let needsRecovery = false;
   const append = (entry) => {
+    if (needsRecovery)
+      throw new BillHostError("Outcome journal requires restart recovery");
     const fd = openSync(path, "a", 0o600);
     try {
-      writeFileSync(fd, `${JSON.stringify(entry)}\n`);
-      fsyncSync(fd);
+      const previousLength = fstatSync(fd).size;
+      try {
+        writeFileSync(fd, `${JSON.stringify(entry)}\n`);
+        fsyncSync(fd);
+      } catch (error) {
+        // Do not let a later record turn this incomplete append into a corrupt line.
+        needsRecovery = true;
+        try {
+          ftruncateSync(fd, previousLength);
+          fsyncSync(fd);
+          needsRecovery = false;
+        } catch {
+          // Existing startup recovery must run before another append is allowed.
+        }
+        throw error;
+      }
     } finally {
       closeSync(fd);
     }
@@ -234,11 +253,14 @@ export function createBillOutcomeStore(db, tasks, { journalPath } = {}) {
       !Number.isSafeInteger(record.observedAt) ||
       record.decision?.kind !== "outcome" ||
       !["paid", "scheduled"].includes(record.decision.status) ||
-      typeof record.decision.reference !== "string" ||
-      !record.decision.reference.trim() ||
-      record.decision.reference.length > 128 ||
-      // biome-ignore lint/suspicious/noControlCharactersInRegex: Reject control characters in provider references.
-      /[\x00-\x1f\x7f]/.test(record.decision.reference) ||
+      // A website may show a payment as paid or scheduled without a confirmation
+      // number. The key is then absent; a reference that is present must be usable.
+      (record.decision.reference !== undefined &&
+        (typeof record.decision.reference !== "string" ||
+          !record.decision.reference.trim() ||
+          record.decision.reference.length > 128 ||
+          // biome-ignore lint/suspicious/noControlCharactersInRegex: Reject control characters in provider references.
+          /[\x00-\x1f\x7f]/.test(record.decision.reference))) ||
       typeof record.decision.billSource !== "string" ||
       record.decision.billSource.length > 512 ||
       (record.decision.company != null &&
@@ -836,7 +858,9 @@ export function createBillOutcomeStore(db, tasks, { journalPath } = {}) {
             decision: {
               kind: "outcome",
               status: decision.status,
-              reference: decision.reference,
+              ...(decision.reference == null
+                ? {}
+                : { reference: decision.reference }),
               source: decision.source,
               billSource: decision.billSource,
               totalMinor: decision.totalMinor ?? null,

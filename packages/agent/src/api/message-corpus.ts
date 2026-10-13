@@ -24,6 +24,7 @@ import {
   type UUID,
 } from "@elizaos/core";
 import { webChatWorldId } from "@elizaos/host";
+import { agentIdentityName } from "../runtime/build-character-config.ts";
 
 export interface MessageCorpusOptions {
   /** Number of conversations to generate. */
@@ -482,7 +483,7 @@ export async function seedMessageCorpus(
   corpus: GeneratedMessageCorpus,
   options: MessageCorpusSeedOptions = {},
 ): Promise<MessageCorpusSeedSummary> {
-  const agentName = runtime.character.name ?? "Eliza";
+  const agentName = agentIdentityName(runtime.character) ?? "Eliza";
   const worldId = webChatWorldId(runtime.agentId);
   const messageServerId = stringToUuid(`${agentName}-web-server`) as UUID;
   const ownerEntityId =
