@@ -60,11 +60,19 @@ const CORRELATION_STOP_WORDS = new Set([
   "its",
 ]);
 
+/**
+ * Apostrophes are removed so a contraction stays one word ("don't" → "dont")
+ * rather than leaving a stem that names something else ("don"). Combining
+ * marks, such as Devanagari and Thai vowel signs, stay inside their word.
+ */
 export function correlationContentTerms(text: string): string[] {
-  return text.split(/[^\p{L}\p{N}]+/u).filter((token) => {
-    if (!token) return false;
-    const lower = token.toLowerCase();
-    if (!CORRELATION_STOP_WORDS.has(lower)) return true;
-    return token.length === 1 && token !== lower && lower !== "i";
-  });
+  return text
+    .replace(/['’]/g, "")
+    .split(/[^\p{L}\p{M}\p{N}]+/u)
+    .filter((token) => {
+      if (!token) return false;
+      const lower = token.toLowerCase();
+      if (!CORRELATION_STOP_WORDS.has(lower)) return true;
+      return token.length === 1 && token !== lower && lower !== "i";
+    });
 }
