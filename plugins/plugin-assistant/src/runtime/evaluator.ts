@@ -77,6 +77,7 @@ import {
   orderHistoryFirst,
   referenceRepeatedHistory,
 } from "../services/message/history-wire.ts";
+import { replyClaimsCompletedSideEffect } from "../services/message/side-effect-claims.ts";
 import { computeCallCostUsd } from "./model-pricing";
 import {
   cacheProviderOptions,
@@ -357,7 +358,19 @@ function finalizeEvaluatorOutput(
       ),
     };
   }
-  if (output.replyEffectStatus !== "applied") return output;
+  const lastStep = trajectory.steps.at(-1);
+  const approvedReply =
+    output.messageToUser ??
+    (lastStep?.terminalOnly ? lastStep.terminalMessage : undefined);
+  // The evaluator's own non_applied verdict is the pending work that gives a
+  // bare "saved —" its subject.
+  const claimsUnappliedWrite =
+    output.decision === "FINISH" &&
+    output.replyEffectStatus === "non_applied" &&
+    approvedReply !== undefined &&
+    replyClaimsCompletedSideEffect(approvedReply, { pendingWork: true });
+  if (output.replyEffectStatus !== "applied" && !claimsUnappliedWrite)
+    return output;
   const available = new Set(
     activeCommittedEffectReceipts(
       [...(trajectory.archivedSteps ?? []), ...trajectory.steps].flatMap(

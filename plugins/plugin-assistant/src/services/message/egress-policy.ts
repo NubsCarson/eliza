@@ -707,7 +707,9 @@ export function evaluatePlannedReplyEgress(args: {
       : reply;
   if (
     replyClaimsCompletedSideEffect(assertionText, {
-      pendingWork: args.pendingWork,
+      pendingWork:
+        args.pendingWork === true ||
+        args.evaluator?.replyEffectStatus === "non_applied",
     })
   ) {
     if (

@@ -11,6 +11,7 @@ import type {
   Action,
   ActionResult,
   EffectReceipt,
+  EvaluatorOutput,
   Memory,
   MessageHandlerResult,
   ResponseHandlerEvaluatorContext,
@@ -1649,6 +1650,99 @@ describe("evaluatePlannedReplyEgress", () => {
         actions: [reminderSurface],
       }),
     ).toBe(false);
+  });
+
+  const savedClaim = "saved — test pottery class tomorrow, 3–4pm.";
+  const appliedClaim =
+    "test pottery class added for tomorrow Oct 15 2026 3 pm-4 pm PDT.";
+  const notApplied: EvaluatorOutput = {
+    thought: "",
+    decision: "FINISH",
+    success: false,
+    replyEffectStatus: "non_applied",
+  };
+  const created = (reply: string): ActionResult => ({
+    success: true,
+    userFacingText: reply,
+    verifiedUserFacing: true,
+    effectReceipts: [appliedReceipt],
+    userFacingEffectReceiptIds: [appliedReceipt.receiptId],
+  });
+  it.each<{
+    name: string;
+    reply: string;
+    actionResults: ActionResult[];
+    evaluator: EvaluatorOutput;
+    verdict: "allow" | "reject";
+  }>([
+    {
+      name: "rejects a bare saved claim the evaluator marked non_applied",
+      reply: savedClaim,
+      actionResults: [],
+      evaluator: notApplied,
+      verdict: "reject",
+    },
+    {
+      name: "allows that claim when an applied receipt grounds it",
+      reply: savedClaim,
+      actionResults: [created(savedClaim)],
+      evaluator: notApplied,
+      verdict: "allow",
+    },
+    {
+      name: "allows a non_applied clarification question",
+      reply: "which calendar should I put it on, work or personal?",
+      actionResults: [],
+      evaluator: notApplied,
+      verdict: "allow",
+    },
+    {
+      name: "allows a non_applied honest failure",
+      reply:
+        "i couldn't confirm the theo call on your calendar, so nothing was cancelled.",
+      actionResults: [],
+      evaluator: notApplied,
+      verdict: "allow",
+    },
+    {
+      name: "allows a read reply that shows a saved-at label",
+      reply: "Saved: Oct 13, 2026 10:00 AM\nbuy milk, eggs, bread",
+      actionResults: [],
+      evaluator: {
+        thought: "",
+        decision: "FINISH",
+        success: true,
+        replyEffectStatus: "none",
+      },
+      verdict: "allow",
+    },
+    {
+      name: "allows an applied write with its receipt",
+      reply: appliedClaim,
+      actionResults: [created(appliedClaim)],
+      evaluator: {
+        thought: "",
+        decision: "FINISH",
+        success: true,
+        replyEffectStatus: "applied",
+        messageToUser: appliedClaim,
+        effectReceiptIds: [appliedReceipt.receiptId],
+      },
+      verdict: "allow",
+    },
+  ])("$name", ({ reply, actionResults, evaluator, verdict }) => {
+    expect(
+      evaluatePlannedReplyEgress({
+        reply,
+        actionResults,
+        actions: [],
+        evaluator,
+      }),
+    ).toEqual(
+      verdict === "allow"
+        ? { verdict }
+        : { verdict, kind: "completed_side_effect" },
+    );
   });
 });
 
