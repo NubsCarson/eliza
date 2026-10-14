@@ -480,11 +480,6 @@ export class DefaultMessageService implements IMessageService {
   ): ReturnType<MessageAttachments["fetchAttachmentBytes"]> {
     return this.attachments.fetchAttachmentBytes(...args);
   }
-  private resolveRecentMessagesForFailureReply(
-    ...args: Parameters<MessageFailures["resolveRecentMessagesForFailureReply"]>
-  ): ReturnType<MessageFailures["resolveRecentMessagesForFailureReply"]> {
-    return this.failures.resolveRecentMessagesForFailureReply(...args);
-  }
   private generateFailureReplyText(
     ...args: Parameters<MessageFailures["generateFailureReplyText"]>
   ): ReturnType<MessageFailures["generateFailureReplyText"]> {

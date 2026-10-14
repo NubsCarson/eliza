@@ -1952,6 +1952,47 @@ describe("planner-loop death after a completed tool", () => {
     },
   );
 
+  it("answers a failed turn from the request, not the room log", async () => {
+    const h = await createHarness({ actionResult: { success: true } });
+    h.runtime.composeState = vi.fn(async () => ({
+      values: { availableContexts: "general", recentMessages: "RENDERED_ROOM" },
+      data: {},
+      text: "COMPOSED_PROVIDERS",
+    })) as AgentRuntime["composeState"];
+    h.runtime.registerModel(
+      ModelType.RESPONSE_HANDLER,
+      async () => {
+        throw new Error("stage one crashed");
+      },
+      "failure-reply-context-test",
+      300,
+    );
+    const prompts: string[] = [];
+    h.runtime.registerModel(
+      ModelType.TEXT_LARGE,
+      async (_runtime, params) => {
+        prompts.push(params.prompt);
+        return "I couldn't finish that one.";
+      },
+      "failure-reply-context-test",
+      300,
+    );
+    const result = await new DefaultMessageService().handleMessage(
+      h.runtime,
+      makeMessage(h.runtime, "look up the eliza-test entry"),
+      h.callback,
+    );
+    expect(result.responseContent?.text).toBe("I couldn't finish that one.");
+    const failurePrompt = prompts.find((prompt) =>
+      prompt.includes("Recent Conversation:"),
+    );
+    expect(failurePrompt).toContain(
+      "Recent Conversation:\nlook up the eliza-test entry\n",
+    );
+    expect(failurePrompt).not.toContain("RENDERED_ROOM");
+    expect(failurePrompt).not.toContain("COMPOSED_PROVIDERS");
+  });
+
   it("replans once after an output-limit stop, then fails as planner exhaustion", async () => {
     let plans = 0;
     const harness = await createHarness({
