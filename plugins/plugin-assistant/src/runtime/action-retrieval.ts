@@ -819,13 +819,13 @@ function namedOperations(text: string): Set<string> {
   );
   // An imperative scheduling outcome creates a record. A schedule mentioned
   // as data ("read my schedule") and rescheduling retain their own operations.
-  if (/^\s*schedule\s+(?:an?\s+|one(?:[- ]time)?\s+|new\s+)?/iu.test(text))
+  if (/^\s*schedule\s+(?:an?\s+|one(?:[- ]time)?\s+|new\s+)?/imu.test(text))
     named.add("create");
   // "Set a reminder" names creation however the new reminder is qualified
   // ("set a timed reminder"); setting an existing record's fields or
   // configuration does not. Unknown/ambiguous wording keeps full discovery.
   if (
-    /^\s*set\s+(?:an?\s+(?:[\p{L}\p{N}-]+\s+){0,2}|(?:new\s+)?(?:(?:one[- ](?:shot|time)|new|[\p{L}\p{N}-]+[- ](?:minute|hour|day|week)s?)\s+)?)(?:reminder|alarm)s?(?=\s+(?:for|to|at|on|in|about|here|there|tomorrow|today|next|every)\b|[\s.!?]*$)/iu.test(
+    /^\s*set\s+(?:an?\s+(?:[\p{L}\p{N}-]+\s+){0,2}|(?:new\s+)?(?:(?:one[- ](?:shot|time)|new|[\p{L}\p{N}-]+[- ](?:minute|hour|day|week)s?)\s+)?)(?:reminder|alarm)s?(?=\s+(?:for|to|at|on|in|about|here|there|tomorrow|today|next|every)\b|[\s.!?]*$)/imu.test(
       text,
     )
   )

@@ -1842,6 +1842,17 @@ describe("contextual native discovery", () => {
         "CALENDAR_UPDATE_PREFERENCES",
       ],
     ],
+    // Each line is its own request.
+    [
+      "list notes\nschedule a reminder to call mom",
+      reminderNames,
+      ["OWNER_REMINDERS_CREATE"],
+    ],
+    [
+      "list notes\nset a reminder to call mom",
+      reminderNames,
+      ["OWNER_REMINDERS_CREATE"],
+    ],
   ])("names the operations for %j", (intent, names, expected) => {
     expect([...preferredOperationNames(intent, names)].sort()).toEqual(
       expected,
