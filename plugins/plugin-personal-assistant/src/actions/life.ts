@@ -1155,31 +1155,15 @@ async function resolveEnumeratedDeleteTargets(
   return targets.length > 1 ? targets : [];
 }
 
-/** Among records sharing one title, the single reminder not yet archived or completed. */
-function onlyOpenReminder(
-  entries: LifeOpsDefinitionRecord[],
-): LifeOpsDefinitionRecord | null {
-  const title = normalizeTitle(entries[0]?.definition.title ?? "");
-  if (entries.some((entry) => normalizeTitle(entry.definition.title) !== title))
-    return null;
-  const open = entries.filter(
-    ({ definition }) =>
-      definition.status !== "archived" && definition.status !== "completed",
-  );
-  return open.length === 1 &&
-    resolveOwnerDefinitionSurface(open[0].definition) === "OWNER_REMINDERS"
-    ? open[0]
-    : null;
-}
-
 async function resolveDefinitionForMutation(
   service: LifeOpsService,
   target: string | undefined,
   ownerText: string,
   domain?: LifeOpsDomain,
-  destructive = false,
-  archiveOnly = false,
+  mutation: "update" | "delete" | "cancel" = "update",
 ): Promise<DefinitionResult> {
+  // A delete or a cancel never acts on a guess.
+  const destructive = mutation !== "update";
   const allDefinitions = await listCallerDefinitions(service, domain);
   const normalizedOwnerText = normalizeTitle(ownerText);
   // Exclusions apply to every matching path, including exact IDs and fuzzy
@@ -1187,7 +1171,7 @@ async function resolveDefinitionForMutation(
   const defs = allDefinitions.filter((entry) => {
     // A cancel can only name an active reminder.
     if (
-      archiveOnly &&
+      mutation === "cancel" &&
       (entry.definition.status !== "active" ||
         resolveOwnerDefinitionSurface(entry.definition) !== "OWNER_REMINDERS")
     )
@@ -1270,16 +1254,10 @@ async function resolveDefinitionForMutation(
       ownerTokens.has(token),
     );
   // A clock time the owner states decides a tie, then the planner's exact title
-  // (for a cancel, its one open copy) when its words fit no other tied item,
-  // then a cancel's one open twin.
+  // when its words fit no other tied item.
   const breakTie = (tied: LifeOpsDefinitionRecord[]) => {
     const exact = tied.filter((entry) => exactTitleTargets.includes(entry));
-    const pick =
-      exact.length === 1
-        ? exact[0]
-        : archiveOnly
-          ? onlyOpenReminder(exact)
-          : null;
+    const pick = exact.length === 1 ? exact[0] : null;
     const support = pick ? ownerWordsIn(pick) : [];
     const plannerPick =
       support.length > 0 &&
@@ -1290,11 +1268,7 @@ async function resolveDefinitionForMutation(
       )
         ? pick
         : null;
-    return (
-      resolveDuplicateByTimeHint(tied, ownerText) ??
-      plannerPick ??
-      (archiveOnly ? onlyOpenReminder(tied) : null)
-    );
+    return resolveDuplicateByTimeHint(tied, ownerText) ?? plannerPick;
   };
   if (explicitlyNamed.length > 1) {
     const tieBreak = breakTie(explicitlyNamed);
@@ -6123,14 +6097,21 @@ async function runLifeOperationHandlerInner(
     });
 
     // Likewise a which-one question: the persona asks it from the candidates
-    // carried here as data.
+    // carried here as data. A lone candidate was found by shared words only,
+    // which a cancel never acts on: it resembles the target and is not it.
     const ambiguousTarget = async (
       ambiguousCandidates: string[],
       timeZoneNeededFor?: string,
     ): Promise<PendingLifeActionResult> => {
-      const question = timeZoneNeededFor
-        ? `which reminder do you mean, and what timezone should I use for ${timeZoneNeededFor}?`
-        : "which one?";
+      const nearMiss = ambiguousCandidates.length === 1;
+      const error = nearMiss
+        ? "LIFEOPS_TARGET_NEAR_MISS"
+        : "LIFEOPS_TARGET_AMBIGUOUS";
+      const question = nearMiss
+        ? "I found a similarly named item but not an exact match — is that the one?"
+        : timeZoneNeededFor
+          ? `Multiple items match — which reminder do you mean, and what timezone should I use for ${timeZoneNeededFor}?`
+          : "Multiple items match — which one?";
       return {
         success: false,
         text: await renderLifeActionReply({
@@ -6139,9 +6120,9 @@ async function runLifeOperationHandlerInner(
           state,
           intent,
           scenario: "reply_only",
-          fallback: `Multiple items match — ${question}\n${ambiguousCandidates.map((title) => `  - ${title}`).join("\n")}`,
+          fallback: `${question}\n${ambiguousCandidates.map((title) => `  - ${title}`).join("\n")}`,
           context: {
-            reason: "ambiguous_target",
+            reason: nearMiss ? "near_miss_target" : "ambiguous_target",
             target: targetName ?? null,
             candidates: ambiguousCandidates,
             ...(timeZoneNeededFor ? { timeZoneNeededFor } : {}),
@@ -6149,11 +6130,11 @@ async function runLifeOperationHandlerInner(
         }),
         values: {
           success: false,
-          error: "LIFEOPS_TARGET_AMBIGUOUS",
+          error,
         },
         data: {
           actionName: ownerSurfaceActionName,
-          error: "LIFEOPS_TARGET_AMBIGUOUS",
+          error,
           target: targetName ?? null,
           ambiguousCandidates,
           // A settled ambiguous lookup must not run again with the same arguments.
@@ -6173,8 +6154,7 @@ async function runLifeOperationHandlerInner(
           targetName,
           messageText(message) || intent,
           domain,
-          false,
-          archiveOnlyReminder,
+          archiveOnlyReminder ? "cancel" : "update",
         );
       if (!target && ambiguousCandidates.length === 0) {
         return targetNotFound("I could not find that item to update.");
@@ -6592,7 +6572,7 @@ async function runLifeOperationHandlerInner(
           domain,
           // Destructive: a fuzzy near-miss must ask, never delete (the
           // wrong-item deletion guard — sibling of TRIGGER_REF_MISMATCH).
-          true,
+          "delete",
         );
       if (!target) {
         // Users call scheduled triggers "reminders" too: "delete the landlord

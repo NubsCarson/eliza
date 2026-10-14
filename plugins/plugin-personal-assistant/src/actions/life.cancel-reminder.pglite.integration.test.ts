@@ -227,6 +227,32 @@ it("cancels the planner's exact title when other titles share only a filler word
   }
 });
 
+it("updates the planner's exact title when other titles share only a filler word with the request", async () => {
+  const others = [
+    await seedOwnerReminder(service, "water the plants"),
+    await seedOwnerReminder(service, "Take the trash out"),
+  ];
+  const dentist = await seedOwnerReminder(service, "Call dentist back");
+  const cadence = { kind: "once", dueAt: "2026-10-03T17:00:00.000Z" };
+  try {
+    const result = await invoke(
+      { action: "update", target: "call dentist back", details: { cadence } },
+      "move the dentist reminder to 5pm",
+    );
+    expect(result.success, JSON.stringify(result)).toBe(true);
+    expect(
+      (await service.getDefinition(dentist.definition.id)).definition.cadence,
+    ).toMatchObject(cadence);
+    for (const untouched of others)
+      expect(
+        (await service.getDefinition(untouched.definition.id)).definition,
+      ).toEqual(untouched.definition);
+  } finally {
+    for (const entry of [...others, dentist])
+      await service.deleteDefinition(entry.definition.id);
+  }
+});
+
 it.each([
   ["cancelled", seedCancelledReminder],
   [
@@ -257,6 +283,79 @@ it.each([
     } finally {
       for (const entry of [inactive, upcoming])
         await service.deleteDefinition(entry.definition.id);
+    }
+  },
+);
+
+it("cancels the planner's exact title when a past-due reminder shares a word of the request", async () => {
+  const basil = await seedOwnerReminder(service, "water the basil", -3_600_000);
+  const bottle = await seedOwnerReminder(service, "Refill water bottle");
+  try {
+    const result = await invoke(
+      { action: "cancel", kind: "definition", title: "refill water bottle" },
+      "scrap the water bottle reminder",
+    );
+    expect(result.success, JSON.stringify(result)).toBe(true);
+    expect(
+      (await service.getDefinition(bottle.definition.id)).definition.status,
+    ).toBe("archived");
+    expect(
+      (await service.getDefinition(basil.definition.id)).definition,
+    ).toEqual(basil.definition);
+  } finally {
+    for (const entry of [basil, bottle])
+      await service.deleteDefinition(entry.definition.id);
+  }
+});
+
+it("cancels the same-title reminder at the clock time the owner states when another title shares that time", async () => {
+  const tonight = await seedOwnerReminder(service, "Stretch break", 7_200_000);
+  const others = [
+    await seedOwnerReminder(service, "Stretch break", 50_400_000),
+    await seedOwnerReminder(service, "Stretch hamstrings", 7_200_000),
+  ];
+  try {
+    const result = await invoke(
+      { action: "cancel", title: "Stretch break" },
+      "cancel my 10pm stretch reminder",
+    );
+    expect(result.success, JSON.stringify(result)).toBe(true);
+    expect(
+      (await service.getDefinition(tonight.definition.id)).definition.status,
+    ).toBe("archived");
+    for (const untouched of others)
+      expect(
+        (await service.getDefinition(untouched.definition.id)).definition,
+      ).toEqual(untouched.definition);
+  } finally {
+    for (const entry of [tonight, ...others])
+      await service.deleteDefinition(entry.definition.id);
+  }
+});
+
+it.each([
+  [
+    "a title no reminder carries",
+    { title: "refill water bottle" },
+    "scrap the water bottle reminder",
+  ],
+  ["no title", {}, "scrap the water reminder"],
+])(
+  "asks about the one reminder that shares a word with the request, sent with %s, instead of cancelling it",
+  async (_shape, named, text) => {
+    const basil = await seedOwnerReminder(service, "water the basil");
+    try {
+      const result = await invoke({ action: "cancel", ...named }, text);
+      expect(result.data).toMatchObject({
+        error: "LIFEOPS_TARGET_NEAR_MISS",
+        retryable: false,
+        ambiguousCandidates: [expect.stringContaining("water the basil")],
+      });
+      expect(
+        (await service.getDefinition(basil.definition.id)).definition,
+      ).toEqual(basil.definition);
+    } finally {
+      await service.deleteDefinition(basil.definition.id);
     }
   },
 );
