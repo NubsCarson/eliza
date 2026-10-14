@@ -4606,24 +4606,28 @@ async function runLifeOperationHandlerInner(
   // would drop the newly named specifics (#16941 live, night-owl: the saved
   // plan kept the draft's slots and lost the after-dinner citations session).
   // The classifier abstaining never cancels an explicit yes, though — that
-  // falls back to confirm instead of dropping consent.
+  // falls back to confirm instead of dropping consent. An expired draft is
+  // never reused: only a bare yes reads it (for the expiry notice), and no
+  // model is asked about it.
+  const draftExpiryReason = deferredLifeDraftExpiryReason({
+    draft: deferredDraft,
+    turnsSinceDraft,
+  });
   const deferredDraftFollowupMode =
     deferredDraft && !archiveOnlyReminder
       ? explicitCreateConfirmation &&
         isBareLifeCreateConfirmationMessage(currentText)
         ? "confirm"
-        : ((await extractDeferredLifeDraftFollowupWithLlm({
-            runtime,
-            message,
-            state,
-            currentText,
-            draft: deferredDraft,
-          })) ?? (explicitCreateConfirmation ? "confirm" : null))
+        : draftExpiryReason !== null
+          ? null
+          : ((await extractDeferredLifeDraftFollowupWithLlm({
+              runtime,
+              message,
+              state,
+              currentText,
+              draft: deferredDraft,
+            })) ?? (explicitCreateConfirmation ? "confirm" : null))
       : null;
-  const draftExpiryReason = deferredLifeDraftExpiryReason({
-    draft: deferredDraft,
-    turnsSinceDraft,
-  });
   if (draftExpiryReason && deferredDraftFollowupMode === "confirm") {
     await invalidateDeferredLifeDraftCache(runtime, message);
     const fallback =

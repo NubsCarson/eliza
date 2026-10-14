@@ -14,6 +14,7 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { createLifeOpsTestRuntime } from "../../test/helpers/runtime.js";
 import { resolveDefaultWindowPolicy } from "../lifeops/defaults.js";
 import { LifeOpsService } from "../lifeops/service.js";
+import { writeDeferredLifeDraftCache } from "./lib/lifeops-deferred-draft.js";
 
 const ZONE = "America/Los_Angeles";
 // 20:02 PDT on Oct 13.
@@ -369,5 +370,31 @@ it("takes the planner's details time when its create plan has none", async () =>
     ownerMessage("remind me tomorrow at 10am to water the plants"),
   );
   expect(result.success, JSON.stringify(result)).toBe(true);
+  expect(await savedDueAts()).toEqual(["2026-10-14T17:00:00.000Z"]);
+});
+
+it("saves a new reminder without asking a model about an expired draft", async () => {
+  const message = ownerMessage(
+    "ok, remind me tomorrow at 10am to check the fern",
+  );
+  await writeDeferredLifeDraftCache(fixture.runtime, message, {
+    intent: "remind me tomorrow at 10am to water the plants",
+    operation: "create_definition",
+    createdAt: Date.parse(EVENING) - 30 * 60_000,
+    sourceMessageId: crypto.randomUUID(),
+    request: {
+      kind: "habit",
+      title: "Water the plants",
+      timezone: ZONE,
+      cadence: { kind: "once", dueAt: "2026-10-14T16:00:00.000Z" },
+    },
+  });
+  const useModel = vi.spyOn(fixture.runtime, "useModel");
+  const result = await invoke(
+    reminderPlan({ title: "Check the fern", dueInDays: 1, timeOfDay: "10:00" }),
+    message,
+  );
+  expect(result.success, JSON.stringify(result)).toBe(true);
+  expect(useModel).not.toHaveBeenCalled();
   expect(await savedDueAts()).toEqual(["2026-10-14T17:00:00.000Z"]);
 });
