@@ -129,6 +129,7 @@ import {
   withHistoryReadEvidence,
 } from "./history-discovery.js";
 import {
+  appliedRecordUpdateOperations,
   buildV5ExecutorContext,
   collectBudgetedStageOneCandidateActions,
   collectPlannerTools,
@@ -1412,66 +1413,67 @@ export async function runV5MessageRuntimeStage1(
         .filter((action) => !selectedFamilyChildren.has(action.name))
         .map((action) => action.name),
     );
+    const loadPlannerActions = (
+      discoveredActions: Action[],
+      names: readonly string[] = [],
+    ) => {
+      // A loaded family's declared contexts join the turn's routing
+      // state so its validate() (hasActionContext) sees them at
+      // dispatch, exactly as the executor gate already merges them.
+      // Contexts are only added; the primary context is unchanged.
+      const routing = getContextRoutingFromState(plannerState);
+      plannerState.values[CONTEXT_ROUTING_STATE_KEY] = {
+        primaryContext:
+          routing.primaryContext ?? selectedContexts[0] ?? "general",
+        secondaryContexts: mergeAgentContexts(
+          routing.secondaryContexts,
+          ...discoveredActions.map((action) => actionDiscoveryContexts(action)),
+        ),
+      };
+      const existingNames = new Set(
+        exposedPlannerActions.map((action) => action.name),
+      );
+      for (const action of discoveredActions) {
+        if (names.includes(action.name))
+          directPlannerActionNames.add(action.name);
+        if (!existingNames.has(action.name)) {
+          exposedPlannerActions.push(action);
+          existingNames.add(action.name);
+        }
+      }
+      // The planner loop holds this array for the lifetime of the turn.
+      // Update it in place so the next model call sees the loaded schemas.
+      // Family loading keeps earlier selected child schemas native;
+      // unselected siblings retain their complete umbrella contract.
+      const expandedTools = collectPlannerTools(
+        plannerContextWithDecision,
+        exposedPlannerActions,
+        {
+          canonicalFamilies: true,
+          directActionNames: directPlannerActionNames,
+        },
+      );
+      plannerTools.splice(0, plannerTools.length, ...expandedTools);
+    };
+    // [] is a fresh full-catalog admission, not a Stage-1 hint list.
+    const admitPlannerActions = async (names: string[]) =>
+      collectV5PlannerCandidateActions({
+        runtime: args.runtime,
+        actions: scopedTurnActions,
+        message: args.message,
+        state: plannerState,
+        selectedContexts,
+        ...(names.length > 0
+          ? { candidateActions: names }
+          : { discoverActions: true }),
+        userRoles: [await resolveStage1SenderRole(args.runtime, args.message)],
+      });
     if (progressiveActions) {
       progressiveActions.push(
         createPlannerToolDiscoveryAction(
           discoveryCatalogActions,
-          (discoveredActions, names = []) => {
-            // A loaded family's declared contexts join the turn's routing
-            // state so its validate() (hasActionContext) sees them at
-            // dispatch, exactly as the executor gate already merges them.
-            // Contexts are only added; the primary context is unchanged.
-            const routing = getContextRoutingFromState(plannerState);
-            plannerState.values[CONTEXT_ROUTING_STATE_KEY] = {
-              primaryContext:
-                routing.primaryContext ?? selectedContexts[0] ?? "general",
-              secondaryContexts: mergeAgentContexts(
-                routing.secondaryContexts,
-                ...discoveredActions.map((action) =>
-                  actionDiscoveryContexts(action),
-                ),
-              ),
-            };
-            const existingNames = new Set(
-              exposedPlannerActions.map((action) => action.name),
-            );
-            for (const action of discoveredActions) {
-              if (names.includes(action.name))
-                directPlannerActionNames.add(action.name);
-              if (!existingNames.has(action.name)) {
-                exposedPlannerActions.push(action);
-                existingNames.add(action.name);
-              }
-            }
-            // The planner loop holds this array for the lifetime of the turn.
-            // Update it in place so the next model call sees the loaded schemas.
-            // Family loading keeps earlier selected child schemas native;
-            // unselected siblings retain their complete umbrella contract.
-            const expandedTools = collectPlannerTools(
-              plannerContextWithDecision,
-              exposedPlannerActions,
-              {
-                canonicalFamilies: true,
-                directActionNames: directPlannerActionNames,
-              },
-            );
-            plannerTools.splice(0, plannerTools.length, ...expandedTools);
-          },
-          // [] is a fresh full-catalog admission, not a Stage-1 hint list.
-          async (names) =>
-            collectV5PlannerCandidateActions({
-              runtime: args.runtime,
-              actions: scopedTurnActions,
-              message: args.message,
-              state: plannerState,
-              selectedContexts,
-              ...(names.length > 0
-                ? { candidateActions: names }
-                : { discoverActions: true }),
-              userRoles: [
-                await resolveStage1SenderRole(args.runtime, args.message),
-              ],
-            }),
+          loadPlannerActions,
+          admitPlannerActions,
           {
             catalogIndex: providerDiscoveryEnabled,
             deferNameIndex: true,
@@ -2295,8 +2297,8 @@ export async function runV5MessageRuntimeStage1(
             }));
             return timeInferenceSpan(
               "actions:planner-tool",
-              async () =>
-                trackSettledPlannerToolResult(
+              async () => {
+                const result = trackSettledPlannerToolResult(
                   settledPlannerToolResults,
                   toolCall.name,
                   await executeV5PlannedToolCall({
@@ -2330,7 +2332,29 @@ export async function runV5MessageRuntimeStage1(
                     trajectoryId,
                     plannerLoopConfig: args.plannerLoopConfig,
                   }),
-                ),
+                );
+                // A later round that finds the saved record wrong corrects
+                // that record, so its family's update joins the surface.
+                const updates = progressiveActions
+                  ? appliedRecordUpdateOperations(
+                      scopedTurnActions,
+                      result,
+                    ).filter(
+                      (name) =>
+                        !exposedPlannerActions.some(
+                          (action) => action.name === name,
+                        ),
+                    )
+                  : [];
+                if (updates.length > 0)
+                  loadPlannerActions(
+                    (await admitPlannerActions(updates)).filter((action) =>
+                      updates.includes(action.name),
+                    ),
+                    updates,
+                  );
+                return result;
+              },
               { tool: toolCall.name },
             );
           },

@@ -874,6 +874,21 @@ export function requestOperationText(query: string): string {
 }
 
 /**
+ * The record an operation name acts on: the name without its operation verb
+ * (CALENDAR_UPDATE_EVENT with ["update"] is "calendar event"), or nothing when
+ * the name holds none of `verbs`.
+ */
+export function operationRecord(
+  name: string,
+  verbs: readonly string[],
+): string[] {
+  const terms = tokenizeActionSearchText(name);
+  return terms.some((term) => verbs.includes(term))
+    ? [terms.filter((term) => !verbs.includes(term)).join(" ")]
+    : [];
+}
+
+/**
  * Prefer operation names over incidental domain words in long descriptions.
  * This narrows search results, never authorization: unknown wording keeps the
  * full lexical matches and every operation remains explicitly discoverable.
@@ -908,19 +923,15 @@ export function preferredOperationNames(
   // wording names the create and the update and patch operations of the same
   // record; a family without a create (PERSONALITY_ADD_DIRECTIVE) gains
   // nothing. A line break separates clauses, so the phrase stays on one line.
-  const recordOf = (name: string, verbs: readonly string[]) => {
-    const terms = tokenizeActionSearchText(name);
-    return terms.some((term) => verbs.includes(term))
-      ? [terms.filter((term) => !verbs.includes(term)).join(" ")]
-      : [];
-  };
   const addsToRecord =
     /\b(?:add|append|prepend|insert)\b[^.?!;\n]*\b(?:to|into|onto)\s+(?:the|my|this|that|our)\b/iu.test(
       request,
     );
   if (addsToRecord) wanted.add("create");
   const addedTo = new Set(
-    addsToRecord ? names.flatMap((name) => recordOf(name, ["create"])) : [],
+    addsToRecord
+      ? names.flatMap((name) => operationRecord(name, ["create"]))
+      : [],
   );
   // Families without a CANCEL operation cancel by deleting ("cancel the
   // meeting" is CALENDAR_DELETE_EVENT); a family with one cancels without
@@ -928,7 +939,7 @@ export function preferredOperationNames(
   // is a skip.
   const cancels = wanted.has("cancel");
   const cancellable = new Set(
-    cancels ? names.flatMap((name) => recordOf(name, ["cancel"])) : [],
+    cancels ? names.flatMap((name) => operationRecord(name, ["cancel"])) : [],
   );
   for (const operation of [...wanted]) {
     if (operation === "search") wanted.add("list");
@@ -944,11 +955,11 @@ export function preferredOperationNames(
     names.filter(
       (name) =>
         tokenizeActionSearchText(name).some((term) => wanted.has(term)) ||
-        recordOf(name, ["update", "patch"]).some((record) =>
+        operationRecord(name, ["update", "patch"]).some((record) =>
           addedTo.has(record),
         ) ||
         (cancels &&
-          recordOf(name, ["delete"]).some(
+          operationRecord(name, ["delete"]).some(
             (record) => !cancellable.has(record),
           )),
     ),

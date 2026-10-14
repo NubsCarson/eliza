@@ -20,6 +20,7 @@ import type {
 } from "@elizaos/core";
 import {
   actionGateFailure,
+  activeCommittedEffectReceipts,
   bindTaskExtractionContext,
   buildPlannerToolsFromTieredActions,
   CORE_PLANNER_TERMINALS,
@@ -45,6 +46,7 @@ import {
   toWellFormedUnicode,
 } from "@elizaos/core";
 import {
+  operationRecord,
   parentAliasesForCandidateAction,
   preferredOperationNames,
 } from "../../runtime/action-retrieval.ts";
@@ -1018,6 +1020,42 @@ export function collectCanonicalPlannerActions(
         (typeof child === "string" ? child : child.name) === action.name,
     );
   });
+}
+
+/**
+ * The update operations of the record that a family's create committed in
+ * `result`. Once the record exists, correcting it is an update of that record;
+ * a planner offered only the family's create records the correction as a
+ * second record. The family's other updates (CALENDAR_UPDATE_PREFERENCES
+ * beside CALENDAR_CREATE_EVENT) act on another record and are not offered.
+ * The dispatch pin is read rather than the planner's tool name because it
+ * names the promoted child that ran after the executor resolved that name.
+ */
+export function appliedRecordUpdateOperations(
+  actions: readonly Action[],
+  result: PlannerToolResult,
+): string[] {
+  if (
+    !result.registeredSubaction ||
+    activeCommittedEffectReceipts(result.effectReceipts ?? []).length === 0
+  )
+    return [];
+  const { child } = result.registeredSubaction;
+  const byName = new Map(actions.map((action) => [action.name, action]));
+  const operation = byName.get(child);
+  const family = operation
+    ? byName.get(promotedSubactionParent(operation) ?? "")
+    : undefined;
+  const created = operationRecord(child, ["create"]);
+  return (family?.subActions ?? [])
+    .map((sibling) => (typeof sibling === "string" ? sibling : sibling.name))
+    .filter(
+      (name) =>
+        byName.has(name) &&
+        operationRecord(name, ["update", "patch"]).some((record) =>
+          created.includes(record),
+        ),
+    );
 }
 
 export type UmbrellaPlannerBudgetDecision =
