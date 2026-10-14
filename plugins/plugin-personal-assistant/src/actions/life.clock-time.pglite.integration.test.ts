@@ -493,3 +493,31 @@ it.each([
   expect(prompt.includes(PREVIEW)).toBe(planned);
   for (const marker of ROOM_LOG) expect(prompt.includes(marker)).toBe(!planned);
 });
+
+it("reads a stated time the planner's one-off plan left out", async () => {
+  vi.setSystemTime(new Date("2026-10-14T06:27:46.000Z"));
+  const useModel = vi.spyOn(fixture.runtime, "useModel").mockResolvedValue(
+    JSON.stringify({
+      mode: "create",
+      requestKind: "reminder",
+      nativeProjection: null,
+      title: "Water the plants",
+      description: null,
+      cadenceKind: "once",
+      timeOfDay: "10:00",
+      timeZone: null,
+      dueDate: null,
+      dueInDays: 1,
+      dueWeekday: null,
+      dueInMinutes: null,
+      multiStep: false,
+    }),
+  );
+  const result = await invoke(
+    reminderPlan({ title: "Water the plants", dueInDays: 1 }),
+    ownerMessage("remind me tomorrow at 10am to water the plants"),
+  );
+  expect(result.success, JSON.stringify(result)).toBe(true);
+  expect(useModel).toHaveBeenCalledOnce();
+  expect(await savedDueAts()).toEqual(["2026-10-14T17:00:00.000Z"]);
+});

@@ -5023,6 +5023,14 @@ async function runLifeOperationHandlerInner(
         params.title && explicitCadenceDetail && detailString(details, "kind"),
       );
       const nativeCreatePlan = parseNativeTaskCreatePlan(params.createPlan);
+      // A one-off plan without the clock time the owner stated would save at
+      // the default hour; the extractor reads that time from the owner's words.
+      const plannerOmitsStatedTime =
+        nativeCreatePlan?.cadenceKind === "once" &&
+        !nativeCreatePlan.timeOfDay &&
+        nativeCreatePlan.dueInMinutes === null &&
+        !detailString(details, "timeOfDay") &&
+        extractExplicitDailySlots(intent).length > 0;
       const fallbackTitle = deferredDefinitionDraft?.request.title ?? null;
       let title: string | null = editingDeferredDefinitionDraft
         ? (params.title ?? fallbackTitle)
@@ -5118,19 +5126,25 @@ async function runLifeOperationHandlerInner(
       ) {
         try {
           llmPlan =
-            nativeCreatePlan ??
-            (await extractTaskCreatePlanWithLlm({
-              runtime,
-              intent,
-              state: state ?? undefined,
-              message: message,
-              timeZone:
-                normalizeLifeTimeZoneToken(
-                  detailString(details, "timeZone") ??
-                    deferredDefinitionDraft?.request.timezone ??
-                    windowPolicy?.timezone,
-                ) ?? ownerFactTimeZone,
-            }));
+            nativeCreatePlan && !plannerOmitsStatedTime
+              ? nativeCreatePlan
+              : await extractTaskCreatePlanWithLlm({
+                  runtime,
+                  intent,
+                  state: state ?? undefined,
+                  message: message,
+                  timeZone:
+                    normalizeLifeTimeZoneToken(
+                      detailString(details, "timeZone") ??
+                        deferredDefinitionDraft?.request.timezone ??
+                        windowPolicy?.timezone,
+                    ) ?? ownerFactTimeZone,
+                });
+          // Only the time comes from the extractor; the planner's plan keeps
+          // its projection, zone and date.
+          if (plannerOmitsStatedTime) {
+            llmPlan = { ...nativeCreatePlan, timeOfDay: llmPlan.timeOfDay };
+          }
         } catch (error) {
           // error-policy:J4 Explicit create parameters remain usable without a
           // model; missing fields fall through to the visible clarifications.
