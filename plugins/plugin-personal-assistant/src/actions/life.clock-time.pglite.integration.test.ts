@@ -358,3 +358,16 @@ it.each([
   expect(useModel).not.toHaveBeenCalled();
   expect(await savedDueAts()).toEqual([dueAt]);
 });
+
+it("takes the planner's details time when its create plan has none", async () => {
+  vi.setSystemTime(new Date("2026-10-14T06:27:46.000Z"));
+  const result = await invoke(
+    {
+      ...reminderPlan({ title: "Water the plants", dueInDays: 1 }),
+      details: { timeOfDay: "10:00" },
+    },
+    ownerMessage("remind me tomorrow at 10am to water the plants"),
+  );
+  expect(result.success, JSON.stringify(result)).toBe(true);
+  expect(await savedDueAts()).toEqual(["2026-10-14T17:00:00.000Z"]);
+});

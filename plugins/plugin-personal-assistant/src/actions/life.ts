@@ -5187,11 +5187,20 @@ async function runLifeOperationHandlerInner(
                   deferredDefinitionDraft?.request.timezone ??
                   windowPolicy?.timezone,
               ) ?? ownerFactTimeZone;
-            const llmCadence = buildCadenceFromLlmParams(llmPlan, {
-              allowUnscheduled: ownerSurfaceActionName === "OWNER_TODOS",
-              intent,
-              timeZone: llmCadenceTimeZone ?? undefined,
-            });
+            const llmCadence = buildCadenceFromLlmParams(
+              {
+                ...llmPlan,
+                timeOfDay:
+                  llmPlan.timeOfDay ??
+                  detailString(details, "timeOfDay") ??
+                  null,
+              },
+              {
+                allowUnscheduled: ownerSurfaceActionName === "OWNER_TODOS",
+                intent,
+                timeZone: llmCadenceTimeZone ?? undefined,
+              },
+            );
             if (
               llmCadence &&
               shouldAdoptPlannerCadence({
