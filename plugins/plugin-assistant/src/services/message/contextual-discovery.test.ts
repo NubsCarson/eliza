@@ -1876,6 +1876,21 @@ describe("contextual native discovery", () => {
 
   it.each([
     [
+      "set a timed reminder to move the laundry over in 35 minutes",
+      "tasks",
+      ["OWNER_REMINDERS_CREATE"],
+    ],
+    [
+      "create a reminder to cancel the gym membership tomorrow",
+      "tasks",
+      ["OWNER_REMINDERS_CREATE"],
+    ],
+    [
+      "can you add a todo to replace the smoke detector battery",
+      "tasks",
+      ["OWNER_TODOS_CREATE"],
+    ],
+    [
       "jot down note: merged build smoke check, delete me later",
       "notes",
       ["NOTES_CREATE", "NOTES_DELETE"],
@@ -1885,6 +1900,7 @@ describe("contextual native discovery", () => {
       "calendar",
       ["CALENDAR"],
     ],
+    ["note 'get milk'", "notes", ["NOTES"]],
   ])(
     "offers %j in %s the operations it names, not those its content names",
     (request, context, expected) => {
