@@ -1677,6 +1677,13 @@ describe("planner-loop death after a completed tool", () => {
         "overflow-test",
         200,
       );
+      const invented = "saved, the entry is done.";
+      harness.runtime.registerModel(
+        ModelType.TEXT_LARGE,
+        async () => invented,
+        "overflow-test",
+        200,
+      );
       let stageCalls = 0;
       harness.runtime.registerModel(
         ModelType.RESPONSE_HANDLER,
@@ -1712,8 +1719,9 @@ describe("planner-loop death after a completed tool", () => {
       // A Stage-1 reply proposal is reviewed before planning. Without a
       // proposal, planner overflow prevents dispatch; post-tool overflow
       // preserves the settled receipt without delivering an unchecked reply.
+      // No further model call writes the failure reply.
       expect(plannerCalls).toBe(proposed ? 0 : 1);
-      expect(stageCalls).toBeGreaterThan(1);
+      expect(stageCalls).toBe(proposed || settled ? 2 : 1);
       expect(actionCalls).toBe(settled ? 1 : 0);
       expect(harness.callbacks).toContainEqual(
         expect.objectContaining({
@@ -1723,6 +1731,7 @@ describe("planner-loop death after a completed tool", () => {
       );
       expect(visibleTexts(harness.callbacks)).not.toContain(preliminary);
       expect(visibleTexts(harness.callbacks)).not.toContain(USER_FACING);
+      expect(visibleTexts(harness.callbacks)).not.toContain(invented);
     },
   );
 

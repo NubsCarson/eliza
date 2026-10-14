@@ -279,11 +279,12 @@ export class MessageFailures {
     // do not establish that the model provider is unavailable. For a provider
     // rejection, render the existing typed/template reply without another call
     // or rebuilding complete failure history merely to ask for an apology.
-    // A terminal planner budget has already stopped execution. Another LLM
-    // call cannot resume it and may exceed the very token budget that ended
-    // the turn. Settled effects are handled by the caller before this path.
+    // A terminal planner budget or context overflow has already stopped
+    // execution. Another LLM call cannot resume it and may exceed the very
+    // token budget or context that ended the turn. Settled effects are handled
+    // by the caller before this path.
     const attempt: FailureReplyAttempt =
-      (cause === "planner_exhaustion"
+      (cause === "planner_exhaustion" || cause === "context_overflow"
         ? { kind: "text", value: "" }
         : undefined) ??
       (cause === "transient"
