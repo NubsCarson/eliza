@@ -61,17 +61,24 @@ function resolveCurrentTimeZone(
   return { timeZone: hostTimeZone(), origin: "host" };
 }
 function formatInZone(now: Date, timeZone: string) {
+  const dateOnly = now.toLocaleDateString("en-CA", { timeZone });
+  const timeOnly = now.toLocaleTimeString("en-GB", {
+    timeZone,
+    hourCycle: "h23",
+  });
+  const gmtOffset =
+    new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "longOffset" })
+      .formatToParts(now)
+      .find((part) => part.type === "timeZoneName")?.value ?? "GMT";
   return {
     humanReadable: new Intl.DateTimeFormat("en-US", {
       timeZone,
       dateStyle: "full",
       timeStyle: "long",
     }).format(now),
-    dateOnly: now.toLocaleDateString("en-CA", { timeZone }),
-    timeOnly: now.toLocaleTimeString("en-GB", {
-      timeZone,
-      hour12: false,
-    }),
+    dateOnly,
+    timeOnly,
+    localIso: `${dateOnly}T${timeOnly}${gmtOffset === "GMT" ? "+00:00" : gmtOffset.slice(3)}`,
     dayOfWeek: new Intl.DateTimeFormat("en-US", {
       weekday: "long",
       timeZone,
@@ -99,13 +106,11 @@ export const currentTimeProvider: Provider = {
         getConfiguredOwnerEntityIds(runtime).includes(message.entityId))
         ? timeZone
         : undefined;
-    const { humanReadable, dateOnly, timeOnly, dayOfWeek } = formatInZone(
-      now,
-      timeZone,
-    );
+    const { humanReadable, dateOnly, timeOnly, localIso, dayOfWeek } =
+      formatInZone(now, timeZone);
     const contextText = userTimeZone
-      ? `${humanReadable} (${timeZone}), ISO (UTC): ${isoTimestamp}`
-      : `${origin === "agent-setting" ? "Agent" : "Server"} time: ${humanReadable} (${timeZone}), ISO (UTC): ${isoTimestamp}; user timezone unknown.`;
+      ? `${humanReadable} (${timeZone}), ISO: ${localIso}`
+      : `${origin === "agent-setting" ? "Agent" : "Server"} time: ${humanReadable} (${timeZone}), ISO: ${localIso}; user timezone unknown.`;
 
     return {
       text: contextText,

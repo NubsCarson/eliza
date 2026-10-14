@@ -328,6 +328,28 @@ it.each([
     { timeOfDay: "09:15" },
     "2026-10-14T16:15:00.000Z",
   ],
+  [
+    "keeps tonight for a 9pm reminder about tomorrow said at 6 PM",
+    "2026-10-14T01:00:00.000Z",
+    "remind me at 9pm to set an alarm for tomorrow",
+    {
+      title: "Set an alarm for tomorrow",
+      timeOfDay: "21:00",
+      dueDate: "2026-10-13",
+    },
+    "2026-10-14T04:00:00.000Z",
+  ],
+  [
+    "keeps today for a 5pm reminder about tomorrow said at 9 AM",
+    "2026-10-13T16:00:00.000Z",
+    "remind me at 5pm to pack for tomorrow's trip",
+    {
+      title: "Pack for tomorrow's trip",
+      timeOfDay: "17:00",
+      dueDate: "2026-10-13",
+    },
+    "2026-10-14T00:00:00.000Z",
+  ],
 ])("%s", async (_case, now, text, fields, dueAt) => {
   vi.setSystemTime(new Date(now));
   const useModel = vi.spyOn(fixture.runtime, "useModel");

@@ -1218,6 +1218,78 @@ describe("built-in Eliza calendar (real PGlite)", { timeout: 30_000 }, () => {
     },
   );
 
+  it.each([
+    {
+      observedAt: "2026-10-14T04:45:00.000Z",
+      timeZone: "America/Los_Angeles",
+      anchors:
+        "yesterday = 2026-10-12, today = 2026-10-13, tomorrow = 2026-10-14",
+    },
+    {
+      observedAt: "2026-10-13T16:45:00.000Z",
+      timeZone: "America/Los_Angeles",
+      anchors:
+        "yesterday = 2026-10-12, today = 2026-10-13, tomorrow = 2026-10-14",
+    },
+    {
+      observedAt: "2026-10-14T04:45:00.000Z",
+      timeZone: "UTC",
+      anchors:
+        "yesterday = 2026-10-13, today = 2026-10-14, tomorrow = 2026-10-15",
+    },
+  ])(
+    "anchors the update extractor to the event's local day at $observedAt in $timeZone",
+    async ({ observedAt, timeZone, anchors }) => {
+      const created = await service.createCalendarEventMutation(INTERNAL_URL, {
+        title: "Pottery class",
+        startAt: "2026-10-16T22:00:00.000Z",
+        endAt: "2026-10-16T23:00:00.000Z",
+        timeZone,
+        idempotencyKey: "calendar-update-local-date-anchors",
+      });
+      if (!created.event)
+        throw new Error("Calendar fixture event was not created");
+      const prompts: string[] = [];
+      const action = createCalendarActionRunner({
+        runTextModel: vi.fn(async () => null),
+        runJsonModel: vi.fn(async ({ actionType, prompt }) => {
+          if (actionType !== "lifeops.calendar.extract_update_event")
+            return null;
+          prompts.push(prompt);
+          return { rawResponse: "{}", parsed: {} };
+        }),
+        recentConversationTexts: vi.fn(async () => []),
+      });
+      await action.handler(
+        runtime,
+        {
+          id: "00000000-0000-0000-0000-000000000401",
+          entityId: "00000000-0000-0000-0000-000000000102",
+          roomId: "00000000-0000-0000-0000-000000000103",
+          createdAt: Date.parse(observedAt),
+          content: { text: "move the pottery class to tomorrow at 5pm" },
+        } as Memory,
+        undefined,
+        {
+          parameters: {
+            subaction: "update_event",
+            query: "pottery class",
+            details: {
+              eventId: created.event.id,
+              grantId: ELIZA_CALENDAR_GRANT_ID,
+              calendarId: ELIZA_CALENDAR_ID,
+              timeZone,
+            },
+          },
+        },
+      );
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]).toContain(
+        `LOCAL DATE ANCHORS (authoritative — IGNORE UTC day for date arithmetic): ${anchors}.`,
+      );
+    },
+  );
+
   it("does not mutate an event when the same update both replaces and clears a field", async () => {
     const created = await service.createCalendarEventMutation(
       INTERNAL_URL,
