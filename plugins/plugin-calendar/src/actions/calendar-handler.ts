@@ -40,6 +40,7 @@ import {
   ElizaError,
   normalizeEffectReceipt,
   resolveOptimizedPromptForRuntime,
+  selectedActionSources,
   unwrapUserMessageText,
   userReferenceLogView,
 } from "@elizaos/core";
@@ -3992,20 +3993,6 @@ export function buildCreateEventRequest(
       recurrence,
     },
   };
-}
-
-/** The planner's selected originals, when the state carries their source array. */
-function selectedActionSources(state: State | undefined) {
-  const selected = state?.values?.selectedActionConversation;
-  if (typeof selected !== "string") return undefined;
-  let sources: unknown;
-  try {
-    sources = JSON.parse(selected);
-  } catch {
-    // error-policy:J3 A malformed optional value carries no sources.
-    return undefined;
-  }
-  return Array.isArray(sources) ? sources : undefined;
 }
 
 export function formatCreateEventRecentConversation(

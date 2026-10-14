@@ -3,10 +3,13 @@
  * `State` (the `recentMessages` / `text` values plus the recent-messages memory
  * array) without splitting, trimming, or rewriting it. A complete rendered
  * history projection already embedded in composed text is included once;
- * distinct memory occurrences remain in source order. `recentConversationTexts`
- * additionally reads the room's `messages` table and appends complete state
- * context, omitting only an identical identified memory's second raw projection. Storage failures propagate so missing history is not mistaken for a
- * legitimately short conversation.
+ * distinct memory occurrences remain in source order.
+ * `recentConversationTexts` gives a planned action the dialogue the planner
+ * selected for it (`selectedActionConversation`). Any other caller gets the full
+ * read as before: the room's `messages` table plus complete state context,
+ * omitting only an identical identified memory's second raw projection. Storage
+ * failures propagate so missing history is not mistaken for a legitimately
+ * short conversation.
  */
 
 import { getRecentMessagesData } from "../recent-messages-state";
@@ -115,11 +118,36 @@ export function recentConversationTextsFromState(
 	return collected;
 }
 
+/** The prior-dialogue sources the planner gave the running action, when the state carries them. */
+export function selectedActionSources(state: State | undefined) {
+	const selected = state?.values?.selectedActionConversation;
+	if (typeof selected !== "string") return undefined;
+	let sources: unknown;
+	try {
+		sources = JSON.parse(selected);
+	} catch {
+		// error-policy:J3 A malformed optional value carries no sources.
+		return undefined;
+	}
+	return Array.isArray(sources) ? sources : undefined;
+}
+
 export async function recentConversationTexts(args: {
 	runtime: IAgentRuntime;
 	message?: Memory;
 	state: State | undefined;
 }): Promise<string[]> {
+	// An action the planner dispatched reads the dialogue the planner was given
+	// for this request (its Stage-1 selection or reviewed history, or every
+	// source when it had them all), not the room log. The planner action
+	// boundary binds it.
+	const selected = selectedActionSources(args.state);
+	if (selected)
+		return selected.flatMap((source) =>
+			typeof source?.segment?.content === "string"
+				? [source.segment.content]
+				: [],
+		);
 	const roomId =
 		typeof args.message?.roomId === "string" ? args.message.roomId : "";
 

@@ -6,6 +6,7 @@ import {
   ChannelType,
   executePlannedToolCall,
   type Memory,
+  type State,
   TaskService,
   type UUID,
 } from "@elizaos/core";
@@ -15,6 +16,7 @@ import { createLifeOpsTestRuntime } from "../../test/helpers/runtime.js";
 import { resolveDefaultWindowPolicy } from "../lifeops/defaults.js";
 import { LifeOpsService } from "../lifeops/service.js";
 import { writeDeferredLifeDraftCache } from "./lib/lifeops-deferred-draft.js";
+import { runLifeOperationHandler } from "./life.js";
 
 const ZONE = "America/Los_Angeles";
 // 20:02 PDT on Oct 13.
@@ -79,12 +81,17 @@ function ownerMessage(text: string): Memory {
   } as Memory;
 }
 
-async function invoke(params: Record<string, unknown>, message: Memory) {
+async function invoke(
+  params: Record<string, unknown>,
+  message: Memory,
+  state?: State,
+) {
   await attestDeliveryAudienceFromCanonicalRoom(fixture.runtime, message);
   return executePlannedToolCall(
     fixture.runtime,
     {
       message,
+      state,
       userRoles: ["OWNER"],
       activeContexts: ["general", "tasks"],
       replyOwner: "planner",
@@ -397,4 +404,92 @@ it("saves a new reminder without asking a model about an expired draft", async (
   expect(result.success, JSON.stringify(result)).toBe(true);
   expect(useModel).not.toHaveBeenCalled();
   expect(await savedDueAts()).toEqual(["2026-10-14T17:00:00.000Z"]);
+});
+
+const OLD_ROW = "OLD_ROW: book the vet";
+const PREVIEW =
+  "assistant: PREVIEW Call dentist back today at 9:15 PM. Save it?";
+const ROOM_LOG = [OLD_ROW, "RENDERED_ROOM", "COMPOSED_PROVIDERS"];
+
+/** A long room and a composed state carrying its full render. A planned
+ * action also gets the planner's selection, which holds only the preview. */
+async function roomWithHistory(planned: boolean): Promise<State> {
+  for (let index = 0; index < 30; index++)
+    await fixture.runtime.createMemory(
+      {
+        ...ownerMessage(`${OLD_ROW} ${index}`),
+        createdAt: Date.parse(EVENING) - 60 * 60_000 + index,
+      },
+      "messages",
+    );
+  return {
+    values: {
+      recentMessages: "RENDERED_ROOM",
+      ...(planned && {
+        selectedActionConversation: JSON.stringify([
+          {
+            id: "history:preview",
+            type: "segment",
+            source: "prior-dialogue",
+            segment: {
+              id: "history:preview",
+              label: "prior_message:agent",
+              content: PREVIEW,
+            },
+          },
+        ]),
+      }),
+    },
+    data: {},
+    text: "COMPOSED_PROVIDERS",
+  };
+}
+
+it("routes a request with no operation on the planner's selection, not the room log", async () => {
+  const state = await roomWithHistory(true);
+  const useModel = vi
+    .spyOn(fixture.runtime, "useModel")
+    .mockResolvedValue("{}");
+  // Owner surfaces always pass an operation; only a direct call routes.
+  await runLifeOperationHandler(
+    fixture.runtime,
+    ownerMessage("and one for the fern"),
+    state,
+    { parameters: {} },
+  );
+  const prompts = JSON.stringify(useModel.mock.calls);
+  expect(prompts).toContain("Pick the correct action value");
+  expect(prompts).toContain("Plan the LifeOps response");
+  expect(prompts).toContain(PREVIEW);
+  for (const marker of ROOM_LOG) expect(prompts).not.toContain(marker);
+});
+
+it.each([
+  ["the planner's selection in a planned action", true],
+  ["the whole room outside a planned action", false],
+])("classifies a follow-up to a live draft from %s", async (_case, planned) => {
+  const state = await roomWithHistory(planned);
+  const message = ownerMessage("yes save it but at 9pm");
+  await writeDeferredLifeDraftCache(fixture.runtime, message, {
+    intent: "remind me today at 9:15 to call the dentist back",
+    operation: "create_definition",
+    createdAt: Date.parse(EVENING) - 60_000,
+    sourceMessageId: crypto.randomUUID(),
+    request: {
+      kind: "habit",
+      title: "Call dentist back",
+      timezone: ZONE,
+      cadence: { kind: "once", dueAt: "2026-10-14T04:15:00.000Z" },
+    },
+  });
+  const useModel = vi
+    .spyOn(fixture.runtime, "useModel")
+    .mockResolvedValue(JSON.stringify({ mode: "cancel" }));
+  const result = await invoke({ action: "create" }, message, state);
+  expect(result.success, JSON.stringify(result)).toBe(true);
+  expect(useModel).toHaveBeenCalledOnce();
+  const prompt = JSON.stringify(useModel.mock.calls);
+  expect(prompt).toContain("Current user message: yes save it but at 9pm");
+  expect(prompt.includes(PREVIEW)).toBe(planned);
+  for (const marker of ROOM_LOG) expect(prompt.includes(marker)).toBe(!planned);
 });

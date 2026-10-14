@@ -6,9 +6,9 @@
  */
 import type { IAgentRuntime, Memory, State } from "@elizaos/core";
 import {
-  getRecentMessagesData,
   ModelType,
   parseJsonModelRecord,
+  recentConversationTexts,
   runExtractorPipeline,
   runWithTrajectoryPurpose,
 } from "@elizaos/core";
@@ -58,52 +58,6 @@ type CoreLifeOperation =
 function messageText(message: Memory): string {
   const text = message.content.text;
   return typeof text === "string" ? text.trim() : "";
-}
-
-function splitStateTextCandidates(value: string): string[] {
-  return value
-    .split(/\n+/)
-    .map((line) =>
-      line
-        .replace(
-          /^[a-zA-Z\u00C0-\u024F\u0400-\u04FF\u3000-\u9FFF]{1,20}\s*:\s*/,
-          "",
-        )
-        .trim(),
-    )
-    .filter((line) => line.length > 0);
-}
-
-function stateTextCandidates(state: State | undefined): string[] {
-  if (!state || typeof state !== "object") {
-    return [];
-  }
-
-  const stateRecord = state as Record<string, unknown>;
-  const values =
-    stateRecord.values && typeof stateRecord.values === "object"
-      ? (stateRecord.values as Record<string, unknown>)
-      : undefined;
-
-  const candidates: string[] = [];
-  const pushText = (value: unknown) => {
-    if (typeof value === "string" && value.trim().length > 0) {
-      candidates.push(...splitStateTextCandidates(value));
-    }
-  };
-
-  pushText(values?.recentMessages);
-  pushText(stateRecord.text);
-
-  for (const item of getRecentMessagesData(state)) {
-    const content = item.content;
-    if (!content || typeof content !== "object") {
-      continue;
-    }
-    pushText(content.text);
-  }
-
-  return [...new Set(candidates)];
 }
 
 function normalizeOperation(value: unknown): ExtractedLifeOperation | null {
@@ -338,7 +292,11 @@ export async function extractLifeOperationWithLlm(args: {
   intent: string;
 }): Promise<ExtractedLifeOperationPlan> {
   const { runtime, message, state, intent } = args;
-  const recentConversation = stateTextCandidates(state);
+  const recentConversation = await recentConversationTexts({
+    runtime,
+    message,
+    state,
+  });
   const currentMessage = messageText(message);
   const prompt = [
     "Plan the LifeOps response for the current user request.",
