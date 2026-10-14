@@ -257,6 +257,7 @@ export async function extractUpdateFieldsWithLlm(args: {
     "- title: new name if user wants to rename",
     "- cadenceKind: new schedule type if changing (once/daily/weekly/times_per_day/count_per_day/interval)",
     "- windows: new time windows if changing (morning/afternoon/evening/night)",
+    '  A daypart said with a clock time also goes here ("9:15 in the morning" -> windows ["morning"], timeOfDay "09:15").',
     "- weekdays: new weekday numbers if changing (0=Sun..6=Sat)",
     '- timeOfDay: new specific time like "06:00" if changing time',
     "- everyMinutes: new interval if changing",

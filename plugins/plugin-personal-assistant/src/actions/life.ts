@@ -1731,6 +1731,28 @@ function summarizeCadence(cadence: LifeOpsCadence, timeZone?: string): string {
   }
 }
 
+// The saved record as reply grounding. schedule is pre-rendered in the
+// record's zone so the reply never converts the UTC dueAt itself.
+function definitionReplyRecord(record: LifeOpsDefinitionRecord) {
+  const { definition } = record;
+  return {
+    title: definition.title,
+    description: definition.description,
+    cadence: definition.cadence,
+    timezone: definition.timezone,
+    schedule: summarizeCadence(definition.cadence, definition.timezone),
+    notificationChannels:
+      record.reminderPlan?.steps.map((step) => step.channel) ?? [],
+    nativeProjection:
+      detailString(definition.metadata, "nativeProjection") ?? null,
+    nativeAppleReminderId:
+      detailString(
+        detailObject(definition.metadata ?? undefined, "nativeAppleReminder"),
+        "reminderId",
+      ) ?? null,
+  };
+}
+
 type LifeReplyScenario =
   | "reply_only"
   | "clarify_create_definition"
@@ -1781,11 +1803,6 @@ function buildRuleBasedLifeReply(args: {
   // to parse English-only time phrases out of the intent.
 
   switch (args.scenario) {
-    case "updated_definition":
-      if (title) {
-        return `${title} is updated.`;
-      }
-      break;
     case "deleted_definition":
       if (title) {
         return `${title} is off your list.`;
@@ -1854,7 +1871,7 @@ async function renderLifeActionReply(args: {
       "Mirror the user's phrasing for time and date when possible.",
       "Prefer phrases like tomorrow morning, every night, 7 am, or the user's own wording over robotic schedule language.",
       "Never surface raw ISO timestamps unless the user used raw ISO timestamps.",
-      "When confirming a saved reminder, use one short natural sentence with the saved message, timing, and notification destination. Use 'at' for an exact saved time, not 'around'; format that time in created.timezone without seconds or field labels. Do not invent a new reminder message.",
+      "When confirming a saved reminder, use one short natural sentence with the saved message, timing, and notification destination. Use 'at' for an exact saved time, not 'around'; take that time from created.schedule or updated.schedule, keeping its AM/PM, never by converting cadence.dueAt yourself, and without seconds or field labels. Do not invent a new reminder message.",
       `In ordinary reminder confirmations, ${inAppDestination}, and describe sms as 'by text'; use ordinary names for other destinations. Do not add channel codes, internal IDs, definition/cadence labels, or storage/runtime/lifecycle status narration. Mention a real limitation only when it affects the owner's requested destination; never invent one.`,
       "Confirm only the saved reminder and channels in this reply's context. Never claim it was added to Apple Reminders or another native app unless the saved created/updated record's nativeAppleReminderId is non-null. A saved notification plan does not mean a notification has already been delivered.",
       "The in_app channel is this app's unified notification rail; it can also fan out OS notifications to registered devices through the host's configured push providers. nativeProjection=in_app_only excludes Apple Reminders record projection, not this app's Android or iOS notifications. Native record projection and Clock handoff capabilities do not establish push delivery availability.",
@@ -2545,6 +2562,42 @@ function extractExplicitDailySlots(intent: string): LifeOpsDailySlot[] {
   return slots.sort((left, right) => left.minuteOfDay - right.minuteOfDay);
 }
 
+/**
+ * The clock minutes a request sets, best first; empty when no reading parses.
+ * The first parseable reading (a planner or extractor value) wins unless a
+ * time stated in the request names the same 12-hour time. A 1-11 o'clock
+ * reading with no am/pm of its own, no stated time and no morning window is
+ * followed by its pm reading, which a caller takes only when the first has
+ * no upcoming instant.
+ */
+function resolveRequestedClock(
+  stated: readonly LifeOpsDailySlot[],
+  readings: ReadonlyArray<string | null | undefined>,
+  windows: readonly string[],
+): number[] {
+  for (const text of readings) {
+    if (!text) continue;
+    const meridiem = extractExplicitDailySlots(text);
+    const minuteOfDay =
+      parseTimeOfDayToken(text) ??
+      (meridiem.length === 1 ? meridiem[0].minuteOfDay : null);
+    if (minuteOfDay === null) continue;
+    const owned =
+      stated.find((slot) => slot.minuteOfDay === minuteOfDay) ??
+      stated.find((slot) => slot.minuteOfDay % 720 === minuteOfDay % 720);
+    if (owned) return [owned.minuteOfDay];
+    const hour = Math.floor(minuteOfDay / 60);
+    return meridiem.length === 0 &&
+      stated.length === 0 &&
+      hour >= 1 &&
+      hour <= 11 &&
+      !windows.includes("morning")
+      ? [minuteOfDay, minuteOfDay + 720]
+      : [minuteOfDay];
+  }
+  return [];
+}
+
 function normalizeLifeWindows(
   value: unknown,
 ): Array<"morning" | "afternoon" | "evening" | "night"> {
@@ -2808,6 +2861,34 @@ export function buildCadenceFromLlmParams(
       : null;
   }
   const effectiveTimeZone = context?.timeZone;
+  const windows = (params.windows ?? []).filter(
+    (w): w is "morning" | "afternoon" | "evening" | "night" =>
+      w === "morning" || w === "afternoon" || w === "evening" || w === "night",
+  );
+
+  if (kind === "once") {
+    const minutes = resolveRequestedClock(
+      extractExplicitDailySlots(context?.intent ?? ""),
+      [params.timeOfDay],
+      windows,
+    );
+    const dueAt = (minutes.length > 0 ? minutes : [null])
+      .map((minuteOfDay) =>
+        resolveOnceDueAt({
+          dueDate: params.dueDate,
+          dueInDays: params.dueInDays,
+          dueWeekday: params.dueWeekday,
+          dueInMinutes: params.dueInMinutes,
+          timeOfDayMinute: minuteOfDay,
+          now: context?.now,
+          timeZone: effectiveTimeZone,
+        }),
+      )
+      .find((candidate) => candidate !== null);
+    // No resolvable time expression — never fabricate an immediate dueAt.
+    return dueAt ? { cadence: { kind: "once", dueAt } } : null;
+  }
+
   const timeOfDayMinute =
     typeof params.timeOfDay === "string"
       ? parseTimeOfDayToken(params.timeOfDay)
@@ -2820,11 +2901,6 @@ export function buildCadenceFromLlmParams(
     typeof params.durationMinutes === "number" && params.durationMinutes > 0
       ? params.durationMinutes
       : 45;
-
-  const windows = (params.windows ?? []).filter(
-    (w): w is "morning" | "afternoon" | "evening" | "night" =>
-      w === "morning" || w === "afternoon" || w === "evening" || w === "night",
-  );
   const effectiveWindows =
     windows.length > 0
       ? windows
@@ -2832,19 +2908,6 @@ export function buildCadenceFromLlmParams(
         ? [inferWindowFromMinuteOfDay(timeOfDayMinute)]
         : ["morning" as const];
 
-  if (kind === "once") {
-    const dueAt = resolveOnceDueAt({
-      dueDate: params.dueDate,
-      dueInDays: params.dueInDays,
-      dueWeekday: params.dueWeekday,
-      dueInMinutes: params.dueInMinutes,
-      timeOfDayMinute,
-      now: context?.now,
-      timeZone: effectiveTimeZone,
-    });
-    // No resolvable time expression — never fabricate an immediate dueAt.
-    return dueAt ? { cadence: { kind: "once", dueAt } } : null;
-  }
   if (kind === "daily") {
     if (explicitSlots.length >= 2) {
       return {
@@ -2958,25 +3021,57 @@ export function buildCadenceFromLlmParams(
   return null;
 }
 
+/**
+ * Builds the updated cadence. A one-off whose requested time has already
+ * passed today returns those minutes instead of a cadence, so nothing is
+ * saved.
+ */
 export function buildCadenceFromUpdateFields(args: {
   currentCadence: LifeOpsCadence;
   currentWindowPolicy: LifeOpsWindowPolicy;
   update: ExtractedUpdateFields;
   timeZone: string;
+  /** The request the update fields were extracted from. */
+  intent: string;
+  /** The planner's own reading of the requested time (details.time). */
+  plannerTime: string | undefined;
   /** Clock override for tests; defaults to the system clock. */
   now?: Date;
-}): {
-  cadence: LifeOpsCadence;
-  windowPolicy?: UpdateLifeOpsDefinitionRequest["windowPolicy"];
-} | null {
+}):
+  | {
+      cadence: LifeOpsCadence;
+      windowPolicy?: UpdateLifeOpsDefinitionRequest["windowPolicy"];
+    }
+  | { passedMinutes: number[] }
+  | null {
   const { currentCadence, currentWindowPolicy, timeZone, update } = args;
   const kind = (update.cadenceKind ??
     currentCadence.kind) as LifeOpsCadence["kind"];
   const requestedWindows = normalizeLifeWindows(update.windows ?? []);
-  const timeOfDayMinute =
-    typeof update.timeOfDay === "string"
-      ? parseTimeOfDayToken(update.timeOfDay)
+  // A time that names the item by its current schedule ("move my 9pm
+  // reminder to 9") is not the time the request asks for.
+  const currentDue =
+    currentCadence.kind === "once"
+      ? getZonedDateParts(new Date(currentCadence.dueAt), timeZone)
       : null;
+  const currentMinutes = currentDue
+    ? [currentDue.hour * 60 + currentDue.minute]
+    : currentCadence.kind === "times_per_day"
+      ? currentCadence.slots.map((slot) => slot.minuteOfDay)
+      : currentWindowPolicy.windows
+          .filter((window) => window.name === "custom")
+          .map((window) => window.startMinute);
+  const minutes =
+    typeof update.timeOfDay === "string"
+      ? resolveRequestedClock(
+          extractExplicitDailySlots(args.intent).filter(
+            (slot) => !currentMinutes.includes(slot.minuteOfDay),
+          ),
+          [args.plannerTime, update.timeOfDay],
+          requestedWindows,
+        )
+      : [];
+  const timeOfDayMinute = minutes[0] ?? null;
 
   if (kind === "interval") {
     const everyMinutes =
@@ -3177,46 +3272,66 @@ export function buildCadenceFromUpdateFields(args: {
   // nothing to change — return null so the caller reports that honestly
   // instead of re-saving the old dueAt and claiming an update happened.
   if (kind === "once") {
+    const visibilityLeadMinutes =
+      currentCadence.kind === "once"
+        ? currentCadence.visibilityLeadMinutes
+        : undefined;
     const hasDateMove =
       update.dueDate !== null ||
       update.dueInDays !== null ||
       update.dueWeekday !== null ||
       update.dueInMinutes !== null;
     if (hasDateMove) {
-      const dueAt = resolveOnceDueAt({
-        dueDate: update.dueDate,
-        dueInDays: update.dueInDays,
-        dueWeekday: update.dueWeekday,
-        dueInMinutes: update.dueInMinutes,
-        timeOfDayMinute,
-        now: args.now,
-        timeZone,
-      });
+      const dueAt = (minutes.length > 0 ? minutes : [null])
+        .map((minuteOfDay) =>
+          resolveOnceDueAt({
+            dueDate: update.dueDate,
+            dueInDays: update.dueInDays,
+            dueWeekday: update.dueWeekday,
+            dueInMinutes: update.dueInMinutes,
+            timeOfDayMinute: minuteOfDay,
+            now: args.now,
+            timeZone,
+          }),
+        )
+        .find((candidate) => candidate !== null);
       // Unresolvable (e.g. a named date already in the past) — report
       // honestly rather than writing a bogus dueAt.
-      return dueAt ? { cadence: { kind: "once", dueAt } } : null;
+      return dueAt
+        ? { cadence: { kind: "once", dueAt, visibilityLeadMinutes } }
+        : null;
     }
-    if (timeOfDayMinute !== null) {
+    if (minutes.length > 0) {
       if (currentCadence.kind !== "once") {
         return null;
       }
-      const currentLocalDate = getZonedDateParts(
-        new Date(currentCadence.dueAt),
-        currentWindowPolicy.timezone,
-      );
-      return {
-        cadence: {
-          kind: "once",
-          dueAt: buildUtcDateFromLocalParts(timeZone, {
-            year: currentLocalDate.year,
-            month: currentLocalDate.month,
-            day: currentLocalDate.day,
-            hour: Math.floor(timeOfDayMinute / 60),
-            minute: timeOfDayMinute % 60,
-            second: 0,
-          }).toISOString(),
-        },
-      };
+      // A time-only move keeps the item's local date; an overdue item moves
+      // to today.
+      const now = args.now ?? new Date();
+      const dueAt = [new Date(currentCadence.dueAt), now]
+        .flatMap((instant) => {
+          const date = getZonedDateParts(instant, timeZone);
+          return minutes.map((minuteOfDay) =>
+            buildUtcDateFromLocalParts(timeZone, {
+              year: date.year,
+              month: date.month,
+              day: date.day,
+              hour: Math.floor(minuteOfDay / 60),
+              minute: minuteOfDay % 60,
+              second: 0,
+            }),
+          );
+        })
+        .find((candidate) => candidate.getTime() > now.getTime());
+      return dueAt
+        ? {
+            cadence: {
+              kind: "once",
+              dueAt: dueAt.toISOString(),
+              visibilityLeadMinutes,
+            },
+          }
+        : { passedMinutes: minutes };
     }
   }
   return null;
@@ -5646,23 +5761,7 @@ async function runLifeOperationHandlerInner(
         fallback,
         context: {
           created: {
-            title: created.definition.title,
-            description: created.definition.description,
-            cadence: created.definition.cadence,
-            timezone: created.definition.timezone,
-            notificationChannels:
-              created.reminderPlan?.steps.map((step) => step.channel) ?? [],
-            nativeProjection:
-              detailString(created.definition.metadata, "nativeProjection") ??
-              null,
-            nativeAppleReminderId:
-              detailString(
-                detailObject(
-                  created.definition.metadata ?? undefined,
-                  "nativeAppleReminder",
-                ),
-                "reminderId",
-              ) ?? null,
+            ...definitionReplyRecord(created),
             ...(savedLeadSteps.length > 0
               ? {
                   earlyNudges: savedLeadSteps.map(
@@ -6286,7 +6385,15 @@ async function runLifeOperationHandlerInner(
               currentWindowPolicy: target.definition.windowPolicy,
               timeZone: requestedTimeZone ?? target.definition.timezone,
               update: llmFields,
+              intent,
+              plannerTime: requestedTime,
             });
+            if (built && "passedMinutes" in built) {
+              return {
+                success: false,
+                text: `${built.passedMinutes.map(formatMinuteOfDayLabel).join(" and ")} already passed today. What time should "${target.definition.title}" move to?`,
+              };
+            }
             if (built) {
               request.cadence = built.cadence;
               request.windowPolicy =
@@ -6344,7 +6451,10 @@ async function runLifeOperationHandlerInner(
         target.definition.id,
         request,
       );
-      const fallback = `Updated "${updated.definition.title}".`;
+      const updatedRecord = definitionReplyRecord(updated);
+      const fallback = request.cadence
+        ? `Updated "${updated.definition.title}" — now ${updatedRecord.schedule}.`
+        : `Updated "${updated.definition.title}".`;
       const text = await renderLifeActionReply({
         runtime,
         message,
@@ -6354,25 +6464,7 @@ async function runLifeOperationHandlerInner(
         fallback,
         context: {
           previousTitle: target.definition.title,
-          updated: {
-            title: updated.definition.title,
-            description: updated.definition.description,
-            cadence: updated.definition.cadence,
-            timezone: updated.definition.timezone,
-            notificationChannels:
-              updated.reminderPlan?.steps.map((step) => step.channel) ?? [],
-            nativeProjection:
-              detailString(updated.definition.metadata, "nativeProjection") ??
-              null,
-            nativeAppleReminderId:
-              detailString(
-                detailObject(
-                  updated.definition.metadata ?? undefined,
-                  "nativeAppleReminder",
-                ),
-                "reminderId",
-              ) ?? null,
-          },
+          updated: updatedRecord,
         },
       });
       return {

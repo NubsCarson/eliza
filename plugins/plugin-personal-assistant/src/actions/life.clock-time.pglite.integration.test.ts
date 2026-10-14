@@ -1,0 +1,338 @@
+/** Owner clock times through the real executor, service and PGlite store. */
+
+import type { LifeOpsCadence, LifeOpsWindowPolicy } from "@elizaos/contracts";
+import {
+  attestDeliveryAudienceFromCanonicalRoom,
+  ChannelType,
+  executePlannedToolCall,
+  type Memory,
+  TaskService,
+  type UUID,
+} from "@elizaos/core";
+import * as assistant from "@elizaos/plugin-assistant";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import { createLifeOpsTestRuntime } from "../../test/helpers/runtime.js";
+import { resolveDefaultWindowPolicy } from "../lifeops/defaults.js";
+import { LifeOpsService } from "../lifeops/service.js";
+
+const ZONE = "America/Los_Angeles";
+// 20:02 PDT on Oct 13.
+const EVENING = "2026-10-14T03:02:00.000Z";
+
+let fixture: Awaited<ReturnType<typeof createLifeOpsTestRuntime>>;
+let service: LifeOpsService;
+let roomId: UUID;
+beforeAll(async () => {
+  vi.setSystemTime(new Date(EVENING));
+  vi.stubEnv("ELIZA_DISABLE_LIFEOPS_SCHEDULER", "1");
+  fixture = await createLifeOpsTestRuntime({ withLLM: false });
+  await TaskService.stop(fixture.runtime);
+  service = new LifeOpsService(fixture.runtime);
+  const ownerId = service.ownerEntityId() as UUID;
+  if (!(await fixture.runtime.getEntityById(ownerId))) {
+    await fixture.runtime.createEntity({
+      id: ownerId,
+      agentId: fixture.runtime.agentId,
+      names: ["Clock fixture owner"],
+      metadata: {},
+    });
+  }
+  const worldId = crypto.randomUUID() as UUID;
+  await fixture.runtime.ensureWorldExists({
+    id: worldId,
+    agentId: fixture.runtime.agentId,
+    name: "Clock owner world",
+    metadata: { ownership: { ownerId }, roles: { [ownerId]: "OWNER" } },
+  });
+  roomId = await fixture.runtime.createRoom({
+    id: crypto.randomUUID() as UUID,
+    worldId,
+    source: "client_chat",
+    type: ChannelType.DM,
+    name: "Clock owner DM",
+  });
+  await fixture.runtime.createRoomParticipants(
+    [ownerId, fixture.runtime.agentId],
+    roomId,
+  );
+}, 120_000);
+afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.setSystemTime(new Date(EVENING));
+  for (const record of await service.listDefinitions())
+    await service.deleteDefinition(record.definition.id);
+});
+afterAll(async () => {
+  await fixture?.cleanup();
+  vi.unstubAllEnvs();
+  vi.useRealTimers();
+});
+
+function ownerMessage(text: string): Memory {
+  return {
+    id: crypto.randomUUID() as UUID,
+    agentId: fixture.runtime.agentId,
+    entityId: service.ownerEntityId() as UUID,
+    roomId,
+    content: { text, source: "client_chat" },
+  } as Memory;
+}
+
+async function invoke(params: Record<string, unknown>, message: Memory) {
+  await attestDeliveryAudienceFromCanonicalRoom(fixture.runtime, message);
+  return executePlannedToolCall(
+    fixture.runtime,
+    {
+      message,
+      userRoles: ["OWNER"],
+      activeContexts: ["general", "tasks"],
+      replyOwner: "planner",
+    },
+    { name: "OWNER_REMINDERS", params },
+  );
+}
+
+function seedReminder(
+  title: string,
+  cadence: LifeOpsCadence,
+  windowPolicy?: LifeOpsWindowPolicy,
+) {
+  return service.createDefinition({
+    title,
+    kind: "habit",
+    timezone: ZONE,
+    priority: 3,
+    cadence,
+    windowPolicy,
+    metadata: {
+      ownerSurface: "OWNER_REMINDERS",
+      nativeProjection: "in_app_only",
+    },
+    reminderPlan: {
+      steps: [{ channel: "in_app", offsetMinutes: 0, label: "Notify" }],
+    },
+  });
+}
+
+/** The update extractor returns this time. */
+function extractorReturns(timeOfDay: string) {
+  return vi.spyOn(fixture.runtime, "useModel").mockResolvedValue(
+    JSON.stringify({
+      title: null,
+      cadenceKind: null,
+      windows: null,
+      weekdays: null,
+      timeOfDay,
+      everyMinutes: null,
+      priority: null,
+      description: null,
+      dueDate: null,
+      dueInDays: null,
+      dueWeekday: null,
+      dueInMinutes: null,
+    }),
+  );
+}
+
+const CAR = "Move car for street sweeping";
+const seedCar = () =>
+  seedReminder(CAR, {
+    kind: "once",
+    dueAt: "2026-10-14T03:42:01.907Z",
+    visibilityLeadMinutes: 0,
+  });
+
+it("moves an evening one-off to the planner's 9:15 PM over the extractor's 09:15 and states that time", async () => {
+  const car = await seedCar();
+  const useModel = extractorReturns("09:15");
+  const render = vi.spyOn(assistant, "renderGroundedActionReply");
+  const result = await invoke(
+    {
+      action: "update",
+      target: CAR,
+      details: { time: "9:15 PM today (October 13, 2026)", recurrence: "none" },
+    },
+    ownerMessage("actually move the car reminder to 9:15"),
+  );
+  expect(result.success, JSON.stringify(result)).toBe(true);
+  expect(useModel).toHaveBeenCalledOnce();
+  expect(
+    (await service.getDefinition(car.definition.id)).definition.cadence,
+  ).toEqual({
+    kind: "once",
+    dueAt: "2026-10-14T04:15:00.000Z",
+    visibilityLeadMinutes: 0,
+  });
+  const reply = render.mock.calls[0]?.[0];
+  expect(reply?.fallback).toContain("Oct 13, 9:15 PM");
+  expect(reply?.context).toMatchObject({
+    updated: { schedule: "once on Oct 13, 9:15 PM" },
+  });
+});
+
+it.each([
+  ["a bare 9:15", "move the car reminder to 9:15"],
+  ["9:15pm read as 09:15", "move the car reminder to 9:15pm"],
+])("moves an evening one-off to 9:15 tonight from %s", async (_case, text) => {
+  const car = await seedCar();
+  extractorReturns("09:15");
+  const result = await invoke(
+    { action: "update", target: CAR },
+    ownerMessage(text),
+  );
+  expect(result.success, JSON.stringify(result)).toBe(true);
+  expect(
+    (await service.getDefinition(car.definition.id)).definition.cadence,
+  ).toMatchObject({ kind: "once", dueAt: "2026-10-14T04:15:00.000Z" });
+});
+
+it("reads a bare 9:15 said at 7 AM as 9:15 that morning", async () => {
+  vi.setSystemTime(new Date("2026-10-14T14:00:00.000Z"));
+  const car = await seedReminder(CAR, {
+    kind: "once",
+    dueAt: "2026-10-14T15:30:00.000Z",
+  });
+  extractorReturns("09:15");
+  const result = await invoke(
+    { action: "update", target: CAR },
+    ownerMessage("move the car reminder to 9:15"),
+  );
+  expect(result.success, JSON.stringify(result)).toBe(true);
+  expect(
+    (await service.getDefinition(car.definition.id)).definition.cadence,
+  ).toMatchObject({ kind: "once", dueAt: "2026-10-14T16:15:00.000Z" });
+});
+
+it("refuses to move a one-off to an explicit time that has already passed", async () => {
+  const car = await seedCar();
+  extractorReturns("09:15");
+  const result = await invoke(
+    { action: "update", target: CAR },
+    ownerMessage("move the car reminder to 9:15am"),
+  );
+  expect(result.success).toBe(false);
+  expect(result.text).toContain("9:15am already passed today");
+  expect((await service.getDefinition(car.definition.id)).definition).toEqual(
+    car.definition,
+  );
+});
+
+it.each<[string, LifeOpsCadence, LifeOpsWindowPolicy | undefined, object]>([
+  [
+    "daily",
+    {
+      kind: "times_per_day",
+      slots: [
+        {
+          key: "time-1260",
+          label: "9pm",
+          minuteOfDay: 1260,
+          durationMinutes: 45,
+        },
+      ],
+    },
+    undefined,
+    {
+      cadence: {
+        kind: "times_per_day",
+        slots: [expect.objectContaining({ minuteOfDay: 9 * 60 })],
+      },
+    },
+  ],
+  [
+    "weekly",
+    { kind: "weekly", weekdays: [1], windows: ["custom"] },
+    {
+      timezone: ZONE,
+      windows: [
+        ...resolveDefaultWindowPolicy(ZONE).windows,
+        { name: "custom", label: "9pm", startMinute: 1260, endMinute: 1261 },
+      ],
+    },
+    {
+      windowPolicy: {
+        windows: expect.arrayContaining([
+          expect.objectContaining({ name: "custom", startMinute: 9 * 60 }),
+        ]),
+      },
+    },
+  ],
+])(
+  "moves a %s 9pm reminder named by its time to 9:00",
+  async (_case, cadence, windowPolicy, moved) => {
+    const vitamins = await seedReminder("Take vitamins", cadence, windowPolicy);
+    extractorReturns("09:00");
+    const result = await invoke(
+      { action: "update", target: "Take vitamins" },
+      ownerMessage("move my 9pm vitamins reminder to 9"),
+    );
+    expect(result.success, JSON.stringify(result)).toBe(true);
+    expect(
+      (await service.getDefinition(vitamins.definition.id)).definition,
+    ).toMatchObject(moved);
+  },
+);
+
+function reminderPlan(fields: Record<string, unknown>) {
+  return {
+    action: "create",
+    kind: "definition",
+    confirmed: true,
+    createPlan: {
+      mode: "create",
+      requestKind: "reminder",
+      nativeProjection: "in_app_only",
+      title: "Call dentist back",
+      description: null,
+      cadenceKind: "once",
+      timeZone: ZONE,
+      dueDate: null,
+      dueInDays: null,
+      dueWeekday: null,
+      dueInMinutes: null,
+      multiStep: false,
+      ...fields,
+    },
+  };
+}
+
+async function savedDueAts(): Promise<string[]> {
+  return (await service.listDefinitions())
+    .map((record) =>
+      record.definition.cadence.kind === "once"
+        ? record.definition.cadence.dueAt
+        : record.definition.cadence.kind,
+    )
+    .sort();
+}
+
+it.each([
+  [
+    "takes 9:15 tonight for today's 9:15 said at 8:02 PM",
+    EVENING,
+    "remind me today at 9:15 to call the dentist back",
+    { dueInDays: 0, timeOfDay: "09:15" },
+    "2026-10-14T04:15:00.000Z",
+  ],
+  [
+    "keeps a 7:00 wake-up said at 2 PM for tomorrow morning",
+    "2026-10-13T21:00:00.000Z",
+    "wake me up at 7",
+    { title: "Wake up", timeOfDay: "07:00" },
+    "2026-10-14T14:00:00.000Z",
+  ],
+  [
+    "keeps 09:15 said at 10 AM for tomorrow morning",
+    "2026-10-13T17:00:00.000Z",
+    "remind me at 09:15 to call the dentist back",
+    { timeOfDay: "09:15" },
+    "2026-10-14T16:15:00.000Z",
+  ],
+])("%s", async (_case, now, text, fields, dueAt) => {
+  vi.setSystemTime(new Date(now));
+  const useModel = vi.spyOn(fixture.runtime, "useModel");
+  const result = await invoke(reminderPlan(fields), ownerMessage(text));
+  expect(result.success, JSON.stringify(result)).toBe(true);
+  expect(useModel).not.toHaveBeenCalled();
+  expect(await savedDueAts()).toEqual([dueAt]);
+});
