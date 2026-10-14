@@ -152,6 +152,7 @@ export const TASK_CREATE_PLAN_PARAMETER: ActionParameter = {
     '- "25 pushups, 3 sets a day": quotaTargetCount 3, quotaUnit "set", perOccurrenceWork "25 pushups". checkInRequested: true only when asked to be nudged about remaining quota progress, false when declined; checkInWindows: windows allowed for those nudges.',
     "- priority: 1 critical, 2 high, 3 medium, 4-5 low.",
     '- Due selectors (mode=create): at most one, only for once, from the current date in context; null otherwise, all four for recurring or clock-only tasks. dueDate: a named date\'s next occurrence; dueInDays: today 0, tomorrow 1; dueWeekday: a named weekday; dueInMinutes: an offset ("in 2 hours" -> 120).',
+    '- timeOfDay: the clock time the owner sets for it, as HH:MM 24h, also alongside a due selector ("tomorrow at 10am" -> dueInDays 1, timeOfDay "10:00").',
     "- multiStep: true when the request covers more than one distinct task or milestone.",
   ].join("\n"),
   schema,
