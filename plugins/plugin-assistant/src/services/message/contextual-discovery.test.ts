@@ -434,11 +434,7 @@ describe("contextual native discovery", () => {
     [
       ["general"],
       "cancel the stretch reminder",
-      [
-        "OWNER_REMINDERS_CANCEL",
-        "OWNER_REMINDERS_DELETE",
-        "OWNER_REMINDERS_SKIP",
-      ],
+      ["OWNER_REMINDERS_CANCEL", "OWNER_REMINDERS_SKIP"],
     ],
     [
       ["general"],
@@ -1765,6 +1761,25 @@ describe("contextual native discovery", () => {
       ],
       ["CALENDAR_CREATE_EVENT", "CALENDAR_UPDATE_EVENT"],
     ],
+    // A family with its own cancel operation cancels without deleting; the
+    // rest cancel by deleting.
+    [
+      "cancel the stretch reminder",
+      reminderNames,
+      ["OWNER_REMINDERS_CANCEL", "OWNER_REMINDERS_SKIP"],
+    ],
+    [
+      "cancel the stretch reminder",
+      [...reminderNames, ...calendarNames],
+      [
+        "CALENDAR_DELETE_EVENT",
+        "OWNER_REMINDERS_CANCEL",
+        "OWNER_REMINDERS_SKIP",
+      ],
+    ],
+    ["delete the stretch reminder", reminderNames, ["OWNER_REMINDERS_DELETE"]],
+    ["cancel the haircut", calendarNames, ["CALENDAR_DELETE_EVENT"]],
+    ["cancel the standup meeting", calendarNames, ["CALENDAR_DELETE_EVENT"]],
     [
       "add a strict rule to my personality: never say 'bet'",
       [
@@ -1800,11 +1815,7 @@ describe("contextual native discovery", () => {
     [
       "find the 'move the car' reminder and cancel it",
       reminderNames,
-      [
-        "OWNER_REMINDERS_CANCEL",
-        "OWNER_REMINDERS_DELETE",
-        "OWNER_REMINDERS_SKIP",
-      ],
+      ["OWNER_REMINDERS_CANCEL", "OWNER_REMINDERS_SKIP"],
     ],
     [
       "don't delete the 'cancel gym' reminder, just move it to 5pm",

@@ -922,16 +922,18 @@ export function preferredOperationNames(
   const addedTo = new Set(
     addsToRecord ? names.flatMap((name) => recordOf(name, ["create"])) : [],
   );
+  // Families without a CANCEL operation cancel by deleting ("cancel the
+  // meeting" is CALENDAR_DELETE_EVENT); a family with one cancels without
+  // deleting. One occurrence of a recurring item ("cancel tomorrow's alarm")
+  // is a skip.
+  const cancels = wanted.has("cancel");
+  const cancellable = new Set(
+    cancels ? names.flatMap((name) => recordOf(name, ["cancel"])) : [],
+  );
   for (const operation of [...wanted]) {
     if (operation === "search") wanted.add("list");
     if (operation === "update") wanted.add("patch");
-    // Families without a CANCEL operation cancel by deleting ("cancel the
-    // meeting" is CALENDAR_DELETE_EVENT); families with one keep both. One
-    // occurrence of a recurring item ("cancel tomorrow's alarm") is a skip.
-    if (operation === "cancel") {
-      wanted.add("delete");
-      wanted.add("skip");
-    }
+    if (operation === "cancel") wanted.add("skip");
     if (operation === "get") {
       wanted.add("read");
       wanted.add("list");
@@ -944,7 +946,11 @@ export function preferredOperationNames(
         tokenizeActionSearchText(name).some((term) => wanted.has(term)) ||
         recordOf(name, ["update", "patch"]).some((record) =>
           addedTo.has(record),
-        ),
+        ) ||
+        (cancels &&
+          recordOf(name, ["delete"]).some(
+            (record) => !cancellable.has(record),
+          )),
     ),
   );
 }
