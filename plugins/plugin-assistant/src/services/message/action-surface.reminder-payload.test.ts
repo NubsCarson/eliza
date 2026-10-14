@@ -169,6 +169,20 @@ describe("registered owner distinguishes reminder payload from phone work", () =
     );
   });
 
+  it("offers the create when the reminder's content names another operation", async () => {
+    const result = await surface({
+      request: "Remind me to move the laundry over in 35 min.",
+      intents: ["set a timed reminder to move the laundry over in 35 minutes"],
+    });
+    expect(result.tools.map((tool) => tool.name)).toEqual([
+      "DISCOVER_ACTIONS",
+      "IGNORE",
+      "OWNER_REMINDERS_CREATE",
+      "REPLY",
+      "STOP",
+    ]);
+  });
+
   it("does not narrow an intent that differs from the registered request", async () => {
     const result = await surface({ intents: ["Call my phone now"] });
     expect(result.tools).toEqual(result.baselineTools);

@@ -35,6 +35,7 @@ import {
 import {
   parentAliasesForCandidateAction,
   preferredOperationNames,
+  QUOTED_TEXT,
   retrieveActions,
   tokenizeActionSearchText,
 } from "../../runtime/action-retrieval.ts";
@@ -258,10 +259,7 @@ const COMPOUND_INTENT_BOUNDARY =
   /\b(?:and|or|also|plus|then|if|when|unless|before|after|while)\b|[;,]/iu;
 
 function positiveIntentText(intent: string): string {
-  const unquoted = intent.replace(
-    /"[^"]*"|(?<![\p{L}\p{N}])'[^']*'(?![\p{L}\p{N}])|“[^”]*”|‘[^’]*’|`[^`]*`/gu,
-    " ",
-  );
+  const unquoted = intent.replace(QUOTED_TEXT, " ");
   return /\b(?:not|never|without|don['’]t|cannot|can['’]t)\b/iu.test(unquoted)
     ? ""
     : unquoted.trim();
@@ -699,10 +697,7 @@ export function retrieveContextualPlannerActions(args: {
           operationWords(action.name, parentWords);
         const retained = new Set<string>();
         for (const clause of clauses) {
-          const unquoted = clause.replace(
-            /"[^"]*"|(?<![\p{L}\p{N}])'[^']*'(?![\p{L}\p{N}])|“[^”]*”|‘[^’]*’|`[^`]*`/gu,
-            " ",
-          );
+          const unquoted = clause.replace(QUOTED_TEXT, " ");
           const clauseWords = new Set(tokenizeActionSearchText(unquoted));
           const mentions = (word: string) =>
             clauseWords.has(word) ||
