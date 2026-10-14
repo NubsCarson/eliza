@@ -227,31 +227,60 @@ it("cancels the planner's exact title when other titles share only a filler word
   }
 });
 
-it("cancels the one reminder that can still fire when a cancelled one carries the same title", async () => {
-  const cancelled = await seedCancelledReminder("Stretch break");
-  const upcoming = await seedOwnerReminder(service, "Stretch break");
-  try {
-    const result = await invoke(
-      { action: "cancel", title: "Stretch break" },
-      "cancel my stretch break reminder",
-    );
-    expect(result.success, JSON.stringify(result)).toBe(true);
-    expect(
-      (await service.getDefinition(upcoming.definition.id)).definition.status,
-    ).toBe("archived");
-    expect(
-      (await service.getDefinition(cancelled.definition.id)).definition,
-    ).toEqual(cancelled.definition);
-  } finally {
-    for (const entry of [cancelled, upcoming])
-      await service.deleteDefinition(entry.definition.id);
-  }
-});
+it.each([
+  ["cancelled", seedCancelledReminder],
+  [
+    "paused",
+    async (title: string) =>
+      service.updateDefinition(
+        (await seedOwnerReminder(service, title)).definition.id,
+        { status: "paused" },
+      ),
+  ],
+])(
+  "cancels the one reminder that can still fire when a %s one carries the same title",
+  async (_status, seedInactive) => {
+    const inactive = await seedInactive("Stretch break");
+    const upcoming = await seedOwnerReminder(service, "Stretch break");
+    try {
+      const result = await invoke(
+        { action: "cancel", title: "Stretch break" },
+        "cancel my stretch break reminder",
+      );
+      expect(result.success, JSON.stringify(result)).toBe(true);
+      expect(
+        (await service.getDefinition(upcoming.definition.id)).definition.status,
+      ).toBe("archived");
+      expect(
+        (await service.getDefinition(inactive.definition.id)).definition,
+      ).toEqual(inactive.definition);
+    } finally {
+      for (const entry of [inactive, upcoming])
+        await service.deleteDefinition(entry.definition.id);
+    }
+  },
+);
 
 it.each([
   [
-    "another title is named with it",
+    "every reminder of that title is already cancelled",
+    "stretch",
+    "nvm cancel that stretch reminder",
+    async () => [
+      await seedCancelledReminder("stretch"),
+      await seedCancelledReminder("stretch"),
+    ],
+  ],
+  [
+    "only part of a cancelled title is named",
+    "bank",
+    "scrap the bank reminder",
+    async () => [await seedCancelledReminder("call the bank")],
+  ],
+  [
+    "the named title is cancelled and an active title is named with it",
     "Call mom about the trip",
+    "cancel my call mom about the trip reminder",
     async () => [
       await seedOwnerReminder(service, "Call mom"),
       await seedCancelledReminder("Call mom about the trip"),
@@ -260,6 +289,7 @@ it.each([
   [
     "the only one still open is a todo",
     "Call the vet",
+    "cancel my call the vet reminder",
     async () => [
       await service.createDefinition({
         title: "Call the vet",
@@ -271,33 +301,55 @@ it.each([
       await seedCancelledReminder("Call the vet"),
     ],
   ],
-  [
-    "a past-due one is snoozed",
-    "Stretch break",
-    async () => {
-      const snoozed = await seedOwnerReminder(
-        service,
-        "Stretch break",
-        -60_000,
-      );
-      const [occurrence] =
-        await service.repository.listOccurrencesForDefinition(
-          fixture.runtime.agentId,
-          snoozed.definition.id,
-        );
-      await service.snoozeOccurrence(occurrence.id, { minutes: 30 });
-      return [
-        snoozed,
-        await seedOwnerReminder(service, "Stretch break", 86_400_000),
-      ];
-    },
-  ],
-])("asks which reminder to cancel when %s", async (_why, title, seed) => {
+])("finds no reminder to cancel when %s", async (_why, target, text, seed) => {
   const seeded = await seed();
   try {
     const result = await invoke(
-      { action: "cancel", title, target: title },
-      `cancel my ${title.toLowerCase()} reminder`,
+      { action: "cancel", title: target, target },
+      text,
+    );
+    expect(result.data).toMatchObject({ error: "LIFEOPS_TARGET_NOT_FOUND" });
+    for (const entry of seeded)
+      expect(
+        (await service.getDefinition(entry.definition.id)).definition,
+      ).toEqual(entry.definition);
+  } finally {
+    for (const entry of seeded)
+      await service.deleteDefinition(entry.definition.id);
+  }
+});
+
+it("finds no reminder to cancel when the ID sent is that of a cancelled one", async () => {
+  const cancelled = await seedCancelledReminder("Stretch break");
+  try {
+    const result = await invoke(
+      { action: "cancel", target: cancelled.definition.id },
+      "cancel that one",
+    );
+    expect(result.data).toMatchObject({ error: "LIFEOPS_TARGET_NOT_FOUND" });
+    expect(
+      (await service.getDefinition(cancelled.definition.id)).definition,
+    ).toEqual(cancelled.definition);
+  } finally {
+    await service.deleteDefinition(cancelled.definition.id);
+  }
+});
+
+it("asks which reminder to cancel when two of that title are active, one past due and snoozed", async () => {
+  const snoozed = await seedOwnerReminder(service, "Stretch break", -60_000);
+  const [occurrence] = await service.repository.listOccurrencesForDefinition(
+    fixture.runtime.agentId,
+    snoozed.definition.id,
+  );
+  await service.snoozeOccurrence(occurrence.id, { minutes: 30 });
+  const seeded = [
+    snoozed,
+    await seedOwnerReminder(service, "Stretch break", 86_400_000),
+  ];
+  try {
+    const result = await invoke(
+      { action: "cancel", title: "Stretch break", target: "Stretch break" },
+      "cancel my stretch break reminder",
     );
     expect(result.data).toMatchObject({
       error: "LIFEOPS_TARGET_AMBIGUOUS",

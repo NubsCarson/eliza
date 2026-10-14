@@ -1185,6 +1185,13 @@ async function resolveDefinitionForMutation(
   // Exclusions apply to every matching path, including exact IDs and fuzzy
   // fallbacks. A later heuristic must not reintroduce a protected item.
   const defs = allDefinitions.filter((entry) => {
+    // A cancel can only name an active reminder.
+    if (
+      archiveOnly &&
+      (entry.definition.status !== "active" ||
+        resolveOwnerDefinitionSurface(entry.definition) !== "OWNER_REMINDERS")
+    )
+      return false;
     const title = normalizeTitle(entry.definition.title);
     if (!title) return true;
     let index = normalizedOwnerText.indexOf(title);
