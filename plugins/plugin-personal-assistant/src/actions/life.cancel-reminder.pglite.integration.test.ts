@@ -434,32 +434,51 @@ it("finds no reminder to cancel when the ID sent is that of a cancelled one", as
   }
 });
 
-it("asks which reminder to cancel when two of that title are active, one past due and snoozed", async () => {
+it("lists both active reminders of a title with their IDs, one past due and snoozed, and cancels the one whose ID the next call sends", async () => {
   const snoozed = await seedOwnerReminder(service, "Stretch break", -60_000);
   const [occurrence] = await service.repository.listOccurrencesForDefinition(
     fixture.runtime.agentId,
     snoozed.definition.id,
   );
   await service.snoozeOccurrence(occurrence.id, { minutes: 30 });
-  const seeded = [
-    snoozed,
-    await seedOwnerReminder(service, "Stretch break", 86_400_000),
-  ];
+  const tomorrow = await seedOwnerReminder(
+    service,
+    "Stretch break",
+    86_400_000,
+  );
   try {
-    const result = await invoke(
+    const asked = await invoke(
       { action: "cancel", title: "Stretch break", target: "Stretch break" },
       "cancel my stretch break reminder",
     );
-    expect(result.data).toMatchObject({
+    expect(asked.data).toMatchObject({
       error: "LIFEOPS_TARGET_AMBIGUOUS",
       retryable: false,
+      ambiguousCandidates: expect.arrayContaining(
+        [snoozed, tomorrow].map((entry) =>
+          expect.stringContaining(`(ID: ${entry.definition.id})`),
+        ),
+      ),
     });
-    for (const entry of seeded)
+    expect(asked.data?.ambiguousCandidates).toHaveLength(2);
+    for (const entry of [snoozed, tomorrow])
       expect(
         (await service.getDefinition(entry.definition.id)).definition,
       ).toEqual(entry.definition);
+
+    const settled = await invoke(
+      { action: "cancel", target: tomorrow.definition.id },
+      "the one tomorrow",
+    );
+    expect(settled.success, JSON.stringify(settled)).toBe(true);
+    expect(
+      (await service.getDefinition(tomorrow.definition.id)).definition.status,
+    ).toBe("archived");
+    expect(
+      (await service.getDefinition(snoozed.definition.id)).definition,
+    ).toEqual(snoozed.definition);
   } finally {
-    for (const entry of seeded)
+    for (const entry of [snoozed, tomorrow])
       await service.deleteDefinition(entry.definition.id);
   }
 });
