@@ -6,7 +6,6 @@ import { describe, expect, it } from "vitest";
 import { notesPlugin } from "../../../../plugin-notes/src/plugin";
 import { memoryAction } from "../../actions/memories.ts";
 import { discoveryHarness } from "../__tests__/discovery-harness.ts";
-import { createPlannerToolDiscoveryAction } from "./tool-discovery.ts";
 
 const message = {
   content: { text: "Remember that my favorite tea is gyokuro." },
@@ -162,27 +161,16 @@ describe("search past a held family umbrella", () => {
         contexts: ["calendar"],
       },
     ];
-    const loaded: string[] = [];
-    const discovery = createPlannerToolDiscoveryAction(
-      catalog,
-      (actions) => loaded.push(...actions.map((action) => action.name)),
-      async () => catalog,
-      {
-        exposedToolNames: () => [
-          "NOTES",
-          "DISCOVER_ACTIONS",
-          "RESTORE_CONTEXT",
-        ],
-      },
-    );
-    const result = await discovery.handler?.(runtime, message, undefined, {
-      parameters: { query: "jot something onto the saved note" },
+    const { call, loads } = discoveryHarness(catalog, message, {
+      runtime,
+      exposed: ["NOTES", "DISCOVER_ACTIONS", "RESTORE_CONTEXT"],
     });
+    const result = await call({ query: "jot something onto the saved note" });
     const operations = notes
       .map((action) => action.name)
       .filter((name) => name !== "NOTES");
     expect(result?.data?.inferredContexts).toEqual(["notes"]);
-    expect(loaded.sort()).toEqual(operations.sort());
+    expect(loads.flat().sort()).toEqual(operations.sort());
     expect(result?.data?.matchCount).toBe(operations.length);
   });
 

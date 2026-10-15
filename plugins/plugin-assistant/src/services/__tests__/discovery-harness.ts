@@ -15,9 +15,10 @@ export function discoveryHarness(
     taskIntents?: readonly string[];
     /** The planner's tool list; a load appends the tools it adds. */
     exposed?: string[];
+    runtime?: IAgentRuntime;
   } = {},
 ) {
-  const { exposed, taskIntents } = options;
+  const { exposed, taskIntents, runtime = {} as IAgentRuntime } = options;
   const loads: string[][] = [];
   const discovery = createPlannerToolDiscoveryAction(
     catalog,
@@ -36,6 +37,6 @@ export function discoveryHarness(
   return {
     loads,
     call: (parameters: ActionParameters) =>
-      discovery.handler?.({} as IAgentRuntime, turn, undefined, { parameters }),
+      discovery.handler?.(runtime, turn, undefined, { parameters }),
   };
 }
