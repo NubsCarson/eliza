@@ -967,10 +967,6 @@ async function resolveGoal(
     : { match: null, ambiguousCandidates: matches.map((e) => e.goal.title) };
 }
 
-function goalAmbiguityReply(candidates: string[]): string {
-  return `Multiple items match — which one?\n${candidates.map((title) => `  - ${title}`).join("\n")}`;
-}
-
 type DefinitionResult = {
   match: LifeOpsDefinitionRecord | null;
   ambiguousCandidates: string[];
@@ -6537,7 +6533,8 @@ async function runLifeOperationHandlerInner(
       );
       if (ambiguousCandidates.length > 0)
         return ambiguousTarget(ambiguousCandidates);
-      if (!target) return targetNotFound("I could not find that goal to update.");
+      if (!target)
+        return targetNotFound("I could not find that goal to update.");
       const request: UpdateLifeOpsGoalRequest = {
         ownership,
         title: params.title !== target.goal.title ? params.title : undefined,
@@ -6811,7 +6808,8 @@ async function runLifeOperationHandlerInner(
       );
       if (ambiguousCandidates.length > 0)
         return ambiguousTarget(ambiguousCandidates);
-      if (!target) return targetNotFound("I could not find that goal to delete.");
+      if (!target)
+        return targetNotFound("I could not find that goal to delete.");
       await service.deleteGoal(target.goal.id);
       const fallback = `Deleted goal "${target.goal.title}".`;
       return {
@@ -7228,10 +7226,7 @@ async function runLifeOperationHandlerInner(
         domain,
       );
       if (ambiguousCandidates.length > 0)
-        return {
-          success: false,
-          text: goalAmbiguityReply(ambiguousCandidates),
-        };
+        return ambiguousTarget(ambiguousCandidates);
       if (!target) {
         const weeklyReview = await service.reviewGoalsForWeek();
         if (weeklyReview.summary.totalGoals === 0) {
