@@ -19,6 +19,7 @@ import {
   canActionRun,
   createContextObject,
   MESSAGE_SOURCE_TRIGGER_PROMPT,
+  ownerExclusiveSuppressionNote,
   satisfiesRoleGate,
 } from "@elizaos/core";
 import { v4 } from "uuid";
@@ -230,6 +231,22 @@ export async function createV5MessageContextObject(args: {
           args.userRoles,
         ),
   );
+  // composeState appends this notice to state.text, which attributed provider
+  // state never renders, and the planner state is composed before candidate
+  // collection records its disclosure suppressions. Planning and completion
+  // read it from the turn; Stage 1 keeps its provider allowlist.
+  const suppressionNote = responseDecision
+    ? undefined
+    : ownerExclusiveSuppressionNote(args.message);
+  if (suppressionNote) {
+    events.push({
+      id: "provider:ownerExclusiveSuppression",
+      type: "provider",
+      source: "composeState",
+      name: "ownerExclusiveSuppression",
+      text: suppressionNote,
+    });
+  }
 
   if (args.includeContextCatalog) {
     events.push(
