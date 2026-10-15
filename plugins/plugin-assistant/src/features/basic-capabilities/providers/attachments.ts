@@ -2,10 +2,10 @@ import {
   addHeader,
   ContentType,
   type IAgentRuntime,
+  isImageDescriptionEnabled,
   MESSAGE_SOURCE_SUB_AGENT,
   type Media,
   type Memory,
-  ModelType,
   type Provider,
   type ProviderResult,
   toWellFormedUnicode,
@@ -115,11 +115,11 @@ export const attachmentsProvider: Provider = {
       // which must not advertise an unsatisfiable ATTACHMENT read. Images are
       // the exception: the read action re-describes them at read time
       // (working-memory/attachmentContext), so the read is satisfiable
-      // whenever an IMAGE_DESCRIPTION model is registered.
+      // whenever image description is enabled.
       attachment.text ||
       (
         attachment.contentType === ContentType.IMAGE &&
-          typeof runtime.getModel(ModelType.IMAGE_DESCRIPTION) === "function"
+          isImageDescriptionEnabled(runtime)
       )
         ? "available via ATTACHMENT action=read"
         : "none"

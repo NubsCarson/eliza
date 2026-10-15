@@ -10,6 +10,7 @@ import path from "node:path";
 import {
 	ContentType,
 	type IAgentRuntime,
+	isImageDescriptionEnabled,
 	type Media,
 	ModelType,
 	resolveAttachmentBytes,
@@ -117,21 +118,6 @@ export class AttachmentManager {
 	 */
 	constructor(runtime: IAgentRuntime) {
 		this.runtime = runtime;
-	}
-
-	private isImageDescriptionEnabled(): boolean {
-		const disabled = this.runtime.getSetting("DISABLE_IMAGE_DESCRIPTION");
-		if (
-			disabled === true ||
-			(typeof disabled === "string" &&
-				["1", "true", "yes", "on"].includes(disabled.trim().toLowerCase()))
-		) {
-			return false;
-		}
-
-		return (
-			typeof this.runtime.getModel(ModelType.IMAGE_DESCRIPTION) === "function"
-		);
 	}
 
 	/**
@@ -641,7 +627,7 @@ export class AttachmentManager {
 	 * @returns {Promise<Media>} A promise that resolves to a Media object.
 	 */
 	private async processImageAttachment(attachment: Attachment): Promise<Media> {
-		if (!this.isImageDescriptionEnabled()) {
+		if (!isImageDescriptionEnabled(this.runtime)) {
 			this.runtime.logger.debug(
 				{
 					src: "plugin:discord",

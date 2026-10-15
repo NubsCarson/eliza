@@ -7,34 +7,17 @@
 import {
   type ContentType,
   type IAgentRuntime,
+  isImageDescriptionEnabled,
   type Media,
   ModelType,
 } from "@elizaos/core";
 import type { Tweet } from "../client/tweets";
 
-const DISABLE_VALUES = new Set(["1", "true", "yes", "on"]);
 // `ContentType.IMAGE` (the runtime const) is imported as a type only — the
 // matching literal keeps Media.contentType strongly typed without depending on
 // the value-side enum, which the plugin's vitest source-resolution leaves
 // undefined for `primitives.ts` consts.
 const IMAGE_CONTENT_TYPE: ContentType = "image";
-
-/**
- * Whether the runtime can describe images. Mirrors the Discord connector's
- * gate: a registered `IMAGE_DESCRIPTION` model and no explicit opt-out via
- * `DISABLE_IMAGE_DESCRIPTION`.
- */
-function isImageDescriptionEnabled(runtime: IAgentRuntime): boolean {
-  const disabled = runtime.getSetting("DISABLE_IMAGE_DESCRIPTION");
-  if (
-    disabled === true ||
-    (typeof disabled === "string" &&
-      DISABLE_VALUES.has(disabled.trim().toLowerCase()))
-  ) {
-    return false;
-  }
-  return typeof runtime.getModel(ModelType.IMAGE_DESCRIPTION) === "function";
-}
 
 function isRemoteImageUrl(url: string): boolean {
   try {

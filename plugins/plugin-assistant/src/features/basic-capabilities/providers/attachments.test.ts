@@ -4,7 +4,7 @@
  * result turns, relevance is judged from the current/reply message text, and
  * an `ATTACHMENT action=read` is advertised only when readable text is stored —
  * with images the exception when a vision (`IMAGE_DESCRIPTION`) model is
- * registered. Deterministic harness: a hand-stubbed runtime, no live model or DB.
+ * registered and `DISABLE_IMAGE_DESCRIPTION` is unset. Deterministic harness: a hand-stubbed runtime, no live model or DB.
  */
 
 import {
@@ -47,6 +47,7 @@ function makeRuntime(
   recentMessages: Memory[],
   options: {
     hasImageDescriptionModel?: boolean;
+    imageDescriptionDisabled?: boolean;
     onHistoryFetch?: () => void;
   } = {},
 ): IAgentRuntime {
@@ -58,6 +59,10 @@ function makeRuntime(
       return recentMessages;
     },
     getRoom: async () => null,
+    getSetting: (key: string) =>
+      key === "DISABLE_IMAGE_DESCRIPTION" && options.imageDescriptionDisabled
+        ? "true"
+        : null,
     getModel: (modelType: string) =>
       options.hasImageDescriptionModel &&
       modelType === ModelType.IMAGE_DESCRIPTION
@@ -253,7 +258,8 @@ describe("attachmentsProvider", () => {
             title: "photo.png",
             source: "Image",
             contentType: "image",
-            description: "An image attachment (recognition failed)",
+            description:
+              "An image the agent cannot see: image recognition is not available on this deployment",
             text: "",
           },
         ],
@@ -277,7 +283,34 @@ describe("attachmentsProvider", () => {
             title: "photo.png",
             source: "Image",
             contentType: "image",
-            description: "An image attachment (recognition failed)",
+            description:
+              "An image the agent cannot see: image recognition is not available on this deployment",
+            text: "",
+          },
+        ],
+      }),
+    );
+
+    expect(result.text).toContain("Stored Content: none");
+  });
+
+  it("does not advertise a read for a failed-ingest image when image description is disabled", async () => {
+    const result = await attachmentsProvider.get(
+      makeRuntime([], {
+        hasImageDescriptionModel: true,
+        imageDescriptionDisabled: true,
+      }),
+      makeMessage({
+        text: "what is in this image?",
+        attachments: [
+          {
+            id: "failed-ingest-image",
+            url: "https://cdn.discordapp.test/attachments/1/3/photo.png",
+            title: "photo.png",
+            source: "Image",
+            contentType: "image",
+            description:
+              "An image the agent cannot see: image recognition is not available on this deployment",
             text: "",
           },
         ],

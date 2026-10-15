@@ -2,6 +2,7 @@
 
 import { ModelType } from "../types/model.js";
 import type { IAgentRuntime } from "../types/runtime.js";
+import { parseBooleanValue } from "../utils/boolean.js";
 import { createHash } from "../utils/crypto-compat.js";
 import { resolveSetting } from "../utils/environment.js";
 import { parseJSONObjectFromText } from "../utils/json5-model-output.js";
@@ -13,6 +14,14 @@ export interface CachedImageDescription {
 	text: string;
 }
 const CACHE_VERSION = "v4";
+/** True when an IMAGE_DESCRIPTION handler is registered and `DISABLE_IMAGE_DESCRIPTION` is not set. */
+export function isImageDescriptionEnabled(runtime: IAgentRuntime): boolean {
+	return (
+		parseBooleanValue(runtime.getSetting("DISABLE_IMAGE_DESCRIPTION")) !==
+			true &&
+		typeof runtime.getModel(ModelType.IMAGE_DESCRIPTION) === "function"
+	);
+}
 function imageDescriptionCacheKey(
 	runtime: IAgentRuntime,
 	imageUrl: string,
