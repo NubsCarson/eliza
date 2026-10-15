@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   type Action,
   type ActionParameters,
+  attestAuthenticatedApiDeliveryAudience,
   attestDeliveryAudienceFromCanonicalRoom,
   ChannelType,
   type IAgentRuntime,
@@ -207,6 +208,7 @@ describe("PAGE_DELEGATE child gate", () => {
   const admin = randomUUID() as UUID;
   const groupRoomId = randomUUID() as UUID;
   const dmRoomId = randomUUID() as UUID;
+  const apiRoomId = randomUUID() as UUID;
   const runs: string[] = [];
   const ownerOnly = (name: string, gates: Partial<Action>): Action => ({
     name,
@@ -258,12 +260,23 @@ describe("PAGE_DELEGATE child gate", () => {
         type: ChannelType.DM,
         source: "test",
       },
+      // The owner's dashboard conversation: a client_chat DM room whose
+      // audience comes from the authenticated API session.
+      {
+        id: apiRoomId,
+        agentId: runtime.agentId,
+        worldId,
+        type: ChannelType.DM,
+        source: "client_chat",
+      },
     ]);
     for (const entityId of [owner, admin, runtime.agentId]) {
       await runtime.addParticipant(entityId, groupRoomId);
     }
-    for (const entityId of [owner, runtime.agentId]) {
-      await runtime.addParticipant(entityId, dmRoomId);
+    for (const roomId of [dmRoomId, apiRoomId]) {
+      for (const entityId of [owner, runtime.agentId]) {
+        await runtime.addParticipant(entityId, roomId);
+      }
     }
     runtime.registerAction(pageDelegateAction);
     runtime.registerAction(
@@ -309,6 +322,20 @@ describe("PAGE_DELEGATE child gate", () => {
   it("runs the owner-private child in the owner's attested DM and marks the disclosure", async () => {
     const message = messageFrom(owner, dmRoomId);
     await attestDeliveryAudienceFromCanonicalRoom(runtime, message);
+    const result = await delegate(message, "OWNER_REMINDERS");
+    expect(result).toMatchObject({ success: true });
+    expect(runs).toEqual(["OWNER_REMINDERS"]);
+    expect(ownerExclusiveDisclosureWasUsed(message)).toBe(true);
+  });
+
+  it("runs the owner-private child in the owner API room (api_private) and marks the disclosure", async () => {
+    const message = messageFrom(owner, apiRoomId);
+    const audience = await attestAuthenticatedApiDeliveryAudience(
+      runtime,
+      message,
+      { kind: "owner_session", principalId: "owner-session" },
+    );
+    expect(audience.kind).toBe("api_private");
     const result = await delegate(message, "OWNER_REMINDERS");
     expect(result).toMatchObject({ success: true });
     expect(runs).toEqual(["OWNER_REMINDERS"]);
