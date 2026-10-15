@@ -221,14 +221,8 @@ function resolveExtractPath(root: unknown, path: string): PathResolution {
           : Object.fromEntries(mapped),
       };
     }
-    let descriptor: PropertyDescriptor | undefined;
-    try {
-      descriptor = Object.getOwnPropertyDescriptor(current as object, key);
-    } catch {
-      return missAt(at, current);
-    }
-    if (!descriptor || !("value" in descriptor)) return missAt(at, current);
-    return walk(descriptor.value, at + 1);
+    if (!Object.hasOwn(current, key)) return missAt(at, current);
+    return walk((current as Record<string, unknown>)[key], at + 1);
   };
   return walk(root, 0);
 }
