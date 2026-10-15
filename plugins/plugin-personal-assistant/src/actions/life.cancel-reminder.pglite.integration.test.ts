@@ -196,6 +196,16 @@ it("archives the selected reminder and preserves its plan, occurrence history, a
   ]);
 });
 
+/** An undated OWNER_TODOS item. */
+const seedOwnerTodo = (title: string) =>
+  service.createDefinition({
+    title,
+    kind: "task",
+    timezone: "UTC",
+    cadence: { kind: "unscheduled" },
+    metadata: { ownerSurface: "OWNER_TODOS" },
+  });
+
 /** A one-off reminder that was due an hour ago and has since been cancelled. */
 const seedCancelledReminder = async (title: string) =>
   service.updateDefinition(
@@ -465,13 +475,7 @@ it.each([
   for (const title of titles)
     seeded.push(
       toolName === "OWNER_TODOS"
-        ? await service.createDefinition({
-            title,
-            kind: "task",
-            timezone: "UTC",
-            cadence: { kind: "unscheduled" },
-            metadata: { ownerSurface: "OWNER_TODOS" },
-          })
+        ? await seedOwnerTodo(title)
         : await seedOwnerReminder(service, title),
     );
   const stored = async () =>
@@ -541,13 +545,7 @@ it.each([
     "Call the vet",
     "cancel my call the vet reminder",
     async () => [
-      await service.createDefinition({
-        title: "Call the vet",
-        kind: "task",
-        timezone: "UTC",
-        cadence: { kind: "unscheduled" },
-        metadata: { ownerSurface: "OWNER_TODOS" },
-      }),
+      await seedOwnerTodo("Call the vet"),
       await seedCancelledReminder("Call the vet"),
     ],
   ],

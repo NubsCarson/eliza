@@ -12,7 +12,10 @@ import {
 } from "@elizaos/core";
 import * as assistant from "@elizaos/plugin-assistant";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
-import { createLifeOpsTestRuntime } from "../../test/helpers/runtime.js";
+import {
+  createLifeOpsTestRuntime,
+  ownerMessage,
+} from "../../test/helpers/runtime.js";
 import { resolveDefaultWindowPolicy } from "../lifeops/defaults.js";
 import { LifeOpsService } from "../lifeops/service.js";
 import { writeDeferredLifeDraftCache } from "./lib/lifeops-deferred-draft.js";
@@ -70,16 +73,6 @@ afterAll(async () => {
   vi.unstubAllEnvs();
   vi.useRealTimers();
 });
-
-function ownerMessage(text: string): Memory {
-  return {
-    id: crypto.randomUUID() as UUID,
-    agentId: fixture.runtime.agentId,
-    entityId: service.ownerEntityId() as UUID,
-    roomId,
-    content: { text, source: "client_chat" },
-  } as Memory;
-}
 
 async function invoke(
   params: Record<string, unknown>,
@@ -160,7 +153,7 @@ it("moves an evening one-off to the planner's 9:15 PM over the extractor's 09:15
       target: CAR,
       details: { time: "9:15 PM today (October 13, 2026)", recurrence: "none" },
     },
-    ownerMessage("actually move the car reminder to 9:15"),
+    ownerMessage(service, "actually move the car reminder to 9:15", roomId),
   );
   expect(result.success, JSON.stringify(result)).toBe(true);
   expect(useModel).toHaveBeenCalledOnce();
@@ -186,7 +179,7 @@ it.each([
   extractorReturns("09:15");
   const result = await invoke(
     { action: "update", target: CAR },
-    ownerMessage(text),
+    ownerMessage(service, text, roomId),
   );
   expect(result.success, JSON.stringify(result)).toBe(true);
   expect(
@@ -203,7 +196,7 @@ it("reads a bare 9:15 said at 7 AM as 9:15 that morning", async () => {
   extractorReturns("09:15");
   const result = await invoke(
     { action: "update", target: CAR },
-    ownerMessage("move the car reminder to 9:15"),
+    ownerMessage(service, "move the car reminder to 9:15", roomId),
   );
   expect(result.success, JSON.stringify(result)).toBe(true);
   expect(
@@ -216,7 +209,7 @@ it("refuses to move a one-off to an explicit time that has already passed", asyn
   extractorReturns("09:15");
   const result = await invoke(
     { action: "update", target: CAR },
-    ownerMessage("move the car reminder to 9:15am"),
+    ownerMessage(service, "move the car reminder to 9:15am", roomId),
   );
   expect(result.success).toBe(false);
   expect(result.text).toContain("9:15am already passed today");
@@ -272,7 +265,7 @@ it.each<[string, LifeOpsCadence, LifeOpsWindowPolicy | undefined, object]>([
     extractorReturns("09:00");
     const result = await invoke(
       { action: "update", target: "Take vitamins" },
-      ownerMessage("move my 9pm vitamins reminder to 9"),
+      ownerMessage(service, "move my 9pm vitamins reminder to 9", roomId),
     );
     expect(result.success, JSON.stringify(result)).toBe(true);
     expect(
@@ -361,7 +354,10 @@ it.each([
 ])("%s", async (_case, now, text, fields, dueAt) => {
   vi.setSystemTime(new Date(now));
   const useModel = vi.spyOn(fixture.runtime, "useModel");
-  const result = await invoke(reminderPlan(fields), ownerMessage(text));
+  const result = await invoke(
+    reminderPlan(fields),
+    ownerMessage(service, text, roomId),
+  );
   expect(result.success, JSON.stringify(result)).toBe(true);
   expect(useModel).not.toHaveBeenCalled();
   expect(await savedDueAts()).toEqual([dueAt]);
@@ -374,7 +370,11 @@ it("takes the planner's details time when its create plan has none", async () =>
       ...reminderPlan({ title: "Water the plants", dueInDays: 1 }),
       details: { timeOfDay: "10:00" },
     },
-    ownerMessage("remind me tomorrow at 10am to water the plants"),
+    ownerMessage(
+      service,
+      "remind me tomorrow at 10am to water the plants",
+      roomId,
+    ),
   );
   expect(result.success, JSON.stringify(result)).toBe(true);
   expect(await savedDueAts()).toEqual(["2026-10-14T17:00:00.000Z"]);
@@ -382,7 +382,9 @@ it("takes the planner's details time when its create plan has none", async () =>
 
 it("saves a new reminder without asking a model about an expired draft", async () => {
   const message = ownerMessage(
+    service,
     "ok, remind me tomorrow at 10am to check the fern",
+    roomId,
   );
   await writeDeferredLifeDraftCache(fixture.runtime, message, {
     intent: "remind me tomorrow at 10am to water the plants",
@@ -417,7 +419,7 @@ async function roomWithHistory(planned: boolean): Promise<State> {
   for (let index = 0; index < 30; index++)
     await fixture.runtime.createMemory(
       {
-        ...ownerMessage(`${OLD_ROW} ${index}`),
+        ...ownerMessage(service, `${OLD_ROW} ${index}`, roomId),
         createdAt: Date.parse(EVENING) - 60 * 60_000 + index,
       },
       "messages",
@@ -453,7 +455,7 @@ it("routes a request with no operation on the planner's selection, not the room 
   // Owner surfaces always pass an operation; only a direct call routes.
   await runLifeOperationHandler(
     fixture.runtime,
-    ownerMessage("and one for the fern"),
+    ownerMessage(service, "and one for the fern", roomId),
     state,
     { parameters: {} },
   );
@@ -469,7 +471,7 @@ it.each([
   ["the whole room outside a planned action", false],
 ])("classifies a follow-up to a live draft from %s", async (_case, planned) => {
   const state = await roomWithHistory(planned);
-  const message = ownerMessage("yes save it but at 9pm");
+  const message = ownerMessage(service, "yes save it but at 9pm", roomId);
   await writeDeferredLifeDraftCache(fixture.runtime, message, {
     intent: "remind me today at 9:15 to call the dentist back",
     operation: "create_definition",
@@ -515,7 +517,11 @@ it("reads a stated time the planner's one-off plan left out", async () => {
   );
   const result = await invoke(
     reminderPlan({ title: "Water the plants", dueInDays: 1 }),
-    ownerMessage("remind me tomorrow at 10am to water the plants"),
+    ownerMessage(
+      service,
+      "remind me tomorrow at 10am to water the plants",
+      roomId,
+    ),
   );
   expect(result.success, JSON.stringify(result)).toBe(true);
   expect(useModel).toHaveBeenCalledOnce();

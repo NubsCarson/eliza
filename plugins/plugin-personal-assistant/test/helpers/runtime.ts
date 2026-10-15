@@ -4,7 +4,7 @@
  * host closely enough that passive services cannot degrade while tests appear healthy.
  */
 
-import { ModelType, type Plugin } from "@elizaos/core";
+import { type Memory, ModelType, type Plugin, type UUID } from "@elizaos/core";
 import {
   KnowledgeGraphService,
   knowledgeGraphSchema,
@@ -158,7 +158,6 @@ export function seedOwnerReminder(
 ) {
   return service.createDefinition({
     title,
-    description: "Original reminder description",
     kind: "habit",
     timezone: "UTC",
     priority: 3,
@@ -174,4 +173,19 @@ export function seedOwnerReminder(
       steps: [{ channel: "in_app", offsetMinutes: 0, label: "Notify" }],
     },
   });
+}
+
+/** A client-chat message from the service's owner. */
+export function ownerMessage(
+  service: LifeOpsService,
+  text: string,
+  roomId = crypto.randomUUID() as UUID,
+): Memory {
+  return {
+    id: crypto.randomUUID() as UUID,
+    agentId: service.agentId() as UUID,
+    entityId: service.ownerEntityId() as UUID,
+    roomId,
+    content: { text, source: "client_chat" },
+  };
 }
