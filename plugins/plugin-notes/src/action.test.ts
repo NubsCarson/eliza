@@ -2511,8 +2511,6 @@ describe("field patch literal alternative", () => {
     expect(service.getNote(note.id)).toEqual(before);
   });
 
-  // Live 2026-10-13: the planner held only the NOTES umbrella and sent a
-  // literal edit as {action: "patch", noteId, textEdit}.
   it("applies an umbrella patch that names its note by noteId with a literal textEdit", async () => {
     const runtime = await executorHarness();
     const service = getNotesService(runtime);
