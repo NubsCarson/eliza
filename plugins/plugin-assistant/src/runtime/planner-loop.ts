@@ -2897,18 +2897,11 @@ async function runPlannerLoopIterations(
     if (
       latestResult?.success === false &&
       !isDiscoveryActionName(toolCall.name) &&
-      // A rejected failure receipt proves nothing ran, like having no receipt.
-      (latestResult.effectReceipts ?? []).every(
-        (receipt) =>
-          receipt.outcome === "failed" &&
-          receipt.failure.acceptance === "rejected",
-      ) &&
       !hasExecutionPrerequisite(latestResult) &&
-      ((latestResult.failureProvenance?.retryable === true &&
-        latestResult.data?.acceptance === "rejected" &&
-        latestResult.data?.executionStatus === "not_started") ||
-        Array.isArray(latestResult.data?.parameterErrors) ||
-        latestResult.data?.coachingFailure === true)
+      (rejectedBeforeExecution(latestResult) ||
+        (hasOnlyRejectedReceipts(latestResult) &&
+          (Array.isArray(latestResult.data?.parameterErrors) ||
+            latestResult.data?.coachingFailure === true)))
     ) {
       // Nothing ran, so the model repairs the recorded rejection without a
       // replay or an evaluator call; discovery failures keep their policy above.
@@ -6856,13 +6849,7 @@ function latestUnresolvedFailedNonTerminalToolStep(
     // Typed retryable validation rejections prove no operation started. Like
     // read-before-write coaching, they remain full evidence for replanning but
     // cannot turn a later verified completed outcome into a failed mutation.
-    if (
-      step.result.success === false &&
-      step.result.failureProvenance?.retryable === true &&
-      step.result.data?.acceptance === "rejected" &&
-      step.result.data?.executionStatus === "not_started" &&
-      !step.result.effectReceipts?.length
-    ) {
+    if (step.result.success === false && rejectedBeforeExecution(step.result)) {
       continue;
     }
     const operationKey = plannerToolOperationKey(step.toolCall, step.result);
@@ -9255,6 +9242,24 @@ function hasAwaitingDeviceExecutionMarker(
     result?.data?.awaitingDeviceExecution === true ||
     (result !== undefined &&
       plannerResultValues(result)?.awaitingDeviceExecution === true)
+  );
+}
+
+/** A rejected failure receipt proves nothing ran, like having no receipt. */
+function hasOnlyRejectedReceipts(result: PlannerToolResult): boolean {
+  return (result.effectReceipts ?? []).every(
+    (receipt) =>
+      receipt.outcome === "failed" && receipt.failure.acceptance === "rejected",
+  );
+}
+
+/** A typed retryable validation rejection: no operation started. */
+function rejectedBeforeExecution(result: PlannerToolResult): boolean {
+  return (
+    result.failureProvenance?.retryable === true &&
+    result.data?.acceptance === "rejected" &&
+    result.data?.executionStatus === "not_started" &&
+    hasOnlyRejectedReceipts(result)
   );
 }
 

@@ -16,6 +16,7 @@ import {
   type TrajectoryRecorder,
 } from "@elizaos/core";
 import { describe, expect, it, vi } from "vitest";
+import { rejectedReceipt } from "./__tests__/planner-fixtures";
 import { runEvaluator } from "./evaluator.ts";
 import {
   partitionRedundantSucceededCalls,
@@ -36,6 +37,72 @@ const receipt: EffectReceipt = {
     committedAt: "2026-09-24T00:00:00.000Z",
   },
 };
+
+const rejectedCommand = rejectedReceipt(
+  "terminal.run",
+  { kind: "terminal.command", id: "rejected-command" },
+  "TERMINAL_COMMAND_SINGLE_LINE_REQUIRED",
+);
+
+const typedRejection: Partial<PlannerToolResult> = {
+  failureProvenance: {
+    kind: "handler_error",
+    boundary: "handler",
+    code: "TERMINAL_COMMAND_SINGLE_LINE_REQUIRED",
+    retryable: true,
+  },
+  data: { acceptance: "rejected", executionStatus: "not_started" },
+};
+
+/** Runs a rejected multiline command, then the planner's corrected one. */
+async function repairRejectedCommand(rejection: Partial<PlannerToolResult>) {
+  let rounds = 0;
+  const executed: string[] = [];
+  const result = await runPlannerLoop({
+    codingMode: false,
+    context: { id: "rejected-command" },
+    runtime: {
+      useModel: async () => {
+        if (++rounds > 2)
+          return {
+            text: JSON.stringify({
+              decision: "FINISH",
+              success: false,
+              thought:
+                "Rejected attempt retained; corrected command completed.",
+              messageToUser: "The corrected command completed.",
+            }),
+          };
+        return {
+          text: "",
+          toolCalls: [
+            {
+              id: `repair-${rounds}`,
+              name: "TERMINAL_SHELL",
+              arguments: {
+                command:
+                  rounds === 1 ? "invalid multiline" : "corrected single line",
+                eliza_turn_scope: "more_work_pending",
+              },
+            },
+          ],
+        };
+      },
+    },
+    executeToolCall: async (call) => {
+      if (executed.length === 1) expect(rounds).toBe(2);
+      executed.push(String(call.params?.command));
+      return rounds === 1
+        ? {
+            success: false,
+            text: "Command must be a single line",
+            ...rejection,
+          }
+        : { success: true, text: "Created and verified", continueChain: false };
+    },
+  });
+  return { executed, result };
+}
 
 function harness(
   total: number,
@@ -1238,89 +1305,13 @@ describe("long progressive planner trajectories", () => {
   );
 
   it.each([
-    {
-      failureProvenance: {
-        kind: "handler_error",
-        boundary: "handler",
-        code: "TERMINAL_COMMAND_SINGLE_LINE_REQUIRED",
-        retryable: true,
-      },
-      data: { acceptance: "rejected", executionStatus: "not_started" },
-    },
+    typedRejection,
     { data: { parameterErrors: ["command must be a single line"] } },
-    {
-      data: { coachingFailure: true },
-      effectReceipts: [
-        {
-          receiptId: "rejected-command",
-          operation: "terminal.run",
-          resource: { kind: "terminal.command", id: "rejected-command" },
-          artifacts: [],
-          idempotency: { key: null, replayed: false },
-          observedAt: "2026-10-10T00:00:00.000Z",
-          outcome: "failed",
-          failure: {
-            code: "TERMINAL_COMMAND_SINGLE_LINE_REQUIRED",
-            retryable: false,
-            acceptance: "rejected",
-          },
-        },
-      ],
-    },
-  ] as const)(
+    { data: { coachingFailure: true }, effectReceipts: [rejectedCommand] },
+  ])(
     "repairs a pre-execution rejection before evaluating completion (%o)",
     async (rejection) => {
-      let rounds = 0;
-      const executed: string[] = [];
-      const result = await runPlannerLoop({
-        codingMode: false,
-        context: { id: "rejected-command" },
-        runtime: {
-          useModel: async () => {
-            if (++rounds > 2)
-              return {
-                text: JSON.stringify({
-                  decision: "FINISH",
-                  success: false,
-                  thought:
-                    "Rejected attempt retained; corrected command completed.",
-                  messageToUser: "The corrected command completed.",
-                }),
-              };
-            return {
-              text: "",
-              toolCalls: [
-                {
-                  id: `repair-${rounds}`,
-                  name: "TERMINAL_SHELL",
-                  arguments: {
-                    command:
-                      rounds === 1
-                        ? "invalid multiline"
-                        : "corrected single line",
-                    eliza_turn_scope: "more_work_pending",
-                  },
-                },
-              ],
-            };
-          },
-        },
-        executeToolCall: async (call) => {
-          if (executed.length === 1) expect(rounds).toBe(2);
-          executed.push(String(call.params?.command));
-          return rounds === 1
-            ? {
-                success: false,
-                text: "Command must be a single line",
-                ...rejection,
-              }
-            : {
-                success: true,
-                text: "Created and verified",
-                continueChain: false,
-              };
-        },
-      });
+      const { executed, result } = await repairRejectedCommand(rejection);
       expect(executed).toEqual(["invalid multiline", "corrected single line"]);
       expect(
         result.trajectory.steps.some(
@@ -1329,6 +1320,15 @@ describe("long progressive planner trajectories", () => {
       ).toBe(true);
     },
   );
+
+  it("keeps a typed rejection with a rejected receipt from failing the corrected turn", async () => {
+    const { executed, result } = await repairRejectedCommand({
+      ...typedRejection,
+      effectReceipts: [rejectedCommand],
+    });
+    expect(executed).toEqual(["invalid multiline", "corrected single line"]);
+    expect(result.finalMessage).toBe("Created and verified");
+  });
 
   it("replans after a failed prerequisite without running its dependent queued write", async () => {
     let round = 0;
