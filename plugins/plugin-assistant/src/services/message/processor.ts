@@ -612,8 +612,9 @@ export class MessageProcessor {
       getTrajectoryContext()?.userRole ??
       (await resolveStage1SenderRole(runtime, message));
     // Only a delivery regrounded before Stage 1 publishes its own capture
-    // reads this view, so it is captured on first use from a snapshot of its
-    // inputs.
+    // reads this view, so it is captured on first use from shallow copies of
+    // the message and state that Stage 1's top-level reassignments do not
+    // reach.
     const recoveryMessage = { ...message, content: { ...message.content } };
     const recoveryState = { ...state };
     let originalReplyRecovery: Promise<MessageReplyRecoveryContext> | undefined;
