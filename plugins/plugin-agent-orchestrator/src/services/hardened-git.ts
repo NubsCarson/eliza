@@ -55,8 +55,8 @@ export function hardenedGitSpawn(
     GIT_ALLOW_PROTOCOL: GIT_ALLOWED_PROTOCOLS,
     GIT_NO_LAZY_FETCH: "1",
   };
-  // Capture owns selector semantics; inherited Git modes must not reinterpret
-  // literal names or disable the explicit exclusion of descendant paths.
+  // Callers pass literal pathspecs; inherited GIT_*_PATHSPECS modes must not
+  // reinterpret them.
   delete env.GIT_LITERAL_PATHSPECS;
   delete env.GIT_GLOB_PATHSPECS;
   delete env.GIT_NOGLOB_PATHSPECS;

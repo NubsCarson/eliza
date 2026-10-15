@@ -5272,9 +5272,9 @@ async function settleTasksOperation(args: {
       args.result.success &&
       receipt.outcome === "applied");
   const {
-    userFacingText: _readUserFacingText,
-    verifiedUserFacing: _readVerifiedUserFacing,
-    turnComplete: _readTurnComplete,
+    userFacingText: _userFacingText,
+    verifiedUserFacing: _verifiedUserFacing,
+    turnComplete: _turnComplete,
     ...plannerOnlyResult
   } = args.result;
   let result = plannerOnly ? plannerOnlyResult : args.result;
