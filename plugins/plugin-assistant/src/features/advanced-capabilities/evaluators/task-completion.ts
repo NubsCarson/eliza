@@ -15,6 +15,9 @@ export interface TaskCompletionAssessment {
   messageId?: UUID;
 }
 
+/** The verdict cached per message; the model's reason prose is not retained. */
+export type TaskCompletionVerdict = Omit<TaskCompletionAssessment, "reason">;
+
 export function getTaskCompletionCacheKey(messageId: UUID): string {
   return `reflection-task-completion:${messageId}`;
 }

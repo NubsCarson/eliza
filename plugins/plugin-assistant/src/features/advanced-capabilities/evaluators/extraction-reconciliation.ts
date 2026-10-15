@@ -15,7 +15,7 @@ import {
 import type { RelationshipsService } from "../../../services/relationships.ts";
 import {
   getTaskCompletionCacheKey,
-  type TaskCompletionAssessment,
+  type TaskCompletionVerdict,
 } from "./task-completion.ts";
 
 /** Invalidate only this agent's derived assessments in the changed room. The
@@ -78,9 +78,9 @@ export async function reconcileSuccessEvidence({
         reprocess.add(id);
     if (typeof metadata.messageId === "string") {
       const key = getTaskCompletionCacheKey(metadata.messageId as UUID);
-      const cached = await runtime.getCache<TaskCompletionAssessment>(key);
-      // Another batch may already have replaced the message's assessment.
-      // The row stores no reason prose; evaluatedAt identifies the assessment.
+      const cached = await runtime.getCache<TaskCompletionVerdict>(key);
+      // Another batch may already have replaced the message's assessment;
+      // evaluatedAt identifies the assessment.
       if (
         cached?.source === "reflection" &&
         cached.evaluatedAt === metadata.evaluatedAt &&

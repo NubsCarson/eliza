@@ -97,6 +97,7 @@ import {
   formatTaskCompletionStatus,
   getTaskCompletionCacheKey,
   type TaskCompletionAssessment,
+  type TaskCompletionVerdict,
 } from "./task-completion.ts";
 
 // Exported fact-store tuning shared with the preference evaluator
@@ -1384,10 +1385,7 @@ function normalizeTaskCompletion(
   };
 }
 
-/** The stored row keeps the verdict and its sources, not the model's reason
- * prose: that prose restates what the user said, and MEMORY_DELETE removes
- * only the fact itself. The reason remains in this message's completion cache
- * and the evaluator trajectory. */
+/** The stored row and cache keep the verdict, not the model's reason prose, so a later MEMORY_DELETE leaves nothing to recall. */
 async function storeTaskCompletionReflection(
   runtime: IAgentRuntime,
   message: Memory,
@@ -1427,9 +1425,15 @@ async function storeTaskCompletionReflection(
   else await runtime.createMemory(reflection, "memories");
 
   if (message.id) {
-    await runtime.setCache<TaskCompletionAssessment>(
+    await runtime.setCache<TaskCompletionVerdict>(
       getTaskCompletionCacheKey(message.id),
-      taskCompletion,
+      {
+        assessed: taskCompletion.assessed,
+        completed: taskCompletion.completed,
+        source: taskCompletion.source,
+        evaluatedAt: taskCompletion.evaluatedAt,
+        messageId: taskCompletion.messageId,
+      },
     );
   }
 }

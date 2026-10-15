@@ -742,8 +742,10 @@ describe("incremental extractor evidence", () => {
       extractionEvidenceIds: ["success:recall"],
       extractionSourceRevisions: { [MESSAGE]: "revision1" },
     });
-    // A later forget deletes the fact; no stored reflection may keep its value.
-    expect(JSON.stringify(reflection)).not.toContain("keemun");
+    const cached = await runtime.getCache(getTaskCompletionCacheKey(MESSAGE));
+    expect(cached).toMatchObject({ assessed: true, completed: true });
+    // A later forget deletes the fact; neither the row nor the cache may keep its value.
+    expect(JSON.stringify([reflection, cached])).not.toContain("keemun");
   });
 
   it("retires an edited completion and its cache while retaining originals and other derived records", async () => {
@@ -830,7 +832,6 @@ describe("incremental extractor evidence", () => {
       source: "reflection",
       evaluatedAt: Date.now() + 1000,
       completed: false,
-      reason: "New",
       assessed: true,
     };
     await runtime.setCache(key, newer);

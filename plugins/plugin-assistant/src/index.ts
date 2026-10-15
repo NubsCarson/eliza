@@ -93,6 +93,7 @@ export { reflectionItems } from "./features/advanced-capabilities/evaluators/ref
 export {
   getTaskCompletionCacheKey,
   type TaskCompletionAssessment,
+  type TaskCompletionVerdict,
 } from "./features/advanced-capabilities/evaluators/task-completion.ts";
 export {
   buildFactKeywordsForStorage,

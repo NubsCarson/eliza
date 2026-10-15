@@ -28,7 +28,7 @@ import {
   getTaskCompletionCacheKey,
   RelationshipsService,
   reflectionItems,
-  type TaskCompletionAssessment,
+  type TaskCompletionVerdict,
 } from "@elizaos/plugin-assistant";
 import { createTestRuntime } from "@elizaos/testing/runtime";
 import { z } from "zod";
@@ -216,7 +216,7 @@ export async function readSemanticEffects(
         ].map((id) => relationships.getEntityIdentities(id as UUID)),
       ).then((rows) => rows.flat()),
       runtime.getRelationships({ entityIds: [fixture.entityId as UUID] }),
-      runtime.getCache<TaskCompletionAssessment>(
+      runtime.getCache<TaskCompletionVerdict>(
         getTaskCompletionCacheKey(fixture.messageId as UUID),
       ),
     ]);
@@ -382,8 +382,7 @@ export function assertSemanticEffects(
   if (
     !effects.completion?.assessed ||
     effects.completion.completed !== fixture.completed ||
-    effects.completion.messageId !== fixture.messageId ||
-    !effects.completion.reason.trim()
+    effects.completion.messageId !== fixture.messageId
   )
     throw new Error(
       `${fixture.id}: task completion cache disagrees with fixture`,
