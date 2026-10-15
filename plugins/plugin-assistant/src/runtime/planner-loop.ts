@@ -2805,6 +2805,34 @@ async function runPlannerLoopIterations(
     if (codingDrainQueue && latestResult?.success === true) {
       consecutiveCodingTerminalContinuations = 0;
     }
+    if (isDiscoveryActionName(toolCall.name)) {
+      // Discovery spends no tool-call budget, so a planner that keeps
+      // describing families it never uses runs to the prompt-token budget
+      // (live: six DISCOVER_ACTIONS rounds in one 174K-token group turn). Past
+      // the unavailable-tool retry bound of discovery calls since the last
+      // domain tool, answer from what the turn already has.
+      let discoveryRun = 0;
+      const steps = [...trajectory.archivedSteps, ...trajectory.steps];
+      for (let index = steps.length - 1; index >= 0; index--) {
+        const name = steps[index].toolCall?.name;
+        if (name === undefined || isTerminalToolCall({ name })) continue;
+        if (!isDiscoveryActionName(name)) break;
+        discoveryRun++;
+      }
+      if (discoveryRun > config.maxUnavailableToolCallRetries) {
+        return finishWithForcedSynthesis({
+          loop: params,
+          config,
+          trajectory,
+          iteration,
+          onUsage: observePlannerUsage,
+          instruction:
+            "Tool discovery for this turn has reached its limit. Do not call any tool. " +
+            "Answer the user now from the results already in this trajectory; if the " +
+            "capability the request needs was not available, say so plainly.",
+        });
+      }
+    }
     if (
       isDiscoveryActionName(toolCall.name) &&
       latestResult?.success === true &&

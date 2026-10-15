@@ -16,7 +16,10 @@ export interface ChainingLoopConfig {
 	maxRepeatedFailures: number;
 	/** Maximum planner misses when Stage 1 requires a tool before failing fast. */
 	maxRequiredToolMisses: number;
-	/** Maximum planner retries after it calls only tools unavailable this turn. */
+	/**
+	 * Maximum planner retries after it calls only tools unavailable this turn,
+	 * and of consecutive discovery calls with no domain tool between them.
+	 */
 	maxUnavailableToolCallRetries: number;
 	/** Maximum terminal-only planner turns that still evaluate to CONTINUE. */
 	maxTerminalOnlyContinuations: number;

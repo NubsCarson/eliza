@@ -269,3 +269,227 @@ describe("discovery denial through planner settlement", () => {
     },
   );
 });
+
+describe("consecutive discovery limit", () => {
+  const SYNTHESIZED = "I could not find a tool for that request.";
+  const READ_REPLY = "The page title is Example Domain.";
+  const discover = (names: string[], mode = "describe") =>
+    ({
+      name: "DISCOVER_ACTIONS",
+      arguments: { names, mode, eliza_turn_scope: "more_work_pending" },
+    }) as const;
+  const readPage = {
+    name: "READ_PAGE",
+    arguments: { eliza_turn_scope: "more_work_pending" },
+  } as const;
+  const reply = {
+    name: "REPLY",
+    arguments: { text: READ_REPLY, eliza_turn_scope: "final" },
+  } as const;
+
+  // Real discovery and execution; only the planner and evaluator are scripted.
+  // A planner call without tools is the forced synthesis.
+  async function runScriptedTurn(
+    script: ReadonlyArray<{ name: string; arguments: object }>,
+  ) {
+    const runtime = createSQLiteTestRuntime({
+      character: { name: "Discovery limit", bio: "Test" },
+      logLevel: "fatal",
+    });
+    await runtime.initialize();
+    try {
+      const message: Memory = {
+        id: randomUUID(),
+        agentId: runtime.agentId,
+        entityId: randomUUID(),
+        roomId: randomUUID(),
+        content: { text: "Read the page title.", source: "client_chat" },
+      };
+      await runtime.ensureConnection({
+        entityId: message.entityId,
+        roomId: message.roomId,
+        worldId: randomUUID(),
+        source: "client_chat",
+        type: "DM",
+      });
+      const context: ContextObject = {
+        id: "discovery-limit",
+        events: [
+          {
+            id: message.id,
+            type: "message",
+            source: "user",
+            createdAt: 1,
+            message: { role: "user", content: message.content.text },
+          },
+        ],
+      };
+      let reads = 0;
+      const read: Action = {
+        name: "READ_PAGE",
+        description: "Read the page title without changing records.",
+        parameters: [],
+        validate: async () => true,
+        handler: async () => {
+          reads++;
+          return {
+            success: true,
+            transcriptVisibility: "internal",
+            modelReplyRequired: true,
+            data: { readOnlyOperation: true, title: "Example Domain" },
+          };
+        },
+      };
+      const write: Action = {
+        name: "WRITE_RECORD",
+        description: "Update the requested record.",
+        parameters: [],
+        validate: async () => true,
+        handler: async () => ({ success: true }),
+      };
+      const discovery = createPlannerToolDiscoveryAction(
+        [read, write],
+        () => {},
+      );
+      const tools = [
+        ...CORE_PLANNER_TERMINALS,
+        ...buildPlannerToolsFromActions([discovery, read]),
+      ];
+      let planIndex = 0;
+      let syntheses = 0;
+      const plannerRuntime: PlannerRuntime = {
+        useModel: async (type, input) => {
+          const { tools: offered } = input as { tools?: unknown[] };
+          if (type === ModelType.ACTION_PLANNER && !offered?.length) {
+            syntheses++;
+            return JSON.stringify({
+              toolCalls: [],
+              messageToUser: SYNTHESIZED,
+              completed: true,
+            });
+          }
+          if (type === ModelType.ACTION_PLANNER) {
+            const next = script[planIndex];
+            if (!next) throw new Error("Unexpected extra planner call");
+            planIndex++;
+            return {
+              text: "",
+              toolCalls: [{ id: `call-${planIndex}`, ...next }],
+            };
+          }
+          if (type === ModelType.RESPONSE_HANDLER) {
+            return JSON.stringify(
+              planIndex < script.length
+                ? {
+                    thought: "More scripted work remains.",
+                    decision: "CONTINUE",
+                    success: false,
+                  }
+                : {
+                    thought: "The page read supports this answer.",
+                    decision: "FINISH",
+                    success: true,
+                    messageToUser: READ_REPLY,
+                  },
+            );
+          }
+          throw new Error(`Unexpected model call ${type}`);
+        },
+      };
+      const result = await runPlannerLoop({
+        runtime: plannerRuntime,
+        context,
+        config: { maxIterations: 12 },
+        tools,
+        executeToolCall: (toolCall) =>
+          executeV5PlannedToolCall({
+            runtime,
+            plannerRuntime,
+            plannerContext: context,
+            toolCall,
+            executorCtx: {
+              message,
+              state: { values: {}, data: {}, text: "" },
+              userRoles: ["USER"],
+              activeContexts: ["general"],
+            },
+            executorOptions: { actions: [discovery, read, write] },
+          }),
+      });
+      const executed = [
+        ...result.trajectory.archivedSteps,
+        ...result.trajectory.steps,
+      ].flatMap((step) => (step.toolCall ? [step] : []));
+      return { result, executed, planIndex, syntheses, reads };
+    } finally {
+      await runtime.stop();
+      await runtime.close();
+    }
+  }
+
+  it("answers after the fourth consecutive discovery call instead of a fifth", async () => {
+    const { result, executed, planIndex, syntheses } = await runScriptedTurn([
+      discover(["READ_PAGE"]),
+      discover(["WRITE_RECORD"]),
+      discover(["UNKNOWN_FAMILY"]),
+      discover(["READ_PAGE", "WRITE_RECORD"]),
+      discover(["WRITE_RECORD", "READ_PAGE"]),
+      reply,
+    ]);
+    expect(executed.map((step) => step.toolCall?.name)).toEqual([
+      "DISCOVER_ACTIONS",
+      "DISCOVER_ACTIONS",
+      "DISCOVER_ACTIONS",
+      "DISCOVER_ACTIONS",
+    ]);
+    expect(executed[2].result).toMatchObject({
+      success: false,
+      data: { readOnlyOperation: true },
+    });
+    expect(planIndex).toBe(4);
+    expect(syntheses).toBe(1);
+    expect(result.finalMessage).toBe(SYNTHESIZED);
+  });
+
+  it("leaves describe, load, a domain read and a final reply unaffected", async () => {
+    const { result, executed, syntheses, reads } = await runScriptedTurn([
+      discover(["READ_PAGE"]),
+      discover(["READ_PAGE"], "load"),
+      readPage,
+      reply,
+    ]);
+    expect(executed.map((step) => step.toolCall?.name)).toEqual([
+      "DISCOVER_ACTIONS",
+      "DISCOVER_ACTIONS",
+      "READ_PAGE",
+    ]);
+    expect(reads).toBe(1);
+    expect(syntheses).toBe(0);
+    expect(result.finalMessage).toBe(READ_REPLY);
+  });
+
+  it("starts the count again after a domain tool runs", async () => {
+    const { result, executed, syntheses, reads } = await runScriptedTurn([
+      discover(["READ_PAGE"]),
+      discover(["WRITE_RECORD"]),
+      discover(["READ_PAGE", "WRITE_RECORD"]),
+      readPage,
+      discover(["WRITE_RECORD", "READ_PAGE"]),
+      discover(["READ_PAGE"], "load"),
+      discover(["WRITE_RECORD"], "load"),
+      reply,
+    ]);
+    expect(executed.map((step) => step.toolCall?.name)).toEqual([
+      "DISCOVER_ACTIONS",
+      "DISCOVER_ACTIONS",
+      "DISCOVER_ACTIONS",
+      "READ_PAGE",
+      "DISCOVER_ACTIONS",
+      "DISCOVER_ACTIONS",
+      "DISCOVER_ACTIONS",
+    ]);
+    expect(reads).toBe(1);
+    expect(syntheses).toBe(0);
+    expect(result.finalMessage).toBe(READ_REPLY);
+  });
+});
