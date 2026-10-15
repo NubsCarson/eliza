@@ -3827,8 +3827,7 @@ function subPlannerParentAction(context: ContextObject): string | undefined {
  * and for sub-planner scoping (parent-action narrowing).
  */
 function collectExposedTools(context: ContextObject): ContextObjectTool[] {
-  const parentAction = subPlannerParentAction(context) ?? "";
-  const inSubPlanner = parentAction.length > 0;
+  const parentAction = subPlannerParentAction(context);
   const tools: ContextObjectTool[] = [];
   const seen = new Set<string>();
 
@@ -3840,14 +3839,14 @@ function collectExposedTools(context: ContextObject): ContextObjectTool[] {
     if (!tool.name) {
       continue;
     }
-    const parentMatches =
-      typeof tool.metadata?.parentAction === "string" &&
-      tool.metadata.parentAction === parentAction;
-    if (inSubPlanner) {
-      if (event.source !== "sub-planner" && !parentMatches) {
+    if (parentAction === undefined) {
+      if (event.source === "sub-planner") {
         continue;
       }
-    } else if (event.source === "sub-planner" || parentMatches) {
+    } else if (
+      event.source !== "sub-planner" &&
+      tool.metadata?.parentAction !== parentAction
+    ) {
       continue;
     }
     const key = normalizePlannerToolName(tool.name);
