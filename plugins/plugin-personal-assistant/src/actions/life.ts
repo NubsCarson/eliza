@@ -2583,6 +2583,8 @@ function extractExplicitDailySlots(intent: string): LifeOpsDailySlot[] {
   return slots.sort((left, right) => left.minuteOfDay - right.minuteOfDay);
 }
 
+const HALF_DAY_MINUTES = 12 * 60;
+
 /**
  * The clock minutes a request sets, best first; empty when no reading parses.
  * The first parseable reading (a planner or extractor value) wins unless a
@@ -2605,7 +2607,11 @@ function resolveRequestedClock(
     if (minuteOfDay === null) continue;
     const owned =
       stated.find((slot) => slot.minuteOfDay === minuteOfDay) ??
-      stated.find((slot) => slot.minuteOfDay % 720 === minuteOfDay % 720);
+      stated.find(
+        (slot) =>
+          slot.minuteOfDay % HALF_DAY_MINUTES ===
+          minuteOfDay % HALF_DAY_MINUTES,
+      );
     if (owned) return [owned.minuteOfDay];
     const hour = Math.floor(minuteOfDay / 60);
     return meridiem.length === 0 &&
@@ -2613,10 +2619,36 @@ function resolveRequestedClock(
       hour >= 1 &&
       hour <= 11 &&
       !windows.includes("morning")
-      ? [minuteOfDay, minuteOfDay + 720]
+      ? [minuteOfDay, minuteOfDay + HALF_DAY_MINUTES]
       : [minuteOfDay];
   }
   return [];
+}
+
+/** The one-off dueAt of the first requested clock minute (best first) that resolves. */
+function firstUpcomingOnceDueAt(
+  selectors: Pick<
+    Parameters<typeof resolveOnceDueAt>[0],
+    "dueDate" | "dueInDays" | "dueWeekday" | "dueInMinutes"
+  >,
+  minutes: number[],
+  now: Date | undefined,
+  timeZone: string | undefined,
+): string | undefined {
+  const { dueDate, dueInDays, dueWeekday, dueInMinutes } = selectors;
+  return (minutes.length > 0 ? minutes : [null])
+    .map((minuteOfDay) =>
+      resolveOnceDueAt({
+        dueDate,
+        dueInDays,
+        dueWeekday,
+        dueInMinutes,
+        timeOfDayMinute: minuteOfDay,
+        now,
+        timeZone,
+      }),
+    )
+    .find((candidate) => candidate !== null);
 }
 
 function normalizeLifeWindows(
@@ -2893,19 +2925,12 @@ export function buildCadenceFromLlmParams(
       [params.timeOfDay],
       windows,
     );
-    const dueAt = (minutes.length > 0 ? minutes : [null])
-      .map((minuteOfDay) =>
-        resolveOnceDueAt({
-          dueDate: params.dueDate,
-          dueInDays: params.dueInDays,
-          dueWeekday: params.dueWeekday,
-          dueInMinutes: params.dueInMinutes,
-          timeOfDayMinute: minuteOfDay,
-          now: context?.now,
-          timeZone: effectiveTimeZone,
-        }),
-      )
-      .find((candidate) => candidate !== null);
+    const dueAt = firstUpcomingOnceDueAt(
+      params,
+      minutes,
+      context?.now,
+      effectiveTimeZone,
+    );
     // No resolvable time expression — never fabricate an immediate dueAt.
     return dueAt ? { cadence: { kind: "once", dueAt } } : null;
   }
@@ -3303,19 +3328,7 @@ export function buildCadenceFromUpdateFields(args: {
       update.dueWeekday !== null ||
       update.dueInMinutes !== null;
     if (hasDateMove) {
-      const dueAt = (minutes.length > 0 ? minutes : [null])
-        .map((minuteOfDay) =>
-          resolveOnceDueAt({
-            dueDate: update.dueDate,
-            dueInDays: update.dueInDays,
-            dueWeekday: update.dueWeekday,
-            dueInMinutes: update.dueInMinutes,
-            timeOfDayMinute: minuteOfDay,
-            now: args.now,
-            timeZone,
-          }),
-        )
-        .find((candidate) => candidate !== null);
+      const dueAt = firstUpcomingOnceDueAt(update, minutes, args.now, timeZone);
       // Unresolvable (e.g. a named date already in the past) — report
       // honestly rather than writing a bogus dueAt.
       return dueAt
@@ -4479,6 +4492,10 @@ async function lifeEffectReceiptForResult(args: {
         : "The operation only read, evaluated, clarified, or intentionally left state unchanged.",
   });
 }
+
+/** Titles whose bare clock time needs a timezone: travel crosses zones. */
+const TRAVEL_TITLE_RE =
+  /\b(?:landing|arrival|outbound|departure|flight|trip|travel)\b/i;
 
 async function runLifeOperationHandlerInner(
   runtime: IAgentRuntime,
@@ -6308,16 +6325,16 @@ async function runLifeOperationHandlerInner(
       if (!target && ambiguousCandidates.length === 0) {
         return targetNotFound("I could not find that item to update.");
       }
+      const needsZone =
+        requestedTime !== undefined && requestedTimeZone === null;
       if (!target)
-        return ambiguousCandidates.some((title) =>
-          /\b(?:landing|arrival|outbound|departure|flight|trip|travel)\b/i.test(
-            title,
-          ),
-        ) &&
-          requestedTime !== undefined &&
-          requestedTimeZone === null
-          ? ambiguousTarget(ambiguousCandidates, requestedTime)
-          : ambiguousTarget(ambiguousCandidates);
+        return ambiguousTarget(
+          ambiguousCandidates,
+          needsZone &&
+            ambiguousCandidates.some((title) => TRAVEL_TITLE_RE.test(title))
+            ? requestedTime
+            : undefined,
+        );
       if (archiveOnlyReminder) {
         const updated = await service.updateDefinition(target.definition.id, {
           ownership,
@@ -6350,13 +6367,7 @@ async function runLifeOperationHandlerInner(
           data: toActionData(updated),
         };
       }
-      if (
-        requestedTime !== undefined &&
-        requestedTimeZone === null &&
-        /\b(?:landing|arrival|outbound|departure|flight|trip|travel)\b/i.test(
-          target.definition.title,
-        )
-      ) {
+      if (needsZone && TRAVEL_TITLE_RE.test(target.definition.title)) {
         return {
           success: false,
           text: `Which timezone should I use for ${requestedTime} on "${target.definition.title}"?`,
