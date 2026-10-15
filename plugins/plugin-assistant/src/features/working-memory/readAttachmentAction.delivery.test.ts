@@ -71,6 +71,7 @@ function makeRuntime(params: {
     getRoom: async () => null,
     getWorld: async () => null,
     getService: () => null,
+    getModel: () => undefined,
     getSetting: (key: string) =>
       key === "CLIPBOARD_BASE_PATH" ? clipboardDir : undefined,
     reportError: () => {},
@@ -351,6 +352,28 @@ describe("ATTACHMENT read delivery selection", () => {
     expect(
       (result?.promptData as { readViews?: unknown[] } | undefined)?.readViews,
     ).toHaveLength(1);
+  });
+
+  it("reports speech-to-text as not enabled for a video when no TRANSCRIPTION handler is registered", async () => {
+    const { calls, callbackTexts } = await runRead({
+      modelResponse: SUMMARY,
+      text: "what does the video say?",
+      attachments: [
+        {
+          id: "video-1",
+          url: "https://cdn.discordapp.com/attachments/1/2/clip.mov",
+          title: "clip.mov",
+          source: "Video",
+          contentType: ContentType.VIDEO,
+          text: "",
+        },
+      ],
+    });
+
+    expect(calls).toHaveLength(0);
+    expect(callbackTexts).toEqual([
+      "I can't transcribe that attachment — speech-to-text isn't enabled on this deployment.",
+    ]);
   });
 
   it("rejects a stale attachment revision before answer generation or delivery", async () => {

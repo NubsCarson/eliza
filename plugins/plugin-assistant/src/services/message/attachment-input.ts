@@ -20,6 +20,10 @@ export const ATTACHMENT_TURN_MAX_BYTES = 100 * 1024 * 1024;
 
 export type AttachmentByteBudget = { remaining: number };
 
+/** Stored on audio/video when no TRANSCRIPTION handler is registered; ATTACHMENT read reports it as speech-to-text not being enabled. */
+export const NO_TRANSCRIPTION_MODEL =
+  "Transcription unavailable: no transcription model is registered on this deployment";
+
 export function attachmentFailure(
   phase: NonNullable<Media["enrichmentFailure"]>["phase"],
   code: NonNullable<Media["enrichmentFailure"]>["code"],

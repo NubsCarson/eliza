@@ -18,6 +18,7 @@ import {
   type AttachmentByteBudget,
   attachmentFailure,
   type MediaWithInlineData,
+  NO_TRANSCRIPTION_MODEL,
   sanitizedAttachmentDiagnostic,
 } from "./attachment-input.js";
 export class MessageAttachments {
@@ -53,6 +54,23 @@ export class MessageAttachments {
           : getLocalServerUrl(attachment.url);
 
         try {
+          if (
+            (attachment.contentType === ContentType.AUDIO ||
+              attachment.contentType === ContentType.VIDEO) &&
+            !attachment.text &&
+            typeof runtime.getModel(ModelType.TRANSCRIPTION) !== "function"
+          ) {
+            Object.assign(
+              processedAttachment,
+              attachmentFailure(
+                "transcribe",
+                "unavailable",
+                false,
+                NO_TRANSCRIPTION_MODEL,
+              ),
+            );
+            return processedAttachment;
+          }
           // Only process images that don't already have descriptions
           if (
             attachment.contentType === ContentType.IMAGE &&
@@ -308,20 +326,6 @@ export class MessageAttachments {
             attachment.contentType === ContentType.VIDEO &&
             !attachment.text
           ) {
-            if (
-              typeof runtime.getModel(ModelType.TRANSCRIPTION) !== "function"
-            ) {
-              Object.assign(
-                processedAttachment,
-                attachmentFailure(
-                  "transcribe",
-                  "unavailable",
-                  false,
-                  "Video transcription unavailable: no transcription model is registered on this deployment",
-                ),
-              );
-              return processedAttachment;
-            }
             runtime.logger.debug(
               { src: "service:message", videoUrl: attachment.url },
               "Transcribing video attachment",

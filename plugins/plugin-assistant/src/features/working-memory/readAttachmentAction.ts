@@ -20,6 +20,7 @@ import {
   type State,
   type UUID,
 } from "@elizaos/core";
+import { NO_TRANSCRIPTION_MODEL } from "../../services/message/attachment-input.ts";
 import {
   linkShareOwnText,
   looksLikeBareLinkShare,
@@ -666,8 +667,9 @@ async function persistTranscript(
  * ingest call shape. Success fills the record in place so read/save answer
  * from the fresh transcript and persists it to the owning message so later
  * reads stop re-billing STT. The CURRENT attempt is authoritative over any
- * stored notProcessed note: only a typed-unavailable failure from THIS
- * attempt marks the record unavailable, while a transient failure (remote or
+ * stored notProcessed note: only a missing TRANSCRIPTION handler (checked
+ * before any download) or a typed-unavailable failure from THIS attempt marks
+ * the record unavailable, while a transient failure (remote or
  * local fetch, provider blip) or an empty transcript leaves it note-free so
  * the user-facing reply stays the honest open-ended "yet".
  */
@@ -680,6 +682,10 @@ async function transcribeMediaOnDemand(
     const { attachment } = record;
     if (!isMediaAttachment(record) || record.content.trim()) continue;
     if (typeof attachment.url !== "string" || !attachment.url.trim()) continue;
+    if (typeof runtime.getModel(ModelType.TRANSCRIPTION) !== "function") {
+      attachment.notProcessed = NO_TRANSCRIPTION_MODEL;
+      continue;
+    }
     // The CURRENT attempt is authoritative: clear ANY prior notProcessed
     // note — anchored unavailability markers included, because ingest writes
     // that marker for every non-fetch provider exception (an ordinary
