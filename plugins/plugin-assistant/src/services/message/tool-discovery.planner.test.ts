@@ -427,7 +427,7 @@ describe("consecutive discovery limit", () => {
     }
   }
 
-  it("answers after the fourth consecutive discovery call instead of a fifth", async () => {
+  it("answers instead of running a fifth consecutive discovery call", async () => {
     const { result, executed, planIndex, syntheses } = await runScriptedTurn([
       discover(["READ_PAGE"]),
       discover(["WRITE_RECORD"]),
@@ -446,9 +446,31 @@ describe("consecutive discovery limit", () => {
       success: false,
       data: { readOnlyOperation: true },
     });
-    expect(planIndex).toBe(4);
+    // The fifth discovery call was planned and refused before it ran.
+    expect(planIndex).toBe(5);
     expect(syntheses).toBe(1);
     expect(result.finalMessage).toBe(SYNTHESIZED);
+  });
+
+  it("runs the tool a fourth discovery call loaded", async () => {
+    const { result, executed, syntheses, reads } = await runScriptedTurn([
+      discover(["READ_PAGE"]),
+      discover(["WRITE_RECORD"]),
+      discover(["UNKNOWN_FAMILY"]),
+      discover(["READ_PAGE"], "load"),
+      readPage,
+      reply,
+    ]);
+    expect(executed.map((step) => step.toolCall?.name)).toEqual([
+      "DISCOVER_ACTIONS",
+      "DISCOVER_ACTIONS",
+      "DISCOVER_ACTIONS",
+      "DISCOVER_ACTIONS",
+      "READ_PAGE",
+    ]);
+    expect(reads).toBe(1);
+    expect(syntheses).toBe(0);
+    expect(result.finalMessage).toBe(READ_REPLY);
   });
 
   it("leaves describe, load, a domain read and a final reply unaffected", async () => {
