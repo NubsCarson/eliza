@@ -453,7 +453,7 @@ const FAILURE_PROMPT_CAUSE_RETRY_RULE: Record<StructuredFailureCause, string> =
 	};
 
 export function buildFailureReplyPrompt(
-	recentMessages: string,
+	request: string,
 	cause: StructuredFailureCause = "transient",
 ): string {
 	return [
@@ -476,8 +476,8 @@ export function buildFailureReplyPrompt(
 		"- Do not use em-dashes or en-dashes. Use a plain hyphen, period, or comma.",
 		"- Return only the reply text. No labels, no XML, no JSON, no <think>.",
 		"",
-		"Recent Conversation:",
-		recentMessages,
+		"Request:",
+		request,
 		"",
 		"Reply:",
 	].join("\n");

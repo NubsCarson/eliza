@@ -2044,10 +2044,10 @@ describe("planner-loop death after a completed tool", () => {
     );
     expect(result.responseContent?.text).toBe("I couldn't finish that one.");
     const failurePrompt = prompts.find((prompt) =>
-      prompt.includes("Recent Conversation:"),
+      prompt.includes("Request:"),
     );
     expect(failurePrompt).toContain(
-      "Recent Conversation:\nlook up the eliza-test entry\n",
+      "Request:\nlook up the eliza-test entry\n",
     );
     expect(failurePrompt).not.toContain("RENDERED_ROOM");
     expect(failurePrompt).not.toContain("COMPOSED_PROVIDERS");
