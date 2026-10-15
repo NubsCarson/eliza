@@ -60,6 +60,7 @@ import { renderActionResultsForModel } from "../../../runtime/planner-rendering.
 import { EvaluatorPriority } from "../../../services/evaluator-priorities.ts";
 import {
   assertExtractionSourcesUnchanged,
+  canEvaluateMessage,
   triggerOutsideEvidence,
 } from "../../../services/evaluator-progress.ts";
 import {
@@ -1436,19 +1437,6 @@ async function storeTaskCompletionReflection(
       },
     );
   }
-}
-
-export function canEvaluateMessage(
-  message: Memory,
-  options?: { semanticSignal?: boolean },
-): boolean {
-  return Boolean(
-    options?.semanticSignal !== false &&
-      message.content.text?.trim() &&
-      message.entityId &&
-      message.roomId &&
-      !isSyntheticConversationArtifactMemory(message),
-  );
 }
 
 function renderFactMemoryPromptSegments({

@@ -53,6 +53,7 @@ import {
 } from "@elizaos/core";
 import { v4 } from "uuid";
 import { EvaluatorPriority } from "../../../services/evaluator-priorities.ts";
+import { canEvaluateMessage } from "../../../services/evaluator-progress.ts";
 import {
   getRoomTranscript,
   recentMessagesSection,
@@ -88,7 +89,6 @@ import {
 } from "./preferenceExtractor.schema.ts";
 import {
   assertPersonalExtractionOperations,
-  canEvaluateMessage,
   DEDUP_SIMILARITY_THRESHOLD,
   extractionEvidenceMetadata,
   hasExtractionEvidence,

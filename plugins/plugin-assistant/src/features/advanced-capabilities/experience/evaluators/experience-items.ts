@@ -32,7 +32,10 @@ import {
   toWellFormedUnicode,
 } from "@elizaos/core";
 import { EvaluatorPriority } from "../../../../services/evaluator-priorities.ts";
-import { assertExtractionSourcesUnchanged } from "../../../../services/evaluator-progress.ts";
+import {
+  assertExtractionSourcesUnchanged,
+  canEvaluateMessage,
+} from "../../../../services/evaluator-progress.ts";
 import {
   getRoomTranscript,
   recentMessagesSection,
@@ -266,10 +269,6 @@ function normalizeLearningKey(text: string): string {
     .trim();
 }
 
-function isSyntheticMemory(memory: Memory): boolean {
-  return isSyntheticConversationArtifactMemory(memory);
-}
-
 function getMessageText(memory: Memory): string {
   return typeof memory.content.text === "string" ? memory.content.text : "";
 }
@@ -479,13 +478,7 @@ export const experiencePatternEvaluator: Evaluator<
   schema: experienceSchema,
   async shouldRun({ runtime, message, state, options }) {
     assertExtractionSourcesUnchanged(options.extraction);
-    if (
-      options.semanticSignal === false ||
-      !message.roomId ||
-      !message.content.text
-    )
-      return false;
-    if (isSyntheticMemory(message)) return false;
+    if (!canEvaluateMessage(message, options)) return false;
     const experienceService = runtime.getService(
       "EXPERIENCE",
     ) as ExperienceService | null;
@@ -501,7 +494,7 @@ export const experiencePatternEvaluator: Evaluator<
           responseTexts: (options.responses ?? []).map(getMessageText),
           actionResults: actionResultsFromState(state),
           recentTexts: options.extraction.messages
-            .filter((memory) => !isSyntheticMemory(memory))
+            .filter((memory) => !isSyntheticConversationArtifactMemory(memory))
             .map(getMessageText),
         }).score > 0
       );
@@ -560,7 +553,7 @@ export const experiencePatternEvaluator: Evaluator<
       unique: false,
     });
     const recentTexts = recentMessages
-      .filter((memory) => !isSyntheticMemory(memory))
+      .filter((memory) => !isSyntheticConversationArtifactMemory(memory))
       .map(getMessageText)
       .filter(Boolean);
     const fallbackSignal = scoreExperienceSignals({
@@ -587,7 +580,7 @@ export const experiencePatternEvaluator: Evaluator<
         unique: false,
       }));
     const recentMessages = rawRecentMessages.filter(
-      (memory) => !isSyntheticMemory(memory),
+      (memory) => !isSyntheticConversationArtifactMemory(memory),
     );
     const conversationTexts = recentMessages
       .map(getMessageText)

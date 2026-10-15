@@ -28,7 +28,10 @@ import {
   stringToUuid,
 } from "@elizaos/core";
 import { EvaluatorPriority } from "../../../services/evaluator-priorities.ts";
-import { assertExtractionSourcesUnchanged } from "../../../services/evaluator-progress.ts";
+import {
+  assertExtractionSourcesUnchanged,
+  canEvaluateMessage,
+} from "../../../services/evaluator-progress.ts";
 import { recentMessagesSection } from "../../../services/evaluator-transcript.ts";
 import type { MemoryService } from "../services/memory-service.ts";
 import { logAdvancedMemoryTrajectory } from "../trajectory.ts";
@@ -323,14 +326,7 @@ export const longTermMemoryEvaluator: Evaluator<
   schema: longTermMemorySchema,
   async shouldRun({ runtime, message, options }) {
     assertExtractionSourcesUnchanged(options.extraction);
-    if (
-      options.semanticSignal === false ||
-      !message.content.text ||
-      !message.roomId ||
-      !message.entityId
-    ) {
-      return false;
-    }
+    if (!canEvaluateMessage(message, options)) return false;
     const memoryService = runtime.getService("memory") as MemoryService | null;
     if (!memoryService) return false;
     if (options.extraction) {

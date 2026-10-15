@@ -20,11 +20,30 @@ import type {
   Memory,
   UUID,
 } from "@elizaos/core";
-import { ElizaError, hashStableJson, isPlainObject } from "@elizaos/core";
+import {
+  ElizaError,
+  hashStableJson,
+  isPlainObject,
+  isSyntheticConversationArtifactMemory,
+} from "@elizaos/core";
 import { evaluatorEvidenceByteLength } from "./evaluator-evidence-page.ts";
 
 // Bump when extraction/progress semantics require an explicit new backfill.
 const EXTRACTION_VERSION = 1;
+
+/** A real, attributed message with text that the run's semantic signal admits. */
+export function canEvaluateMessage(
+  message: Memory,
+  options?: { semanticSignal?: boolean },
+): boolean {
+  return Boolean(
+    options?.semanticSignal !== false &&
+      message.content.text?.trim() &&
+      message.entityId &&
+      message.roomId &&
+      !isSyntheticConversationArtifactMemory(message),
+  );
+}
 
 /** Add-only reducers must explicitly hold edits/removals for reconciliation. */
 export function assertExtractionSourcesUnchanged(
