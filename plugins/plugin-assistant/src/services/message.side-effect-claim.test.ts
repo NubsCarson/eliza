@@ -1766,6 +1766,33 @@ describe("subjectless past-participle openers (Discord group-surface fabrication
   });
 });
 
+describe("reminder acknowledgements and timed reminder promises", () => {
+  it.each([
+    // Live 2026-10-15 group-channel Stage-1 reply; nothing was saved.
+    "remembered: call the dentist test office tomorrow at 9:45am EST. i'll ping you then. (nothing's been set in a scheduler from here — ...)",
+    "reminder set for tomorrow at 9:45am.",
+    "ok, reminder set for 9:45am tomorrow: call the dentist test office.",
+    "got it, i'll remind you tomorrow at 9:45am.",
+    "noted: call the dentist tomorrow at 9:45am, i'll ping you then.",
+    "noted: dentist appointment on friday.",
+  ])("flags %p as a completed side-effect claim", (reply) => {
+    expect(replyClaimsCompletedSideEffect(reply)).toBe(true);
+  });
+
+  it.each([
+    "want me to remind you tomorrow at 9:45?",
+    "i can remind you at 9:45 if you want",
+    "if you want, i'll remind you tomorrow at 9:45am.",
+    "deploying now, ping you with the link when it's live.",
+    "set a reminder on your phone for 9:45",
+    "Will do — I'll notify you the moment it's done.",
+    "The deploy finished this morning. I'll ping you when the next one starts.",
+    "Noted — your goals sound ambitious.",
+  ])("passes %p through (offer / question / advice / untimed)", (reply) => {
+    expect(replyClaimsCompletedSideEffect(reply)).toBe(false);
+  });
+});
+
 describe("multilingual completed-side-effect claim tiers (#17027 AC7)", () => {
   // Fabricated confirmations per locale MUST fire: a reply asserting a
   // finished save/schedule with zero tool calls is the exact invariant the

@@ -179,16 +179,34 @@ function sideEffectClaimSentenceIsQuestion(
 // common advisory imperative, not a report. A bare "Moved by ..." can be
 // an adjectival introduction without a mutation object; it is not sufficient
 // evidence of a completed move. "Moved the appointment by ..." still counts.
+// "remembered:" and "noted:" count only as colon headlines; a bare "Noted."
+// is an acknowledgement, not a saved record.
 const SUBJECTLESS_PAST_SIDE_EFFECT_CLAIM_PATTERN =
-  /(?:^|[.!?]\s+)(?:added|created|saved|scheduled|rescheduled|moved(?!\s+by\b)|postponed|shifted|booked|logged|deleted|removed|renamed|cancell?ed|arranged)\b/gi;
+  /(?:^|[.!?]\s+)(?:added|created|saved|scheduled|rescheduled|moved(?!\s+by\b)|postponed|shifted|booked|logged|deleted|removed|renamed|cancell?ed|arranged|(?:remembered|noted)(?=\s*:))\b/gi;
 
 // Noun-first passive headline claims — "todo added: polish the lens",
-// "note saved.", "reminder set: 9am" (live variant that evaded the verb-first
-// shape above: the model leads with the record noun). Requires the terminal
-// claim punctuation/colon so descriptive prose ("the todo added by you last
-// week…") passes through.
+// "note saved.", "reminder set: 9am", "ok, reminder set for 9:45am" (live
+// variant that evaded the verb-first shape above: the model leads with the
+// record noun, optionally behind a short acknowledgement). Requires the
+// terminal claim punctuation/colon, or "set for", so descriptive prose ("the
+// todo added by you last week…") passes through.
 const NOUN_FIRST_SIDE_EFFECT_CLAIM_PATTERN =
-  /(?:^|[.!?]\s+)(?:todos?|to[- ]dos?|notes?|reminders?|alarms?|tasks?|events?|appointments?|goals?|habits?)\s+(?:added|created|saved|scheduled|rescheduled|moved|postponed|shifted|booked|logged|deleted|removed|renamed|cancell?ed|set|updated)\s*(?::|[.!…]|$)/gi;
+  /(?:^|[.!?]\s+)(?:(?:ok(?:ay)?|got\s+it|sure|done)\s*[,.!:—–-]\s*)?(?:todos?|to[- ]dos?|notes?|reminders?|alarms?|tasks?|events?|appointments?|goals?|habits?)\s+(?:(?:added|created|saved|scheduled|rescheduled|moved|postponed|shifted|booked|logged|deleted|removed|renamed|cancell?ed|set|updated)\s*(?::|[.!…]|$)|set\s+for\b)/gi;
+
+// A first-person promise to deliver a reminder at a stated time asserts that
+// a reminder exists; only a saved one can keep it. Live: a group-channel
+// Stage 1 replied "remembered: call the dentist test office tomorrow at
+// 9:45am EST. i'll ping you then." with nothing saved. No record noun is
+// needed, but the promise's sentence must name a clock time or day ("then"
+// refers to one anywhere in the reply), so open follow-ups ("I'll notify you
+// the moment it's done") pass. Offers ("I can remind you…", "want me to
+// remind you…?"), questions and conditionals ("if you want, I'll remind
+// you…") pass too.
+const TIMED_REMINDER_PROMISE_PATTERN =
+  /\bi(?:['’]ll|\s+will)\s+(?:remind|ping|nudge|notify)\s+you\b(\s+then\b)?/gi;
+const REMINDER_TIME_PATTERN =
+  /\b(?:\d{1,2}(?::\d{2})?\s*[ap]\.?m|\d{1,2}:\d{2}|noon|midnight|today|tonight|tomorrow|morning|afternoon|evening|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b/i;
+const CONDITIONAL_PROMISE_PATTERN = /\b(?:if|unless|whether)\b/i;
 
 /**
  * One locale's fabricated-completion claim tier. `claims` are the
@@ -674,6 +692,15 @@ export function replyClaimsCompletedSideEffect(
     }
   }
   if (!text) return false;
+  for (const match of text.matchAll(TIMED_REMINDER_PROMISE_PATTERN)) {
+    const sentence = sentenceContaining(text, match.index);
+    if (
+      REMINDER_TIME_PATTERN.test(match[1] ? text : sentence) &&
+      !CONDITIONAL_PROMISE_PATTERN.test(sentence) &&
+      !sideEffectClaimSentenceIsQuestion(text, match.index)
+    )
+      return true;
+  }
   // Quoted wording can still name the object of an outside assertion.
   if (
     !options.pendingWork &&
