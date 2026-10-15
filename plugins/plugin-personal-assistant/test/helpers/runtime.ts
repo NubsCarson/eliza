@@ -158,6 +158,7 @@ export function seedOwnerReminder(
 ) {
   return service.createDefinition({
     title,
+    description: "Original reminder description",
     kind: "habit",
     timezone: "UTC",
     priority: 3,

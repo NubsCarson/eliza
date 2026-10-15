@@ -152,6 +152,7 @@ it("archives the selected reminder and preserves its plan, occurrence history, a
   expect(result.success, JSON.stringify(result)).toBe(true);
   const stored = await service.getDefinition(original.definition.id);
   expect(stored.definition.status).toBe("archived");
+  expect(stored.definition.description).toBe("Original reminder description");
   expect({
     ...stored.definition,
     status: original.definition.status,
