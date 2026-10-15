@@ -810,6 +810,10 @@ const OPERATION_TERMS: Readonly<Record<string, readonly string[]>> = {
   send: ["send"],
 };
 
+export const OPERATION_WORDS: ReadonlySet<string> = new Set(
+  Object.values(OPERATION_TERMS).flat(),
+);
+
 function namedOperations(text: string): Set<string> {
   const words = new Set(tokenizeActionSearchText(text));
   const named = new Set(
