@@ -41,12 +41,15 @@ const HARDENED_GIT_CONFIG = [
  * credentials, which holds until push takes its credentials from outside the
  * repository.
  */
-export function hardenedGitSpawn(args: readonly string[]): {
+export function hardenedGitSpawn(
+  args: readonly string[],
+  base: NodeJS.ProcessEnv = process.env,
+): {
   args: string[];
   env: NodeJS.ProcessEnv;
 } {
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
+    ...base,
     LC_ALL: "C",
     GIT_TERMINAL_PROMPT: "0",
     GIT_ALLOW_PROTOCOL: GIT_ALLOWED_PROTOCOLS,

@@ -1,8 +1,8 @@
 /**
  * Real-git coverage for the workspace git operations (status/commit/push) and
  * the createPR payload/finalization contract. commit/push/getStatus run against
- * REAL local repositories with a local BARE repo standing in as the remote —
- * every assertion reads actual git state back. createPR's only collaborator is
+ * REAL local repositories with a BARE repo served over smart HTTP as the
+ * remote — every assertion reads actual git state back. createPR's only collaborator is
  * the external `git-workspace-service` WorkspaceService (whose GitHub HTTP base
  * is hardcoded inside that package and not injectable from this plugin), so its
  * `finalize` seam is the boundary faked here: the tests assert the exact
@@ -24,7 +24,7 @@ import type {
   WorkspaceFinalization,
   WorkspaceService,
 } from "git-workspace-service";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
   commit,
   createPR,
@@ -32,6 +32,7 @@ import {
   push,
 } from "../services/workspace-git-ops.ts";
 import type { WorkspaceResult } from "../services/workspace-types.ts";
+import { type GitHttpHost, startGitHttpHost } from "./git-http-host.ts";
 
 const cleanupDirs: string[] = [];
 
@@ -45,12 +46,21 @@ function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 }
 
+let gitHttp: GitHttpHost;
+
+beforeAll(async () => {
+  gitHttp = await startGitHttpHost();
+});
+
+afterAll(() => {
+  gitHttp.stop();
+});
+
 /** Bare repo (the "remote") plus a working clone with identity configured. */
 function makeRepoPair(): { bare: string; work: string } {
-  const bare = tempDir("git-ops-bare-");
-  execFileSync("git", ["init", "--bare", "-q", "-b", "main", bare]);
+  const { bare, remoteUrl } = gitHttp.createBareRepo();
   const work = tempDir("git-ops-work-");
-  execFileSync("git", ["clone", "-q", bare, work]);
+  execFileSync("git", ["clone", "-q", remoteUrl, work]);
   git(work, "config", "user.email", "ops@test.local");
   git(work, "config", "user.name", "Git Ops Test");
   writeFileSync(join(work, "README.md"), "# seed\n");
@@ -123,7 +133,7 @@ describe("commit (real git)", () => {
   });
 });
 
-describe("push (real git, local bare remote)", () => {
+describe("push (real git, bare remote over HTTP)", () => {
   it("push with setUpstream updates the bare remote's branch to the local commit", async () => {
     const { bare, work } = makeRepoPair();
     git(work, "checkout", "-q", "-b", "feat/push-test");

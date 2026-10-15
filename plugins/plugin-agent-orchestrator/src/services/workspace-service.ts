@@ -101,7 +101,7 @@ import {
   reviewDiff,
   summarizeDiffGate,
 } from "./diff-review-gate.js";
-import { GIT_ALLOWED_PROTOCOLS } from "./hardened-git.js";
+import { hardenedGitSpawn } from "./hardened-git.js";
 import type {
   OrchestratorTaskDocument,
   OrchestratorTaskSession,
@@ -230,15 +230,19 @@ function lookupDefaultBranch(
       resolve(null);
       return;
     }
+    // `--` ends option parsing so a repo that survives validation can never
+    // be reinterpreted as a git flag.
+    const lsRemote = hardenedGitSpawn(
+      ["ls-remote", "--symref", "--", repoUrl, "HEAD"],
+      gitHubTokenEnv(repoUrl, token),
+    );
     execFile(
       "git",
-      // `--` ends option parsing so a repo that survives validation can never
-      // be reinterpreted as a git flag.
-      ["ls-remote", "--symref", "--", repoUrl, "HEAD"],
+      lsRemote.args,
       {
         timeout: 10_000,
         encoding: "utf-8",
-        env: gitHubTokenEnv(repoUrl, token),
+        env: lsRemote.env,
       },
       (err, stdout) => {
         if (err) {
@@ -364,11 +368,10 @@ export function createGitHubPatProvider(
 
 function gitHubTokenEnv(repo: string, token?: string): NodeJS.ProcessEnv {
   if (!token || !isGitHubRepository(repo)) {
-    return { ...process.env, GIT_ALLOW_PROTOCOL: GIT_ALLOWED_PROTOCOLS };
+    return process.env;
   }
   return {
     ...process.env,
-    GIT_ALLOW_PROTOCOL: GIT_ALLOWED_PROTOCOLS,
     GIT_CONFIG_COUNT: "1",
     GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
     GIT_CONFIG_VALUE_0: `Authorization: Basic ${Buffer.from(
@@ -622,22 +625,26 @@ export class CodingWorkspaceService {
       const safeRepo = assertSafeGitRemote(
         normalizeRepositoryInput(workspace.repo),
       );
+      const clone = hardenedGitSpawn(
+        [
+          "clone",
+          "--branch",
+          workspace.branch.baseBranch,
+          // `--` ends option parsing; the repo and target dir are strictly
+          // positional and can never be reinterpreted as git flags.
+          "--",
+          safeRepo,
+          ".",
+        ],
+        gitHubTokenEnv(workspace.repo, token),
+      );
       await new Promise<void>((resolve, reject) => {
         execFile(
           "git",
-          [
-            "clone",
-            "--branch",
-            workspace.branch.baseBranch,
-            // `--` ends option parsing; the repo and target dir are strictly
-            // positional and can never be reinterpreted as git flags.
-            "--",
-            safeRepo,
-            ".",
-          ],
+          clone.args,
           {
             cwd: workspace.path,
-            env: gitHubTokenEnv(workspace.repo, token),
+            env: clone.env,
             timeout: 120_000,
           },
           (error) => {

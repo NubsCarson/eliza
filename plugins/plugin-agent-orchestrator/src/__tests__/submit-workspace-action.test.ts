@@ -11,11 +11,10 @@
  * submit boundary surfaces the underlying finalize failure instead of
  * fabricating a PR.
  */
-import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import type { IAgentRuntime, Memory, State } from "@elizaos/core";
 import {
   afterAll,
@@ -29,6 +28,7 @@ import {
 import { tasksAction } from "../actions/tasks.ts";
 import { CodingWorkspaceService } from "../services/workspace-service.ts";
 import type { WorkspaceResult } from "../services/workspace-types.ts";
+import { type GitHttpHost, startGitHttpHost } from "./git-http-host.ts";
 
 const cleanupDirs: string[] = [];
 const cleanupServices: CodingWorkspaceService[] = [];
@@ -43,57 +43,11 @@ function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 }
 
-/** Smart-HTTP git host running as a SEPARATE process
- * (`__tests__/fixtures/git-http-host.mjs`): the unit under test pushes with
- * blocking execFileSync, which would deadlock an in-process server sharing
- * this thread's event loop. */
-let gitHttp: { child: ChildProcess; root: string; baseUrl: string };
-
-const GIT_HTTP_HOST = join(
-  dirname(fileURLToPath(import.meta.url)),
-  "..",
-  "..",
-  "__tests__",
-  "fixtures",
-  "git-http-host.mjs",
-);
-
-async function startGitHttpHost(): Promise<void> {
-  const root = mkdtempSync(join(tmpdir(), "submit-git-http-"));
-  const child = spawn(process.execPath, [GIT_HTTP_HOST, root], {
-    stdio: ["pipe", "pipe", "inherit"],
-  });
-  const baseUrl = await new Promise<string>((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error("git http host never became ready")),
-      15_000,
-    );
-    let buf = "";
-    child.stdout?.on("data", (chunk: Buffer) => {
-      buf += chunk.toString();
-      const match = buf.match(/GIT_HTTP_HOST_READY (\S+)/);
-      if (match) {
-        clearTimeout(timer);
-        resolve(match[1]);
-      }
-    });
-    child.once("exit", (code) => {
-      clearTimeout(timer);
-      reject(new Error(`git http host exited early (code ${code})`));
-    });
-  });
-  gitHttp = { child, root, baseUrl };
-}
-
-let repoCounter = 0;
+let gitHttp: GitHttpHost;
 
 /** Bare repo served over smart HTTP + a working clone of it. */
 function makeRepoPair(): { bare: string; remoteUrl: string; work: string } {
-  const name = `origin-${++repoCounter}.git`;
-  const bare = join(gitHttp.root, name);
-  execFileSync("git", ["init", "--bare", "-q", "-b", "main", bare]);
-  git(bare, "config", "http.receivepack", "true");
-  const remoteUrl = `${gitHttp.baseUrl}/${name}`;
+  const { bare, remoteUrl } = gitHttp.createBareRepo();
   const work = tempDir("submit-work-");
   execFileSync("git", ["clone", "-q", remoteUrl, work]);
   git(work, "config", "user.email", "submit@test.local");
@@ -107,12 +61,11 @@ function makeRepoPair(): { bare: string; remoteUrl: string; work: string } {
 }
 
 beforeAll(async () => {
-  await startGitHttpHost();
+  gitHttp = await startGitHttpHost();
 });
 
-afterAll(async () => {
-  gitHttp.child.kill("SIGTERM");
-  rmSync(gitHttp.root, { recursive: true, force: true });
+afterAll(() => {
+  gitHttp.stop();
 });
 
 function makeRuntime(baseDir: string): IAgentRuntime {

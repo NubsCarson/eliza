@@ -124,9 +124,8 @@ export async function push(
     args.push("--force");
   }
 
-  // Only the overrides apply here: push keeps the caller's credential
-  // environment.
-  execFileSync("git", hardenedGitSpawn(args).args, { cwd: workspacePath, env });
+  const hardened = hardenedGitSpawn(args, env);
+  execFileSync("git", hardened.args, { cwd: workspacePath, env: hardened.env });
   log(`Pushed workspace at ${workspacePath}`);
 }
 
