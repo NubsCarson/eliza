@@ -48,6 +48,25 @@ export function hardenedGitSpawn(
   args: string[];
   env: NodeJS.ProcessEnv;
 } {
+  const [subcommand, ...rest] = args;
+  return {
+    args: [
+      ...HARDENED_GIT_CONFIG,
+      subcommand,
+      ...(subcommand === "diff" ? ["--no-ext-diff", "--no-textconv"] : []),
+      ...rest,
+    ],
+    env: hardenedGitEnv(base),
+  };
+}
+
+/**
+ * The environment half of {@link hardenedGitSpawn}. Commands that run before
+ * any work tree exists (clone, ls-remote) have no repository config to
+ * override, so they take only this and keep the deployment's own
+ * core.sshCommand or GIT_SSH.
+ */
+export function hardenedGitEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     ...base,
     LC_ALL: "C",
@@ -61,14 +80,5 @@ export function hardenedGitSpawn(
   delete env.GIT_GLOB_PATHSPECS;
   delete env.GIT_NOGLOB_PATHSPECS;
   delete env.GIT_ICASE_PATHSPECS;
-  const [subcommand, ...rest] = args;
-  return {
-    args: [
-      ...HARDENED_GIT_CONFIG,
-      subcommand,
-      ...(subcommand === "diff" ? ["--no-ext-diff", "--no-textconv"] : []),
-      ...rest,
-    ],
-    env,
-  };
+  return env;
 }

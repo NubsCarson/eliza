@@ -101,7 +101,7 @@ import {
   reviewDiff,
   summarizeDiffGate,
 } from "./diff-review-gate.js";
-import { hardenedGitSpawn } from "./hardened-git.js";
+import { hardenedGitEnv } from "./hardened-git.js";
 import type {
   OrchestratorTaskDocument,
   OrchestratorTaskSession,
@@ -230,19 +230,15 @@ function lookupDefaultBranch(
       resolve(null);
       return;
     }
-    // `--` ends option parsing so a repo that survives validation can never
-    // be reinterpreted as a git flag.
-    const lsRemote = hardenedGitSpawn(
-      ["ls-remote", "--symref", "--", repoUrl, "HEAD"],
-      gitHubTokenEnv(repoUrl, token),
-    );
     execFile(
       "git",
-      lsRemote.args,
+      // `--` ends option parsing so a repo that survives validation can never
+      // be reinterpreted as a git flag.
+      ["ls-remote", "--symref", "--", repoUrl, "HEAD"],
       {
         timeout: 10_000,
         encoding: "utf-8",
-        env: lsRemote.env,
+        env: hardenedGitEnv(gitHubTokenEnv(repoUrl, token)),
       },
       (err, stdout) => {
         if (err) {
@@ -625,26 +621,22 @@ export class CodingWorkspaceService {
       const safeRepo = assertSafeGitRemote(
         normalizeRepositoryInput(workspace.repo),
       );
-      const clone = hardenedGitSpawn(
-        [
-          "clone",
-          "--branch",
-          workspace.branch.baseBranch,
-          // `--` ends option parsing; the repo and target dir are strictly
-          // positional and can never be reinterpreted as git flags.
-          "--",
-          safeRepo,
-          ".",
-        ],
-        gitHubTokenEnv(workspace.repo, token),
-      );
       await new Promise<void>((resolve, reject) => {
         execFile(
           "git",
-          clone.args,
+          [
+            "clone",
+            "--branch",
+            workspace.branch.baseBranch,
+            // `--` ends option parsing; the repo and target dir are strictly
+            // positional and can never be reinterpreted as git flags.
+            "--",
+            safeRepo,
+            ".",
+          ],
           {
             cwd: workspace.path,
-            env: clone.env,
+            env: hardenedGitEnv(gitHubTokenEnv(workspace.repo, token)),
             timeout: 120_000,
           },
           (error) => {
