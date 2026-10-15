@@ -191,7 +191,7 @@ const mediaModels: NonNullable<Plugin["models"]> = {
 // embedding endpoint availability gate (models/embedding.ts): in Cerebras
 // mode these capabilities stay unregistered unless an explicit per-capability
 // override points them at an endpoint that serves them, so consumers (e.g.
-// plugin-discord's isImageDescriptionEnabled) skip gracefully instead of failing
+// core's isImageDescriptionEnabled) skip gracefully instead of failing
 // on every attachment.
 export function registerMediaModels(runtime: IAgentRuntime): void {
   const cerebras = isCerebrasMode(runtime);
