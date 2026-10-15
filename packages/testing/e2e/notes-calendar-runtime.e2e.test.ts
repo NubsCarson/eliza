@@ -741,6 +741,8 @@ test("NOTE-14 runtime: content-bound note becomes one event and stale source can
   );
   expect(await s.events()).toEqual(rows);
   expect((await s.notes()).bytes).toEqual(revisedNotes.bytes);
+  // A reference to no saved note links nothing: the event is created and the
+  // dropped link is reported.
   const foreignSource = { ...refreshedSource, agentId: randomUUID() };
   const foreignStart = `${date}T13:00:00-07:00`;
   const foreignEnd = `${date}T13:30:00-07:00`;
@@ -785,8 +787,6 @@ test("NOTE-14 runtime: content-bound note becomes one event and stale source can
   expect(afterDelete.parsed.notes).toEqual(
     before.parsed.notes.filter((entry) => entry.id !== note.id),
   );
-  // Local rule (upstream refuses): a reference to no saved note links nothing,
-  // so the event is still created and the dropped link is reported.
   await s.turn(
     `Create Ada review from the previously read note ${note.id} on ${date}, 12:00–12:30 America/Los_Angeles. Preserve the old description.`,
     "CALENDAR",

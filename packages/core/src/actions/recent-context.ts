@@ -6,7 +6,7 @@
  * distinct memory occurrences remain in source order.
  * `recentConversationTexts` gives a planned action the dialogue the planner
  * selected for it (`selectedActionConversation`). Any other caller gets the full
- * read as before: the room's `messages` table plus complete state context,
+ * read: the room's `messages` table plus complete state context,
  * omitting only an identical identified memory's second raw projection. Storage
  * failures propagate so missing history is not mistaken for a legitimately
  * short conversation.
