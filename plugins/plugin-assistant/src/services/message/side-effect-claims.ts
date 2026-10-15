@@ -184,29 +184,40 @@ function sideEffectClaimSentenceIsQuestion(
 const SUBJECTLESS_PAST_SIDE_EFFECT_CLAIM_PATTERN =
   /(?:^|[.!?]\s+)(?:added|created|saved|scheduled|rescheduled|moved(?!\s+by\b)|postponed|shifted|booked|logged|deleted|removed|renamed|cancell?ed|arranged|(?:remembered|noted)(?=\s*:))\b/gi;
 
+// A short acknowledgement of the user's request: "ok, ", "got it — ".
+const ACKNOWLEDGEMENT_LEAD = String.raw`(?:ok(?:ay)?|got\s+it|sure|done)\s*[,.!:—–-]\s*`;
+
 // Noun-first passive headline claims — "todo added: polish the lens",
 // "note saved.", "reminder set: 9am", "ok, reminder set for 9:45am" (live
 // variant that evaded the verb-first shape above: the model leads with the
 // record noun, optionally behind a short acknowledgement). Requires the
 // terminal claim punctuation/colon, or "set for", so descriptive prose ("the
 // todo added by you last week…") passes through.
-const NOUN_FIRST_SIDE_EFFECT_CLAIM_PATTERN =
-  /(?:^|[.!?]\s+)(?:(?:ok(?:ay)?|got\s+it|sure|done)\s*[,.!:—–-]\s*)?(?:todos?|to[- ]dos?|notes?|reminders?|alarms?|tasks?|events?|appointments?|goals?|habits?)\s+(?:(?:added|created|saved|scheduled|rescheduled|moved|postponed|shifted|booked|logged|deleted|removed|renamed|cancell?ed|set|updated)\s*(?::|[.!…]|$)|set\s+for\b)/gi;
+const NOUN_FIRST_SIDE_EFFECT_CLAIM_PATTERN = new RegExp(
+  String.raw`(?:^|[.!?]\s+)(?:${ACKNOWLEDGEMENT_LEAD})?(?:todos?|to[- ]dos?|notes?|reminders?|alarms?|tasks?|events?|appointments?|goals?|habits?)\s+(?:(?:added|created|saved|scheduled|rescheduled|moved|postponed|shifted|booked|logged|deleted|removed|renamed|cancell?ed|set|updated)\s*(?::|[.!…]|$)|set\s+for\b)`,
+  "gi",
+);
 
-// A first-person promise to deliver a reminder at a stated time asserts that
-// a reminder exists; only a saved one can keep it. Live: a group-channel
-// Stage 1 replied "remembered: call the dentist test office tomorrow at
-// 9:45am EST. i'll ping you then." with nothing saved. No record noun is
-// needed, but the promise's sentence must name a clock time or day ("then"
-// refers to one anywhere in the reply), so open follow-ups ("I'll notify you
-// the moment it's done") pass. Offers ("I can remind you…", "want me to
-// remind you…?"), questions and conditionals ("if you want, I'll remind
-// you…") pass too.
+// A reply that acknowledges a reminder request and promises the reminder
+// asserts that it was saved. Live: a group-channel Stage 1 replied
+// "remembered: call the dentist test office tomorrow at 9:45am EST. i'll ping
+// you then." with nothing saved. The promise counts only under a save
+// headline ("remembered: …", "noted: …") or directly after an acknowledgement
+// ("got it, i'll remind you …"): the same promise answers a reminder read
+// ("You have one reminder tomorrow at 9:45am. I'll remind you then.") and
+// follows up on running work. Its time must follow the verb in its own
+// sentence ("then" refers to one anywhere in the reply), so a time word in an
+// earlier clause does not count. "remind you that …", questions, conditionals
+// and event follow-ups ("… when it's merged") pass.
 const TIMED_REMINDER_PROMISE_PATTERN =
-  /\bi(?:['’]ll|\s+will)\s+(?:remind|ping|nudge|notify)\s+you\b(\s+then\b)?/gi;
+  /\bi(?:['’]ll|\s+will)\s+(?:remind|ping|nudge|notify)\s+you\b(?!\s+that\b)(\s+then\b)?/gi;
+const REMINDER_PROMISE_LEAD_PATTERN = new RegExp(
+  String.raw`^(?:(?:remembered|noted)\s*:[\s\S]*|${ACKNOWLEDGEMENT_LEAD})$`,
+  "i",
+);
 const REMINDER_TIME_PATTERN =
   /\b(?:\d{1,2}(?::\d{2})?\s*[ap]\.?m|\d{1,2}:\d{2}|noon|midnight|today|tonight|tomorrow|morning|afternoon|evening|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b/i;
-const CONDITIONAL_PROMISE_PATTERN = /\b(?:if|unless|whether)\b/i;
+const CONDITIONAL_PROMISE_PATTERN = /\b(?:if|unless|whether|when|once)\b/i;
 
 /**
  * One locale's fabricated-completion claim tier. `claims` are the
@@ -694,8 +705,12 @@ export function replyClaimsCompletedSideEffect(
   if (!text) return false;
   for (const match of text.matchAll(TIMED_REMINDER_PROMISE_PATTERN)) {
     const sentence = sentenceContaining(text, match.index);
+    const promiseRest = text
+      .slice(match.index + match[0].length)
+      .split(/[.!?\n]/u, 1)[0];
     if (
-      REMINDER_TIME_PATTERN.test(match[1] ? text : sentence) &&
+      REMINDER_PROMISE_LEAD_PATTERN.test(text.slice(0, match.index)) &&
+      REMINDER_TIME_PATTERN.test(match[1] ? text : promiseRest) &&
       !CONDITIONAL_PROMISE_PATTERN.test(sentence) &&
       !sideEffectClaimSentenceIsQuestion(text, match.index)
     )

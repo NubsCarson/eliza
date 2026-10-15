@@ -1775,6 +1775,7 @@ describe("reminder acknowledgements and timed reminder promises", () => {
     "got it, i'll remind you tomorrow at 9:45am.",
     "noted: call the dentist tomorrow at 9:45am, i'll ping you then.",
     "noted: dentist appointment on friday.",
+    "Sure — I'll remind you tomorrow morning.",
   ])("flags %p as a completed side-effect claim", (reply) => {
     expect(replyClaimsCompletedSideEffect(reply)).toBe(true);
   });
@@ -1788,8 +1789,61 @@ describe("reminder acknowledgements and timed reminder promises", () => {
     "Will do — I'll notify you the moment it's done.",
     "The deploy finished this morning. I'll ping you when the next one starts.",
     "Noted — your goals sound ambitious.",
-  ])("passes %p through (offer / question / advice / untimed)", (reply) => {
-    expect(replyClaimsCompletedSideEffect(reply)).toBe(false);
+    // Answers to a reminder read: the promise restates a saved reminder.
+    "You have one reminder tomorrow: call the dentist at 9:45am. I'll remind you then.",
+    "Just one: call the dentist tomorrow at 9:45am — I'll ping you then.",
+    "Yep — I'll remind you tomorrow at 9:45am.",
+    "reminder: stretch! I'll remind you again tomorrow at 3pm.",
+    "I'll remind you that the meeting moved to 3pm.",
+    // Follow-ups on running work; the time word is not the promise's time.
+    "Started it. I'll ping you tonight when the PR is up.",
+    "ok, I'll ping you tonight when the PR is up.",
+    "the sub-agent is still on it; I'll notify you this evening with the results.",
+    "still running, should finish this afternoon — I'll ping you when it lands.",
+    "Morning, I'll ping you once I hear back from them.",
+    "Thanks for the update today — I'll ping you when it's merged.",
+    "the deploy finished this morning — i'll ping you when the next one starts.",
+    "the standup is at 10:30, i'll ping you when it wraps.",
+    "sam's out until tomorrow, i'll nudge you when he's back.",
+    "no updates since this morning, i'll notify you when something lands.",
+    "the build is green as of tonight; i'll ping you when it's deployed.",
+    "it's friday — i'll notify you once the weekly report is in.",
+    "The meeting is tomorrow at 3pm; I'll ping you when I hear back from Sam.",
+    "got it — the standup is at 10:30, i'll ping you when it wraps.",
+  ])(
+    "passes %p through (offer / question / advice / untimed / read answer)",
+    (reply) => {
+      expect(replyClaimsCompletedSideEffect(reply)).toBe(false);
+    },
+  );
+
+  it("lets a reminder-list answer that promises the listed reminder through egress", () => {
+    const reply =
+      "You have one reminder tomorrow: call the dentist at 9:45am. I'll remind you then.";
+    expect(
+      evaluatePlannedReplyEgress({
+        reply,
+        request: "what reminders do i have tomorrow",
+        actionResults: [
+          {
+            success: true,
+            text: "1 reminder: call the dentist, tomorrow 9:45am.",
+            data: {
+              actionName: "OWNER_REMINDERS",
+              readOnlyOperation: true,
+            },
+          },
+        ],
+        actions: [],
+        evaluator: {
+          success: true,
+          decision: "FINISH",
+          thought: "The list answers the question.",
+          messageToUser: reply,
+          replyEffectStatus: "none",
+        },
+      }),
+    ).toEqual({ verdict: "allow" });
   });
 });
 
