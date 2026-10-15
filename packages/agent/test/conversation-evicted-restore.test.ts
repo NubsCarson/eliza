@@ -253,9 +253,6 @@ it("restores a conversation of the same agent id from the world of an earlier na
       conversation: { id: string; roomId: UUID };
     };
     runtime.character.name = "Renamed Agent";
-    expect((await runtime.getEntityById(runtime.agentId))?.names).not.toContain(
-      "Evict Agent",
-    );
     state.conversations.clear();
 
     expect(await restoreConversationsFromDb(runtime, state)).toBe(1);

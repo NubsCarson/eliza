@@ -27,6 +27,7 @@ import {
   type TrajectoryExportResult,
   type TrajectoryListOptions,
   type TrajectoryListResult,
+  type TrajectoryLlmCallRecord,
   type TrajectorySemanticStageRecord,
   type TrajectorySkillInvocationRecord as TrajectorySkillInvocation,
   type TrajectoryStatus,
@@ -72,6 +73,7 @@ import {
   patchedLoggers,
   pushChatExchange,
   readOrchestratorTrajectoryContext,
+  redactTrajectoryParams,
   resolveTrajectoryArchiveDirectory,
   resolveTrajectoryLogger,
   type StartStepOptions,
@@ -1552,7 +1554,7 @@ function isGenericTrajectoryModel(model: string): boolean {
  * the call changed.
  */
 function applyLlmCallPatch(
-  call: PersistedLlmCall,
+  call: TrajectoryLlmCallRecord,
   patch: Record<string, unknown>,
 ): boolean {
   let updated = false;
@@ -1641,13 +1643,13 @@ function applyLlmCallPatch(
 }
 
 /**
- * Queue an enrichment of the step's latest model call behind that call's own
- * capture. Read outside the queue, the step can still lack the call, so the
- * enrichment lands on an earlier call and its save can drop the new one.
+ * Enrich one recorded model call. The write queue runs the enrichment after
+ * the capture that records the call.
  */
 function enqueueLlmCallPatch(
   runtime: IAgentRuntime,
   stepId: string,
+  callId: string,
   patch: Record<string, unknown>,
   isEnabled: () => boolean,
 ): void {
@@ -1656,17 +1658,21 @@ function enqueueLlmCallPatch(
   const trajectoryId = resolveBridgeTrajectoryId(runtime, stepId);
   const writePromise = enqueueStepWrite(runtime, trajectoryId, async () => {
     if (!isEnabled() || !(await ensureTrajectoriesTable(runtime))) return;
+    const projectedPatch = projectLlmCallDiagnostics(
+      runtime,
+      redactTrajectoryParams(patch),
+    );
     for (
       let attempt = 0;
       attempt < MAX_ACTIVE_CAPTURE_WRITE_ATTEMPTS;
-      attempt++
+      attempt += 1
     ) {
       const trajectory = await loadTrajectoryByStepId(runtime, trajectoryId);
-      const calls = trajectory?.steps.find(
-        (step) => step.stepId === stepId,
-      )?.llmCalls;
-      const call = calls?.[calls.length - 1];
-      if (!trajectory || !call || !applyLlmCallPatch(call, patch)) return;
+      const call = trajectory?.steps
+        .find((step) => step.stepId === stepId)
+        ?.llmCalls.find((candidate) => candidate.callId === callId);
+      if (!trajectory || !call || !applyLlmCallPatch(call, projectedPatch))
+        return;
       const expectedUpdatedAt = trajectory.updatedAt;
       trajectory.updatedAt = nextTrajectoryUpdatedAt(
         expectedUpdatedAt,
@@ -2576,8 +2582,8 @@ export async function installDatabaseTrajectoryLogger(
     lastWritePromises.set(runtimeKey, writePromise);
   };
 
-  logger.updateLatestLlmCall = (stepId, patch) =>
-    enqueueLlmCallPatch(runtime, stepId, patch, bridgeIsEnabled);
+  logger.updateLlmCall = (stepId, callId, patch) =>
+    enqueueLlmCallPatch(runtime, stepId, callId, patch, bridgeIsEnabled);
 
   logger.getLlmCallLogs = () => [];
   logger.getProviderAccessLogs = () => [];
@@ -3739,8 +3745,18 @@ export class DatabaseTrajectoryLogger extends Service {
     lastWritePromises.set(runtimeKey, writePromise);
   }
 
-  updateLatestLlmCall(stepId: string, patch: Record<string, unknown>): void {
-    enqueueLlmCallPatch(this.runtime, stepId, patch, () => this.enabled);
+  updateLlmCall(
+    stepId: string,
+    callId: string,
+    patch: Record<string, unknown>,
+  ): void {
+    enqueueLlmCallPatch(
+      this.runtime,
+      stepId,
+      callId,
+      patch,
+      () => this.enabled,
+    );
   }
 
   getLlmCallLogs(): readonly unknown[] {

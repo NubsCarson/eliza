@@ -2390,8 +2390,8 @@ export class RuntimeModelDispatch {
 		if (args.providerRecorded) return;
 
 		try {
+			activateDeferredChildStep();
 			const trajCtx = getTrajectoryContext();
-			activateDeferredChildStep(trajCtx);
 			const stepId = trajCtx?.trajectoryStepId;
 			const trajLogger = (await this.host._ensureServiceStarted(
 				"trajectories",
@@ -2537,8 +2537,8 @@ export class RuntimeModelDispatch {
 		// A failed attempt is NOT provider-recorded: the provider never returned
 		// a result, so its wire recorder did not run. We want this entry to land.
 		try {
+			activateDeferredChildStep();
 			const trajCtx = getTrajectoryContext();
-			activateDeferredChildStep(trajCtx);
 			const stepId = trajCtx?.trajectoryStepId;
 			if (!stepId) return;
 			const trajLogger = (await this.host._ensureServiceStarted(

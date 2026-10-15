@@ -3,10 +3,10 @@
  *
  * Each web-chat conversation is a room whose `channelId` is
  * `web-conv-{conversationId}`. On boot (or any "relaunch") the server has no
- * in-memory conversation list, so it rebuilds it from the agent's web-chat
- * rooms (`getWebChatRooms`), reconstructing each `ConversationMeta` from the
- * persisted room — this is the server-truth source the client thread
- * re-renders from after an app relaunch.
+ * in-memory conversation list, so it rebuilds it from those rooms among the
+ * agent's client-chat rooms (`getClientChatRooms`), reconstructing each
+ * `ConversationMeta` from the persisted room — this is the server-truth
+ * source the client thread re-renders from after an app relaunch.
  *
  * Extracted from `server.ts` (was an un-exported boot closure) so the relaunch
  * round-trip can be driven against a real database in tests (#13689): a sent
@@ -16,7 +16,7 @@
  */
 import {
   type AgentRuntime,
-  getWebChatRooms,
+  getClientChatRooms,
   MESSAGE_SOURCE_CLIENT_CHAT,
   type Room,
   stringToUuid,
@@ -47,7 +47,7 @@ export async function restoreConversationsFromDb(
   target: ConversationRestoreTarget,
 ): Promise<number> {
   const { conversations, deletedConversationIds, log } = target;
-  const rooms = await getWebChatRooms(rt);
+  const rooms = await getClientChatRooms(rt);
   if (!rooms.length) return 0;
 
   let restored = 0;

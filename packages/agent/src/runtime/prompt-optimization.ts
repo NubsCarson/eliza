@@ -6,6 +6,7 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -96,7 +97,11 @@ const usageCaptureContext = new AsyncLocalStorage<
 >();
 const runtimeModelConfigs = new WeakMap<AgentRuntime, ElizaConfig>();
 const trackedTrajectoryLoggers = new WeakSet<object>();
-const trajectoryLlmLogCounts = new WeakMap<AgentRuntime, Map<string, number>>();
+type TrajectoryCallRecord = { stepId: string; callId?: string };
+/** The record that the tracked logger writes for the wrapped `useModel` call of this scope. */
+const trajectoryCallRecord = new AsyncLocalStorage<
+  TrajectoryCallRecord | undefined
+>();
 const TRAJECTORY_CONTEXT_MANAGER_KEY = Symbol.for(
   "elizaos.trajectoryContextManager",
 );
@@ -112,8 +117,9 @@ type TrajectoryLoggerLike = {
   logProviderAccess?: (...args: unknown[]) => unknown;
   getLlmCallLogs?: () => readonly unknown[];
   getProviderAccessLogs?: () => readonly unknown[];
-  updateLatestLlmCall?: (
+  updateLlmCall?: (
     stepId: string,
+    callId: string,
     patch: Record<string, unknown>,
   ) => void;
 };
@@ -196,37 +202,6 @@ function getActiveTrajectoryStepId(): string | null {
   return getSharedTrajectoryStepId();
 }
 
-function extractTrajectoryStepIdFromLoggerArgs(args: unknown[]): string | null {
-  if (args.length === 0) return null;
-  const first = args[0];
-  if (typeof first === "string") {
-    const stepId = first.trim();
-    return stepId.length > 0 ? stepId : null;
-  }
-  if (!first || typeof first !== "object") return null;
-  const stepId = (first as { stepId?: unknown }).stepId;
-  return typeof stepId === "string" && stepId.trim().length > 0
-    ? stepId.trim()
-    : null;
-}
-
-function getTrajectoryLlmLogCount(
-  runtime: AgentRuntime,
-  stepId: string,
-): number {
-  return trajectoryLlmLogCounts.get(runtime)?.get(stepId) ?? 0;
-}
-
-function incrementTrajectoryLlmLogCount(
-  runtime: AgentRuntime,
-  stepId: string,
-): void {
-  const counts =
-    trajectoryLlmLogCounts.get(runtime) ?? new Map<string, number>();
-  counts.set(stepId, (counts.get(stepId) ?? 0) + 1);
-  trajectoryLlmLogCounts.set(runtime, counts);
-}
-
 function resolveTrajectoryLogger(
   runtime: AgentRuntime,
 ): TrajectoryLoggerLike | null {
@@ -295,11 +270,17 @@ function ensureTrajectoryLoggerTracking(
 
   const originalLogLlmCall = trajectoryLogger.logLlmCall.bind(trajectoryLogger);
   trajectoryLogger.logLlmCall = ((...args: unknown[]) => {
-    const stepId = extractTrajectoryStepIdFromLoggerArgs(args);
-    if (stepId) {
-      incrementTrajectoryLlmLogCount(runtime, stepId);
+    const record = trajectoryCallRecord.getStore();
+    const params = args[0] as Record<string, unknown> | undefined;
+    if (!record || params?.stepId !== record.stepId) {
+      return originalLogLlmCall(...args);
     }
-    return originalLogLlmCall(...args);
+    record.callId =
+      typeof params.callId === "string" ? params.callId : randomUUID();
+    return originalLogLlmCall(
+      { ...params, callId: record.callId },
+      ...args.slice(1),
+    );
   }) as typeof trajectoryLogger.logLlmCall;
 
   trackedTrajectoryLoggers.add(loggerObject);
@@ -1161,8 +1142,6 @@ export function installPromptOptimizations(
       modelType === "ACTION_PLANNER" ? "planner" : "action",
     );
     if (isLlmGenerationModelType(modelType)) {
-      // Start a provider's deferred child step first, so the call and its capture check use the same step.
-      activateDeferredChildStep(getTrajectoryContext());
       assertActiveTrajectoryForLlmCall({
         actionType: "runtime.useModel",
         modelType,
@@ -1170,13 +1149,6 @@ export function installPromptOptimizations(
       });
     }
 
-    const normalizedTrajectoryStepId = getActiveTrajectoryStepId();
-    const trajectoryLogger = normalizedTrajectoryStepId
-      ? ensureTrajectoryLoggerTracking(runtime)
-      : null;
-    const llmLogCountBefore = normalizedTrajectoryStepId
-      ? getTrajectoryLlmLogCount(runtime, normalizedTrajectoryStepId)
-      : 0;
     const startedAt = Date.now();
 
     const payload = args[1];
@@ -1394,9 +1366,24 @@ export function installPromptOptimizations(
       ...args.slice(2),
     ] as Parameters<typeof originalUseModel>;
 
+    // The step-id read must follow the start of a provider's deferred child
+    // step, because core records this call on that step. A call that returns
+    // above (for example TEXT_EMBEDDING) starts no step.
+    activateDeferredChildStep();
+    const normalizedTrajectoryStepId = getActiveTrajectoryStepId();
+    const trajectoryLogger = normalizedTrajectoryStepId
+      ? ensureTrajectoryLoggerTracking(runtime)
+      : null;
+    const callRecord: TrajectoryCallRecord | undefined =
+      normalizedTrajectoryStepId
+        ? { stepId: normalizedTrajectoryStepId }
+        : undefined;
     const { result, usage: capturedUsage } = await withModelUsageCapture(
       runtime,
-      () => originalUseModel(...rewrittenArgs),
+      () =>
+        trajectoryCallRecord.run(callRecord, () =>
+          originalUseModel(...rewrittenArgs),
+        ),
     );
     const responseText = stringifyTrajectoryResponse(result);
     const payloadRecord = rewrittenArgs[1] as Record<string, unknown>;
@@ -1460,8 +1447,7 @@ export function installPromptOptimizations(
       normalizedTrajectoryStepId &&
       trajectoryLogger &&
       typeof trajectoryLogger.logLlmCall === "function" &&
-      getTrajectoryLlmLogCount(runtime, normalizedTrajectoryStepId) ===
-        llmLogCountBefore
+      !callRecord?.callId
     ) {
       try {
         trajectoryLogger.logLlmCall(fallbackCall);
@@ -1472,12 +1458,12 @@ export function installPromptOptimizations(
         // Ignore fallback logging failures; the model call itself already succeeded.
       }
     } else if (
-      normalizedTrajectoryStepId &&
+      callRecord?.callId &&
       trajectoryLogger &&
-      typeof trajectoryLogger.updateLatestLlmCall === "function"
+      typeof trajectoryLogger.updateLlmCall === "function"
     ) {
       try {
-        trajectoryLogger.updateLatestLlmCall(normalizedTrajectoryStepId, {
+        trajectoryLogger.updateLlmCall(callRecord.stepId, callRecord.callId, {
           ...fallbackCall,
           // The provider has already recorded its actual model. A runtime
           // configuration or plugin label is only a fallback for missing

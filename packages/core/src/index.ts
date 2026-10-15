@@ -66,6 +66,7 @@ export {
 	resourcesSchema,
 	type SecondarySurface,
 } from "./catalog/schema.js";
+export { getClientChatRooms } from "./client-chat-rooms.js";
 // Connection management (ensureConnection/ensureConnections) - standalone batch helpers
 export * from "./connection";
 export * from "./connectors/account-manager";
@@ -559,4 +560,3 @@ export {
 	ttsDebugTextPreview,
 } from "./utils/tts-debug.js";
 export { validateUuid } from "./utils/uuid.js";
-export { getWebChatRooms } from "./web-chat-rooms.js";

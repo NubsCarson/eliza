@@ -611,6 +611,8 @@
     "./lib/services/voice-model-catalog": "./src/lib/services/voice-model-catalog.ts",
     "./lib/services/voice-usage-meter": "./src/lib/services/voice-usage-meter.ts",
     "./lib/services/wallet-signup": "./src/lib/services/wallet-signup.ts",
+    "./lib/services/website-reputation": "./src/lib/services/website-reputation.ts",
+    "./lib/services/website-reputation-ingest": "./src/lib/services/website-reputation-ingest.ts",
     "./lib/services/whatsapp-automation": "./src/lib/services/whatsapp-automation.ts",
     "./lib/services/x": "./src/lib/services/x.ts",
     "./lib/services/x402-facilitator": "./src/lib/services/x402-facilitator.ts",
@@ -692,7 +694,9 @@
     "./lib/auth/private-owner-credential": "./src/lib/auth/private-owner-credential.ts",
     "./lib/network/member-store": "./src/lib/network/member-store.ts",
     "./lib/network/gateway-delivery-receipt": "./src/lib/network/gateway-delivery-receipt.ts",
-    "./db/repositories/app-pilot-redemptions": "./src/db/repositories/app-pilot-redemptions.ts"
+    "./db/repositories/app-pilot-redemptions": "./src/db/repositories/app-pilot-redemptions.ts",
+    "./lib/services/agent-google-connector/calendar-sync-managed": "./src/lib/services/agent-google-connector/calendar-sync-managed.ts",
+    "./lib/services/agent-google-connector/calendar-sync-routes": "./src/lib/services/agent-google-connector/calendar-sync-routes.ts"
   },
   "scripts": {
     "build:linked-workspaces": "bun run --cwd ../../.. build:core",

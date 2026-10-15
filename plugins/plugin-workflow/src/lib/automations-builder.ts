@@ -16,7 +16,7 @@ import type { ConversationMetadata, ConversationScope, WorkbenchTask } from '@el
 import {
   type AgentRuntime,
   ElizaError,
-  getWebChatRooms,
+  getClientChatRooms,
   type Room,
   type Task,
 } from '@elizaos/core';
@@ -257,7 +257,7 @@ async function listAutomationRooms(
   runtime: AgentRuntime,
   ownerEntityId: string
 ): Promise<AutomationRoomRecord[]> {
-  const rooms = await getWebChatRooms(runtime);
+  const rooms = await getClientChatRooms(runtime);
   return rooms
     .map((room) => readAutomationRoomRecord(room))
     .filter(

@@ -485,8 +485,8 @@ export interface OrchestratorTaskDocument {
 }
 
 export interface TaskListFilter {
-  status?: string;
-  /** Restrict to any of these statuses (indexed column on the SQL backend). */
+  /** Restrict to tasks in any of these statuses (indexed column on the SQL
+   * backend). */
   statuses?: readonly string[];
   search?: string;
   includeArchived?: boolean;

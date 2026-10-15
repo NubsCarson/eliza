@@ -53,8 +53,9 @@ export type TrajectoryLoggerLike = {
   isEnabled?: () => boolean;
   setEnabled?: (enabled: boolean) => void;
   logLlmCall?: (params: Record<string, unknown>) => void;
-  updateLatestLlmCall?: (
+  updateLlmCall?: (
     stepId: string,
+    callId: string,
     patch: Record<string, unknown>,
   ) => void;
   logProviderAccess?: (params: Record<string, unknown>) => void;
@@ -1418,7 +1419,7 @@ const TRAJECTORY_REDACTABLE_FIELDS: readonly string[] = [
   "response",
   "reasoning",
 ];
-function redactTrajectoryParams(
+export function redactTrajectoryParams(
   params: Record<string, unknown>,
 ): Record<string, unknown> {
   let cloned: Record<string, unknown> | null = null;

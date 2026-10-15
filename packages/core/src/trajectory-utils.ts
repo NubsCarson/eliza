@@ -1040,23 +1040,23 @@ export function resolveTrajectoryLogger(
 }
 
 /**
- * Start a scope's deferred child step (see `withProviderStep`) at its first
- * model capture, so the call is recorded on that child, not the parent.
+ * Start the active scope's deferred child step (see `withProviderStep`) at its
+ * first model capture, so the call is recorded on that child, not the parent.
  */
-export function activateDeferredChildStep(
-	context: TrajectoryContext | undefined,
-): void {
-	const activate = context?.activateChildStep;
-	if (!context || !activate) return;
-	context.activateChildStep = undefined;
-	const owner = activate();
-	if (owner) Object.assign(context, owner);
+export function activateDeferredChildStep(): void {
+	const context = getTrajectoryContext();
+	const owner = context?.activateChildStep?.();
+	if (context && owner) Object.assign(context, owner);
 }
 
-/** Activate an inherited task capture before invoking a provider, never at the synchronous sink. */
+/**
+ * Before invoking a model provider, start the deferred child step and activate
+ * an inherited task capture. The task capture is never activated at the
+ * synchronous sink.
+ */
 export async function ensureTaskTrajectory(): Promise<void> {
+	activateDeferredChildStep();
 	const context = getTrajectoryContext();
-	activateDeferredChildStep(context);
 	if (
 		!context ||
 		context.trajectoryStepId?.trim() ||
@@ -1236,7 +1236,7 @@ export function logActiveTrajectoryLlmCall(
 		return false;
 	}
 
-	activateDeferredChildStep(getTrajectoryContext());
+	activateDeferredChildStep();
 	const stepId = assertActiveTrajectoryForLlmCall({
 		actionType: details.actionType,
 		model: details.model,

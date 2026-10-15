@@ -14,7 +14,6 @@ import {
   toWellFormedUnicode,
 } from "@elizaos/core";
 import { getAcpService } from "../actions/common.js";
-import type { TaskThreadDto } from "../services/orchestrator-task-mapper.js";
 import {
   IN_FLIGHT_TASK_STATUSES,
   type TaskListFilter,
@@ -302,6 +301,21 @@ interface AdmissionSnapshot {
   queuedTaskIds: string[];
 }
 
+/** Structural task rows the provider needs from the orchestrator task service
+ * for the in-flight section. Read by serviceType like the admission snapshot. */
+interface InFlightTaskService {
+  listTasks?(filter: TaskListFilter): Promise<
+    Array<{
+      id: string;
+      title: string;
+      status: string;
+      roomId: string | null;
+      taskRoomId: string | null;
+      activeSessionCount: number;
+    }>
+  >;
+}
+
 /** Non-terminal tasks of this room (requested here, or in its swarm task room)
  * as structural lines: the store's ground truth for a task-status question.
  * No timestamps, so the segment stays cache-stable. */
@@ -309,19 +323,16 @@ async function readInFlightTaskLines(
   runtime: IAgentRuntime,
   roomId: string,
 ): Promise<string[]> {
-  const orchestrator = runtime.getService<
-    Service & {
-      listTasks?(filter: TaskListFilter): Promise<TaskThreadDto[]>;
-    }
-  >(ORCHESTRATOR_TASK_SERVICE_TYPE);
+  const orchestrator = runtime.getService<Service & InFlightTaskService>(
+    ORCHESTRATOR_TASK_SERVICE_TYPE,
+  );
   if (!orchestrator || typeof orchestrator.listTasks !== "function") {
     return [];
   }
   try {
-    const tasks = await orchestrator.listTasks({
-      statuses: IN_FLIGHT_TASK_STATUSES,
-    });
-    const inFlight = tasks
+    const inFlight = (
+      await orchestrator.listTasks({ statuses: IN_FLIGHT_TASK_STATUSES })
+    )
       .filter((task) => task.roomId === roomId || task.taskRoomId === roomId)
       .sort((a, b) => a.id.localeCompare(b.id));
     if (inFlight.length === 0) return [];
