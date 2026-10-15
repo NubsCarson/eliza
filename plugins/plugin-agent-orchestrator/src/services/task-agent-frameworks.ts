@@ -612,13 +612,13 @@ function hasClaudeApiKey(runtime?: IAgentRuntime): boolean {
 }
 
 function hasCodexSubscriptionAuth(): boolean {
-  const authPath = path.join(getUserHomeDir(), ".codex", "auth.json");
-  const auth = readJsonFile(authPath);
+  const codexHome = path.join(getUserHomeDir(), ".codex");
+  const auth = readJsonFile(path.join(codexHome, "auth.json"));
   if (!auth || typeof auth !== "object" || Array.isArray(auth)) return false;
   const key = (auth as Record<string, unknown>).OPENAI_API_KEY;
   return (
     (typeof key === "string" && key.trim().length > 0) ||
-    codexCliSubscriptionState() === "valid"
+    codexCliSubscriptionState(codexHome) === "valid"
   );
 }
 
