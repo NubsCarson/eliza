@@ -430,7 +430,7 @@ describe("first-run config validation", () => {
     expect(done.facts.morningWindow?.startLocal).toBe("06:30");
   });
 
-  it("resolves the owner's zone from the configured one when no timezone fact exists", async () => {
+  it("resolves the owner's zone from the scheduling default zone (DEFAULT_TIMEZONE) when no timezone fact exists", async () => {
     const runtime = createMinimalRuntimeStub({
       agentId: "00000000-0000-4000-8000-0000000000a1" as UUID,
       getSetting: (key: string) =>
