@@ -10,8 +10,10 @@ import { audienceAdmissionGateFailure } from "../access-control/audience-disclos
 import { ElizaError } from "../errors";
 import { checkSenderRole } from "../roles";
 import {
+	authorizeOwnerExclusiveDisclosure,
 	disclosureGateFailure,
 	getTrustedDeliveryAudience,
+	renewExpiredTrustedDeliveryAudience,
 } from "../security/trusted-delivery-audience";
 import type { Action } from "../types/components";
 import type { AgentContext, RoleGate, RoleGateRole } from "../types/contexts";
@@ -274,6 +276,39 @@ export async function resolveActionGateFailure(
 				? ctx.userRoles
 				: await resolveActionCallerRoles(runtime, ctx.message),
 	});
+}
+
+/**
+ * The gate a path applies right before it runs an action's handler. An
+ * owner-exclusive action first renews expired delivery-audience evidence from
+ * current trusted authority, then passes {@link resolveActionGateFailure}, then
+ * revalidates the destination and marks the turn as carrying owner-private
+ * data, which arms the egress re-check. `gate` names the check that failed.
+ */
+export async function resolveActionExecutionGateFailure(
+	runtime: IAgentRuntime,
+	action: GateableAction,
+	ctx: Parameters<typeof resolveActionGateFailure>[2],
+): Promise<
+	{ gate: "role-context" | "disclosure"; reason: string } | undefined
+> {
+	const ownerExclusive = action.disclosureGate?.require === "owner_exclusive";
+	if (ownerExclusive) {
+		await renewExpiredTrustedDeliveryAudience(runtime, ctx.message);
+	}
+	const gateFailure = await resolveActionGateFailure(runtime, action, ctx);
+	if (gateFailure) return { gate: "role-context", reason: gateFailure };
+	if (!ownerExclusive) return undefined;
+	const disclosure = await authorizeOwnerExclusiveDisclosure(
+		runtime,
+		ctx.message,
+	);
+	return disclosure.allowed
+		? undefined
+		: {
+				gate: "disclosure",
+				reason: `Owner-private disclosure denied: ${disclosure.reason}`,
+			};
 }
 
 /**

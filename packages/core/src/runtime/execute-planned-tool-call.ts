@@ -15,9 +15,7 @@ import {
 	type ToolDiagnosticTextRedactor,
 } from "../security/tool-diagnostics";
 import {
-	authorizeOwnerExclusiveDisclosure,
 	PRIVACY_DENIED_TEXT,
-	renewExpiredTrustedDeliveryAudience,
 	revalidateOwnerExclusiveDisclosure,
 } from "../security/trusted-delivery-audience";
 import { emitStreamingHook, getStreamingContext } from "../streaming-context";
@@ -47,6 +45,7 @@ import {
 	actionGateFailure,
 	actionGateNeedsCallerRoles,
 	resolveActionCallerRoles,
+	resolveActionExecutionGateFailure,
 } from "./action-gate";
 import {
 	actionFailureResult as failureResult,
@@ -628,56 +627,28 @@ export async function executePlannedToolCall(
 			}
 		: resolvedCtx;
 	perfMark("roles");
-	if (action.disclosureGate?.require === "owner_exclusive") {
-		// The synchronous gate below rejects expired evidence outright; an
-		// active long turn first renews it from current trusted authority.
-		await renewExpiredTrustedDeliveryAudience(runtime, executorCtx.message);
-	}
-	const gateFailure = actionGateFailure(action, executorCtx);
+	const gateFailure = await resolveActionExecutionGateFailure(
+		runtime,
+		action,
+		executorCtx,
+	);
 	if (gateFailure) {
 		return emitToolResult(
 			toolCall,
 			redactDiagnosticText,
-			failureResult(action.name, gateFailure),
+			failureResult(action.name, gateFailure.reason),
 			{
 				ownerCapture: runtime.ownerToolExecutionObserver
 					? {
 							runtime,
 							executionId: ownerExecutionId,
 							phase: "gate",
-							gate: "role-context",
+							gate: gateFailure.gate,
 							gateOutcome: "denied",
 						}
 					: undefined,
 			},
 		);
-	}
-	if (action.disclosureGate?.require === "owner_exclusive") {
-		const disclosure = await authorizeOwnerExclusiveDisclosure(
-			runtime,
-			executorCtx.message,
-		);
-		if (!disclosure.allowed) {
-			return emitToolResult(
-				toolCall,
-				redactDiagnosticText,
-				failureResult(
-					action.name,
-					`Owner-private disclosure denied: ${disclosure.reason}`,
-				),
-				{
-					ownerCapture: runtime.ownerToolExecutionObserver
-						? {
-								runtime,
-								executionId: ownerExecutionId,
-								phase: "gate",
-								gate: "disclosure",
-								gateOutcome: "denied",
-							}
-						: undefined,
-				},
-			);
-		}
 	}
 
 	// Provider adapters parse wire formats. Execution accepts only declared argument objects;

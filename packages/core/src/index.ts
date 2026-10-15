@@ -190,6 +190,7 @@ export {
 	actionGateRejection,
 	canActionRun,
 	resolveActionCallerRoles,
+	resolveActionExecutionGateFailure,
 	resolveActionGateFailure,
 	withActionGatePolicy,
 } from "./runtime/action-gate";
