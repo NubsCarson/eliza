@@ -97,6 +97,7 @@ import {
   applyDevCloudConfigAuthority,
   createDevCloudConfigAuthorityView,
   createDevCloudRuntimeSettingsAuthorityOverlay,
+  isDevCloudEnvOwnedKey,
   restoreDevCloudEnvAuthority,
 } from "../config/dev-cloud-env-authority.ts";
 import {
@@ -3353,16 +3354,17 @@ export function installRuntimeMethodBindings(
   const frozenDevCloudAuthorityOverlay = Object.freeze({
     ...devCloudAuthorityOverlay,
   });
+  const hasDevCloudAuthorityOverlay =
+    Object.keys(frozenDevCloudAuthorityOverlay).length > 0;
   const originalGetSetting = runtime.getSetting.bind(runtime);
   runtime.getSetting = (key: string) => {
     // Constructor settings normally lose to character/DB values in core's
     // getSetting precedence. A launcher-owned development tuple is different:
     // every Cloud consumer must observe the same immutable launch value even
     // after a character/config merge mutates the higher-precedence stores.
-    // The overlay carries every connection key (blank when unset), so a Cloud
-    // key it does not carry is an agent preference and resolves normally.
-    const authorityValue = frozenDevCloudAuthorityOverlay[key.toUpperCase()];
-    if (authorityValue !== undefined) {
+    if (hasDevCloudAuthorityOverlay && isDevCloudEnvOwnedKey(key)) {
+      const authorityValue =
+        frozenDevCloudAuthorityOverlay[key.toUpperCase()] ?? "";
       if (authorityValue === "true") return true;
       if (authorityValue === "false") return false;
       return authorityValue;

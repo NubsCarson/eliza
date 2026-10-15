@@ -1,4 +1,4 @@
-/** Covers how the launcher dev Cloud overlay wins over, or defers to, character settings in runtime.getSetting. */
+/** Covers how the launcher dev Cloud overlay owns every Cloud key in runtime.getSetting. */
 import { randomUUID } from "node:crypto";
 import { AgentRuntime, type UUID } from "@elizaos/core";
 import { expect, it } from "vitest";
@@ -13,11 +13,12 @@ function runtimeWithSettings(settings: Record<string, string>): AgentRuntime {
   });
 }
 
-it("pins Cloud keys the overlay carries and resolves the rest from character settings", () => {
+it("pins every Cloud key to the overlay, blank when it does not carry one", () => {
   const runtime = runtimeWithSettings({
     ELIZAOS_CLOUD_BASE_URL: "https://stale.example/api/v1",
     ELIZAOS_CLOUD_API_KEY: "stale-key",
     ELIZAOS_CLOUD_IMAGE_DESCRIPTION_MODEL: "vision-model",
+    AGENT_PREFERENCE: "kept",
   });
   installRuntimeMethodBindings(runtime, {
     ELIZAOS_CLOUD_BASE_URL: "https://launch.example/api/v1",
@@ -30,10 +31,9 @@ it("pins Cloud keys the overlay carries and resolves the rest from character set
   );
   expect(runtime.getSetting("ELIZAOS_CLOUD_API_KEY")).toBe("");
   expect(runtime.getSetting("ELIZAOS_CLOUD_USE_INFERENCE")).toBe(false);
-  expect(runtime.getSetting("ELIZAOS_CLOUD_IMAGE_DESCRIPTION_MODEL")).toBe(
-    "vision-model",
-  );
-  expect(runtime.getSetting("ELIZAOS_CLOUD_APPLICATION_SLOT")).toBeNull();
+  expect(runtime.getSetting("ELIZAOS_CLOUD_IMAGE_DESCRIPTION_MODEL")).toBe("");
+  expect(runtime.getSetting("ELIZAOS_CLOUD_APPLICATION_SLOT")).toBe("");
+  expect(runtime.getSetting("AGENT_PREFERENCE")).toBe("kept");
 });
 
 it("pins Cloud delegation keys the launch env leaves unset to blank", () => {
