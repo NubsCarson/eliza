@@ -22,7 +22,7 @@ import {
   readPersonalSharedFailureMetadata,
 } from "@elizaos/cloud-services-common/transport";
 import type { NetworkServiceClient } from "@elizaos/plugin-network/client";
-import { svcSign } from "@elizaos/plugin-network/svc-auth";
+import { SVC_MIN_SECRET, svcSign } from "@elizaos/plugin-network/svc-auth";
 import type {
   ChatEvent,
   Platform,
@@ -53,11 +53,15 @@ import {
 } from "./network-compliance";
 import {
   type NetworkOpenTurn,
+  networkIngressMatchesPolicy,
   networkServiceFromEnv,
+  parseNetworkAdmissionPolicy,
   runNetworkServiceTurn,
+  turnRequestFor,
 } from "./network-service";
 import type { GatewayRedis } from "./redis";
 import {
+  type AgentReply,
   forwardToServer,
   refreshKedaActivity,
   resolveAgentServer,
@@ -142,6 +146,9 @@ class PersonalSharedPreEgressError extends Error {
     this.hold = options?.hold ?? null;
   }
 }
+
+/** Rejected Network ingress cannot authorize even a generic failure reply. */
+class NetworkIngressRejectedError extends PersonalSharedPreEgressError {}
 
 /** Read Cloud's explicit pre-execution cutover hold from a refused turn. */
 async function readCutoverHold(
@@ -991,6 +998,7 @@ async function settleAcknowledgedTurnFailure(
     !agentId &&
     isPersonalElizaTransport(adapter.platform) &&
     !isNetworkProject(project) &&
+    !(err instanceof NetworkIngressRejectedError) &&
     isDirectChat(event)
   ) {
     logger.warn("Personal Shared turn failed; delivering failure notice", {
@@ -1282,16 +1290,55 @@ async function processMessage(
   const reauth = deps.reacquireAuthHeader ?? reacquireAuthHeader;
   const authHeader = getAuthHeader();
 
+  // Shared proof-bearing links precede intake; legacy Network keeps intake first.
+  const linkAttempt = isNetworkProject(project)
+    ? undefined
+    : await tryConfirmIdentityLink(
+        { redis, cloudBaseUrl, getAuthHeader },
+        adapter.platform,
+        event.senderId,
+        event.senderName,
+        event.text,
+      );
   // The Network takeover: a direct message goes to the Network service's
   // deterministic loop first (routing, STOP/HELP/START, join, onboarding).
   // A handled turn is answered here with no model call; an open turn carries
   // the service's member context into the agent turn.
   let networkTurn: NetworkOpenTurn | undefined;
-  const networkEligible = networkTakeoverAppliesTo(
-    project,
-    event,
-    explicitAgentId,
-  );
+  const networkEligible =
+    !linkAttempt?.handled &&
+    networkTakeoverAppliesTo(project, event, explicitAgentId);
+  if (networkEligible && !isNetworkProject(project)) {
+    const connectorAccountId = resolveConnectorAccountId(
+      adapter.platform,
+      config,
+    );
+    const policy = parseNetworkAdmissionPolicy(
+      process.env.NETWORK_OWNED_INGRESS_POLICY,
+    );
+    if (
+      adapter.platform !== "blooio" ||
+      event.chatType !== "private" ||
+      !connectorAccountId ||
+      !process.env.SERVICE_TURN_SECRET ||
+      process.env.SERVICE_TURN_SECRET.length < SVC_MIN_SECRET ||
+      !networkIngressMatchesPolicy(
+        {
+          project,
+          platform: adapter.platform,
+          connectorAccountId,
+          phoneNumber: event.senderId,
+          messageId: `${adapter.platform}:${project}:${event.messageId}`,
+          message: event.text,
+        },
+        policy,
+        process.env.NETWORK_PERSONAL_CONTINUITY_ENABLED,
+      )
+    )
+      throw new NetworkIngressRejectedError(
+        "Network Shared ingress authority does not match",
+      );
+  }
   const networkService =
     deps.networkService === undefined
       ? networkServiceFromEnv()
@@ -1331,6 +1378,9 @@ async function processMessage(
         phoneNumber: event.senderId,
         messageId: `${outcome.request.channel}:${project}:${event.messageId}`,
         message: event.text,
+        ...(!isNetworkProject(project)
+          ? { transport: outcome.request.transport }
+          : {}),
         networkHandled: { request: outcome.request, response: outcome.handled },
       });
       let delivered: Record<string, unknown> | undefined;
@@ -1463,19 +1513,21 @@ async function processMessage(
   // handle currently resolves to a provisional onboarding account. Inspect
   // them before every personal or agent route so no existing row can swallow
   // the challenge as ordinary agent text.
-  const linkAttempt = await tryConfirmIdentityLink(
-    { redis, cloudBaseUrl, getAuthHeader },
-    adapter.platform,
-    event.senderId,
-    event.senderName,
-    event.text,
-  );
-  if (linkAttempt.handled && linkAttempt.reply) {
+  const resolvedLinkAttempt =
+    linkAttempt ??
+    (await tryConfirmIdentityLink(
+      { redis, cloudBaseUrl, getAuthHeader },
+      adapter.platform,
+      event.senderId,
+      event.senderName,
+      event.text,
+    ));
+  if (resolvedLinkAttempt.handled && resolvedLinkAttempt.reply) {
     await sendReplyWithRequiredReceipt(
       adapter,
       config,
       event,
-      linkAttempt.reply,
+      resolvedLinkAttempt.reply,
       deliveryHooks,
     );
     return;
@@ -1675,10 +1727,10 @@ async function processMessage(
     });
   });
 
-  let responseText: string;
+  let reply: AgentReply;
   stageStartedAt = Date.now();
   try {
-    responseText = await forwardToServer(
+    reply = await forwardToServer(
       server.serverUrl,
       server.serverName,
       agentId,
@@ -1706,13 +1758,38 @@ async function processMessage(
   }
   const forwardMs = Date.now() - stageStartedAt;
 
-  // An empty responseText is a deliberate no-response from the agent (mute /
-  // shouldRespond=no), not content: forwarding it would make platform adapters
-  // (WhatsApp/Twilio/Telegram) attempt an invalid empty send. Skip the reply so
-  // "agent chose silence" sends nothing, staying distinct from a forward
-  // failure (which returned above) and from a real reply.
+  // A reply with no text and no sendable media is a deliberate no-response
+  // from the agent (mute / shouldRespond=no), not content: forwarding it would
+  // make platform adapters (WhatsApp/Twilio/Telegram) attempt an invalid empty
+  // send. Skip the reply so "agent chose silence" sends nothing, staying
+  // distinct from a forward failure (which returned above) and from a real reply.
+  const mediaUrls = parsePersonalSharedMediaUrls({
+    mediaUrls: reply.mediaUrls,
+  });
+  // Adapters can only pass on public HTTPS links. Inline (data:) or local
+  // attachments are not sent; record that instead of dropping them silently.
+  const undeliverableSchemes = reply.mediaUrls.flatMap((url) => {
+    try {
+      const { protocol } = new URL(url.trim());
+      return protocol === "https:" ? [] : [protocol];
+    } catch {
+      // error-policy:J3 a relative or malformed reference is not a public link.
+      return ["relative"];
+    }
+  });
+  if (undeliverableSchemes.length > 0) {
+    logger.warn(
+      "Agent reply attachments are not public HTTPS links; not sent",
+      {
+        agentId,
+        platform: adapter.platform,
+        count: undeliverableSchemes.length,
+        schemes: [...new Set(undeliverableSchemes)],
+      },
+    );
+  }
   // error-policy:J5 no-op — deliberate agent silence, nothing to deliver.
-  if (responseText.length === 0) {
+  if (reply.text.length === 0 && mediaUrls.length === 0) {
     logger.debug("Agent produced no reply; skipping send", {
       agentId,
       platform: adapter.platform,
@@ -1726,8 +1803,9 @@ async function processMessage(
       adapter,
       config,
       event,
-      responseText,
+      reply.text,
       deliveryHooks,
+      mediaUrls,
     );
     logger.info("Connector message completed", {
       project,
@@ -1823,19 +1901,27 @@ function beginTypingFeedback(
   if (adapter.platform === "telegram") {
     return startTypingRefreshLoop(adapter, config, event);
   }
-  adapter.sendTypingIndicator(config, event).catch((err) => {
-    logger.debug("sendTypingIndicator failed", {
-      platform: adapter.platform,
-      error: err instanceof Error ? err.message : String(err),
-    });
-  });
-  return () => {
-    adapter.stopTypingIndicator?.(config, event).catch((err) => {
-      logger.debug("stopTypingIndicator failed", {
+  const startTyping = adapter
+    .sendTypingIndicator(config, event)
+    .catch((err) => {
+      logger.debug("sendTypingIndicator failed", {
         platform: adapter.platform,
         error: err instanceof Error ? err.message : String(err),
       });
     });
+  let stopped = false;
+  return () => {
+    if (stopped) return;
+    stopped = true;
+    // Keep model/reply work independent, but never stop before a delayed start settles.
+    startTyping
+      .then(() => adapter.stopTypingIndicator?.(config, event))
+      .catch((err) => {
+        logger.debug("stopTypingIndicator failed", {
+          platform: adapter.platform,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
   };
 }
 
@@ -1996,6 +2082,9 @@ async function sendPersonalSharedReply(
                 message: event.text,
                 // The Network service's open-turn context (takeover only).
                 ...(networkTurn ? { networkTurn } : {}),
+                ...(networkTurn && !isNetworkProject(project)
+                  ? { transport: turnRequestFor(event).transport }
+                  : {}),
                 // Only Blooio media URLs are provider-hosted and fetchable
                 // by the cloud vision path; other platforms keep text-only.
                 ...(isMediaTurn && event.mediaUrls?.length
