@@ -132,7 +132,17 @@ export function selectedActionSources(
 		// error-policy:J3 A malformed optional value carries no sources.
 		return undefined;
 	}
-	return Array.isArray(sources) ? sources : undefined;
+	if (!Array.isArray(sources)) return undefined;
+	return sources.filter(
+		(source): source is ContextSegmentEvent =>
+			!!source &&
+			typeof source === "object" &&
+			source.type === "segment" &&
+			typeof source.id === "string" &&
+			!!source.segment &&
+			typeof source.segment === "object" &&
+			typeof source.segment.content === "string",
+	);
 }
 
 export async function recentConversationTexts(args: {
@@ -145,12 +155,7 @@ export async function recentConversationTexts(args: {
 	// source when it had them all), not the room log. The planner action
 	// boundary binds it.
 	const selected = selectedActionSources(args.state);
-	if (selected)
-		return selected.flatMap((source) =>
-			typeof source?.segment?.content === "string"
-				? [source.segment.content]
-				: [],
-		);
+	if (selected) return selected.map((source) => source.segment.content);
 	const roomId =
 		typeof args.message?.roomId === "string" ? args.message.roomId : "";
 

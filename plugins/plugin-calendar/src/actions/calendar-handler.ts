@@ -4095,19 +4095,11 @@ export function calendarAuthorizingUserTexts(
   if (!sources) return [current];
   const originals: string[] = [];
   for (const source of sources) {
-    if (
-      !source ||
-      typeof source !== "object" ||
-      source.type !== "segment" ||
-      source.source !== "prior-dialogue"
-    )
-      continue;
     const segment = source.segment;
     if (
-      segment?.label !== "prior_message:user" ||
-      typeof source.id !== "string" ||
+      source.source !== "prior-dialogue" ||
+      segment.label !== "prior_message:user" ||
       segment.id !== source.id ||
-      typeof segment.content !== "string" ||
       segment.metadata?.roomId !== message.roomId ||
       segment.metadata?.entityId !== message.entityId
     )
