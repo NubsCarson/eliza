@@ -5,7 +5,7 @@
  * surface and means nothing anywhere else: the single-line `[CONFIG:<pluginId>]`
  * plugin-card, `[CONNECTOR:<pluginId>]` connector-card, and `[BACKGROUND]`
  * wallpaper-picker markers, and the JSON-bodied
- * `[CHECKLIST]`/`[WORKFLOW]` widget blocks (see packages/ui
+ * `[CHECKLIST]`/`[WORKFLOW]`/`[MAPSCARD]` widget blocks (see packages/ui
  * message-parser-helpers and the per-widget parsers it collects). None of these
  * are part of the interaction-block grammar, so `parseInteractionBlocks`
  * deliberately leaves them in `cleanedText` — which means every non-dashboard
@@ -15,8 +15,9 @@
  * tj-578adf524ebb7a).
  *
  * Bare markers are stripped; widget blocks degrade to a plain-text projection
- * of their content (a checklist keeps its items, a workflow keeps its steps) so
- * button-less transports lose the widget, not the answer. A malformed widget
+ * of their content (a checklist keeps its items, a workflow keeps its steps, a
+ * maps card keeps only what its prose lacks) so button-less transports lose
+ * the widget, not the answer. A malformed widget
  * body keeps its body text with the bracket markers removed — the same
  * plain-text fallback the dashboard applies, minus the wire syntax.
  *
@@ -114,21 +115,57 @@ function workflowBodyToPlainText(body: string): string | null {
 	return `${title}${lines.join("\n")}`;
 }
 
+/**
+ * Project a `[MAPSCARD]` JSON body (plugins/plugin-maps/src/card.ts) onto the
+ * text the card adds to the prose it follows. Place, places, route and locate
+ * cards restate that prose, so they degrade to nothing; a handoff card keeps
+ * its browser link, since chat clients do not open the prose's `geo:` URI.
+ * Null signals malformed, same contract as {@link checklistBodyToPlainText}.
+ */
+function mapsCardBodyToPlainText(body: string): string | null {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(body);
+	} catch {
+		// error-policy:J3 untrusted model-visible text — null signals malformed so
+		// the block degrades to its body text instead of vanishing.
+		return null;
+	}
+	if (!isRecord(parsed)) return null;
+	switch (parsed.kind) {
+		case "place":
+		case "places":
+		case "route":
+		case "locate":
+			return "";
+		case "handoff":
+			return typeof parsed.webUri === "string" && parsed.webUri.trim()
+				? parsed.webUri.trim()
+				: null;
+		default:
+			return null;
+	}
+}
+
 function degradeWidgetBlocks(text: string): string {
 	return replaceDashboardBlocks(
 		replaceDashboardBlocks(
-			text,
-			"CHECKLIST",
-			(body) => checklistBodyToPlainText(body) ?? body.trim(),
+			replaceDashboardBlocks(
+				text,
+				"CHECKLIST",
+				(body) => checklistBodyToPlainText(body) ?? body.trim(),
+			),
+			"WORKFLOW",
+			(body) => workflowBodyToPlainText(body) ?? body.trim(),
 		),
-		"WORKFLOW",
-		(body) => workflowBodyToPlainText(body) ?? body.trim(),
+		"MAPSCARD",
+		(body) => mapsCardBodyToPlainText(body) ?? body.trim(),
 	);
 }
 
 function replaceDashboardBlocks(
 	text: string,
-	kind: "CHECKLIST" | "WORKFLOW",
+	kind: "CHECKLIST" | "WORKFLOW" | "MAPSCARD",
 	render: (body: string) => string,
 ): string {
 	const opening = `[${kind}]\n`;
@@ -162,7 +199,8 @@ export function stripDashboardOnlyMarkers(text: string): string {
 		!text.includes("[CONNECTOR:") &&
 		!text.includes("[BACKGROUND]") &&
 		!text.includes("[CHECKLIST]") &&
-		!text.includes("[WORKFLOW]")
+		!text.includes("[WORKFLOW]") &&
+		!text.includes("[MAPSCARD]")
 	) {
 		return text;
 	}
