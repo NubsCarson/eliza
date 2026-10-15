@@ -20,27 +20,28 @@ const evidence = JSON.stringify({
   original: "Keep every original observation.",
   receipt: "note-receipt",
 });
-const cases = [
-  {
-    name: "rewrite",
-    raw: JSON.stringify({
-      response: prose,
-      effectReceiptIds: ["note-receipt"],
+const rewrite = {
+  name: "rewrite",
+  raw: JSON.stringify({
+    response: prose,
+    effectReceiptIds: ["note-receipt"],
+  }),
+  expected: { text: prose, effectReceiptIds: ["note-receipt"] },
+  invoke: (runtime: AgentRuntime) =>
+    rewriteActionCallbackInCharacter({
+      runtime,
+      message: {
+        id: "00000000-0000-4000-8000-000000000001",
+        roomId: "00000000-0000-4000-8000-000000000002",
+        entityId: "00000000-0000-4000-8000-000000000003",
+      },
+      response: { text: "Raw action output" },
+      text: "Raw action output",
+      jsonPayload: { evidence },
     }),
-    expected: { text: prose, effectReceiptIds: ["note-receipt"] },
-    invoke: (runtime: AgentRuntime) =>
-      rewriteActionCallbackInCharacter({
-        runtime,
-        message: {
-          id: "00000000-0000-4000-8000-000000000001",
-          roomId: "00000000-0000-4000-8000-000000000002",
-          entityId: "00000000-0000-4000-8000-000000000003",
-        },
-        response: { text: "Raw action output" },
-        text: "Raw action output",
-        jsonPayload: { evidence },
-      }),
-  },
+};
+const cases = [
+  rewrite,
   {
     name: "grounding",
     raw: JSON.stringify({
@@ -62,12 +63,12 @@ const cases = [
         allowFullContextRequest: false,
       }),
   },
+  {
+    ...rewrite,
+    name: "rewrite followed by a stray closing brace",
+    raw: `${rewrite.raw}}`,
+  },
 ];
-cases.push({
-  ...cases[0],
-  name: "rewrite followed by a stray closing brace",
-  raw: `${cases[0].raw}}`,
-});
 
 function makeRuntime() {
   return createSQLiteTestRuntime({
