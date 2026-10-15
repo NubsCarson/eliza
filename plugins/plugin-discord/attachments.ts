@@ -214,7 +214,11 @@ export class AttachmentManager {
 			media = await this.processPdfAttachment(attachment);
 		} else if (isReadableTextAttachment(attachment)) {
 			media = await this.processPlaintextAttachment(attachment);
-		} else if (mimeType.startsWith("audio/") || mimeType === "video/mp4") {
+		} else if (
+			mimeType.startsWith("audio/") ||
+			(mimeType.startsWith("video/") &&
+				typeof this.runtime.getModel(ModelType.TRANSCRIPTION) === "function")
+		) {
 			media = await this.processAudioVideoAttachment(attachment);
 		} else if (mimeType.startsWith("image/")) {
 			media = await this.processImageAttachment(attachment);
@@ -260,8 +264,8 @@ export class AttachmentManager {
 				audioBuffer = audioVideoBuffer;
 				audioFileName = attachment.name || "audio.mp3";
 				audioMimeType = attachment.contentType;
-			} else if (attachment.contentType?.startsWith("video/mp4")) {
-				audioBuffer = await this.extractAudioFromMP4(audioVideoBuffer);
+			} else if (attachment.contentType?.startsWith("video/")) {
+				audioBuffer = await this.extractAudioFromVideo(audioVideoBuffer);
 				audioFileName = "extracted_audio.mp3";
 				audioMimeType = "audio/mpeg";
 			} else {
@@ -385,26 +389,25 @@ export class AttachmentManager {
 	}
 
 	/**
-	 * Extracts the audio stream from the provided MP4 data and converts it to MP3 format.
+	 * Extracts the audio stream from the provided video data and converts it to MP3 format.
 	 *
-	 * @param {ArrayBuffer} mp4Data - The MP4 data to extract audio from
+	 * @param {Uint8Array} videoData - The video data to extract audio from
 	 * @returns {Promise<Buffer>} - A Promise that resolves with the converted audio data as a Buffer
 	 */
-	private async extractAudioFromMP4(mp4Data: Uint8Array): Promise<Buffer> {
-		// Use fluent-ffmpeg to extract the audio stream from the MP4 data
-		// and convert it to MP3 format
+	private async extractAudioFromVideo(videoData: Uint8Array): Promise<Buffer> {
 		const tmpDir = os.tmpdir();
 		const timestamp = Date.now();
-		const tempMP4File = path.join(tmpDir, `discord_video_${timestamp}.mp4`);
+		// No extension: ffmpeg probes the container from its contents, so one
+		// path serves mp4, mov, webm and the other video/* types.
+		const tempVideoFile = path.join(tmpDir, `discord_video_${timestamp}`);
 		const tempAudioFile = path.join(tmpDir, `discord_audio_${timestamp}.mp3`);
 
 		try {
-			// Write the MP4 data to a temporary file
-			fs.writeFileSync(tempMP4File, mp4Data);
+			fs.writeFileSync(tempVideoFile, videoData);
 
 			// Check if file has audio stream using ffprobe
 			await new Promise<void>((resolve, reject) => {
-				ffmpeg.ffprobe(tempMP4File, (err, metadata) => {
+				ffmpeg.ffprobe(tempVideoFile, (err, metadata) => {
 					if (err) {
 						reject(err);
 						return;
@@ -434,15 +437,15 @@ export class AttachmentManager {
 				{
 					src: "plugin:discord",
 					agentId: this.runtime.agentId,
-					tempMP4File,
+					tempVideoFile,
 					tempAudioFile,
 				},
-				"Extracting audio from MP4",
+				"Extracting audio from video",
 			);
 
 			// Extract the audio stream and convert it to MP3
 			await new Promise<void>((resolve, reject) => {
-				ffmpeg(tempMP4File)
+				ffmpeg(tempVideoFile)
 					.noVideo() // Disable video output
 					.audioCodec("libmp3lame") // Set audio codec to MP3
 					.toFormat("mp3") // Explicitly set output format
@@ -465,15 +468,15 @@ export class AttachmentManager {
 					agentId: this.runtime.agentId,
 					audioDataSize: audioData.length,
 				},
-				"Successfully extracted audio from MP4",
+				"Successfully extracted audio from video",
 			);
 
 			return audioData;
 		} finally {
 			// Clean up the temporary files
 			try {
-				if (fs.existsSync(tempMP4File)) {
-					fs.unlinkSync(tempMP4File);
+				if (fs.existsSync(tempVideoFile)) {
+					fs.unlinkSync(tempVideoFile);
 				}
 				if (fs.existsSync(tempAudioFile)) {
 					fs.unlinkSync(tempAudioFile);
@@ -671,12 +674,13 @@ export class AttachmentManager {
 	}
 
 	/**
-	 * Creates a fallback Media object for image attachments that could not be recognized.
+	 * Creates the Media object for an image this deployment could not describe.
+	 * The description names the missing capability on the agent's side so the
+	 * model never reports the user's file as broken.
 	 *
 	 * @param {Attachment} attachment - The attachment object containing image details.
 	 * @returns {Media} - The fallback Media object with basic information about the image attachment.
 	 */
-
 	private createFallbackImageMedia(attachment: Attachment): Media {
 		return {
 			id: attachment.id,
@@ -684,7 +688,8 @@ export class AttachmentManager {
 			title: "Image Attachment",
 			source: "Image",
 			contentType: ContentType.IMAGE,
-			description: "An image attachment (recognition failed)",
+			description:
+				"An image the agent cannot see: image recognition is not available on this deployment",
 			text: "",
 		};
 	}
@@ -714,11 +719,11 @@ export class AttachmentManager {
 			return {
 				id: attachment.id,
 				url: attachment.url,
-				title: "Video Attachment (Service Unavailable)",
+				title: "Video Attachment",
 				source: "Video",
 				contentType: ContentType.VIDEO,
 				description:
-					"Could not process video attachment because the required service is not available.",
+					"A video the agent cannot watch: video processing is not available on this deployment",
 				text: "",
 			};
 		}

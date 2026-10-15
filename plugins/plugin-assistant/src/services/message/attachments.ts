@@ -308,6 +308,20 @@ export class MessageAttachments {
             attachment.contentType === ContentType.VIDEO &&
             !attachment.text
           ) {
+            if (
+              typeof runtime.getModel(ModelType.TRANSCRIPTION) !== "function"
+            ) {
+              Object.assign(
+                processedAttachment,
+                attachmentFailure(
+                  "transcribe",
+                  "unavailable",
+                  false,
+                  "Video transcription unavailable: no transcription model is registered on this deployment",
+                ),
+              );
+              return processedAttachment;
+            }
             runtime.logger.debug(
               { src: "service:message", videoUrl: attachment.url },
               "Transcribing video attachment",

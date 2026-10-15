@@ -2,6 +2,7 @@ import {
   type AccessContext,
   buildAccessContext,
   ContentType,
+  canonicalAttachmentText,
   describeImageCached,
   fetchRemoteMedia,
   hashAttachmentIdForLocator,
@@ -58,30 +59,6 @@ function parseNativeAttachmentReference(value: string): {
 }
 function attachmentLocator(attachment: Media): string {
   return attachment.title?.trim() || attachment.url || attachment.id;
-}
-function isUnreadableFallbackDescription(value: string): boolean {
-  return [
-    "An image attachment (recognition failed)",
-    "An image attachment (image bytes unavailable)",
-    "An audio/video attachment (transcription failed)",
-    "User-uploaded audio/video attachment (no transcription available)",
-    "Could not process video attachment because the required service is not available.",
-    "A PDF document that could not be converted to text",
-    "A plaintext document that could not be retrieved",
-    "A generic attachment",
-    "A video attachment",
-  ].includes(value.trim());
-}
-function attachmentStoredContent(attachment: Media): string {
-  return [attachment.text, attachment.description]
-    .filter(
-      (value): value is string =>
-        typeof value === "string" &&
-        value.trim().length > 0 &&
-        !isUnreadableFallbackDescription(value),
-    )
-    .join("\n\n")
-    .trim();
 }
 const MEMORY_SCOPES: ReadonlySet<string> = new Set<MemoryScope>([
   "global",
@@ -214,7 +191,7 @@ async function inlineAttachmentImage(
 }
 /**
  * Visibly distinct unavailable state for a describe attempt whose image bytes
- * could not be resolved; recognized by isUnreadableFallbackDescription so a
+ * could not be resolved; recognized by canonicalAttachmentText so a
  * stored copy is never mistaken for readable content.
  */
 const IMAGE_BYTES_UNAVAILABLE = "An image attachment (image bytes unavailable)";
@@ -257,7 +234,7 @@ async function readableAttachmentContent(
   runtime: IAgentRuntime,
   attachment: AttachmentWithInlineData,
 ): Promise<string> {
-  let content = attachmentStoredContent(attachment);
+  let content = canonicalAttachmentText(attachment);
   if (!content && attachment.contentType === ContentType.IMAGE) {
     content = await describeImageAttachment(runtime, attachment);
   }
@@ -428,7 +405,7 @@ export async function readAttachmentRecords(
           _messageId: parent.id,
           _createdAt: parent.createdAt,
         },
-        content: attachmentStoredContent(attachment),
+        content: canonicalAttachmentText(attachment),
         autoSelected: false,
       },
     ];
@@ -470,7 +447,7 @@ export async function readAttachmentRecords(
   return record ? [record] : [];
 }
 export function summarizeAttachment(attachment: Media): string {
-  const storedContent = attachmentStoredContent(attachment);
+  const storedContent = canonicalAttachmentText(attachment);
   return [
     `ID: ${attachment.id}`,
     `Name: ${attachmentLocator(attachment)}`,

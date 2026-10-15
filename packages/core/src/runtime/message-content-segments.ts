@@ -95,13 +95,16 @@ export function hashAttachmentIdForLocator(attachmentId: string): string {
 	return sha256(`attachment-id\0${attachmentId}`);
 }
 
+// Superseded stub wordings stay listed because stored messages still carry them.
 function isUnreadableAttachmentDescription(value: string): boolean {
 	return [
 		"An image attachment (recognition failed)",
+		"An image the agent cannot see: image recognition is not available on this deployment",
 		"An image attachment (image bytes unavailable)",
 		"An audio/video attachment (transcription failed)",
 		"User-uploaded audio/video attachment (no transcription available)",
 		"Could not process video attachment because the required service is not available.",
+		"A video the agent cannot watch: video processing is not available on this deployment",
 		"A PDF document that could not be converted to text",
 		"A plaintext document that could not be retrieved",
 		"A generic attachment",
