@@ -1652,9 +1652,8 @@ describe("evaluatePlannedReplyEgress", () => {
     ).toBe(false);
   });
 
-  const savedClaim = "saved — test pottery class tomorrow, 3–4pm.";
-  const appliedClaim =
-    "test pottery class added for tomorrow Oct 15 2026 3 pm-4 pm PDT.";
+  const savedClaim = "saved — pottery class tomorrow, 3–4pm.";
+  const appliedClaim = "pottery class added for tomorrow 3 pm-4 pm.";
   const notApplied: EvaluatorOutput = {
     thought: "",
     decision: "FINISH",
@@ -1699,14 +1698,14 @@ describe("evaluatePlannedReplyEgress", () => {
     {
       name: "allows a non_applied honest failure",
       reply:
-        "i couldn't confirm the theo call on your calendar, so nothing was cancelled.",
+        "i couldn't confirm the dentist call on your calendar, so nothing was cancelled.",
       actionResults: [],
       evaluator: notApplied,
       verdict: "allow",
     },
     {
       name: "allows a read reply that shows a saved-at label",
-      reply: "Saved: Oct 13, 2026 10:00 AM\nbuy milk, eggs, bread",
+      reply: "Saved: Jan 2, 2030 10:00 AM\nbuy milk, eggs, bread",
       actionResults: [],
       evaluator: {
         thought: "",

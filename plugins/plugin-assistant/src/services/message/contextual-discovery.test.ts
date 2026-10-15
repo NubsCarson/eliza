@@ -1902,7 +1902,7 @@ describe("contextual native discovery", () => {
       ["OWNER_TODOS_CREATE"],
     ],
     [
-      "jot down note: merged build smoke check, delete me later",
+      "jot down note: check the build, delete me later",
       "notes",
       ["NOTES_CREATE", "NOTES_DELETE"],
     ],
