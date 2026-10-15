@@ -1,29 +1,14 @@
 /** A planner REPLY that cites a committed receipt keeps that receipt as its proof. */
-import type { EffectReceipt } from "@elizaos/core";
 import { describe, expect, it } from "vitest";
 import { runPlannerLoop } from "../planner-loop";
-import { plannerToolCall } from "./planner-fixtures";
+import { appliedReceipt, plannerToolCall } from "./planner-fixtures";
 
-const receiptId = "lifeops.owner.update:reminder-1";
-
-const cancelled: EffectReceipt = {
-  receiptId,
-  operation: "lifeops.definition.update",
-  resource: {
-    kind: "lifeops.definition",
-    id: "reminder-1",
-    version: "2026-01-01T00:00:00.000Z",
-  },
-  artifacts: [],
-  idempotency: { key: null, replayed: false },
-  observedAt: "2026-01-01T00:00:00.000Z",
-  outcome: "applied",
-  commit: {
-    kind: "durable",
-    id: "commit-1",
-    committedAt: "2026-01-01T00:00:00.000Z",
-  },
-};
+const cancelled = appliedReceipt("lifeops.definition.update", {
+  kind: "lifeops.definition",
+  id: "reminder-1",
+  version: "2026-01-01T00:00:00.000Z",
+});
+const { receiptId } = cancelled;
 
 describe("planner REPLY receipt citations", () => {
   it.each(["released", "terminal"])(

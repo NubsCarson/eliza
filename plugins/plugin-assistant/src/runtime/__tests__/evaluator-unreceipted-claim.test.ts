@@ -1,29 +1,23 @@
 /** A FINISH may not approve a completed-write claim that no committed receipt backs. */
-import { type EffectReceipt, ModelType, type PlannerStep } from "@elizaos/core";
+import { ModelType, type PlannerStep } from "@elizaos/core";
 import { describe, expect, it } from "vitest";
 import { runEvaluator } from "../evaluator";
 import { runPlannerLoop } from "../planner-loop";
-import { plannerToolCall, stageOneEvent } from "./planner-fixtures";
+import {
+  appliedReceipt,
+  plannerToolCall,
+  stageOneEvent,
+} from "./planner-fixtures";
 
 const SAVED_CLAIM = "saved — test pottery class tomorrow, 3–4pm.";
 const ADDED = "test pottery class added for tomorrow.";
 const CREATE_INTENT =
   "Create calendar event: test pottery class tomorrow 3-4pm";
 
-const created: EffectReceipt = {
-  receiptId: "calendar-1",
-  operation: "calendar.event.create",
-  resource: { kind: "calendar.event", id: "event-1" },
-  artifacts: [],
-  idempotency: { key: "create-event-1", replayed: false },
-  observedAt: "2026-01-01T00:00:00.000Z",
-  outcome: "applied",
-  commit: {
-    kind: "durable",
-    id: "event-1",
-    committedAt: "2026-01-01T00:00:00.000Z",
-  },
-};
+const created = appliedReceipt("calendar.event.create", {
+  kind: "calendar.event",
+  id: "event-1",
+});
 
 const createStep: PlannerStep = {
   iteration: 1,

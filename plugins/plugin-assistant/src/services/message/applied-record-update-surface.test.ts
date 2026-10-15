@@ -1,6 +1,6 @@
 /** The update of a record a create applied reaches the planner surface through the message pipeline. */
 import { type Action, promoteSubactionsToActions } from "@elizaos/core";
-import { ChannelType, type EffectReceipt } from "@elizaos/core/protocol";
+import { ChannelType } from "@elizaos/core/protocol";
 import { expect, it } from "vitest";
 import {
   makeMessage,
@@ -9,6 +9,10 @@ import {
   stage1Response,
   useModelCalls,
 } from "../../__tests__/stage1/fixtures.js";
+import {
+  appliedReceipt,
+  previewReceipt,
+} from "../../runtime/__tests__/planner-fixtures";
 
 const continueEvaluation = JSON.stringify({
   thought: "The saved record has the wrong time; correct it.",
@@ -16,28 +20,6 @@ const continueEvaluation = JSON.stringify({
   success: false,
   messageToUser: "",
 });
-
-function receipt(outcome: "applied" | "preview"): EffectReceipt {
-  const base = {
-    receiptId: "records.create:dentist",
-    operation: "records.create",
-    resource: { kind: "record", id: "dentist" },
-    artifacts: [],
-    idempotency: { key: null, replayed: false },
-    observedAt: "2000-01-01T00:00:00.000Z",
-  };
-  return outcome === "applied"
-    ? {
-        ...base,
-        outcome,
-        commit: {
-          kind: "durable",
-          id: "dentist",
-          committedAt: "2000-01-01T00:00:00.000Z",
-        },
-      }
-    : { ...base, outcome };
-}
 
 async function plannerSurfaces({
   family,
@@ -114,7 +96,12 @@ async function plannerSurfaces({
     handler: async () => ({
       success: true,
       text: "Saved the record for 9:00 AM.",
-      effectReceipts: [receipt(outcome)],
+      effectReceipts: [
+        (outcome === "applied" ? appliedReceipt : previewReceipt)(
+          "records.create",
+          { kind: "record", id: "dentist" },
+        ),
+      ],
     }),
   };
   runtime.actions = [...promoteSubactionsToActions(umbrella)];
