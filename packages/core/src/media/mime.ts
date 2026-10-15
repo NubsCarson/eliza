@@ -59,9 +59,10 @@ const AUDIO_FILE_EXTENSIONS = new Set([
 const VOICE_AUDIO_EXTENSIONS = new Set([".oga", ".ogg", ".opus"]);
 
 /**
- * Normalize a MIME type from HTTP headers.
+ * Media-type essence of a Content-Type header (RFC 9110 §8.3): the part before
+ * any `;` parameter, trimmed and lowercased; undefined when empty.
  */
-function normalizeHeaderMime(mime?: string | null): string | undefined {
+export function normalizeHeaderMime(mime?: string | null): string | undefined {
 	if (!mime) return undefined;
 	const cleaned = mime.split(";")[0]?.trim().toLowerCase();
 	return cleaned || undefined;

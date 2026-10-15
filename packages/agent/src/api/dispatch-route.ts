@@ -29,7 +29,9 @@ import {
   type AgentRuntime,
   ElizaError,
   type IAgentRuntime,
+  isJsonContentType,
   logger,
+  normalizeHeaderMime,
 } from "@elizaos/core";
 import {
   assertPublicRouteIntent,
@@ -379,23 +381,6 @@ export function buildLegacyShim(args: {
   };
 }
 
-/**
- * Extract the media-type essence (RFC 9110 §8.3): everything before the first
- * `;` parameter separator, trimmed and lowercased. Media types compare
- * case-insensitively and parameters (`charset=…`, `boundary=…`) never change
- * the underlying type, so classification must ignore both. Header values are
- * normalized to lowercase at capture, but the essence is lowercased here again
- * so the comparison stays correct even for a caller that bypasses capture.
- */
-function mediaTypeEssence(contentType: string): string {
-  const separatorIndex = contentType.indexOf(";");
-  return (
-    separatorIndex === -1 ? contentType : contentType.slice(0, separatorIndex)
-  )
-    .trim()
-    .toLowerCase();
-}
-
 export function capturedToResult(
   captured: CapturedResponse,
 ): RouteHandlerResult {
@@ -416,13 +401,10 @@ export function capturedToResult(
       body: undefined,
     };
   }
-  const mediaType =
-    typeof contentTypeHeader === "string"
-      ? mediaTypeEssence(contentTypeHeader)
-      : undefined;
-  const isJson =
-    mediaType !== undefined &&
-    (mediaType === "application/json" || mediaType.endsWith("+json"));
+  const contentType =
+    typeof contentTypeHeader === "string" ? contentTypeHeader : null;
+  const mediaType = normalizeHeaderMime(contentType);
+  const isJson = isJsonContentType(contentType);
   // Content-Encoding describes the bytes on the wire: even a textual media
   // type stays compressed until the receiving stack decodes it, so any
   // non-identity encoding forces byte passthrough — decoding as UTF-8 would
@@ -433,7 +415,6 @@ export function capturedToResult(
     contentEncoding !== "identity";
   const isTextual =
     mediaType === undefined ||
-    mediaType === "" ||
     mediaType.startsWith("text/") ||
     isJson ||
     mediaType === "application/xml" ||
