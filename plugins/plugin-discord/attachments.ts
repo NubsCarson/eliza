@@ -640,7 +640,10 @@ export class AttachmentManager {
 				},
 				"Skipping image attachment description because IMAGE_DESCRIPTION is not available",
 			);
-			return this.createFallbackImageMedia(attachment);
+			return this.createFallbackImageMedia(
+				attachment,
+				"An image the agent cannot see: image recognition is not available on this deployment",
+			);
 		}
 
 		try {
@@ -669,27 +672,33 @@ export class AttachmentManager {
 				"Error processing image attachment",
 			);
 
-			return this.createFallbackImageMedia(attachment);
+			return this.createFallbackImageMedia(
+				attachment,
+				"An image the agent could not see: image description failed on the agent side",
+			);
 		}
 	}
 
 	/**
 	 * Creates the Media object for an image this deployment could not describe.
-	 * The description names the missing capability on the agent's side so the
-	 * model never reports the user's file as broken.
+	 * The description puts the failure on the agent's side so the model never
+	 * reports the user's file as broken.
 	 *
 	 * @param {Attachment} attachment - The attachment object containing image details.
+	 * @param {string} description - Why the agent has no description of the image.
 	 * @returns {Media} - The fallback Media object with basic information about the image attachment.
 	 */
-	private createFallbackImageMedia(attachment: Attachment): Media {
+	private createFallbackImageMedia(
+		attachment: Attachment,
+		description: string,
+	): Media {
 		return {
 			id: attachment.id,
 			url: attachment.url,
 			title: "Image Attachment",
 			source: "Image",
 			contentType: ContentType.IMAGE,
-			description:
-				"An image the agent cannot see: image recognition is not available on this deployment",
+			description,
 			text: "",
 		};
 	}

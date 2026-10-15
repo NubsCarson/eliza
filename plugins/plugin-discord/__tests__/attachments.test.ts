@@ -25,11 +25,9 @@ vi.mock("@elizaos/core", async (importOriginal) => ({
 	})),
 }));
 
-type ModelHandler = (...args: unknown[]) => unknown;
-
 function makeRuntime(
 	options: {
-		models?: Partial<Record<string, ModelHandler>>;
+		models?: Partial<Record<string, (...args: unknown[]) => unknown>>;
 		settings?: Record<string, string>;
 	} = {},
 ) {
@@ -78,7 +76,7 @@ describe("AttachmentManager", () => {
 		expect(canonicalAttachmentText(media as Media)).toBe("");
 	});
 
-	it("marks an image as unseen by the agent when the description model fails", async () => {
+	it("marks an image as failed on the agent side when the description model fails", async () => {
 		const { runtime } = makeRuntime({
 			models: {
 				[ModelType.IMAGE_DESCRIPTION]: () => {
@@ -90,7 +88,10 @@ describe("AttachmentManager", () => {
 			discordAttachment("img-2", "photo.png", "image/png"),
 		);
 
-		expect(media?.description).toBe(IMAGE_UNAVAILABLE);
+		expect(media?.description).toBe(
+			"An image the agent could not see: image description failed on the agent side",
+		);
+		expect(canonicalAttachmentText(media as Media)).toBe("");
 	});
 
 	it("skips the description model when DISABLE_IMAGE_DESCRIPTION is set", async () => {

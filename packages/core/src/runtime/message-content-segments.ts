@@ -100,6 +100,7 @@ function isUnreadableAttachmentDescription(value: string): boolean {
 	return [
 		"An image attachment (recognition failed)",
 		"An image the agent cannot see: image recognition is not available on this deployment",
+		"An image the agent could not see: image description failed on the agent side",
 		"An image attachment (image bytes unavailable)",
 		"An audio/video attachment (transcription failed)",
 		"User-uploaded audio/video attachment (no transcription available)",
