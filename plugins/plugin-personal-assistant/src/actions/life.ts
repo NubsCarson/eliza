@@ -1083,10 +1083,8 @@ async function resolveDefinition(
   return resolveDefinitionInRecords(defs, target, destructive);
 }
 
-/** "title — cadence (ID: …)" disambiguation label so identical-title
- * duplicates are tellable-apart in a clarification list (live matrix F37: two
- * "water the ficus" reminders rendered as two identical lines with no times —
- * an unanswerable question), and the next call can name one of them by ID. */
+/** Clarification label: title, schedule and ID, so same-title items are
+ * distinguishable and the next call can name one by ID. */
 function definitionDisambiguationLabel(entry: LifeOpsDefinitionRecord): string {
   const when = summarizeCadence(
     entry.definition.cadence,

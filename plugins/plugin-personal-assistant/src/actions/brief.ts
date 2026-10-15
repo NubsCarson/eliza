@@ -1162,8 +1162,8 @@ async function assembleBriefing(args: {
     lifeCollection,
     commitmentItems,
     // The evening brief is the recap surface: it must know what got DONE today
-    // so the narrative can lead with wins instead of opening on open items
-    // (#16935). Morning/weekly briefs keep their forward-looking shape.
+    // so the narrative can lead with wins instead of opening on open items.
+    // Morning/weekly briefs keep their forward-looking shape.
     completedToday,
     engagementSummaries,
   ] = await Promise.all([
