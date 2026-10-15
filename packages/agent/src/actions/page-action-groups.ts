@@ -10,7 +10,12 @@ import type {
   Memory,
   State,
 } from "@elizaos/core";
-import { resolveActionContexts } from "@elizaos/core";
+import {
+  authorizeOwnerExclusiveDisclosure,
+  renewExpiredTrustedDeliveryAudience,
+  resolveActionContexts,
+  resolveActionGateFailure,
+} from "@elizaos/core";
 
 const PAGE_KEYS = [
   "browser",
@@ -336,6 +341,44 @@ export const pageDelegateAction: PageActionGroup = {
           page,
           requestedAction,
           availableActions,
+          retryable: false,
+        },
+      };
+    }
+
+    // The child runs here, not through the planned tool-call executor, so it
+    // gets the gate a direct call gets. Without it an owner-private family the
+    // turn withholds (owner reminders in a group channel) ran through this
+    // wrapper. A failed caller-role lookup throws: it cannot authorize.
+    const ownerExclusive =
+      childAction.disclosureGate?.require === "owner_exclusive";
+    if (ownerExclusive) {
+      await renewExpiredTrustedDeliveryAudience(runtime, message);
+    }
+    let gateFailure = await resolveActionGateFailure(runtime, childAction, {
+      message,
+      activeContexts: [...childContexts, ...(childAction.contexts ?? [])],
+    });
+    if (!gateFailure && ownerExclusive) {
+      // Revalidates the destination and marks the turn as carrying
+      // owner-private data, which arms the egress re-check.
+      const disclosure = await authorizeOwnerExclusiveDisclosure(
+        runtime,
+        message,
+      );
+      if (!disclosure.allowed) {
+        gateFailure = `Action ${childAction.name} is not allowed: Owner-private disclosure denied: ${disclosure.reason}`;
+      }
+    }
+    if (gateFailure) {
+      return {
+        success: false,
+        text: `${gateFailure}. Delegating through PAGE_DELEGATE does not change that.`,
+        data: {
+          actionName: "PAGE_DELEGATE",
+          code: "PAGE_CHILD_GATE_REJECTED",
+          page,
+          requestedAction: childAction.name,
           retryable: false,
         },
       };
