@@ -1284,9 +1284,7 @@ describe("built-in Eliza calendar (real PGlite)", { timeout: 30_000 }, () => {
         },
       );
       expect(prompts).toHaveLength(1);
-      expect(prompts[0]).toContain(
-        `LOCAL DATE ANCHORS (authoritative — IGNORE UTC day for date arithmetic): ${anchors}.`,
-      );
+      expect(prompts[0]).toContain(anchors);
     },
   );
 

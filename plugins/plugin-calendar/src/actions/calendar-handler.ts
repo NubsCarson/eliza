@@ -3540,18 +3540,19 @@ function formatCalendarLocalDate(parts: {
   return `${String(parts.year).padStart(4, "0")}-${String(parts.month).padStart(2, "0")}-${String(parts.day).padStart(2, "0")}`;
 }
 
-function buildCalendarLocalDateAnchors(now: Date, timeZone: string): string {
+function calendarDateAnchorsLine(now: Date, timeZone: string): string {
   const localDateParts = getZonedDateParts(now, timeZone);
   const localDate = {
     year: localDateParts.year,
     month: localDateParts.month,
     day: localDateParts.day,
   };
-  return [
+  const anchors = [
     `yesterday = ${formatCalendarLocalDate(addDaysToLocalDate(localDate, -1))}`,
     `today = ${formatCalendarLocalDate(localDate)}`,
     `tomorrow = ${formatCalendarLocalDate(addDaysToLocalDate(localDate, 1))}`,
   ].join(", ");
+  return `LOCAL DATE ANCHORS (authoritative — IGNORE UTC day for date arithmetic): ${anchors}.`;
 }
 
 export async function extractCalendarPlanWithLlm(
@@ -3570,7 +3571,6 @@ export async function extractCalendarPlanWithLlm(
     dateStyle: "full",
     timeStyle: "long",
   }).format(now);
-  const localDateAnchors = buildCalendarLocalDateAnchors(now, timeZone);
   const instructions = resolveOptimizedPromptForRuntime(
     runtime,
     "calendar_extract",
@@ -3580,7 +3580,7 @@ export async function extractCalendarPlanWithLlm(
     instructions,
     "",
     `Current timezone: ${timeZone}`,
-    `LOCAL DATE ANCHORS (authoritative — IGNORE UTC day for date arithmetic): ${localDateAnchors}.`,
+    calendarDateAnchorsLine(now, timeZone),
     `Current local datetime: ${localNow}`,
     `Current ISO datetime (informational only — do NOT use for 'today/tomorrow/yesterday'): ${nowIso}`,
     "When the user says 'today', 'tomorrow', 'yesterday', or similar, resolve the calendar day from the LOCAL DATE ANCHORS above (not from the UTC datetime) and build timeMin/timeMax as a full local-day window in the current timezone.",
@@ -4181,7 +4181,6 @@ async function inferCreateEventDetails(
     dateStyle: "full",
     timeStyle: "long",
   }).format(now);
-  const localDateAnchors = buildCalendarLocalDateAnchors(now, timeZone);
   const prompt = [
     "Extract calendar event creation fields from the request.",
     "The user may speak in any language.",
@@ -4216,7 +4215,7 @@ async function inferCreateEventDetails(
     "",
     `Current timezone: ${timeZone}`,
     `Calendar timezone for scheduling: ${calendarTimeZone}`,
-    `LOCAL DATE ANCHORS (authoritative — IGNORE UTC day for date arithmetic): ${localDateAnchors}.`,
+    calendarDateAnchorsLine(now, timeZone),
     `Current local datetime: ${nowReadable}`,
     `Current ISO datetime (informational only — do NOT use for 'today/tomorrow/yesterday'): ${nowIso}`,
     "Resolve relative dates from the LOCAL DATE ANCHORS. Preserve the requested local clock time: for 9am in America/Los_Angeles emit 09:00 without an offset. Calendar code resolves the IANA zone and requests clarification for missing or repeated local times; do not shift the clock or choose an occurrence yourself.",
@@ -4348,7 +4347,7 @@ async function inferUpdateEventDetails(
     "recurrenceScope: instance|this_and_following|series only when the current event is recurring and the user says which",
     "",
     `Current timezone: ${timeZone}`,
-    `LOCAL DATE ANCHORS (authoritative — IGNORE UTC day for date arithmetic): ${buildCalendarLocalDateAnchors(now, timeZone)}.`,
+    calendarDateAnchorsLine(now, timeZone),
     `Current local datetime: ${nowReadable}`,
     `Current ISO datetime (informational only — do NOT use for 'today/tomorrow/yesterday'): ${nowIso}`,
     "",
