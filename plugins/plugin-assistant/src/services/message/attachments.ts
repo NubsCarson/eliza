@@ -6,6 +6,7 @@ import {
   describeImageCached,
   fetchRemoteMedia,
   getLocalServerUrl,
+  isImageDescriptionEnabled,
   MediaFetchError,
   ModelType,
   readResponseWithLimit,
@@ -76,12 +77,7 @@ export class MessageAttachments {
             attachment.contentType === ContentType.IMAGE &&
             !attachment.description
           ) {
-            // Skip image analysis when vision / image-description is explicitly
-            // disabled (e.g. the user toggled the Vision capability off).
-            const disableImageDesc = runtime.getSetting(
-              "DISABLE_IMAGE_DESCRIPTION",
-            );
-            if (disableImageDesc === true || disableImageDesc === "true") {
+            if (!isImageDescriptionEnabled(runtime)) {
               return processedAttachment;
             }
 

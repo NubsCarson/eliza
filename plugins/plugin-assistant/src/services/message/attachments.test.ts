@@ -1,7 +1,8 @@
 /**
- * MessageAttachments audio/video enrichment: without a TRANSCRIPTION handler
- * the bytes are never fetched and the attachment carries the transcription
- * unavailable marker; with one, the fetched bytes are transcribed.
+ * MessageAttachments enrichment gates: without a TRANSCRIPTION handler audio
+ * and video bytes are never fetched and the attachment carries the
+ * transcription unavailable marker; with one, the fetched bytes are
+ * transcribed. Without an IMAGE_DESCRIPTION handler images are not fetched.
  * Deterministic: a stubbed runtime fetch over a local media URL, no network.
  */
 
@@ -90,5 +91,27 @@ describe("MessageAttachments audio/video enrichment", () => {
       Buffer.from([1, 2, 3]),
     );
     expect(processed.text).toBe("hello from the clip");
+  });
+});
+
+describe("MessageAttachments image enrichment", () => {
+  it("skips the download when no IMAGE_DESCRIPTION handler is registered", async () => {
+    const { runtime, fetch, useModel } = makeRuntime();
+    const [processed] = await new MessageAttachments().processAttachments(
+      runtime,
+      [
+        {
+          id: "png-1",
+          url: "/api/media/photo.png",
+          title: "photo.png",
+          source: "Image",
+          contentType: ContentType.IMAGE,
+        },
+      ],
+    );
+
+    expect(fetch).not.toHaveBeenCalled();
+    expect(useModel).not.toHaveBeenCalled();
+    expect(processed.description).toBeUndefined();
   });
 });
