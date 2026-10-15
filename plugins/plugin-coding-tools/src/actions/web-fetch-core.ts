@@ -230,6 +230,8 @@ function resolveExtractPath(root: unknown, path: string): PathResolution {
 interface ExtractedBody {
   value: string;
   kind: "html" | "json" | "text";
+  /** Whether the value is the extracted paths rather than the whole body. */
+  extractApplied?: boolean;
   /** Each extract path that did not resolve, with where it stopped. */
   extractMisses?: Record<string, string>;
 }
@@ -269,7 +271,12 @@ function extractJson(parsed: unknown, extract: string): ExtractedBody {
   // A path that resolves nowhere must not hard-fail the fetch: the full JSON
   // comes back with every miss reported, so it is never mistaken for the field.
   if (values.size === 0) {
-    return { value: JSON.stringify(parsed), kind: "json", ...reported };
+    return {
+      value: JSON.stringify(parsed),
+      kind: "json",
+      extractApplied: false,
+      ...reported,
+    };
   }
   return {
     value: JSON.stringify(
@@ -278,6 +285,7 @@ function extractJson(parsed: unknown, extract: string): ExtractedBody {
         : Object.fromEntries(values),
     ),
     kind: "json",
+    extractApplied: true,
     ...reported,
   };
 }
@@ -335,7 +343,7 @@ function bodyResultData(body: FetchedBody): Record<string, unknown> {
     ...(body.extract === undefined
       ? {}
       : {
-          extract_applied: body.kind === "json" && !body.extractMisses,
+          extract_applied: body.extractApplied === true,
           ...(body.extractMisses
             ? { extract_unresolved: body.extractMisses }
             : {}),

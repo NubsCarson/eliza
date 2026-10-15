@@ -4,6 +4,7 @@
  * transport and streamed body; HTML numeric references keep WHATWG decoding.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_PAGE_CHARS } from "../lib/text-boundary.js";
 import {
   __resetWebHttpTestOverrides,
   __setWebHttpFetchImplForTests,
@@ -13,12 +14,22 @@ import {
 import { htmlToReadableText, webFetchAction } from "./web-fetch.ts";
 
 afterEach(() => __resetWebHttpTestOverrides());
-async function runFetch(parameters: Record<string, string>) {
+async function runFetch(parameters: Record<string, unknown>) {
   if (!webFetchAction.handler)
     throw new Error("Missing canonical fetch handler");
   return webFetchAction.handler({} as never, {} as never, undefined, {
     parameters,
   } as never);
+}
+
+function serveBody(body: () => string, contentType: string) {
+  __setWebHttpLookupFnForTests(async () => [
+    { address: "93.184.216.34", family: 4 },
+  ]);
+  __setWebHttpPinnedFetchImplForTests(
+    async () =>
+      new Response(body(), { headers: { "content-type": contentType } }),
+  );
 }
 
 describe("htmlToReadableText numeric entities", () => {
@@ -61,15 +72,10 @@ it("Node rejects ambiguous Wttr JSON names before HTTP", async () => {
 });
 
 it("Node extracts explicitly requested text/plain JSON and preserves actual MIME", async () => {
-  __setWebHttpLookupFnForTests(async () => [
-    { address: "93.184.216.34", family: 4 },
-  ]);
-  __setWebHttpPinnedFetchImplForTests(
-    async () =>
-      new Response(
-        '{"current_condition":[{"temp_C":"22"}],"nearest_area":[{"name":"Tokyo"}]}',
-        { headers: { "content-type": "text/plain; charset=utf-8" } },
-      ),
+  serveBody(
+    () =>
+      '{"current_condition":[{"temp_C":"22"}],"nearest_area":[{"name":"Tokyo"}]}',
+    "text/plain; charset=utf-8",
   );
   const result = await runFetch({
     url: "https://wttr.in/35.6895,139.6917?format=j1",
@@ -86,15 +92,7 @@ it("Node extracts explicitly requested text/plain JSON and preserves actual MIME
 it("Node JSON extraction supports bounded array indexes and refuses unsafe paths", async () => {
   const body =
     '{"current_condition":[{"temp_C":"24"}],"nested":[[{"value":7}]],"__proto__":{"secret":1}}';
-  __setWebHttpLookupFnForTests(async () => [
-    { address: "93.184.216.34", family: 4 },
-  ]);
-  __setWebHttpPinnedFetchImplForTests(
-    async () =>
-      new Response(body, {
-        headers: { "content-type": "application/json" },
-      }),
-  );
+  serveBody(() => body, "application/json");
   for (const [extract, expected] of [
     ["current_condition[0].temp_C", '"24"'],
     ["nested[0][0].value", "7"],
@@ -119,6 +117,99 @@ it("Node JSON extraction supports bounded array indexes and refuses unsafe paths
     expect(result?.success).toBe(true);
     expect(result?.text).toBe(expected);
   }
+});
+
+describe("WEB_FETCH JSON extract lists", () => {
+  const releases =
+    '{"releases":[{"tag":"v1"},{"tag":"v2"},{"draft":true}],"byName":{"a":{"v":1},"b":{"v":2}}}';
+
+  async function extractFrom(extract: string) {
+    serveBody(() => releases, "application/json");
+    return runFetch({ url: "https://example.com/releases", extract });
+  }
+
+  it("maps * over array items, keeping positions, and over object values", async () => {
+    expect((await extractFrom("releases.*.tag"))?.text).toBe(
+      '["v1","v2",null]',
+    );
+    expect((await extractFrom("byName.*.v"))?.text).toBe('{"a":1,"b":2}');
+  });
+
+  it("returns several paths as an object keyed by path", async () => {
+    const result = await extractFrom("releases[0].tag, byName.b.v");
+    expect(result?.text).toBe('{"releases[0].tag":"v1","byName.b.v":2}');
+    expect(result?.data?.extract_applied).toBe(true);
+    expect(result?.data).not.toHaveProperty("extract_unresolved");
+  });
+
+  it("reports a partial miss while marking the narrowed value as extracted", async () => {
+    const result = await extractFrom("releases[0].tag, missing");
+    expect(result?.text).toBe('{"releases[0].tag":"v1"}');
+    expect(result?.data?.extract_applied).toBe(true);
+    expect(Object.keys(result?.data?.extract_unresolved ?? {})).toEqual([
+      "missing",
+    ]);
+  });
+
+  it("returns the whole body, not extracted, when no path resolves", async () => {
+    const result = await extractFrom("missing");
+    expect(result?.text).toBe(releases);
+    expect(result?.data?.extract_applied).toBe(false);
+    expect(Object.keys(result?.data?.extract_unresolved ?? {})).toEqual([
+      "missing",
+    ]);
+  });
+
+  it("reads only the first 32 paths and reports the rest as one entry", async () => {
+    const unread = Array.from({ length: 32 }, (_, i) => `missing${i}`);
+    const result = await extractFrom(["releases[0].tag", ...unread].join(","));
+    const unresolved = Object.keys(result?.data?.extract_unresolved ?? {});
+    expect(unresolved).toContain("(1 more paths)");
+    expect(unresolved).not.toContain("missing31");
+    expect(result?.data?.extract_applied).toBe(true);
+  });
+});
+
+describe("WEB_FETCH paging", () => {
+  const firstPage = "x".repeat(DEFAULT_PAGE_CHARS);
+  const rest = "y".repeat(500);
+
+  async function readFirstPage(body: { current: string }) {
+    serveBody(() => body.current, "text/plain");
+    const first = await runFetch({ url: "https://example.com/log" });
+    const next = /WEB_FETCH (\{.*?\}); it fetches the URL again/.exec(
+      first?.text ?? "",
+    )?.[1];
+    return { first, next: JSON.parse(next ?? "null") };
+  }
+
+  it("serves one page with the continuation call, then the final page", async () => {
+    const { first, next } = await readFirstPage({ current: firstPage + rest });
+    expect(first?.success).toBe(true);
+    expect(first?.text?.endsWith(firstPage)).toBe(true);
+    expect(first?.data?.truncated).toBe(true);
+    expect(next).toMatchObject({
+      url: "https://example.com/log",
+      offset: DEFAULT_PAGE_CHARS,
+      expectedRevision: expect.any(String),
+    });
+
+    const second = await runFetch(next);
+    expect(second?.success).toBe(true);
+    expect(second?.text?.endsWith(`final page.]\n\n${rest}`)).toBe(true);
+    expect(second?.data?.truncated).toBe(false);
+  });
+
+  it("fails a continuation as stale_read when the body changed", async () => {
+    const body = { current: firstPage + rest };
+    const { next } = await readFirstPage(body);
+    body.current = `${firstPage}z${rest}`;
+
+    const result = await runFetch(next);
+    expect(result?.success).toBe(false);
+    expect(result?.text).toContain("stale_read");
+    expect(result?.data?.expected_revision).toBe(next.expectedRevision);
+  });
 });
 
 it("Node caller abort reaches the pinned HTTP transport before it settles", async () => {
