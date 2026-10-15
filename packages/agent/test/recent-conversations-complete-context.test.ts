@@ -10,7 +10,10 @@ import {
 import { memoryAction } from "@elizaos/plugin-assistant";
 import { createTestRuntime } from "@elizaos/testing/runtime";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { recentConversationsProvider } from "../src/providers/recent-conversations.ts";
+import {
+  MAX_INLINE_CHARS,
+  recentConversationsProvider,
+} from "../src/providers/recent-conversations.ts";
 
 const OWNER_ID = randomUUID() as UUID;
 const WORLD_ID = randomUUID() as UUID;
@@ -125,14 +128,13 @@ it("keeps every body inline and only adds a room index when a recall action exis
 }, 60_000);
 
 it("replaces the oversize history atomically with a complete room manifest that the recall action reads back", async () => {
-  // One body above the provider's 96,000-character inline limit.
   await fixture.runtime.createMemory(
     {
       id: randomUUID() as UUID,
       entityId: OWNER_ID,
       agentId: fixture.runtime.agentId,
       roomId: OTHER_ROOM,
-      content: { text: "x".repeat(96_001), source: "telegram" },
+      content: { text: "x".repeat(MAX_INLINE_CHARS + 1), source: "telegram" },
       createdAt: Date.now() - 30_000,
     },
     "messages",

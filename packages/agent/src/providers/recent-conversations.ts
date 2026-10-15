@@ -60,7 +60,7 @@ function attachmentPromptSummary(attachments: readonly Media[]): string {
 }
 
 /** Largest cross-room history rendered inline; above it a permitted reader gets the room manifest. */
-const MAX_INLINE_CHARS = 96_000;
+export const MAX_INLINE_CHARS = 96_000;
 
 export const recentConversationsProvider: Provider = {
   name: "recent-conversations",
@@ -241,47 +241,39 @@ export const recentConversationsProvider: Provider = {
         );
       }
       const inlineText = lines.join("\n");
+      let text = inlineText;
       // Without a permitted reader a manifest would leave the bodies
-      // unreachable, so they stay inline at any size.
-      if (!recallCall || inlineText.length <= MAX_INLINE_CHARS) {
-        return {
-          text: inlineText,
-          values: {
-            recentConversationCount: sorted.length,
-            recentConversationRoomCount: rooms.length,
-          },
-          data: { rooms },
-        };
+      // unreachable, so they stay inline at any size. Oversize with a
+      // permitted reader: one atomic body-free manifest. Every authorized room
+      // with stored messages is listed with its exact count, and the read
+      // contract pages each room completely on demand.
+      if (recallCall && inlineText.length > MAX_INLINE_CHARS) {
+        const stats = new Map<string, { count: number; newest: number }>();
+        for (const memory of sorted) {
+          const entry = stats.get(memory.roomId) ?? { count: 0, newest: 0 };
+          entry.count += 1;
+          entry.newest = Math.max(entry.newest, memory.createdAt ?? 0);
+          stats.set(memory.roomId, entry);
+        }
+        const indexedRooms = rooms
+          .flatMap((room) => {
+            const entry = stats.get(room.id);
+            return entry ? [{ room, entry }] : [];
+          })
+          .sort((left, right) => right.entry.newest - left.entry.newest);
+        text = [
+          `Stored conversation manifest (bodies not inline: the complete authorized cross-room history is ${inlineText.length} characters, above the ${MAX_INLINE_CHARS}-character inline limit):`,
+          `${sorted.length} stored message(s) across ${indexedRooms.length} authorized room(s). Every body remains stored and readable on demand. This is a room index, not a summary or a claim about what was said.`,
+          "Use current dialogue and relevant recalled evidence for continuity. If an answer needs history not already present, select the memory context and read it before answering; do not guess or treat this index as empty history.",
+          `Read with ${recallCall}, author=any, type=messages and an exact roomId below. query optionally narrows by text; an empty or omitted query reads the whole room. Request a limit and follow nextOffset/snapshot with identical filters until the needed range is complete. Never treat a page as all history.`,
+          ...indexedRooms.map(({ room, entry }) => {
+            const newest = formatRelativeTimestamp(entry.newest);
+            return `- ${room.label} roomId=${room.id} messages=${entry.count}${newest ? ` newest=${newest}` : ""}`;
+          }),
+        ].join("\n");
       }
-
-      // Oversize with a permitted reader: one atomic body-free manifest. Every
-      // authorized room with stored messages is listed with its exact count,
-      // and the read contract pages each room completely on demand.
-      const stats = new Map<string, { count: number; newest: number }>();
-      for (const memory of sorted) {
-        const entry = stats.get(memory.roomId) ?? { count: 0, newest: 0 };
-        entry.count += 1;
-        entry.newest = Math.max(entry.newest, memory.createdAt ?? 0);
-        stats.set(memory.roomId, entry);
-      }
-      const indexedRooms = rooms
-        .flatMap((room) => {
-          const entry = stats.get(room.id);
-          return entry ? [{ room, entry }] : [];
-        })
-        .sort((left, right) => right.entry.newest - left.entry.newest);
-      const manifestText = [
-        `Stored conversation manifest (bodies not inline: the complete authorized cross-room history is ${inlineText.length} characters, above the ${MAX_INLINE_CHARS}-character inline limit):`,
-        `${sorted.length} stored message(s) across ${indexedRooms.length} authorized room(s). Every body remains stored and readable on demand. This is a room index, not a summary or a claim about what was said.`,
-        "Use current dialogue and relevant recalled evidence for continuity. If an answer needs history not already present, select the memory context and read it before answering; do not guess or treat this index as empty history.",
-        `Read with ${recallCall}, author=any, type=messages and an exact roomId below. query optionally narrows by text; an empty or omitted query reads the whole room. Request a limit and follow nextOffset/snapshot with identical filters until the needed range is complete. Never treat a page as all history.`,
-        ...indexedRooms.map(({ room, entry }) => {
-          const newest = formatRelativeTimestamp(entry.newest);
-          return `- ${room.label} roomId=${room.id} messages=${entry.count}${newest ? ` newest=${newest}` : ""}`;
-        }),
-      ].join("\n");
       return {
-        text: manifestText,
+        text,
         values: {
           recentConversationCount: sorted.length,
           recentConversationRoomCount: rooms.length,
