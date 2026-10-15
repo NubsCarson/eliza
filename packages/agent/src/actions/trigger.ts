@@ -22,11 +22,16 @@ import {
   type ActionExample,
   type ActionResult,
   type EffectReceipt,
+  evaluateOwnerExclusiveDisclosure,
   type HandlerCallback,
   type HandlerOptions,
   type IAgentRuntime,
   type Memory,
+  type RoleGateRole,
+  renewExpiredTrustedDeliveryAudience,
+  resolveActionCallerRoles,
   type State,
+  satisfiesRoleGate,
   stringToUuid,
   type Task,
   TRIGGER_SCHEMA_VERSION,
@@ -44,7 +49,6 @@ import {
   AUTONOMY_SERVICE_TYPE,
   resolveMessageTimeZone,
 } from "@elizaos/plugin-assistant";
-import { hasActionNamed } from "../runtime/runtime-action-ownership.ts";
 import {
   describeCronSchedule,
   describeIntervalMs,
@@ -80,6 +84,47 @@ function isAutonomyRoomService(
 
 const TRIGGER_SCOPE_NOTE =
   "This covers TRIGGER tasks only; owner reminders, todos and alarms are kept by separate families this read does not see.";
+
+const TRIGGER_OWNER_PRIVATE_NOTE =
+  "This covers TRIGGER tasks only. The owner's reminders, todos and alarms are private and cannot be read or changed in this conversation; the owner can ask for them in a DM.";
+
+/**
+ * The note TRIGGER results carry about the owner's own reminder family, judged
+ * by what THIS message may use rather than by registration. Undefined when that
+ * family is absent or not this sender's, so triggers are their reminders.
+ * Reads the gates without recording a suppression: that bookkeeping belongs to
+ * the exposure and execution paths that actually withhold the family.
+ */
+async function ownerRemindersNote(
+  runtime: IAgentRuntime,
+  message: Memory,
+): Promise<string | undefined> {
+  const ownerReminders = runtime.actions.find(
+    (action) => action.name === "OWNER_REMINDERS",
+  );
+  if (!ownerReminders) return undefined;
+  let roles: RoleGateRole[];
+  try {
+    roles = await resolveActionCallerRoles(runtime, message);
+  } catch (error) {
+    // error-policy:J4 without the sender's role this read cannot tell whose
+    // reminders the triggers are, so it keeps the registration-based note.
+    runtime.reportError("TRIGGER.ownerRemindersNote", error);
+    return TRIGGER_SCOPE_NOTE;
+  }
+  if (!satisfiesRoleGate(roles, ownerReminders.roleGate)) return undefined;
+  if (ownerReminders.disclosureGate?.require !== "owner_exclusive") {
+    return TRIGGER_SCOPE_NOTE;
+  }
+  await renewExpiredTrustedDeliveryAudience(runtime, message);
+  const disclosure = evaluateOwnerExclusiveDisclosure(message);
+  if (disclosure.allowed) return TRIGGER_SCOPE_NOTE;
+  // As in privacyDenialReplyForReasons: only the owner on a surface that is
+  // not owner-only gets the DM pointer; a non-owner has no private family.
+  return disclosure.reason === "owner_mismatch"
+    ? undefined
+    : TRIGGER_OWNER_PRIVATE_NOTE;
+}
 
 const TRIGGER_OPS = [
   "create",
@@ -517,7 +562,7 @@ async function resolveTriggerRef(
   runtime: IAgentRuntime,
   op: TriggerOp,
   params: TriggerParameters,
-  message?: Memory,
+  message: Memory,
 ): Promise<{ task: Task; trigger: TriggerConfig } | ActionResult> {
   const taskId = readUuid(params.taskId);
   if (taskId) {
@@ -598,7 +643,7 @@ async function resolveTriggerRef(
   if (matches.length === 1) return matches[0];
 
   const names = all.map((c) => `"${c.trigger.displayName}"`).join(", ");
-  const ownerReminders = hasActionNamed(runtime, "OWNER_REMINDERS");
+  const ownerNote = await ownerRemindersNote(runtime, message);
   if (matches.length > 1) {
     const shown = matches.map((c) => `"${c.trigger.displayName}"`).join(", ");
     return failed(
@@ -606,20 +651,21 @@ async function resolveTriggerRef(
       `Several triggers match: ${shown}. Name one exactly.`,
       "TRIGGER_AMBIGUOUS",
       undefined,
-      `More than one ${ownerReminders ? "trigger" : "reminder"} matches that: ${shown}. Which one?`,
+      `More than one ${ownerNote ? "trigger" : "reminder"} matches that: ${shown}. Which one?`,
     );
   }
   // Nothing was changed by a miss, so the failure never outranks a later
   // successful call's reply (readOnlyOperation), and a call with no target
-  // at all is a malformed call, not a lookup miss. With owner reminders
-  // registered, a trigger miss is no evidence about the owner's reminders, so
-  // it claims nothing to the user and tells the planner what this read covers.
-  const noun = ownerReminders ? "trigger" : "reminder";
-  const scope = ownerReminders ? ` ${TRIGGER_SCOPE_NOTE}` : "";
+  // at all is a malformed call, not a lookup miss. When the owner's reminders
+  // are a separate family for this sender, a trigger miss is no evidence about
+  // them, so it claims nothing to the user and tells the planner what this
+  // read covers.
+  const noun = ownerNote ? "trigger" : "reminder";
+  const scope = ownerNote ? ` ${ownerNote}` : "";
   const triggers = all.length
     ? `Active triggers: ${names}.`
     : "No triggers exist.";
-  const none = ownerReminders
+  const none = ownerNote
     ? undefined
     : "You don't have any reminders set right now.";
   if (!query && !rawId) {
@@ -638,7 +684,7 @@ async function resolveTriggerRef(
     `No trigger matched. ${triggers}${all.length ? " Pass taskId or a displayName fragment." : ""}${scope}`,
     "TRIGGER_NOT_FOUND",
     { readOnlyOperation: true },
-    ownerReminders
+    ownerNote
       ? undefined
       : all.length
         ? `I couldn't find a reminder matching that — it may have already gone off. The ones still set are: ${names}.`
@@ -1264,7 +1310,7 @@ async function opUpdate(
 async function opDelete(
   runtime: IAgentRuntime,
   params: TriggerParameters,
-  message?: Memory,
+  message: Memory,
 ): Promise<ActionResult> {
   const loaded = await resolveTriggerRef(runtime, "delete", params, message);
   if ("success" in loaded) return loaded;
@@ -1282,7 +1328,7 @@ async function opDelete(
 async function opRun(
   runtime: IAgentRuntime,
   params: TriggerParameters,
-  message?: Memory,
+  message: Memory,
 ): Promise<ActionResult> {
   const loaded = await resolveTriggerRef(runtime, "run", params, message);
   if ("success" in loaded) return loaded;
@@ -1349,11 +1395,11 @@ async function opList(
       )}${paused}`,
     );
   }
-  const ownerReminders = hasActionNamed(runtime, "OWNER_REMINDERS");
-  const scheduled = ownerReminders
+  const ownerNote = await ownerRemindersNote(runtime, message);
+  const scheduled = ownerNote
     ? "agent triggers"
     : "reminders or scheduled triggers";
-  const scopeNote = ownerReminders ? `\n${TRIGGER_SCOPE_NOTE}` : "";
+  const scopeNote = ownerNote ? `\n${ownerNote}` : "";
   if (lines.length === 0) {
     return ok(
       "list",
@@ -1377,7 +1423,7 @@ async function opList(
 async function opToggle(
   runtime: IAgentRuntime,
   params: TriggerParameters,
-  message?: Memory,
+  message: Memory,
 ): Promise<ActionResult> {
   const loaded = await resolveTriggerRef(runtime, "toggle", params, message);
   if ("success" in loaded) return loaded;
@@ -1458,7 +1504,7 @@ export const triggerAction: Action = {
   routingHint:
     "agent automations and scheduled prompts ('every morning check X', a workflow on a schedule) -> TRIGGER_CREATE. Reminders, alarms and timers ('remind me in N minutes / at TIME to …') use TRIGGER only as the core fallback when OWNER_REMINDERS is unavailable; when OWNER_REMINDERS is exposed, the owner's reminders — create, cancel, delete, snooze, list — belong to OWNER_REMINDERS, whose items TRIGGER operations never see. For a one-off relative delay pass delaySeconds or delayMinutes only. For a RECURRING request ('every morning/day/week at …') pass cronExpression ALONE — no delaySeconds/delayMinutes/scheduledAtIso, those express a single fire. PAUSE/RESUME a trigger: 'pause the X trigger', 'turn X back on' -> toggle (enabled:false to pause, enabled:true to resume) — pausing is NOT delete, the trigger is kept and can be resumed. Do NOT use TASKS_* (those spawn coding sub-agents) and do NOT declare reminders unavailable because OWNER_REMINDERS is absent.",
   description:
-    "Agent automation triggers: scheduled prompts and workflow runs saved as triggers. Action-based dispatch (create / update / delete / run / toggle / list) over triggers only — owner reminders, todos and alarms kept by OWNER_REMINDERS / OWNER_TODOS / OWNER_ALARMS are separate items these operations never see, so manage those through their own family whenever it is available. Without OWNER_REMINDERS, triggers are also the user's reminders ('remind me in N minutes/at TIME to …', 'pause the X reminder'). Use toggle to PAUSE or RESUME a trigger — pausing keeps it and is not a delete. Use list for which triggers are scheduled and when the next one fires — triggers are NOT calendar events and never appear in the calendar feed. Supports relative delay (delaySeconds — one-off), a one-off time (scheduledAtIso), interval, and cron (recurring 'every …' schedules).",
+    "Agent automation triggers: scheduled prompts and workflow runs saved as triggers. Action-based dispatch (create / update / delete / run / toggle / list) over triggers only — owner reminders, todos and alarms kept by OWNER_REMINDERS / OWNER_TODOS / OWNER_ALARMS are separate items these operations never see, so manage those through their own family when it is exposed in this chat. Without OWNER_REMINDERS, triggers are also the user's reminders ('remind me in N minutes/at TIME to …', 'pause the X reminder'). Use toggle to PAUSE or RESUME a trigger — pausing keeps it and is not a delete. Use list for which triggers are scheduled and when the next one fires — triggers are NOT calendar events and never appear in the calendar feed. Supports relative delay (delaySeconds — one-off), a one-off time (scheduledAtIso), interval, and cron (recurring 'every …' schedules).",
   descriptionCompressed:
     "agent automation triggers + scheduled prompts (reminders only when OWNER_REMINDERS is unavailable; never sees owner reminders/todos/alarms): create (in N / at TIME; every X -> cron) update delete run toggle (pause/resume) list",
   suppressPostActionContinuation: true,
