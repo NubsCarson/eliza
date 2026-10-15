@@ -678,12 +678,8 @@ async function runPlannerLoopIterations(
   // gate on (when real coding tools are exposed) so such a turn is re-prompted
   // into actually acting instead of being accepted as the final answer. A
   // genuinely blocking question still surfaces after the miss budget.
-  const stageOneMetadata = stageOneEventMetadata(plannerContext.events);
-  const stageOnePlan = stageOneMetadata?.plan;
-  const undeliveredDraft = stageOneMetadata?.undeliveredDraft;
-  const undeliveredStageOneDraft = isPlainObject(undeliveredDraft)
-    ? getNonEmptyString(undeliveredDraft.replyText)
-    : undefined;
+  const { plan: stageOnePlan, undeliveredDraftText: undeliveredStageOneDraft } =
+    stageOneEventMetadata(plannerContext.events);
   const discoveryWasRequested =
     !codingMode &&
     isPlainObject(stageOnePlan) &&
@@ -2869,8 +2865,7 @@ async function runPlannerLoopIterations(
       };
     }
     if (
-      typeof plannerContext.metadata?.subPlannerParentAction === "string" &&
-      plannerContext.metadata.subPlannerParentAction.length > 0 &&
+      subPlannerParentAction(plannerContext) !== undefined &&
       latestResult?.success === false &&
       latestResult.failureProvenance?.kind === "missing_capability" &&
       !hasExecutionPrerequisite(latestResult)
@@ -3818,16 +3813,21 @@ function renderRoutingHintsBlock(
   return result;
 }
 
+/** The umbrella action a nested planner is scoped to; undefined at top level. */
+function subPlannerParentAction(context: ContextObject): string | undefined {
+  const parentAction = context.metadata?.subPlannerParentAction;
+  return typeof parentAction === "string" && parentAction.length > 0
+    ? parentAction
+    : undefined;
+}
+
 /**
  * Collect the tool/action events exposed for the current planner scope. Used
  * to drive the per-turn planner-action grammar emitter (response-grammar.ts)
  * and for sub-planner scoping (parent-action narrowing).
  */
 function collectExposedTools(context: ContextObject): ContextObjectTool[] {
-  const parentAction =
-    typeof context.metadata?.subPlannerParentAction === "string"
-      ? context.metadata.subPlannerParentAction
-      : "";
+  const parentAction = subPlannerParentAction(context) ?? "";
   const inSubPlanner = parentAction.length > 0;
   const tools: ContextObjectTool[] = [];
   const seen = new Set<string>();
@@ -8477,14 +8477,19 @@ function hasSuccessfulNonTerminalToolStep(
   );
 }
 
-/** Metadata of Stage 1's latest message-handler event: its plan and held draft. */
+/** Stage 1's plan and held draft text from its latest message-handler event. */
 function stageOneEventMetadata(events: readonly ContextEvent[]) {
-  for (let index = events.length - 1; index >= 0; index--) {
-    const event = events[index];
-    if (event.type === "message_handler" && event.source === "message-service")
-      return event.metadata;
-  }
-  return undefined;
+  const metadata = events.findLast(
+    (event) =>
+      event.type === "message_handler" && event.source === "message-service",
+  )?.metadata;
+  const draft = metadata?.undeliveredDraft;
+  return {
+    plan: metadata?.plan,
+    undeliveredDraftText: isPlainObject(draft)
+      ? getNonEmptyString(draft.replyText)
+      : undefined,
+  };
 }
 
 /**
@@ -8513,14 +8518,13 @@ function heldAsyncHandoffAck(
         receipt.outcome === "applied" && receipt.commit.id.trim().length > 0,
     ) === true;
   if (work.length === 0 || !work.every(accepted)) return undefined;
-  const metadata = stageOneEventMetadata(trajectory.context.events ?? []);
-  const plan = metadata?.plan;
-  const held = metadata?.undeliveredDraft;
+  const { plan, undeliveredDraftText } = stageOneEventMetadata(
+    trajectory.context.events ?? [],
+  );
   if (!isPlainObject(plan) || plan.replyEffectStatus !== "pending")
     return undefined;
   const draft = sanitizePlannerMessage(
-    (isPlainObject(held) ? getNonEmptyString(held.replyText) : undefined) ??
-      getNonEmptyString(plan.reply),
+    undeliveredDraftText ?? getNonEmptyString(plan.reply),
   );
   if (!draft || isUnsafeUserVisibleText(draft)) return undefined;
   return draft;
@@ -9799,10 +9803,8 @@ function splitUnavailableToolCalls(
       DISCOVER_ACTIONS_NAME,
     );
   }
-  if (
-    typeof context.metadata?.subPlannerParentAction === "string" &&
-    context.metadata.subPlannerParentAction.length > 0
-  ) {
+  const parentAction = subPlannerParentAction(context);
+  if (parentAction !== undefined) {
     for (const event of context.events) {
       if (
         event.type !== "tool" ||
@@ -9811,10 +9813,7 @@ function splitUnavailableToolCalls(
       )
         continue;
       const tool = event.tool as ContextObjectTool;
-      if (
-        tool.metadata?.parentAction !== context.metadata.subPlannerParentAction
-      )
-        continue;
+      if (tool.metadata?.parentAction !== parentAction) continue;
       if (!exposed.has(tool.name.toUpperCase())) continue;
       for (const alias of tool.action?.similes ?? []) {
         if (typeof alias !== "string" || !alias.trim()) continue;
