@@ -6753,9 +6753,9 @@ async function runLifeOperationHandlerInner(
           "delete",
         );
       if (!target) {
-        // Users call scheduled triggers "reminders" too: "delete the landlord
-        // reminder" reached this branch, reported not-found, and the trigger it
-        // named was never tried (live 2026-09-13). Point the planner at it.
+        // Users call scheduled triggers "reminders" too, so "delete the
+        // landlord reminder" can name a trigger this store does not hold.
+        // Point the planner at it instead of reporting not-found.
         const trigger = await triggerNamedLikeReminder(
           runtime,
           targetName ?? "",

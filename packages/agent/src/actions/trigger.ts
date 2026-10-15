@@ -187,7 +187,7 @@ function failed(
   // routinely carries operator hints ("Pass taskId or a displayName
   // fragment") that must never reach chat; without this the turn falls back to
   // the generic "the available runtime step failed" string and the user learns
-  // nothing (live 2026-08-14: "cancel the reminder about the oven").
+  // nothing.
   userFacingText?: string,
 ): ActionResult {
   const code = `TRIGGER_${op.toUpperCase()}_FAILED`;
@@ -369,8 +369,8 @@ function describeSchedule(
   }
   // A cron trigger capped at one run IS a one-shot: it fires at the next
   // occurrence and never again. Describing it by its cron shape ("every
-  // morning at 9am") reports a recurrence the trigger cannot have — the live
-  // shape: "remind me tomorrow at 9am" confirmed back as "every morning".
+  // morning at 9am") reports a recurrence the trigger cannot have, so
+  // "remind me tomorrow at 9am" would be confirmed back as "every morning".
   if (t.maxRuns === 1 && t.cronExpression) {
     const nextMs =
       persistedNextRunAtMs ??
@@ -444,10 +444,10 @@ const MENTION_MARKER_PATTERN = /<@!?\d{6,}>|[^()\n]{0,80}\(@\d{6,}\)/gu;
 
 /**
  * The trigger the user named in a request the planner sent without any
- * target ("delete the landlord trigger" arrived as `{action: "delete"}`,
- * live 2026-09-14, and the not-found text became the delivered reply
- * although the retry deleted it). The words after the leading verb, minus
- * the generic nouns; undefined when nothing usable remains.
+ * target ("delete the landlord trigger" arriving as `{action: "delete"}`),
+ * so the call resolves instead of failing with a not-found reply. The words
+ * after the leading verb, minus the generic nouns; undefined when nothing
+ * usable remains.
  */
 export function impliedTriggerQuery(
   message: Memory | undefined,
@@ -525,9 +525,8 @@ async function resolveTriggerRef(
     if (loaded) {
       // For ops where displayName is a REFERENCE (not a payload — update
       // renames through it), a planner-supplied id must agree with the
-      // planner-supplied name. Context id/name mis-pairing is real: a live
-      // turn deleted the "pushups every morning" trigger while naming
-      // "water the orchid" because the id short-circuited unchecked.
+      // planner-supplied name. The planner can pair one trigger's id with
+      // another's name, and an unchecked id would act on the wrong trigger.
       const referenceName =
         op === "delete" || op === "run" || op === "toggle"
           ? readString(params.displayName)
@@ -552,9 +551,9 @@ async function resolveTriggerRef(
     }
   }
   const rawId = readString(params.taskId);
-  // A non-uuid taskId is the planner naming the trigger ("Email landlord
-  // (nubs)", live 2026-09-13): resolve it as a display-name fragment instead of
-  // failing and costing a replan with the id copied from the failure text.
+  // A non-uuid taskId is the planner naming the trigger ("Email landlord"):
+  // resolve it as a display-name fragment instead of failing and costing a
+  // replan with the id copied from the failure text.
   const querySource =
     readString(params.displayName) ??
     readString(params.instructions) ??
@@ -1042,10 +1041,8 @@ async function opUpdate(
   params: TriggerParameters,
 ): Promise<ActionResult> {
   // Both lookups run before any write, so a miss changed nothing: marked
-  // read-only, it never outranks a later applied mutation's reply (live
-  // 2026-09-14, tj-239c3d599bc9e6: update with a malformed taskId, then a
-  // delete and a create that applied, and the turn was forced through a
-  // "do not claim success" compose pass).
+  // read-only, it never outranks the reply of a later mutation in the same
+  // turn that applied.
   const taskId = readUuid(params.taskId);
   if (!taskId) {
     const rawId = readString(params.taskId);
@@ -1406,9 +1403,8 @@ async function opToggle(
   }
   // A disabled trigger has no next fire by definition — `resolveTriggerTiming`
   // returns null for `enabled === false`, so recomputing timing for the
-  // about-to-be-paused config ALWAYS failed and pausing was structurally
-  // impossible ("Failed to recompute trigger schedule." on every pause; live
-  // capture). Park it on the far-future disabled interval instead, the same
+  // about-to-be-paused config would always fail and make pausing
+  // impossible. Park it on the far-future disabled interval instead, the same
   // shape event triggers already use, so the row persists as paused and a
   // later resume recomputes a real schedule.
   const metadata = enabled
@@ -1445,9 +1441,8 @@ export const triggerAction: Action = {
   contexts: ["automation", "tasks", "agent_internal"],
   roleGate: { minRole: "ADMIN" },
   // "toggle" is the op name, not the user's word. Without pause/resume
-  // vocabulary the planner found no lexical bridge and told the user the
-  // reminder tool was unavailable while `list` worked in the same session
-  // (live capture: "pause the stretch reminder").
+  // vocabulary the planner finds no lexical bridge from "pause the stretch
+  // reminder" and reports the reminder tool unavailable.
   similes: [
     "REMIND_ME",
     "SET_REMINDER",
@@ -1477,11 +1472,9 @@ export const triggerAction: Action = {
     const params = readParams(options);
     const op = readString(params.action ?? params.subaction ?? params.op);
     // Collection-time capability check runs with NO params (the planner has
-    // not emitted a call yet) — requiring `op` here silently dropped TRIGGER
-    // from every planner surface (observed live: a group-channel "remind me
-    // in 3 minutes" had no reminder tool because TRIGGER validate-rejected
-    // at collection). Available when uncalled; op validity is enforced when
-    // a concrete call arrives.
+    // not emitted a call yet), so requiring `op` here would drop TRIGGER from
+    // every planner surface. Available when uncalled; op validity is enforced
+    // when a concrete call arrives.
     if (op === undefined && Object.keys(params).length === 0) return true;
     return op !== undefined && isTriggerOp(op);
   },
