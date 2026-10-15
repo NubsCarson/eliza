@@ -99,6 +99,7 @@ import {
   addDaysToLocalDate,
   buildUtcDateFromLocalParts,
   CalendarLocalTimeError,
+  calendarLocalTimeClarification,
   getWeekdayForLocalDate,
   getZonedDateParts,
   isRealCalendarDay,
@@ -1210,32 +1211,30 @@ export function builtInNotifyNote(
   return " The built-in calendar can't email attendees, so nobody was notified.";
 }
 
+const REJECTED_ARGUMENT_PATHS = new Map([
+  ["CALENDAR_TARGET_SELECTOR_INVALID", "target"],
+  ["CALENDAR_ATTENDEE_ARGUMENT_INVALID", "details.attendees"],
+  [
+    "ELIZA_CALENDAR_ATTENDEE_NOTIFICATIONS_UNSUPPORTED",
+    "details.notifyAttendees",
+  ],
+  ["ELIZA_CALENDAR_RECURRENCE_UNSUPPORTED", "details.recurrence"],
+  ["CALENDAR_NOTE_SOURCE_CONFLICT", "details.sourceNote"],
+  ["CALENDAR_NOTE_SOURCE_INVALID", "details.sourceNote"],
+]);
+
 /**
  * A provider rejection of one planner-supplied argument is a malformed call,
  * not a failed operation: naming the argument lets the planner loop treat the
  * corrected retry (same target, that field dropped) as superseding the
  * failure, so the retry's own success text reaches the user instead of the
- * first attempt's failure (live 2026-09-11: "move my vet appointment" with a
- * junk notifyAttendees was retried and applied, yet the turn reported failure).
+ * first attempt's failure.
  */
-export function rejectedArgumentForCalendarServiceError(
-  code: string | undefined,
-): string | undefined {
-  switch (code) {
-    case "CALENDAR_TARGET_SELECTOR_INVALID":
-      return "target";
-    case "CALENDAR_ATTENDEE_ARGUMENT_INVALID":
-      return "details.attendees";
-    case "ELIZA_CALENDAR_ATTENDEE_NOTIFICATIONS_UNSUPPORTED":
-      return "details.notifyAttendees";
-    case "ELIZA_CALENDAR_RECURRENCE_UNSUPPORTED":
-      return "details.recurrence";
-    case "CALENDAR_NOTE_SOURCE_CONFLICT":
-    case "CALENDAR_NOTE_SOURCE_INVALID":
-      return "details.sourceNote";
-    default:
-      return undefined;
-  }
+function rejectedArgumentData(code: string | undefined, message: string) {
+  const path = code ? REJECTED_ARGUMENT_PATHS.get(code) : undefined;
+  return path
+    ? { parameterErrors: [{ path, message }], invalidParameterNames: [path] }
+    : {};
 }
 
 function buildCalendarServiceErrorFallback(
@@ -7218,17 +7217,8 @@ const calendarAction: CalendarHandlerAction = {
         data: toActionData(feed),
       });
     } catch (error) {
-      // error-policy:J1 A local-time rejection needs the user's choice. A refused note
-      // reference is a planner argument that a fresh Notes read or its omission repairs.
-      if (
-        error instanceof ElizaError &&
-        (error.code === "CALENDAR_NOTE_SOURCE_CONFLICT" ||
-          error.code === "CALENDAR_NOTE_SOURCE_INVALID" ||
-          error instanceof CalendarLocalTimeError)
-      ) {
-        const rejectedArgument = rejectedArgumentForCalendarServiceError(
-          error.code,
-        );
+      // error-policy:J1 A local-time rejection needs the user's choice.
+      if (error instanceof CalendarLocalTimeError) {
         return respond({
           success: false,
           text: error.message,
@@ -7236,19 +7226,35 @@ const calendarAction: CalendarHandlerAction = {
             actionName: "CALENDAR",
             subaction,
             error: error.code,
-            ...(rejectedArgument
-              ? {
-                  coachingFailure: true,
-                  parameterErrors: [
-                    { path: rejectedArgument, message: error.message },
-                  ],
-                  invalidParameterNames: [rejectedArgument],
-                }
-              : {
-                  timeClarification: error.context,
-                  requiresInput: true,
-                  awaitingUserInput: true,
-                }),
+            ...calendarLocalTimeClarification(error),
+            awaitingUserInput: true,
+            retryable: false,
+          },
+          effectReceipt: calendarFailedReceipt({
+            message,
+            operation: `calendar.${subaction}`,
+            code: error.code,
+            retryable: false,
+            acceptance: "rejected",
+          }),
+        });
+      }
+      // error-policy:J1 A refused note reference is a planner argument that a
+      // fresh Notes read or its omission repairs.
+      if (
+        error instanceof ElizaError &&
+        (error.code === "CALENDAR_NOTE_SOURCE_CONFLICT" ||
+          error.code === "CALENDAR_NOTE_SOURCE_INVALID")
+      ) {
+        return respond({
+          success: false,
+          text: error.message,
+          data: {
+            actionName: "CALENDAR",
+            subaction,
+            error: error.code,
+            coachingFailure: true,
+            ...rejectedArgumentData(error.code, error.message),
             retryable: false,
           },
           effectReceipt: calendarFailedReceipt({
@@ -7305,9 +7311,6 @@ const calendarAction: CalendarHandlerAction = {
           grantId: detailString(details, "grantId") ?? "unset",
         });
         const fallback = buildCalendarServiceErrorFallback(error, intent);
-        const rejectedArgument = rejectedArgumentForCalendarServiceError(
-          error.code,
-        );
         return respond({
           success: false,
           text: await renderReply("service_error", fallback, {
@@ -7331,14 +7334,7 @@ const calendarAction: CalendarHandlerAction = {
             actionName: "CALENDAR",
             subaction,
             error: error.code ?? `CALENDAR_SERVICE_${error.status}`,
-            ...(rejectedArgument
-              ? {
-                  parameterErrors: [
-                    { path: rejectedArgument, message: error.message },
-                  ],
-                  invalidParameterNames: [rejectedArgument],
-                }
-              : {}),
+            ...rejectedArgumentData(error.code, error.message),
           },
           effectReceipt: calendarFailedReceipt({
             message,
