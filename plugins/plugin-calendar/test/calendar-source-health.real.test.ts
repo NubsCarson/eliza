@@ -895,8 +895,9 @@ describe("CalendarService source truth", () => {
       "SELECT metadata_json, start_at, end_at FROM app_calendar.life_calendar_events WHERE metadata_json LIKE '%locallyManagedAvailability%' ORDER BY start_at",
     );
     expect(rows.rows).toHaveLength(2);
-    const travelRow = rows.rows.find((row) =>
-      row.metadata_json.includes('"availabilityKind":"travel"'),
+    // An upsert conflict stores the merged metadata as jsonb text ("key": "value").
+    const travelRow = rows.rows.find(
+      (row) => JSON.parse(row.metadata_json).availabilityKind === "travel",
     );
     expect(travelRow).toMatchObject({
       start_at: "2026-07-27T15:30:00.000Z",
