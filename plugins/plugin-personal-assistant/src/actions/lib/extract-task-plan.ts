@@ -27,6 +27,7 @@ import {
   recentConversationTexts,
   runExtractorPipeline,
   runWithTrajectoryPurpose,
+  selectedActionSources,
 } from "@elizaos/core";
 import { textStatesExplicitRecurrence } from "@elizaos/core/protocol";
 import { resolveDefaultTimeZone } from "../../lifeops/defaults.js";
@@ -521,10 +522,16 @@ export async function extractTaskCreatePlanWithLlm(args: {
     if (first.parsed) return first.parsed;
     const raw = parseStructuredRecord(first.raw);
     if (raw?.restoreContext === true && Object.keys(raw).length === 1) {
-      const legacy = await fullConversation();
-      recentConversation = legacy.includes(managed.originalText)
-        ? legacy
-        : `${managed.originalText}\n\nComplete stored conversation and state:\n${legacy}`;
+      // A planned action's conversation is the planner's selection, which the
+      // original context already holds. Only a room read can add history.
+      if (selectedActionSources(args.state)) {
+        recentConversation = managed.originalText;
+      } else {
+        const legacy = await fullConversation();
+        recentConversation = legacy.includes(managed.originalText)
+          ? legacy
+          : `${managed.originalText}\n\nComplete stored conversation and state:\n${legacy}`;
+      }
       // Restoration consumes the existing second-call allowance. A second
       // restore or malformed full response fails without effects or a loop.
       const restored = await runExtractorPipeline({
