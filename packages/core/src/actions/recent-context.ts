@@ -13,6 +13,7 @@
  */
 
 import { getRecentMessagesData } from "../recent-messages-state";
+import type { ContextSegmentEvent } from "../runtime/context-object";
 import type { Memory } from "../types/memory.js";
 import type { IAgentRuntime } from "../types/runtime.js";
 import type { State } from "../types/state.js";
@@ -119,7 +120,9 @@ export function recentConversationTextsFromState(
 }
 
 /** The prior-dialogue sources the planner gave the running action, when the state carries them. */
-export function selectedActionSources(state: State | undefined) {
+export function selectedActionSources(
+	state: State | undefined,
+): ContextSegmentEvent[] | undefined {
 	const selected = state?.values?.selectedActionConversation;
 	if (typeof selected !== "string") return undefined;
 	let sources: unknown;
