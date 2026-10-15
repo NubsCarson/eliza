@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { AgentRuntime, type UUID } from "@elizaos/core";
 import { expect, it } from "vitest";
+import { createDevCloudRuntimeSettingsAuthorityOverlay } from "../config/dev-cloud-env-authority";
 import { installRuntimeMethodBindings } from "./eliza";
 
 function runtimeWithSettings(settings: Record<string, string>): AgentRuntime {
@@ -33,4 +34,21 @@ it("pins Cloud keys the overlay carries and resolves the rest from character set
     "vision-model",
   );
   expect(runtime.getSetting("ELIZAOS_CLOUD_APPLICATION_SLOT")).toBeNull();
+});
+
+it("pins Cloud delegation keys the launch env leaves unset to blank", () => {
+  const runtime = runtimeWithSettings({
+    ELIZA_CLOUD_DELEGATION_API_URL: "https://persisted.example/api",
+    ELIZA_CLOUD_DELEGATION_CLIENT_SECRET: "persisted-secret",
+  });
+  installRuntimeMethodBindings(
+    runtime,
+    createDevCloudRuntimeSettingsAuthorityOverlay({
+      ELIZA_DEV_SOURCE: "1",
+      ELIZA_DEV_CLOUD_ENV_AUTHORITY: "offline",
+    }),
+  );
+
+  expect(runtime.getSetting("ELIZA_CLOUD_DELEGATION_API_URL")).toBe("");
+  expect(runtime.getSetting("ELIZA_CLOUD_DELEGATION_CLIENT_SECRET")).toBe("");
 });
