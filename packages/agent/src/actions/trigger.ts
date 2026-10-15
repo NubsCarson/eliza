@@ -612,54 +612,38 @@ async function resolveTriggerRef(
   }
   // Nothing was changed by a miss, so the failure never outranks a later
   // successful call's reply (readOnlyOperation), and a call with no target
-  // at all is a malformed call, not a lookup miss.
-  if (ownerReminders) {
-    // A trigger miss is no evidence about the owner's reminders, so it claims
-    // nothing to the user and tells the planner what this read covers.
-    const triggers = all.length
-      ? `Active triggers: ${names}.`
-      : "No triggers exist.";
-    if (!query && !rawId) {
-      return failed(
-        op,
-        `taskId or displayName is required. ${triggers} ${TRIGGER_SCOPE_NOTE}`,
-        "TRIGGER_MISSING_TARGET",
-        { readOnlyOperation: true },
-        all.length
-          ? `Which trigger do you mean? The ones set are: ${names}.`
-          : undefined,
-      );
-    }
-    return failed(
-      op,
-      `No trigger matched. ${triggers} ${TRIGGER_SCOPE_NOTE}`,
-      "TRIGGER_NOT_FOUND",
-      { readOnlyOperation: true },
-    );
-  }
+  // at all is a malformed call, not a lookup miss. With owner reminders
+  // registered, a trigger miss is no evidence about the owner's reminders, so
+  // it claims nothing to the user and tells the planner what this read covers.
+  const noun = ownerReminders ? "trigger" : "reminder";
+  const scope = ownerReminders ? ` ${TRIGGER_SCOPE_NOTE}` : "";
+  const triggers = all.length
+    ? `Active triggers: ${names}.`
+    : "No triggers exist.";
+  const none = ownerReminders
+    ? undefined
+    : "You don't have any reminders set right now.";
   if (!query && !rawId) {
     return failed(
       op,
-      all.length
-        ? `taskId or displayName is required. Active triggers: ${names}.`
-        : "taskId or displayName is required. No triggers exist.",
+      `taskId or displayName is required. ${triggers}${scope}`,
       "TRIGGER_MISSING_TARGET",
       { readOnlyOperation: true },
       all.length
-        ? `Which reminder do you mean? The ones set are: ${names}.`
-        : "You don't have any reminders set right now.",
+        ? `Which ${noun} do you mean? The ones set are: ${names}.`
+        : none,
     );
   }
   return failed(
     op,
-    all.length
-      ? `No trigger matched. Active triggers: ${names}. Pass taskId or a displayName fragment.`
-      : "No triggers exist.",
+    `No trigger matched. ${triggers}${all.length ? " Pass taskId or a displayName fragment." : ""}${scope}`,
     "TRIGGER_NOT_FOUND",
     { readOnlyOperation: true },
-    all.length
-      ? `I couldn't find a reminder matching that — it may have already gone off. The ones still set are: ${names}.`
-      : "You don't have any reminders set right now.",
+    ownerReminders
+      ? undefined
+      : all.length
+        ? `I couldn't find a reminder matching that — it may have already gone off. The ones still set are: ${names}.`
+        : none,
   );
 }
 
