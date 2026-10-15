@@ -6438,9 +6438,30 @@ async function runLifeOperationHandlerInner(
               plannerTime: requestedTime,
             });
             if (built && "passedMinutes" in built) {
+              const passedTimes = built.passedMinutes.map(
+                formatMinuteOfDayLabel,
+              );
               return {
                 success: false,
-                text: `${built.passedMinutes.map(formatMinuteOfDayLabel).join(" and ")} already passed today. What time should "${target.definition.title}" move to?`,
+                text: await renderLifeActionReply({
+                  runtime,
+                  message,
+                  state,
+                  intent,
+                  scenario: "reply_only",
+                  fallback: `${passedTimes.join(" and ")} already passed today. What time should "${target.definition.title}" move to?`,
+                  context: {
+                    reason: "time_passed",
+                    passedTimes,
+                    target: target.definition.title,
+                  },
+                }),
+                values: { success: false, error: "LIFEOPS_TIME_PASSED" },
+                data: {
+                  actionName: ownerSurfaceActionName,
+                  error: "LIFEOPS_TIME_PASSED",
+                  retryable: false,
+                },
               };
             }
             if (built) {
@@ -6743,10 +6764,7 @@ async function runLifeOperationHandlerInner(
           };
         if (ambiguousCandidates.length === 0)
           return targetNotFound("I could not find that item to delete.");
-        return {
-          success: false,
-          text: `I found ${ambiguousCandidates.length === 1 ? "a similarly named item" : "similarly named items"} but not an exact match — delete ${ambiguousCandidates.length === 1 ? "it" : "which one"}?\n${ambiguousCandidates.map((title) => `  - ${title}`).join("\n")}`,
-        };
+        return ambiguousTarget(ambiguousCandidates);
       }
       await service.deleteDefinition(target.definition.id);
       const fallback = `Deleted "${target.definition.title}" and its occurrences.`;
