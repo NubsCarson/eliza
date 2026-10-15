@@ -137,7 +137,6 @@ const INTENTS_DESCRIPTION =
 export const intentsFieldEvaluator: ResponseHandlerFieldEvaluator<string[]> = {
   name: "intents",
   description: INTENTS_DESCRIPTION,
-  descriptionCompressed: INTENTS_DESCRIPTION,
   priority: 15,
   schema: {
     type: "array",
@@ -230,7 +229,6 @@ const REPLY_TEXT_DESCRIPTION =
 export const replyTextFieldEvaluator: ResponseHandlerFieldEvaluator<string> = {
   name: "replyText",
   description: REPLY_TEXT_DESCRIPTION,
-  descriptionCompressed: REPLY_TEXT_DESCRIPTION,
   priority: 20,
   schema: {
     type: "string",

@@ -5482,8 +5482,6 @@ async function evaluateTrajectory(
     .map((tool) => tool.name)
     .filter((name) => !isTerminalPlannerToolName(name));
   if (params.evaluate) {
-    // Host evaluators get the same failure authority and tool list as the
-    // built-in evaluator.
     return params.evaluate({
       runtime: params.runtime,
       context: trajectory.context,

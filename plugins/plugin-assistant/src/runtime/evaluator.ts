@@ -590,8 +590,6 @@ async function runEvaluatorWithSelectedModel(
         success: step.result?.success === true,
       }),
     ),
-    // The evaluator judges capability against the planner's tool list, not
-    // only the steps that ran.
     plannerTools: params.plannerToolNames ?? [],
   };
   const responseSchema = structuredClone(evaluatorSchema);
