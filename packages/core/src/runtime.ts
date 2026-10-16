@@ -2067,6 +2067,11 @@ export class AgentRuntime implements IAgentRuntime {
 		return undefined;
 	}
 
+	/** The settings this runtime was constructed with, as setSetting keeps them. */
+	getRuntimeSettings(): Readonly<RuntimeSettings> {
+		return this.settings;
+	}
+
 	getSetting(key: string): string | boolean | number | null {
 		const settings = this.character.settings;
 		const secrets = this.character.secrets;

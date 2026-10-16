@@ -123,10 +123,7 @@ function createRuntimeSecretRedactor(
   const held: Record<string, string> = {};
   for (const [label, source] of [
     ["character.settings", runtime.character.settings],
-    [
-      "runtime.settings",
-      Object.getOwnPropertyDescriptor(runtime, "settings")?.value,
-    ],
+    ["runtime.settings", runtime.getRuntimeSettings()],
     ["env", process.env],
   ] as const) {
     for (const [key, value] of Object.entries(source ?? {})) {
