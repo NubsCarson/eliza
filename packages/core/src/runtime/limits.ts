@@ -18,8 +18,6 @@ export interface ChainingLoopConfig {
 	maxRequiredToolMisses: number;
 	/** Maximum planner retries after it calls only tools unavailable this turn. */
 	maxUnavailableToolCallRetries: number;
-	/** Maximum consecutive discovery calls with no domain tool between them. */
-	maxConsecutiveDiscoveryCalls: number;
 	/** Maximum terminal-only planner turns that still evaluate to CONTINUE. */
 	maxTerminalOnlyContinuations: number;
 	/**
@@ -78,7 +76,6 @@ export const DEFAULT_CHAINING_LOOP_CONFIG: ChainingLoopConfig = {
 	maxRepeatedFailures: 2,
 	maxRequiredToolMisses: 3,
 	maxUnavailableToolCallRetries: 3,
-	maxConsecutiveDiscoveryCalls: 3,
 	maxTerminalOnlyContinuations: 2,
 	maxRepeatedToolCalls: 2,
 	maxMemorySearchRounds: Number.POSITIVE_INFINITY,
