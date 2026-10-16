@@ -395,7 +395,7 @@ export class NotesService extends Service {
       this.sourceReference(note).contentHash !== reference.contentHash
     ) {
       throw new ElizaError(
-        "The source note changed or is unavailable. Read it again and reconcile the calendar draft before creating the event.",
+        "The source note changed or is unavailable. Read Notes again and copy that note's current sourceNote, or omit sourceNote when the event should not link a note. Nothing was created.",
         {
           code: "CALENDAR_NOTE_SOURCE_CONFLICT",
           severity: "ephemeral",

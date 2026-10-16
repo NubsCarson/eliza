@@ -6275,22 +6275,6 @@ export class CalendarService extends Service {
     return this.repo.getCalendarEventById(this.agentId(), normalized);
   }
 
-  /**
-   * True when the reference names another agent, or a note id this agent's
-   * Notes does not hold. Without a Notes service it returns false and
-   * validateNoteSource refuses.
-   */
-  isInventedNoteSource(source: CalendarNoteSourceReference): boolean {
-    if (source.agentId !== this.agentId()) return true;
-    const notes = this.runtime.getService<
-      Service & { listNotes(): Array<{ id: string }> }
-    >("notes");
-    return (
-      notes !== null &&
-      !notes.listNotes().some((note) => note.id === source.noteId)
-    );
-  }
-
   private async validateNoteSource(
     request: CreateLifeOpsCalendarEventRequest,
   ): Promise<void> {
@@ -6309,7 +6293,7 @@ export class CalendarService extends Service {
       typeof notes.assertSourceReference !== "function"
     ) {
       throw new ElizaError(
-        "The source note is unavailable for this agent. Read it again before creating the event.",
+        "The source note is unavailable to this agent. Read Notes again and copy that note's current sourceNote, or omit sourceNote when the event should not link a note. Nothing was created.",
         {
           code: "CALENDAR_NOTE_SOURCE_CONFLICT",
           severity: "ephemeral",

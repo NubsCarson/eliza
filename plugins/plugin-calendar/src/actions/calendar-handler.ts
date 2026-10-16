@@ -1215,6 +1215,7 @@ export function builtInNotifyNote(
 const REJECTED_ARGUMENT_PATHS = new Map([
   ["CALENDAR_TARGET_SELECTOR_INVALID", "target"],
   ["CALENDAR_ATTENDEE_ARGUMENT_INVALID", "details.attendees"],
+  ["CALENDAR_ATTENDEE_IDENTITY_REQUIRED", "details.attendees"],
   [
     "ELIZA_CALENDAR_ATTENDEE_NOTIFICATIONS_UNSUPPORTED",
     "details.notifyAttendees",
@@ -1248,6 +1249,7 @@ function buildCalendarServiceErrorFallback(
     error.code === "CALENDAR_READ_DATE_INVALID" ||
     error.code === "CALENDAR_READ_DATE_CONFLICT" ||
     error.code === "CALENDAR_ATTENDEE_ARGUMENT_INVALID" ||
+    error.code === "CALENDAR_ATTENDEE_IDENTITY_REQUIRED" ||
     error.code === "CALENDAR_TARGET_SELECTOR_INVALID"
   ) {
     return error.message;
@@ -3866,8 +3868,6 @@ type CreateEventRequestBuildArgs = {
 
 type CreateEventRequestBuildResult = {
   title: string | undefined;
-  /** Proposed addresses not admitted as guests: left off the request and reported. */
-  attendeesNotAdded: string[];
   resolvedStartAt: string | undefined;
   resolvedWindowPreset:
     | "tomorrow_morning"
@@ -4034,17 +4034,12 @@ export function buildCreateEventRequest(
           args.fallbackRequest?.recurrence,
         ],
   );
-  const attendees = userAuthorizedCalendarAttendees(
-    normalizeCalendarAttendees(args.details) ?? args.fallbackRequest?.attendees,
-    args.authorizingUserTexts ?? [],
-  );
 
   return {
     title,
     resolvedStartAt,
     resolvedWindowPreset,
     travelIntent,
-    attendeesNotAdded: attendees.notAdded,
     request: {
       sourceNote: parseCalendarNoteSource(
         args.details?.sourceNote !== undefined
@@ -4076,7 +4071,11 @@ export function buildCreateEventRequest(
         args.fallbackRequest?.timeZone,
       durationMinutes: resolvedDurationMinutes,
       windowPreset: resolvedWindowPreset,
-      attendees: attendees.attendees,
+      attendees: userAuthorizedCalendarAttendees(
+        normalizeCalendarAttendees(args.details) ??
+          args.fallbackRequest?.attendees,
+        args.authorizingUserTexts ?? [],
+      ),
       recurrence,
     },
   };
@@ -4750,6 +4749,18 @@ export function formatCalendarSearchResults(
 const RESERVED_EXAMPLE_DOMAIN_PATTERN =
   /(?:^|\.)(?:example\.(?:com|net|org)|example|invalid|test|localhost)$/i;
 
+/**
+ * A proposed attendee whose address the user never wrote. Nothing is written;
+ * the planner repairs the argument or asks the user for the address.
+ */
+function calendarAttendeeIdentityRequired(): CalendarServiceError {
+  return new CalendarServiceError(
+    400,
+    "No event was created. A proposed attendee's email address does not appear in the user's messages. If the user named no guest, retry without details.attendees; if the user named a guest, ask the user for that guest's exact email address. Never guess an address.",
+    "CALENDAR_ATTENDEE_IDENTITY_REQUIRED",
+  );
+}
+
 /** Malformed generated arguments can be repaired without inventing a user clarification. */
 function calendarAttendeeArgumentInvalid(): CalendarServiceError {
   return new CalendarServiceError(
@@ -4759,19 +4770,12 @@ function calendarAttendeeArgumentInvalid(): CalendarServiceError {
   );
 }
 
-/**
- * Only an address the user wrote is written as a guest. Any other proposed
- * attendee is left off and reported; it never blocks the create.
- */
+/** Every proposed attendee needs explicit address evidence before creating an event. */
 export function userAuthorizedCalendarAttendees(
   attendees: CreateLifeOpsCalendarEventAttendee[] | undefined,
   userTexts: ReadonlyArray<string | null | undefined>,
-): {
-  attendees: CreateLifeOpsCalendarEventAttendee[] | undefined;
-  notAdded: string[];
-} {
-  const notAdded: string[] = [];
-  if (!attendees?.length) return { attendees: undefined, notAdded };
+): CreateLifeOpsCalendarEventAttendee[] | undefined {
+  if (!attendees?.length) return undefined;
   const spoken = userTexts
     .filter((text): text is string => typeof text === "string")
     .join("\n")
@@ -4782,7 +4786,6 @@ export function userAuthorizedCalendarAttendees(
       .map((token) => token.replace(/^[._+-]+|[._+-]+$/g, ""))
       .filter((token) => token.length > 0),
   );
-  const kept: CreateLifeOpsCalendarEventAttendee[] = [];
   for (const attendee of attendees) {
     const email = attendee.email.trim().toLowerCase();
     const at = email.lastIndexOf("@");
@@ -4791,12 +4794,10 @@ export function userAuthorizedCalendarAttendees(
       !words.has(email) ||
       RESERVED_EXAMPLE_DOMAIN_PATTERN.test(email.slice(at + 1))
     ) {
-      notAdded.push(attendee.email);
-    } else {
-      kept.push(attendee);
+      throw calendarAttendeeIdentityRequired();
     }
   }
-  return { attendees: kept.length > 0 ? kept : undefined, notAdded };
+  return attendees;
 }
 
 export function normalizeCalendarAttendees(
@@ -5918,13 +5919,6 @@ const calendarAction: CalendarHandlerAction = {
             },
           });
         }
-        // A planner-invented sourceNote is dropped: the event is created
-        // unlinked and the reply reports it.
-        const sourceNoteNotLinked =
-          request.sourceNote && service.isInventedNoteSource(request.sourceNote)
-            ? request.sourceNote.noteId
-            : undefined;
-        if (sourceNoteNotLinked) delete request.sourceNote;
         const requestToApprove = await service.prepareCalendarEventCreate(
           INTERNAL_URL,
           request,
@@ -5997,7 +5991,6 @@ const calendarAction: CalendarHandlerAction = {
             throw error;
           }
         }
-        const { attendeesNotAdded } = createEventBuild;
         if (requestToApprove.grantId === ELIZA_CALENDAR_GRANT_ID) {
           const idempotencyKey = localCalendarOperationKey({
             message,
@@ -6054,8 +6047,6 @@ const calendarAction: CalendarHandlerAction = {
               subaction: "create_event",
               approvalRequired: false,
               event: createdEvent,
-              ...(attendeesNotAdded.length > 0 ? { attendeesNotAdded } : {}),
-              ...(sourceNoteNotLinked ? { sourceNoteNotLinked } : {}),
               ...(travelBuffer ? { travelBuffer } : {}),
             },
           });
@@ -6068,21 +6059,7 @@ const calendarAction: CalendarHandlerAction = {
         });
         return respond({
           success: true,
-          // The approval card is this path's whole reply, so it names the
-          // guests and the note link left off itself.
-          text: [
-            approval.text,
-            ...(attendeesNotAdded.length > 0
-              ? [
-                  `Not added as a guest because the request did not give a usable address: ${attendeesNotAdded.join(", ")}.`,
-                ]
-              : []),
-            ...(sourceNoteNotLinked
-              ? [
-                  `Not linked to note ${sourceNoteNotLinked} because no saved note matches that reference.`,
-                ]
-              : []),
-          ].join("\n"),
+          text: approval.text,
           interaction: true,
           effectReceipt: calendarApprovalReceipt(approval),
           data: {
@@ -6092,8 +6069,6 @@ const calendarAction: CalendarHandlerAction = {
             approvalRequestId: approval.requestId,
             approvalState: approval.state,
             request: requestToApprove,
-            ...(attendeesNotAdded.length > 0 ? { attendeesNotAdded } : {}),
-            ...(sourceNoteNotLinked ? { sourceNoteNotLinked } : {}),
             ...(travelBuffer ? { travelBuffer } : {}),
           },
         });
@@ -7299,9 +7274,11 @@ const calendarAction: CalendarHandlerAction = {
         // swallowed "mode must be one of ..." surfaced only as
         // CALENDAR_SERVICE_400).
         runtime.reportError("calendar:action", error, {
-          // The planner repairs a malformed attendee argument on its next
+          // The planner repairs a rejected attendee argument on its next
           // pass; keep diagnostics without escalating it into a second reply.
-          diagnosticOnly: error.code === "CALENDAR_ATTENDEE_ARGUMENT_INVALID",
+          diagnosticOnly:
+            error.code === "CALENDAR_ATTENDEE_IDENTITY_REQUIRED" ||
+            error.code === "CALENDAR_ATTENDEE_ARGUMENT_INVALID",
           subaction: subaction ?? "none",
           status: error.status,
           code: error.code ?? `CALENDAR_SERVICE_${error.status}`,
@@ -7335,6 +7312,7 @@ const calendarAction: CalendarHandlerAction = {
             // its receipt and evaluation while allowing a corrected plan to finish.
             ...(error.code === "CALENDAR_TARGET_SELECTOR_INVALID" ||
             error.code === "CALENDAR_ATTENDEE_ARGUMENT_INVALID" ||
+            error.code === "CALENDAR_ATTENDEE_IDENTITY_REQUIRED" ||
             error.code === "CALENDAR_TRIP_LOCATION_REQUIRED" ||
             (error.code === "CALENDAR_SEARCH_QUERY_REQUIRED" &&
               explicitSubaction === "search_events" &&
@@ -7357,6 +7335,7 @@ const calendarAction: CalendarHandlerAction = {
             acceptance:
               error.code !== "CALENDAR_TARGET_SELECTOR_INVALID" &&
               error.code !== "CALENDAR_ATTENDEE_ARGUMENT_INVALID" &&
+              error.code !== "CALENDAR_ATTENDEE_IDENTITY_REQUIRED" &&
               (subaction === "create_event" ||
                 subaction === "update_event" ||
                 subaction === "delete_event")

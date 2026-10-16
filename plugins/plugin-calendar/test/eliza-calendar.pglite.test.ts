@@ -530,7 +530,7 @@ describe("built-in Eliza calendar (real PGlite)", { timeout: 30_000 }, () => {
     ).toHaveLength(1);
   });
 
-  it("creates without an unrequested proposed guest and reports it", async () => {
+  it("rejects an unverified proposed guest before creating an event", async () => {
     const action = createCalendarActionRunner({
       runTextModel: vi.fn(async () => null),
       runJsonModel: vi.fn(async ({ actionType }) =>
@@ -577,20 +577,16 @@ describe("built-in Eliza calendar (real PGlite)", { timeout: 30_000 }, () => {
         },
       },
     );
-    expect(result?.success, JSON.stringify(result)).toBe(true);
-    expect(result?.data?.attendeesNotAdded).toEqual([
-      "shawmakesmagic@example.invalid",
-    ]);
+    expect(result?.success).toBe(false);
+    expect(JSON.stringify(result)).toContain(
+      "CALENDAR_ATTENDEE_IDENTITY_REQUIRED",
+    );
     expect(
-      (
-        await pg.query(
-          "SELECT attendees_json FROM app_calendar.life_calendar_events",
-        )
-      ).rows,
-    ).toEqual([{ attendees_json: "[]" }]);
+      (await pg.query("SELECT id FROM app_calendar.life_calendar_events")).rows,
+    ).toEqual([]);
   });
 
-  it("creates without a named guest's unverified address and reports it", async () => {
+  it("returns a named guest's unverified address to the planner before any calendar write", async () => {
     const reported = vi.spyOn(runtime, "reportError");
     const action = createCalendarActionRunner({
       runTextModel: vi.fn(async () => null),
@@ -640,18 +636,30 @@ describe("built-in Eliza calendar (real PGlite)", { timeout: 30_000 }, () => {
         },
       },
     );
-    expect(result?.success, JSON.stringify(result)).toBe(true);
-    expect(result?.data?.attendeesNotAdded).toEqual([
-      "dana@unverified-mailbox.net",
-    ]);
-    expect(reported).not.toHaveBeenCalled();
-    expect(result?.effectReceipts?.[0]).toMatchObject({ outcome: "applied" });
+    expect(result?.success).toBe(false);
+    expect(reported).toHaveBeenCalledWith(
+      "calendar:action",
+      expect.any(Error),
+      expect.objectContaining({ diagnosticOnly: true }),
+    );
+    expect(result?.data).toMatchObject({
+      error: "CALENDAR_ATTENDEE_IDENTITY_REQUIRED",
+      coachingFailure: true,
+      parameterErrors: [
+        { path: "details.attendees", message: expect.any(String) },
+      ],
+      invalidParameterNames: ["details.attendees"],
+    });
+    expect(result?.data?.awaitingUserInput).toBeUndefined();
+    expect(result?.effectReceipts?.[0]).toMatchObject({
+      outcome: "failed",
+      failure: { acceptance: "rejected" },
+    });
     const feed = await service.getCalendarFeed(INTERNAL_URL, {
       timeMin: "2026-09-18T00:00:00Z",
       timeMax: "2026-09-19T00:00:00Z",
     });
-    expect(feed.events).toHaveLength(1);
-    expect(feed.events[0].attendees).toEqual([]);
+    expect(feed.events).toEqual([]);
   });
 
   it("preserves a guest from selected user history after a time-only follow-up", async () => {
