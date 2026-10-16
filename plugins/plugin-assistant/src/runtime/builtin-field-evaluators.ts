@@ -128,7 +128,7 @@ export function readCompleteStringHints(raw: unknown): string[] | null {
 }
 
 const INTENTS_DESCRIPTION =
-  "One verb phrase per user-requested runtime outcome, including outcomes the reply would decline or defer; the planner checks availability. Keep explicit reads, navigation and record changes separate. A requested composite report, brief or dossier is one outcome with its source constraints. Let its composer choose supporting reads; do not invent separate domain requests or a connector inventory from possible report contents. Preserve separately requested operations. Omit work awaiting clarification the supplied context cannot answer; keep independent executable work. Empty for answers complete without execution.";
+  "One verb phrase per user-requested runtime outcome; keep explicit reads, navigation and record changes separate. A requested composite report, brief or dossier is one outcome with its source constraints. Let its composer choose supporting reads; do not invent separate domain requests or a connector inventory from possible report contents. Preserve separately requested operations. Omit work awaiting clarification; keep independent executable work. Empty for answers complete without execution.";
 
 export const intentsFieldEvaluator: ResponseHandlerFieldEvaluator<string[]> = {
   name: "intents",
@@ -214,7 +214,7 @@ export const candidateActionNamesFieldEvaluator: ResponseHandlerFieldEvaluator<
 
 const REPLY_TEXT_DESCRIPTION =
   ACKNOWLEDGMENT_RULE +
-  " Complete answer for simple; brief acknowledgment for planned work, without unsupported completion. Never state that a capability is unavailable; the planner checks availability. IGNORE is empty. Navigation-only replies confirm the destination is open, held until success; keep navigation intents pending. They never prove record reads or writes. Exact quotations preserve every character.";
+  " Complete answer for simple; brief acknowledgment for planned work, without unsupported completion or capability refusal. IGNORE is empty. Navigation-only replies confirm the destination is open, held until success; keep navigation intents pending. They never prove record reads or writes. Exact quotations preserve every character.";
 
 export const replyTextFieldEvaluator: ResponseHandlerFieldEvaluator<string> = {
   name: "replyText",
