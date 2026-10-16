@@ -6,7 +6,10 @@ import type { IAgentRuntime } from "../types/runtime.js";
 import type { State } from "../types/state.js";
 import { runExtractorPipeline } from "./extractor-pipeline";
 import { parseJsonModelRecord } from "./json-model-output";
-import { recentConversationTexts } from "./recent-context";
+import {
+	recentConversationTextsFromState,
+	selectedActionConversationTexts,
+} from "./recent-context";
 
 // ── Public types ──────────────────────────────────────
 
@@ -340,8 +343,11 @@ export async function resolveActionArgs<
 
 	// 2. LLM extraction path for natural-language umbrella actions.
 	const intent = asTrimmedString(intentHint) || getMessageText(message);
+	// The planner's selection for this action, else only what the state holds:
+	// extraction never adds a room read.
 	const recentConversation = (
-		await recentConversationTexts({ runtime, message, state })
+		selectedActionConversationTexts(state) ??
+		recentConversationTextsFromState(state)
 	).join("\n");
 
 	const prompt = buildExtractionPrompt({

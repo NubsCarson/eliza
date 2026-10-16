@@ -145,6 +145,13 @@ export function selectedActionSources(
 	);
 }
 
+/** The text of each prior-dialogue source the planner selected for the running action. */
+export function selectedActionConversationTexts(
+	state: State | undefined,
+): string[] | undefined {
+	return selectedActionSources(state)?.map((source) => source.segment.content);
+}
+
 export async function recentConversationTexts(args: {
 	runtime: IAgentRuntime;
 	message?: Memory;
@@ -154,8 +161,8 @@ export async function recentConversationTexts(args: {
 	// for this request (its Stage-1 selection or reviewed history, or every
 	// source when it had them all), not the room log. The planner action
 	// boundary binds it.
-	const selected = selectedActionSources(args.state);
-	if (selected) return selected.map((source) => source.segment.content);
+	const selected = selectedActionConversationTexts(args.state);
+	if (selected) return selected;
 	const roomId =
 		typeof args.message?.roomId === "string" ? args.message.roomId : "";
 
