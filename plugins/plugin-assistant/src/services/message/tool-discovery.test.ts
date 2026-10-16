@@ -1081,17 +1081,14 @@ describe("planner tool discovery", () => {
         "NOT_REGISTERED",
       ]) {
         loaded = [];
-        const mixed = await invoke(["NOTES", name]);
-        expect(mixed?.success).toBe(role === "ADMIN");
-        expect(loaded.map((action) => action.name)).toEqual(
-          role === "ADMIN" ? ["NOTES", "NOTES_READ"] : [],
-        );
-        expect(mixed?.data?.notAdmitted).toEqual(
-          role === "ADMIN" ? [name] : undefined,
-        );
-        loaded = [];
-        expect((await invoke([name]))?.success).toBe(false);
+        const refused = await invoke(["NOTES", name]);
+        expect(refused?.success).toBe(false);
         expect(loaded).toEqual([]);
+        // The refusal names what was refused, and an admitted name is not
+        // among them.
+        const notAdmitted = role === "ADMIN" ? [name] : ["NOTES", name];
+        expect(refused?.data?.notAdmitted).toEqual(notAdmitted);
+        expect(refused?.error).toContain(notAdmitted.join(", "));
       }
     },
   );
@@ -1298,6 +1295,7 @@ describe("planner tool discovery", () => {
   });
 
   it.each([
+    { names: ["VIEWS", "UNAUTHORIZED"] },
     { names: [null] },
     { names: ["VIEWS"], mode: "unknown" },
     { names: ["views"] },
@@ -1317,6 +1315,24 @@ describe("planner tool discovery", () => {
       expect(result?.success).toBe(false);
       expect(result?.error).toContain("No tools were loaded");
       expect(loaded).toBe(false);
+    },
+  );
+
+  it.each(["load", "describe"])(
+    "names the refused names when %s refuses the whole call",
+    async (mode) => {
+      const discovery = createPlannerToolDiscoveryAction(
+        [{ name: "VIEWS", description: "Navigate" }],
+        () => undefined,
+      );
+      const result = await discovery.handler?.(runtime, message, undefined, {
+        parameters: { names: ["VIEWS", "UNAUTHORIZED"], mode },
+      });
+      expect(result).toMatchObject({
+        success: false,
+        error: expect.stringContaining(": UNAUTHORIZED."),
+        data: { coachingFailure: true, notAdmitted: ["UNAUTHORIZED"] },
+      });
     },
   );
 

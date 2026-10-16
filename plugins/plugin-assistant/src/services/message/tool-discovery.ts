@@ -7,6 +7,7 @@
 
 import type {
   Action,
+  ActionResult,
   AgentContext,
   ContextObject,
   Memory,
@@ -433,14 +434,8 @@ export function createPlannerToolDiscoveryAction(
         const admittedNames = new Set(
           freshActions.map((action) => action.name),
         );
-        if (!names.every((name) => admittedNames.has(name))) {
-          return {
-            success: false,
-            error:
-              "Requested descriptions were not admitted by current capability and permission checks. No tools were loaded. Use mode=describe,names=[] to inspect the current authorized catalog.",
-            data: { readOnlyOperation: true, coachingFailure: true },
-          };
-        }
+        const notAdmitted = names.filter((name) => !admittedNames.has(name));
+        if (notAdmitted.length > 0) return notAdmittedRefusal(notAdmitted);
         const describedActions =
           names.length === 0
             ? freshActions
@@ -515,36 +510,22 @@ export function createPlannerToolDiscoveryAction(
           : authorizedActions
         ).map((action) => [action.name, action]),
       );
-      // One name that fails admission does not keep the admitted names from
-      // loading.
-      const loadable = names.filter((name) => admitted.has(name));
       const notAdmitted = names.filter((name) => !admitted.has(name));
-      if (loadable.length === 0) {
-        return {
-          success: false,
-          error:
-            "Requested tool family was not admitted by the current capability and permission checks. No tools were loaded. Search by query/context, or use mode=describe,names=[] for the complete catalog. Do not substitute an unrelated family for the requested operation.",
-          data: {
-            readOnlyOperation: true,
-            coachingFailure: true,
-          },
-        };
-      }
+      if (notAdmitted.length > 0) return notAdmittedRefusal(notAdmitted);
       const selected = collectBudgetedStageOneCandidateActions({
         actions: [...admitted.values()],
-        candidateActions: loadable,
+        candidateActions: names,
         contexts: [],
         deferUnselectedContexts: true,
       });
-      onDiscover(selected, loadable);
+      onDiscover(selected, names);
       return {
         success: true,
         transcriptVisibility: "internal",
         modelReplyRequired: true,
-        text: `Named tools enabled for execution with complete schemas in the current tool surface.${notAdmitted.length > 0 ? " Names in notAdmitted were not admitted and not loaded." : ""} No domain work or data mutation ran. Use those tools to continue the requested work.`,
+        text: "Named tools enabled for execution with complete schemas in the current tool surface. No domain work or data mutation ran. Use those tools to continue the requested work.",
         data: {
           readOnlyOperation: true,
-          ...(notAdmitted.length > 0 ? { notAdmitted } : {}),
           // Operations may share a canonical parent on the native tool wire.
           loadedOperationCount: selected.length,
           loadedTools: selected.map((action) => action.name),
@@ -552,6 +533,19 @@ export function createPlannerToolDiscoveryAction(
       };
     },
     examples: [],
+  };
+}
+
+/**
+ * Refuses a whole exact-name describe or load when any name fails admission,
+ * naming those names so the model can retry with the rest. An unknown,
+ * private, role-forbidden or disabled name reads the same.
+ */
+function notAdmittedRefusal(notAdmitted: string[]): ActionResult {
+  return {
+    success: false,
+    error: `Requested names not admitted by the current capability and permission checks: ${notAdmitted.join(", ")}. No tools were loaded. Retry without them, search by query/context, or use mode=describe,names=[] for the complete authorized catalog. Do not substitute an unrelated family for the requested operation.`,
+    data: { readOnlyOperation: true, coachingFailure: true, notAdmitted },
   };
 }
 
