@@ -55,10 +55,7 @@ import {
   validateUuid,
 } from "@elizaos/core";
 import { findInteractionRegions } from "@elizaos/core/protocol";
-import {
-  correlationContentTerms,
-  renderGroundedActionReply,
-} from "@elizaos/plugin-assistant";
+import { renderGroundedActionReply } from "@elizaos/plugin-assistant";
 import {
   calendarReadUnavailableMessage,
   getGoogleCapabilityStatus,
@@ -1330,9 +1327,9 @@ async function resolveDefinitionForMutation(
 }
 
 function tokenizeTitle(value: string): string[] {
-  return correlationContentTerms(normalizeTitle(value)).filter(
-    (token) => token.length >= 3,
-  );
+  return normalizeTitle(value)
+    .split(" ")
+    .filter((token) => token.length >= 3);
 }
 
 export async function resolveDefinitionFromIntent(

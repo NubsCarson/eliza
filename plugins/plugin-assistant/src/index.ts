@@ -324,5 +324,4 @@ export {
 export * from "./services/relationships-graph-builder.ts";
 export * from "./services/trajectories.ts";
 export { serializeTrajectoryExport } from "./services/trajectory-export.ts";
-export { correlationContentTerms } from "./text/content-terms.ts";
 export * from "./utils/prompt-batcher.ts";
