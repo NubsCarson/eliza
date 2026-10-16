@@ -863,7 +863,7 @@ const MEDIA_GENERATION_ACTION_NAMES = [
 // Generation verbs and their re- forms ("remake", "re-render", "redo").
 const MEDIA_GENERATION_VERB = String.raw`\b(?:generate|make|draw|create|render|paint|produce|design|re-?(?:generate|make|draw|create|render|do))\b`;
 
-// GENERATE_MEDIA's own validate() nouns plus chat shorthand ("pic", "pfp").
+// GENERATE_MEDIA's validate() nouns plus chat shorthand ("img", "pic", "pfp") and "banner".
 const MEDIA_ARTIFACT_NOUN =
   "(?:image|img|pic|pfp|picture|photo|art(?:work)?|illustration|logo|sticker|wallpaper|banner|drawing|painting|meme|gif" +
   "|video|animation|clip" +
@@ -883,6 +883,7 @@ const REQUEST_OPENER =
   String.raw`(?:(?:ok(?:ay)?|yeah|yes|yep|sure|alright|lol|so|then|now|pls|please|just)[,.!]?\s)*` +
   String.raw`(?:(?:can|could|would|will)\s(?:you|u)\s(?:(?:pls|please|just)\s)?)?`;
 
+// "try", "use", "run", "do it", "give it a shot".
 const ATTEMPT_VERB = String.raw`(?:try|use|run|do\s(?:it|that|this)|give\sit\sa\s(?:shot|go|try))\b`;
 
 // "image gen", "img-gen", "video generator", "art generation", ...
@@ -892,7 +893,8 @@ const GENERATOR_NOUN = String.raw`(?:image|img|picture|pic|photo|video|art)[- ]?
 // benchmark" do not read as an ask.
 const GENERATOR_PHRASE_END = String.raw`(?=\s*(?:$|[^\w\s'’-]|(?:for|on|to|with|instead|again|now|rn|pls|please|too)\b))`;
 
-// A generation verb and, later in the same sentence, a media noun heading its phrase.
+// A generation verb and, within 60 characters of the same sentence, a media
+// noun heading its phrase.
 const MEDIA_ARTIFACT_REQUEST_RE = new RegExp(
   String.raw`${MEDIA_GENERATION_VERB}[^.!?]{0,60}\b${NON_MEDIA_IMAGE_MODIFIER}${MEDIA_ARTIFACT_NOUN}${NOUN_PHRASE_END}`,
   "iu",
