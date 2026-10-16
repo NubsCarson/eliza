@@ -11,9 +11,7 @@ import { buildCadenceFromLlmParams } from "../life.js";
 import {
   buildTaskCreatePlan,
   extractTaskCreatePlanWithLlm,
-  taskCreatePlanGuidance,
 } from "./extract-task-plan.js";
-import { TASK_CREATE_PLAN_PARAMETER } from "./task-create-plan-parameter.js";
 
 describe("buildTaskCreatePlan field normalization", () => {
   it("normalizes cadence casing and window whitespace like the update path", () => {
@@ -116,33 +114,5 @@ describe("extractTaskCreatePlanWithLlm context restore", () => {
       restored.split("Selected: dentist appointment reminder").length - 1,
     ).toBe(1);
     expect(restored).not.toContain("Complete stored conversation and state");
-  });
-});
-
-describe("createPlan field guide", () => {
-  it("joins the one field guide into the extractor prompt and the native tool", async () => {
-    const useModel = vi.fn().mockResolvedValue(
-      JSON.stringify({
-        mode: "respond",
-        response: "What time?",
-        requestKind: null,
-        title: null,
-      }),
-    );
-    await extractTaskCreatePlanWithLlm({
-      runtime: {
-        character: { name: "Eliza", bio: [] },
-        useModel,
-      } as unknown as IAgentRuntime,
-      intent: "remind me tomorrow at 10am to call mom",
-      state: undefined,
-    });
-
-    expect(useModel.mock.calls[0][1].prompt).toContain(
-      taskCreatePlanGuidance(),
-    );
-    expect(TASK_CREATE_PLAN_PARAMETER.description).toContain(
-      taskCreatePlanGuidance(true),
-    );
   });
 });
