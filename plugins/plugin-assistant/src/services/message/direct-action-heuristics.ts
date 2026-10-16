@@ -868,16 +868,26 @@ const MEDIA_GENERATION_ACTION_NAMES = [
  * and the model declared "I don't have an image generator" — an hour after
  * the same runtime generated and delivered one. Capability self-belief
  * follows tool exposure, so the deterministic candidate is what keeps the
- * answer consistent. Generation verbs must pair with a visual-artifact noun:
- * "create a todo" and "draw up a plan" never match.
+ * answer consistent. Generation verbs, including their re- forms ("remake
+ * the image without the watermark"), must pair with a visual-artifact noun:
+ * "create a todo", "draw up a plan" and "regenerate the api key" never match.
+ * An ask may instead name the generator itself ("try it with image gen"),
+ * but only as a request: the attempt verb must open a clause or follow
+ * "can/could/would/will you" or "please/just", so capability questions ("do
+ * you have image gen?", "what image generator do you use?") stay in chat.
  */
-function looksLikeMediaGenerationRequest(text: string): boolean {
+export function looksLikeMediaGenerationRequest(text: string): boolean {
   const normalized = text.toLowerCase().replace(/\s+/gu, " ").trim();
   if (!normalized || looksLikeActionExplanationRequest(normalized)) {
     return false;
   }
-  return /\b(?:generate|make|draw|create|render|paint|produce)\b[^.!?]{0,60}\b(?:image|picture|photo|art(?:work)?|illustration|logo|sticker|wallpaper|drawing|painting|meme|gif)s?\b/iu.test(
-    normalized,
+  return (
+    /\b(?:generate|make|draw|create|render|paint|produce|re-?(?:generate|make|draw|create|render|do))\b[^.!?]{0,60}\b(?:image|picture|photo|art(?:work)?|illustration|logo|sticker|wallpaper|drawing|painting|meme|gif)s?\b/iu.test(
+      normalized,
+    ) ||
+    /(?:^|[.!?,;:]\s*|\b(?:can|could|would|will)\s+(?:you|u)\s+|\b(?:please|pls|just)\s+)(?:try|use|run|do\s+(?:it|that|this))\b[^.!?]{0,40}\b(?:image|img|picture|photo|video|art)[- ]?gen(?:eration|erator)?s?\b/iu.test(
+      normalized,
+    )
   );
 }
 
