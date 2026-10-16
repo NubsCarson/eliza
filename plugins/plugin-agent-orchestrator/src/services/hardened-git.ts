@@ -1,7 +1,7 @@
 // Transports git may use for any spawn here. Blocks `ext` (arbitrary command
 // execution), `file` (local repo disclosure) and the `git://` daemon
 // (unauthenticated / MITM-able) while keeping the transports real remotes use.
-export const GIT_ALLOWED_PROTOCOLS = "http:https:ssh";
+const GIT_ALLOWED_PROTOCOLS = "http:https:ssh";
 
 // Highest-precedence config that a helper-writable repository cannot override.
 // Only `-c` outranks repo-local config, so these neutralise a hostile
