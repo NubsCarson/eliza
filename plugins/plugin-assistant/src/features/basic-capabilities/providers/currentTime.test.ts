@@ -165,6 +165,35 @@ describe("currentTimeProvider", () => {
     expect(result.text).toContain("ISO: 2026-10-14T00:00:05+00:00");
   });
 
+  it.each([
+    ["no offset part", []],
+    [
+      "an offset with seconds",
+      [{ type: "timeZoneName", value: "GMT+00:19:32" }],
+    ],
+  ] as const)(
+    "falls back to the UTC instant when Intl gives %s",
+    async (_case, parts) => {
+      // Fake timers replace Intl.DateTimeFormat, so this case keeps real time.
+      vi.spyOn(Intl.DateTimeFormat.prototype, "formatToParts").mockReturnValue([
+        ...parts,
+      ]);
+      try {
+        const result = await currentTimeProvider.get(
+          runtime(),
+          message("America/Los_Angeles"),
+          {} as never,
+        );
+        expect(result.text).toMatch(
+          /, ISO: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/,
+        );
+        expect(result.text).not.toContain("undefined");
+      } finally {
+        vi.restoreAllMocks();
+      }
+    },
+  );
+
   it("presents the configured TIMEZONE as the owner's zone when the owner sends without a device zone", async () => {
     // Live 2026-09-05: "user timezone unknown" made the planner emit UTC
     // day bounds and "Z" instants for a Pacific owner's calendar even though

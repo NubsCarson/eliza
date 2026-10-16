@@ -66,12 +66,16 @@ function formatInZone(now: Date, timeZone: string) {
     timeZone,
     hourCycle: "h23",
   });
-  const zoneName = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    timeZoneName: "longOffset",
-  })
-    .formatToParts(now)
-    .find((part) => part.type === "timeZoneName")?.value;
+  // longOffset renders "GMT" for UTC and "GMT±HH:MM" otherwise. Any other
+  // form, or none, falls back to the UTC instant rather than a guessed offset.
+  const offset = /^GMT([+-]\d{2}:\d{2})?$/.exec(
+    new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      timeZoneName: "longOffset",
+    })
+      .formatToParts(now)
+      .find((part) => part.type === "timeZoneName")?.value ?? "",
+  );
   return {
     humanReadable: new Intl.DateTimeFormat("en-US", {
       timeZone,
@@ -80,7 +84,9 @@ function formatInZone(now: Date, timeZone: string) {
     }).format(now),
     dateOnly,
     timeOnly,
-    localIso: `${dateOnly}T${timeOnly}${zoneName === "GMT" ? "+00:00" : zoneName?.slice(3)}`,
+    localIso: offset
+      ? `${dateOnly}T${timeOnly}${offset[1] ?? "+00:00"}`
+      : now.toISOString(),
     dayOfWeek: new Intl.DateTimeFormat("en-US", {
       weekday: "long",
       timeZone,
