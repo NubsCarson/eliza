@@ -58,9 +58,8 @@ export interface UpdateNoteInput {
   title?: string;
   body?: string;
   color?: StickyColor;
-  /** Without a field, the match runs on the complete note text. */
   textEdit?: {
-    field?: "title" | "body";
+    field: "title" | "body";
     oldText: string;
     newText: string;
   };

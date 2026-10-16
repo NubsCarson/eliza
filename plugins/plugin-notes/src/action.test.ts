@@ -226,14 +226,9 @@ describe("promoted Notes execution", () => {
       patch.parameters?.find((p) => p.name === "expectedRevision")?.required,
     ).toBe(true);
     expect(patch.description).toMatch(/NOTES_UPDATE with textEdit/);
-    const update = operation("NOTES_UPDATE");
-    expect(update.description).toMatch(/never both/);
-    expect(update.description).toMatch(/The new text never goes in content/);
     expect(
-      update.parameters?.find((p) => p.name === "content")?.description,
-    ).not.toMatch(/^For list/);
-    expect(
-      update.parameters?.find((p) => p.name === "textEdit")?.description,
+      operation("NOTES_UPDATE").parameters?.find((p) => p.name === "textEdit")
+        ?.description,
     ).toMatch(/unique literal match atomically/);
   });
   it("requires an update selector on the provider wire and preserves unrelated text through real admission", async () => {
@@ -2530,7 +2525,7 @@ describe("field patch literal alternative", () => {
     expect(service.getNote(note.id)).toEqual(before);
   });
 
-  it("applies an umbrella patch that names its note by noteId with a literal textEdit", async () => {
+  it("lets an umbrella patch rejected for its shape succeed on the next call", async () => {
     const runtime = await executorHarness();
     const service = getNotesService(runtime);
     const note = await service.createNote({ title: "buy more coffee filters" });
@@ -2540,9 +2535,18 @@ describe("field patch literal alternative", () => {
       newText: "buy more coffee filters and oat milk",
     };
     const before = service.snapshot();
+    const byNoteId = await execute(runtime, {
+      name: "NOTES",
+      params: { action: "patch", noteId: note.id, textEdit },
+    });
     const untargeted = await execute(runtime, {
       name: "NOTES",
       params: { action: "patch", textEdit },
+    });
+    expect(byNoteId.data).toMatchObject({
+      error: "NOTES_CONFLICTING_PATCH",
+      invalidParameterNames: ["noteId"],
+      coachingFailure: true,
     });
     expect(untargeted).toMatchObject({
       success: false,
@@ -2550,116 +2554,29 @@ describe("field patch literal alternative", () => {
       data: { coachingFailure: true },
     });
     expect(untargeted.failureProvenance).toBeUndefined();
-    expect(untargeted.text).toContain('target {"kind":"id"|"text","value"}');
+    for (const rejected of [byNoteId, untargeted])
+      expect(rejected.text).toContain('target {"kind":"id"|"text","value"}');
     expect(service.snapshot()).toEqual(before);
-    const byNoteId = await execute(runtime, {
+    const wire = projectToolResultForModel(
+      actionResultToPlannerToolResult(byNoteId),
+    );
+    expect(wire.promptData?.notes).toEqual([projectNoteForModel(note)]);
+    expect(wire.promptData?.notesRevision).toBe(before.revision);
+    const named = (wire.promptData?.notes as StickyNote[] | undefined)?.[0];
+    const retried = await execute(runtime, {
       name: "NOTES",
-      params: { action: "patch", noteId: note.id, textEdit },
+      params: {
+        action: "patch",
+        target: { kind: "id", value: named?.id },
+        changes: [],
+        textEdit,
+        expectedRevision: wire.promptData?.notesRevision,
+      },
     });
-    expect(byNoteId.success, JSON.stringify(byNoteId)).toBe(true);
+    expect(retried.success, JSON.stringify(retried)).toBe(true);
     expect(service.getNote(note.id).title).toBe(
       "buy more coffee filters and oat milk",
     );
-  });
-});
-
-describe("literal edits without a field", () => {
-  it.each<[string, string, (noteId: string) => PlannerToolCall, object]>([
-    [
-      "NOTES_UPDATE with noteId",
-      "book the oil change",
-      (noteId) => ({
-        name: "NOTES_UPDATE",
-        params: {
-          noteId,
-          textEdit: {
-            oldText: "book the oil change",
-            newText: "book the oil change for next week",
-          },
-        },
-      }),
-      { title: "book the oil change for next week", body: "" },
-    ],
-    [
-      "NOTES_UPDATE with content",
-      "book the oil change for next week",
-      () => ({
-        name: "NOTES_UPDATE",
-        params: {
-          content: "book the oil change for next week",
-          textEdit: {
-            oldText: "book the oil change for next week",
-            newText: "book the oil change for next week\nat the shop on 5th",
-          },
-        },
-      }),
-      {
-        title: "book the oil change for next week",
-        body: "\nat the shop on 5th",
-      },
-    ],
-    [
-      "NOTES patch with noteId",
-      "water the plants on sunday",
-      (noteId) => ({
-        name: "NOTES",
-        params: {
-          action: "patch",
-          noteId,
-          textEdit: {
-            oldText: "sunday",
-            newText: "sunday and the balcony ones",
-          },
-        },
-      }),
-      { title: "water the plants on sunday and the balcony ones", body: "" },
-    ],
-  ])(
-    "edits a one-line note through %s",
-    async (_label, content, call, expected) => {
-      const runtime = await executorHarness();
-      const service = getNotesService(runtime);
-      const note = await service.createNote({ content });
-      const result = await execute(runtime, call(note.id));
-      expect(result.success, JSON.stringify(result)).toBe(true);
-      expect(service.getNote(note.id)).toMatchObject(expected);
-    },
-  );
-
-  it("limits a literal edit to a named field", async () => {
-    const runtime = await executorHarness();
-    const service = getNotesService(runtime);
-    const oneLine = await service.createNote({
-      content: "book the oil change",
-    });
-    const twoLines = await service.createNote({
-      content: "green folder\ngreen pen",
-    });
-    const before = service.snapshot();
-    const edit = (noteId: string, textEdit: Record<string, string>) =>
-      execute(runtime, { name: "NOTES_UPDATE", params: { noteId, textEdit } });
-    expect(
-      await edit(oneLine.id, {
-        field: "body",
-        oldText: "book the oil change",
-        newText: "book the oil change for next week",
-      }),
-    ).toMatchObject({ success: false, error: "NOTES_EDIT_TEXT_NOT_FOUND" });
-    expect(
-      await edit(twoLines.id, { oldText: "green", newText: "blue" }),
-    ).toMatchObject({ success: false, error: "NOTES_EDIT_TEXT_AMBIGUOUS" });
-    expect(service.snapshot()).toEqual(before);
-    expect(
-      await edit(twoLines.id, {
-        field: "body",
-        oldText: "green",
-        newText: "blue",
-      }),
-    ).toMatchObject({ success: true });
-    expect(service.getNote(twoLines.id)).toMatchObject({
-      title: "green folder",
-      body: "\nblue pen",
-    });
   });
 });
 

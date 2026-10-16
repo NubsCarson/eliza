@@ -221,9 +221,7 @@ function applyNotePatch(
   const updated: StickyNote = { ...existing, updatedAt };
   if (patch.textEdit) {
     const { field, oldText, newText } = patch.textEdit;
-    // Without a field the match spans the complete text and the result is
-    // split again, so a one-line note stays one line.
-    const original = field ? existing[field] : reconstructNoteContent(existing);
+    const original = existing[field];
     const first = original.indexOf(oldText);
     const ambiguous = first >= 0 && original.indexOf(oldText, first + 1) >= 0;
     if (first < 0 || ambiguous) {
@@ -244,14 +242,8 @@ function applyNotePatch(
     // A replacement callback keeps $&, $1 and similar text literal. The
     // match is checked under the same store barrier that commits the update.
     const replacement = original.replace(oldText, () => newText);
-    const parts = field
-      ? { [field]: replacement }
-      : parseNoteContent(replacement);
-    const validated = parseStickyNote({ ...updated, ...parts });
-    if (
-      (field ? validated[field] : reconstructNoteContent(validated)) !==
-      replacement
-    ) {
+    const validated = parseStickyNote({ ...updated, [field]: replacement });
+    if (validated[field] !== replacement) {
       throw new ElizaError(
         "The exact edit would require whitespace normalization; nothing changed.",
         {
@@ -261,7 +253,8 @@ function applyNotePatch(
         },
       );
     }
-    return Object.assign(updated, parts);
+    updated[field] = replacement;
+    return updated;
   }
   if (patch.content !== undefined) {
     Object.assign(updated, parseNoteContent(patch.content));
