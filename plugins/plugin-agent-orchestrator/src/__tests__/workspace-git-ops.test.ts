@@ -25,6 +25,7 @@ import type {
   WorkspaceService,
 } from "git-workspace-service";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { hardenedGitSpawn } from "../services/hardened-git.ts";
 import {
   commit,
   createPR,
@@ -320,6 +321,27 @@ describe("push (real git, bare remote over HTTP)", () => {
     ).rejects.toThrow();
     // The remote kept the other clone's commit — nothing was clobbered.
     expect(git(bare, "log", "-1", "--pretty=%B", "main")).toBe("remote moved");
+  });
+});
+
+describe("hardenedGitSpawn", () => {
+  it("resolves the deployment's ssh command for push only", () => {
+    const config = join(tempDir("git-ops-config-"), "gitconfig");
+    writeFileSync(config, "[core]\n\tsshCommand = deployment-ssh\n");
+    const base = {
+      PATH: process.env.PATH,
+      GIT_CONFIG_GLOBAL: config,
+      GIT_CONFIG_NOSYSTEM: "1",
+    };
+
+    expect(hardenedGitSpawn(["push"], base).env.GIT_SSH_COMMAND).toBe(
+      "deployment-ssh",
+    );
+    for (const subcommand of ["status", "diff", "add", "commit", "rev-parse"]) {
+      expect(hardenedGitSpawn([subcommand], base).env).not.toHaveProperty(
+        "GIT_SSH_COMMAND",
+      );
+    }
   });
 });
 

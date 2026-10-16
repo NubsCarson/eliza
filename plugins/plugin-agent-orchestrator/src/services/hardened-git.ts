@@ -24,9 +24,10 @@ const HARDENED_GIT_CONFIG = [
  * that close those vectors, for both async spawn and sync spawnSync/execFileSync
  * call sites, so the policy lives in one place.
  *
- * `-c` overrides outrank repo-local config, and GIT_SSH_COMMAND outranks every
- * core.sshCommand, so a push over ssh runs the deployment's ssh command and
- * never the work tree's. GIT_NO_LAZY_FETCH stops git
+ * `-c` overrides outrank repo-local config. Push, the one subcommand here that
+ * reaches a remote, gets GIT_SSH_COMMAND, which outranks every core.sshCommand,
+ * so a push over ssh runs the deployment's ssh command and never the work
+ * tree's. GIT_NO_LAZY_FETCH stops git
  * fetching a missing object from a promisor remote the repository names, which
  * would run that remote's transport, credential helper or askpass; the command
  * fails on the missing object instead. Where git is too old to honour it,
@@ -60,7 +61,9 @@ export function hardenedGitSpawn(
     ],
     env: {
       ...hardenedGitEnv(base),
-      GIT_SSH_COMMAND: deploymentSshCommand(base),
+      ...(subcommand === "push"
+        ? { GIT_SSH_COMMAND: deploymentSshCommand(base) }
+        : {}),
     },
   };
 }
