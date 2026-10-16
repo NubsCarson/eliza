@@ -30,7 +30,10 @@ import {
   runSchedulingNegotiationHandler,
   SCHEDULING_SUBACTIONS,
 } from "./lib/scheduling-handler.js";
-import { TASK_CREATE_PLAN_PARAMETER } from "./lib/task-create-plan-parameter.js";
+import {
+  TASK_CREATE_PLAN_PARAMETER,
+  TIME_OF_DAY_SCHEMA,
+} from "./lib/task-create-plan-parameter.js";
 import {
   OWNER_OPERATION_CONTEXTS,
   OWNER_OPERATION_ROLE_GATE,
@@ -219,7 +222,17 @@ function makeOwnerLifeAction(args: {
         name: "details",
         description: "Structured schedule/cadence/notes/details.",
         required: false,
-        schema: { type: "object" as const, additionalProperties: true },
+        schema: {
+          type: "object" as const,
+          properties: {
+            timeOfDay: {
+              ...TIME_OF_DAY_SCHEMA,
+              description:
+                "update: the new clock time the owner sets, as HH:MM 24h, read against the current local time.",
+            },
+          },
+          additionalProperties: true,
+        },
       },
       ...(args.defaultKind === "definition"
         ? [TASK_CREATE_PLAN_PARAMETER]

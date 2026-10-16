@@ -9,6 +9,12 @@ import {
 // The native planner and fallback extractor share the same semantic plan.
 // Omitted tool fields normalize to the extractor's unknown (null) values.
 // Keep this on definition CREATE only: reads/deletes/goals do not consume it.
+/** A clock time as HH:MM 24h, for a create plan or an update. */
+export const TIME_OF_DAY_SCHEMA = {
+  type: "string" as const,
+  pattern: "^(?:[01]?[0-9]|2[0-3]):[0-5][0-9]$",
+};
+
 const properties = {
   mode: { type: "string" as const, enum: ["create", "respond"] },
   response: { type: "string" as const, minLength: 1 },
@@ -51,10 +57,7 @@ const properties = {
     type: "array" as const,
     items: { type: "integer" as const, minimum: 0, maximum: 6 },
   },
-  timeOfDay: {
-    type: "string" as const,
-    pattern: "^(?:[01]?[0-9]|2[0-3]):[0-5][0-9]$",
-  },
+  timeOfDay: TIME_OF_DAY_SCHEMA,
   timeZone: { type: "string" as const, minLength: 1 },
   everyMinutes: { type: "number" as const, minimum: 1 },
   timesPerDay: { type: "integer" as const, minimum: 1 },

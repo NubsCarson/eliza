@@ -16,7 +16,6 @@ import {
   createLifeOpsTestRuntime,
   ownerMessage,
 } from "../../test/helpers/runtime.js";
-import { resolveDefaultWindowPolicy } from "../lifeops/defaults.js";
 import { LifeOpsService } from "../lifeops/service.js";
 import { writeDeferredLifeDraftCache } from "./lib/lifeops-deferred-draft.js";
 import { runLifeOperationHandler } from "./life.js";
@@ -136,23 +135,16 @@ function extractorReturns(timeOfDay: string) {
 }
 
 const CAR = "Move car for street sweeping";
-const seedCar = () =>
-  seedReminder(CAR, {
-    kind: "once",
-    dueAt: "2026-10-14T03:42:01.907Z",
-    visibilityLeadMinutes: 0,
-  });
+// 20:42 PDT on Oct 13, with a 10-minute early-visibility lead.
+const seedCar = (dueAt = "2026-10-14T03:42:01.907Z") =>
+  seedReminder(CAR, { kind: "once", dueAt, visibilityLeadMinutes: 10 });
 
-it("moves an evening one-off to the planner's 9:15 PM over the extractor's 09:15 and states that time", async () => {
+it("moves a one-off to the planner's structured time, keeps its lead and states the saved time", async () => {
   const car = await seedCar();
   const useModel = extractorReturns("09:15");
   const render = vi.spyOn(assistant, "renderGroundedActionReply");
   const result = await invoke(
-    {
-      action: "update",
-      target: CAR,
-      details: { time: "9:15 PM today (October 13, 2026)", recurrence: "none" },
-    },
+    { action: "update", target: CAR, details: { timeOfDay: "21:15" } },
     ownerMessage(service, "actually move the car reminder to 9:15", roomId),
   );
   expect(result.success, JSON.stringify(result)).toBe(true);
@@ -162,7 +154,7 @@ it("moves an evening one-off to the planner's 9:15 PM over the extractor's 09:15
   ).toEqual({
     kind: "once",
     dueAt: "2026-10-14T04:15:00.000Z",
-    visibilityLeadMinutes: 0,
+    visibilityLeadMinutes: 10,
   });
   const reply = render.mock.calls[0]?.[0];
   expect(reply?.fallback).toContain("Oct 13, 9:15 PM");
@@ -171,15 +163,13 @@ it("moves an evening one-off to the planner's 9:15 PM over the extractor's 09:15
   });
 });
 
-it.each([
-  ["a bare 9:15", "move the car reminder to 9:15"],
-  ["9:15pm read as 09:15", "move the car reminder to 9:15pm"],
-])("moves an evening one-off to 9:15 tonight from %s", async (_case, text) => {
-  const car = await seedCar();
-  extractorReturns("09:15");
+it("moves an overdue one-off to that time today", async () => {
+  // Due 10:00 PDT on Oct 12, a day before now.
+  const car = await seedCar("2026-10-12T17:00:00.000Z");
+  extractorReturns("21:15");
   const result = await invoke(
     { action: "update", target: CAR },
-    ownerMessage(service, text, roomId),
+    ownerMessage(service, "move the car reminder to 9:15 tonight", roomId),
   );
   expect(result.success, JSON.stringify(result)).toBe(true);
   expect(
@@ -187,92 +177,27 @@ it.each([
   ).toMatchObject({ kind: "once", dueAt: "2026-10-14T04:15:00.000Z" });
 });
 
-it("reads a bare 9:15 said at 7 AM as 9:15 that morning", async () => {
-  vi.setSystemTime(new Date("2026-10-14T14:00:00.000Z"));
-  const car = await seedReminder(CAR, {
-    kind: "once",
-    dueAt: "2026-10-14T15:30:00.000Z",
-  });
+const PASSED =
+  "09:15 on 2026-10-13 is 647 minutes before the current local time 20:02 on 2026-10-13 (America/Los_Angeles). Nothing was saved.";
+
+it("returns a time-only move to a passed time to the planner and saves nothing", async () => {
+  const car = await seedCar();
   extractorReturns("09:15");
   const result = await invoke(
     { action: "update", target: CAR },
     ownerMessage(service, "move the car reminder to 9:15", roomId),
   );
-  expect(result.success, JSON.stringify(result)).toBe(true);
-  expect(
-    (await service.getDefinition(car.definition.id)).definition.cadence,
-  ).toMatchObject({ kind: "once", dueAt: "2026-10-14T16:15:00.000Z" });
-});
-
-it("refuses to move a one-off to an explicit time that has already passed", async () => {
-  const car = await seedCar();
-  extractorReturns("09:15");
-  const result = await invoke(
-    { action: "update", target: CAR },
-    ownerMessage(service, "move the car reminder to 9:15am", roomId),
-  );
   expect(result.success).toBe(false);
-  expect(result.text).toContain("9:15am already passed today");
+  expect(result.data).toMatchObject({
+    error: "LIFEOPS_TIME_PASSED",
+    coachingFailure: true,
+    parameterErrors: [{ path: "details.timeOfDay", message: PASSED }],
+    invalidParameterNames: ["details.timeOfDay"],
+  });
   expect((await service.getDefinition(car.definition.id)).definition).toEqual(
     car.definition,
   );
 });
-
-it.each<[string, LifeOpsCadence, LifeOpsWindowPolicy | undefined, object]>([
-  [
-    "daily",
-    {
-      kind: "times_per_day",
-      slots: [
-        {
-          key: "time-1260",
-          label: "9pm",
-          minuteOfDay: 1260,
-          durationMinutes: 45,
-        },
-      ],
-    },
-    undefined,
-    {
-      cadence: {
-        kind: "times_per_day",
-        slots: [expect.objectContaining({ minuteOfDay: 9 * 60 })],
-      },
-    },
-  ],
-  [
-    "weekly",
-    { kind: "weekly", weekdays: [1], windows: ["custom"] },
-    {
-      timezone: ZONE,
-      windows: [
-        ...resolveDefaultWindowPolicy(ZONE).windows,
-        { name: "custom", label: "9pm", startMinute: 1260, endMinute: 1261 },
-      ],
-    },
-    {
-      windowPolicy: {
-        windows: expect.arrayContaining([
-          expect.objectContaining({ name: "custom", startMinute: 9 * 60 }),
-        ]),
-      },
-    },
-  ],
-])(
-  "moves a %s 9pm reminder named by its time to 9:00",
-  async (_case, cadence, windowPolicy, moved) => {
-    const vitamins = await seedReminder("Take vitamins", cadence, windowPolicy);
-    extractorReturns("09:00");
-    const result = await invoke(
-      { action: "update", target: "Take vitamins" },
-      ownerMessage(service, "move my 9pm vitamins reminder to 9", roomId),
-    );
-    expect(result.success, JSON.stringify(result)).toBe(true);
-    expect(
-      (await service.getDefinition(vitamins.definition.id)).definition,
-    ).toMatchObject(moved);
-  },
-);
 
 function reminderPlan(fields: Record<string, unknown>) {
   return {
@@ -307,77 +232,42 @@ async function savedDueAts(): Promise<string[]> {
     .sort();
 }
 
-it.each([
-  [
-    "takes 9:15 tonight for today's 9:15 said at 8:02 PM",
-    EVENING,
-    "remind me today at 9:15 to call the dentist back",
-    { dueInDays: 0, timeOfDay: "09:15" },
-    "2026-10-14T04:15:00.000Z",
-  ],
-  [
-    "keeps a 7:00 wake-up said at 2 PM for tomorrow morning",
-    "2026-10-13T21:00:00.000Z",
-    "wake me up at 7",
-    { title: "Wake up", timeOfDay: "07:00" },
-    "2026-10-14T14:00:00.000Z",
-  ],
-  [
-    "keeps 09:15 said at 10 AM for tomorrow morning",
-    "2026-10-13T17:00:00.000Z",
-    "remind me at 09:15 to call the dentist back",
-    { timeOfDay: "09:15" },
-    "2026-10-14T16:15:00.000Z",
-  ],
-  [
-    "keeps tonight for a 9pm reminder about tomorrow said at 6 PM",
-    "2026-10-14T01:00:00.000Z",
-    "remind me at 9pm to set an alarm for tomorrow",
-    {
-      title: "Set an alarm for tomorrow",
-      timeOfDay: "21:00",
-      dueDate: "2026-10-13",
-    },
-    "2026-10-14T04:00:00.000Z",
-  ],
-  [
-    "keeps today for a 5pm reminder about tomorrow said at 9 AM",
-    "2026-10-13T16:00:00.000Z",
-    "remind me at 5pm to pack for tomorrow's trip",
-    {
-      title: "Pack for tomorrow's trip",
-      timeOfDay: "17:00",
-      dueDate: "2026-10-13",
-    },
-    "2026-10-14T00:00:00.000Z",
-  ],
-])("%s", async (_case, now, text, fields, dueAt) => {
-  vi.setSystemTime(new Date(now));
+it("returns a create for a passed time today to the planner and saves nothing", async () => {
   const useModel = vi.spyOn(fixture.runtime, "useModel");
   const result = await invoke(
-    reminderPlan(fields),
-    ownerMessage(service, text, roomId),
-  );
-  expect(result.success, JSON.stringify(result)).toBe(true);
-  expect(useModel).not.toHaveBeenCalled();
-  expect(await savedDueAts()).toEqual([dueAt]);
-});
-
-it("takes the planner's details time when its create plan has none", async () => {
-  vi.setSystemTime(new Date("2026-10-14T06:27:46.000Z"));
-  const result = await invoke(
-    {
-      ...reminderPlan({ title: "Water the plants", dueInDays: 1 }),
-      details: { timeOfDay: "10:00" },
-    },
+    reminderPlan({ dueInDays: 0, timeOfDay: "09:15" }),
     ownerMessage(
       service,
-      "remind me tomorrow at 10am to water the plants",
+      "remind me today at 9:15 to call the dentist",
+      roomId,
+    ),
+  );
+  expect(result.success).toBe(false);
+  expect(result.data).toMatchObject({
+    error: "LIFEOPS_TIME_PASSED",
+    coachingFailure: true,
+    parameterErrors: [{ path: "createPlan.timeOfDay", message: PASSED }],
+    invalidParameterNames: ["createPlan.timeOfDay"],
+  });
+  expect(useModel).not.toHaveBeenCalled();
+  expect(await savedDueAts()).toEqual([]);
+});
+
+it("states a created one-off's time from the saved schedule", async () => {
+  const render = vi.spyOn(assistant, "renderGroundedActionReply");
+  const result = await invoke(
+    reminderPlan({ dueInDays: 1, timeOfDay: "10:00" }),
+    ownerMessage(
+      service,
+      "remind me tomorrow at 10am to call the dentist",
       roomId,
     ),
   );
   expect(result.success, JSON.stringify(result)).toBe(true);
   expect(await savedDueAts()).toEqual(["2026-10-14T17:00:00.000Z"]);
+  expect(render.mock.calls[0]?.[0]?.context).toMatchObject({
+    created: { schedule: "once on Oct 14, 10:00 AM" },
+  });
 });
 
 it("saves a new reminder without asking a model about an expired draft", async () => {
@@ -494,36 +384,4 @@ it.each([
   expect(prompt).toContain("Current user message: yes save it but at 9pm");
   expect(prompt.includes(PREVIEW)).toBe(planned);
   for (const marker of ROOM_LOG) expect(prompt.includes(marker)).toBe(!planned);
-});
-
-it("reads a stated time the planner's one-off plan left out", async () => {
-  vi.setSystemTime(new Date("2026-10-14T06:27:46.000Z"));
-  const useModel = vi.spyOn(fixture.runtime, "useModel").mockResolvedValue(
-    JSON.stringify({
-      mode: "create",
-      requestKind: "reminder",
-      nativeProjection: null,
-      title: "Water the plants",
-      description: null,
-      cadenceKind: "once",
-      timeOfDay: "10:00",
-      timeZone: null,
-      dueDate: null,
-      dueInDays: 1,
-      dueWeekday: null,
-      dueInMinutes: null,
-      multiStep: false,
-    }),
-  );
-  const result = await invoke(
-    reminderPlan({ title: "Water the plants", dueInDays: 1 }),
-    ownerMessage(
-      service,
-      "remind me tomorrow at 10am to water the plants",
-      roomId,
-    ),
-  );
-  expect(result.success, JSON.stringify(result)).toBe(true);
-  expect(useModel).toHaveBeenCalledOnce();
-  expect(await savedDueAts()).toEqual(["2026-10-14T17:00:00.000Z"]);
 });

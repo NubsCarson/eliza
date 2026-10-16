@@ -130,6 +130,7 @@ import {
   textStatesExplicitSchedule,
 } from "./lib/extract-task-plan.js";
 import {
+  EMPTY_UPDATE_FIELDS,
   type ExtractedUpdateFields,
   extractUpdateFieldsWithLlm,
 } from "./lib/extract-update-fields.js";
@@ -1916,6 +1917,41 @@ type PendingLifeActionResult = Omit<ActionResult, "text" | "userFacingText"> & {
   userFacingText?: string | GroundedActionReply;
 };
 
+/**
+ * A one-off whose requested instant is not after now, from a create or an
+ * update. Nothing is saved; the planner, which sees the current local time,
+ * re-sends the time or asks the owner.
+ */
+function timePassedRejection(args: {
+  actionName: string;
+  path: string;
+  passedAt: Date;
+  timeZone: string;
+}): PendingLifeActionResult {
+  const now = new Date();
+  const local = (instant: Date) => {
+    const parts = getZonedDateParts(instant, args.timeZone);
+    const pad = (value: number) => String(value).padStart(2, "0");
+    return `${pad(parts.hour)}:${pad(parts.minute)} on ${parts.year}-${pad(parts.month)}-${pad(parts.day)}`;
+  };
+  const minutesBefore = Math.floor(
+    (now.getTime() - args.passedAt.getTime()) / 60_000,
+  );
+  const message = `${local(args.passedAt)} is ${minutesBefore} minutes before the current local time ${local(now)} (${args.timeZone}). Nothing was saved.`;
+  return {
+    success: false,
+    text: message,
+    values: { success: false, error: "LIFEOPS_TIME_PASSED" },
+    data: {
+      actionName: args.actionName,
+      error: "LIFEOPS_TIME_PASSED",
+      coachingFailure: true,
+      parameterErrors: [{ path: args.path, message }],
+      invalidParameterNames: [args.path],
+    },
+  };
+}
+
 function settleLifeActionReply(result: PendingLifeActionResult): ActionResult {
   const { text, userFacingText, ...outcome } = result;
   if (typeof text !== "object") {
@@ -2353,9 +2389,9 @@ const DEFAULT_ONCE_MINUTE_OF_DAY = 9 * 60;
 
 /**
  * Resolve a one-off dueAt from the LLM-extracted datetime fields, against
- * the owner timezone. Returns null when the request carries no resolvable
- * time expression (or only a past instant) — the caller must then ask the
- * owner to clarify instead of scheduling anything.
+ * the owner timezone. A named date or day whose instant is not after now
+ * returns that instant as passedAt, so the caller refuses it instead of
+ * shifting it. Null means the request carries no resolvable time expression.
  */
 export function resolveOnceDueAt(args: {
   dueDate: string | null;
@@ -2365,12 +2401,14 @@ export function resolveOnceDueAt(args: {
   timeOfDayMinute: number | null;
   now?: Date;
   timeZone?: string;
-}): string | null {
+}): { dueAt: string } | { passedAt: Date } | null {
   const now = args.now ?? new Date();
   const timeZone = args.timeZone ?? resolveDefaultTimeZone();
 
   if (args.dueInMinutes !== null && args.dueInMinutes > 0) {
-    return new Date(now.getTime() + args.dueInMinutes * 60_000).toISOString();
+    return {
+      dueAt: new Date(now.getTime() + args.dueInMinutes * 60_000).toISOString(),
+    };
   }
 
   const minuteOfDay = args.timeOfDayMinute ?? DEFAULT_ONCE_MINUTE_OF_DAY;
@@ -2396,8 +2434,10 @@ export function resolveOnceDueAt(args: {
       month: Number(match[2]),
       day: Number(match[3]),
     });
-    // A named date already in the past is unresolvable — clarify, don't shift.
-    return candidate.getTime() > now.getTime() ? candidate.toISOString() : null;
+    // A named date already in the past is refused, never shifted.
+    return candidate.getTime() > now.getTime()
+      ? { dueAt: candidate.toISOString() }
+      : { passedAt: candidate };
   }
 
   const nowParts = getZonedDateParts(now, timeZone);
@@ -2409,8 +2449,10 @@ export function resolveOnceDueAt(args: {
 
   if (args.dueInDays !== null && args.dueInDays >= 0) {
     const candidate = buildCandidate(addDaysToLocalDate(today, args.dueInDays));
-    // "today at 8am" after 8am is unresolvable — clarify, don't roll forward.
-    return candidate.getTime() > now.getTime() ? candidate.toISOString() : null;
+    // "today at 8am" after 8am is refused, never rolled forward.
+    return candidate.getTime() > now.getTime()
+      ? { dueAt: candidate.toISOString() }
+      : { passedAt: candidate };
   }
 
   if (
@@ -2428,18 +2470,20 @@ export function resolveOnceDueAt(args: {
       }
       const candidate = buildCandidate(localDate);
       if (candidate.getTime() > now.getTime()) {
-        return candidate.toISOString();
+        return { dueAt: candidate.toISOString() };
       }
     }
     return null;
   }
 
   if (args.timeOfDayMinute !== null) {
-    return buildOneOffDueAtFromMinuteOfDay({
-      minuteOfDay: args.timeOfDayMinute,
-      now,
-      timeZone,
-    });
+    return {
+      dueAt: buildOneOffDueAtFromMinuteOfDay({
+        minuteOfDay: args.timeOfDayMinute,
+        now,
+        timeZone,
+      }),
+    };
   }
 
   return null;
@@ -2579,74 +2623,6 @@ function extractExplicitDailySlots(intent: string): LifeOpsDailySlot[] {
     });
   }
   return slots.sort((left, right) => left.minuteOfDay - right.minuteOfDay);
-}
-
-const HALF_DAY_MINUTES = 12 * 60;
-
-/**
- * The clock minutes a request sets, best first; empty when no reading parses.
- * The first parseable reading (a planner or extractor value) wins unless a
- * time stated in the request names the same 12-hour time. A 1-11 o'clock
- * reading with no am/pm of its own, no stated time and no morning window is
- * followed by its pm reading, which a caller takes only when the first has
- * no upcoming instant.
- */
-function resolveRequestedClock(
-  stated: readonly LifeOpsDailySlot[],
-  readings: ReadonlyArray<string | null | undefined>,
-  windows: readonly string[],
-): number[] {
-  for (const text of readings) {
-    if (!text) continue;
-    const meridiem = extractExplicitDailySlots(text);
-    const minuteOfDay =
-      parseTimeOfDayToken(text) ??
-      (meridiem.length === 1 ? meridiem[0].minuteOfDay : null);
-    if (minuteOfDay === null) continue;
-    const owned =
-      stated.find((slot) => slot.minuteOfDay === minuteOfDay) ??
-      stated.find(
-        (slot) =>
-          slot.minuteOfDay % HALF_DAY_MINUTES ===
-          minuteOfDay % HALF_DAY_MINUTES,
-      );
-    if (owned) return [owned.minuteOfDay];
-    const hour = Math.floor(minuteOfDay / 60);
-    return meridiem.length === 0 &&
-      stated.length === 0 &&
-      hour >= 1 &&
-      hour <= 11 &&
-      !windows.includes("morning")
-      ? [minuteOfDay, minuteOfDay + HALF_DAY_MINUTES]
-      : [minuteOfDay];
-  }
-  return [];
-}
-
-/** The one-off dueAt of the first requested clock minute (best first) that resolves. */
-function firstUpcomingOnceDueAt(
-  selectors: Pick<
-    Parameters<typeof resolveOnceDueAt>[0],
-    "dueDate" | "dueInDays" | "dueWeekday" | "dueInMinutes"
-  >,
-  minutes: number[],
-  now: Date | undefined,
-  timeZone: string | undefined,
-): string | undefined {
-  const { dueDate, dueInDays, dueWeekday, dueInMinutes } = selectors;
-  return (minutes.length > 0 ? minutes : [null])
-    .map((minuteOfDay) =>
-      resolveOnceDueAt({
-        dueDate,
-        dueInDays,
-        dueWeekday,
-        dueInMinutes,
-        timeOfDayMinute: minuteOfDay,
-        now,
-        timeZone,
-      }),
-    )
-    .find((candidate) => candidate !== null);
 }
 
 function normalizeLifeWindows(
@@ -2898,10 +2874,13 @@ export function buildCadenceFromLlmParams(
     now?: Date;
     timeZone?: string;
   },
-): {
-  cadence: LifeOpsCadence;
-  windowPolicy?: CreateLifeOpsDefinitionRequest["windowPolicy"];
-} | null {
+):
+  | {
+      cadence: LifeOpsCadence;
+      windowPolicy?: CreateLifeOpsDefinitionRequest["windowPolicy"];
+    }
+  | { passedAt: Date }
+  | null {
   const kind = params.cadenceKind;
   if (!kind) return null;
   // Explicitly undated ("no due date", "just a plain todo"): a real answer,
@@ -2912,27 +2891,6 @@ export function buildCadenceFromLlmParams(
       : null;
   }
   const effectiveTimeZone = context?.timeZone;
-  const windows = (params.windows ?? []).filter(
-    (w): w is "morning" | "afternoon" | "evening" | "night" =>
-      w === "morning" || w === "afternoon" || w === "evening" || w === "night",
-  );
-
-  if (kind === "once") {
-    const minutes = resolveRequestedClock(
-      extractExplicitDailySlots(context?.intent ?? ""),
-      [params.timeOfDay],
-      windows,
-    );
-    const dueAt = firstUpcomingOnceDueAt(
-      params,
-      minutes,
-      context?.now,
-      effectiveTimeZone,
-    );
-    // No resolvable time expression — never fabricate an immediate dueAt.
-    return dueAt ? { cadence: { kind: "once", dueAt } } : null;
-  }
-
   const timeOfDayMinute =
     typeof params.timeOfDay === "string"
       ? parseTimeOfDayToken(params.timeOfDay)
@@ -2945,6 +2903,11 @@ export function buildCadenceFromLlmParams(
     typeof params.durationMinutes === "number" && params.durationMinutes > 0
       ? params.durationMinutes
       : 45;
+
+  const windows = (params.windows ?? []).filter(
+    (w): w is "morning" | "afternoon" | "evening" | "night" =>
+      w === "morning" || w === "afternoon" || w === "evening" || w === "night",
+  );
   const effectiveWindows =
     windows.length > 0
       ? windows
@@ -2952,6 +2915,22 @@ export function buildCadenceFromLlmParams(
         ? [inferWindowFromMinuteOfDay(timeOfDayMinute)]
         : ["morning" as const];
 
+  if (kind === "once") {
+    const due = resolveOnceDueAt({
+      dueDate: params.dueDate,
+      dueInDays: params.dueInDays,
+      dueWeekday: params.dueWeekday,
+      dueInMinutes: params.dueInMinutes,
+      timeOfDayMinute,
+      now: context?.now,
+      timeZone: effectiveTimeZone,
+    });
+    // No resolvable time expression — never fabricate an immediate dueAt.
+    if (!due) return null;
+    return "dueAt" in due
+      ? { cadence: { kind: "once", dueAt: due.dueAt } }
+      : due;
+  }
   if (kind === "daily") {
     if (explicitSlots.length >= 2) {
       return {
@@ -3066,19 +3045,14 @@ export function buildCadenceFromLlmParams(
 }
 
 /**
- * Builds the updated cadence. A one-off whose requested time has already
- * passed today returns those minutes instead of a cadence, so nothing is
- * saved.
+ * Builds the updated cadence. A one-off moved to an instant that is not after
+ * now returns that instant as passedAt, so nothing is saved.
  */
 export function buildCadenceFromUpdateFields(args: {
   currentCadence: LifeOpsCadence;
   currentWindowPolicy: LifeOpsWindowPolicy;
   update: ExtractedUpdateFields;
   timeZone: string;
-  /** The request the update fields were extracted from. */
-  intent: string;
-  /** The planner's own reading of the requested time (details.time). */
-  plannerTime: string | undefined;
   /** Clock override for tests; defaults to the system clock. */
   now?: Date;
 }):
@@ -3086,36 +3060,16 @@ export function buildCadenceFromUpdateFields(args: {
       cadence: LifeOpsCadence;
       windowPolicy?: UpdateLifeOpsDefinitionRequest["windowPolicy"];
     }
-  | { passedMinutes: number[] }
+  | { passedAt: Date }
   | null {
   const { currentCadence, currentWindowPolicy, timeZone, update } = args;
   const kind = (update.cadenceKind ??
     currentCadence.kind) as LifeOpsCadence["kind"];
   const requestedWindows = normalizeLifeWindows(update.windows ?? []);
-  // A time that names the item by its current schedule ("move my 9pm
-  // reminder to 9") is not the time the request asks for.
-  const currentDue =
-    currentCadence.kind === "once"
-      ? getZonedDateParts(new Date(currentCadence.dueAt), timeZone)
-      : null;
-  const currentMinutes = currentDue
-    ? [currentDue.hour * 60 + currentDue.minute]
-    : currentCadence.kind === "times_per_day"
-      ? currentCadence.slots.map((slot) => slot.minuteOfDay)
-      : currentWindowPolicy.windows
-          .filter((window) => window.name === "custom")
-          .map((window) => window.startMinute);
-  const minutes =
+  const timeOfDayMinute =
     typeof update.timeOfDay === "string"
-      ? resolveRequestedClock(
-          extractExplicitDailySlots(args.intent).filter(
-            (slot) => !currentMinutes.includes(slot.minuteOfDay),
-          ),
-          [args.plannerTime, update.timeOfDay],
-          requestedWindows,
-        )
-      : [];
-  const timeOfDayMinute = minutes[0] ?? null;
+      ? parseTimeOfDayToken(update.timeOfDay)
+      : null;
 
   if (kind === "interval") {
     const everyMinutes =
@@ -3316,54 +3270,59 @@ export function buildCadenceFromUpdateFields(args: {
   // nothing to change — return null so the caller reports that honestly
   // instead of re-saving the old dueAt and claiming an update happened.
   if (kind === "once") {
-    const visibilityLeadMinutes =
-      currentCadence.kind === "once"
-        ? currentCadence.visibilityLeadMinutes
-        : undefined;
+    // A move keeps the item's early-visibility lead.
+    const lead =
+      currentCadence.kind === "once" &&
+      currentCadence.visibilityLeadMinutes !== undefined
+        ? { visibilityLeadMinutes: currentCadence.visibilityLeadMinutes }
+        : {};
     const hasDateMove =
       update.dueDate !== null ||
       update.dueInDays !== null ||
       update.dueWeekday !== null ||
       update.dueInMinutes !== null;
     if (hasDateMove) {
-      const dueAt = firstUpcomingOnceDueAt(update, minutes, args.now, timeZone);
-      // Unresolvable (e.g. a named date already in the past) — report
-      // honestly rather than writing a bogus dueAt.
-      return dueAt
-        ? { cadence: { kind: "once", dueAt, visibilityLeadMinutes } }
-        : null;
+      const due = resolveOnceDueAt({
+        dueDate: update.dueDate,
+        dueInDays: update.dueInDays,
+        dueWeekday: update.dueWeekday,
+        dueInMinutes: update.dueInMinutes,
+        timeOfDayMinute,
+        now: args.now,
+        timeZone,
+      });
+      // Unresolvable — report honestly rather than writing a bogus dueAt.
+      if (!due) return null;
+      return "dueAt" in due
+        ? { cadence: { kind: "once", dueAt: due.dueAt, ...lead } }
+        : due;
     }
-    if (minutes.length > 0) {
+    if (timeOfDayMinute !== null) {
       if (currentCadence.kind !== "once") {
         return null;
       }
       // A time-only move keeps the item's local date; an overdue item moves
-      // to today.
+      // to today. Only a time passed on both is refused.
       const now = args.now ?? new Date();
-      const dueAt = [new Date(currentCadence.dueAt), now]
-        .flatMap((instant) => {
+      const [onItemDate, today] = [new Date(currentCadence.dueAt), now].map(
+        (instant) => {
           const date = getZonedDateParts(instant, timeZone);
-          return minutes.map((minuteOfDay) =>
-            buildUtcDateFromLocalParts(timeZone, {
-              year: date.year,
-              month: date.month,
-              day: date.day,
-              hour: Math.floor(minuteOfDay / 60),
-              minute: minuteOfDay % 60,
-              second: 0,
-            }),
-          );
-        })
-        .find((candidate) => candidate.getTime() > now.getTime());
+          return buildUtcDateFromLocalParts(timeZone, {
+            year: date.year,
+            month: date.month,
+            day: date.day,
+            hour: Math.floor(timeOfDayMinute / 60),
+            minute: timeOfDayMinute % 60,
+            second: 0,
+          });
+        },
+      );
+      const dueAt = [onItemDate, today].find(
+        (candidate) => candidate.getTime() > now.getTime(),
+      );
       return dueAt
-        ? {
-            cadence: {
-              kind: "once",
-              dueAt: dueAt.toISOString(),
-              visibilityLeadMinutes,
-            },
-          }
-        : { passedMinutes: minutes };
+        ? { cadence: { kind: "once", dueAt: dueAt.toISOString(), ...lead } }
+        : { passedAt: today };
     }
   }
   return null;
@@ -5059,14 +5018,6 @@ async function runLifeOperationHandlerInner(
         params.title && explicitCadenceDetail && detailString(details, "kind"),
       );
       const nativeCreatePlan = parseNativeTaskCreatePlan(params.createPlan);
-      // A one-off plan without the clock time the owner stated would save at
-      // the default hour; the extractor reads that time from the owner's words.
-      const plannerOmitsStatedTime =
-        nativeCreatePlan?.cadenceKind === "once" &&
-        !nativeCreatePlan.timeOfDay &&
-        nativeCreatePlan.dueInMinutes === null &&
-        !detailString(details, "timeOfDay") &&
-        extractExplicitDailySlots(intent).length > 0;
       const fallbackTitle = deferredDefinitionDraft?.request.title ?? null;
       let title: string | null = editingDeferredDefinitionDraft
         ? (params.title ?? fallbackTitle)
@@ -5162,25 +5113,19 @@ async function runLifeOperationHandlerInner(
       ) {
         try {
           llmPlan =
-            nativeCreatePlan && !plannerOmitsStatedTime
-              ? nativeCreatePlan
-              : await extractTaskCreatePlanWithLlm({
-                  runtime,
-                  intent,
-                  state: state ?? undefined,
-                  message: message,
-                  timeZone:
-                    normalizeLifeTimeZoneToken(
-                      detailString(details, "timeZone") ??
-                        deferredDefinitionDraft?.request.timezone ??
-                        windowPolicy?.timezone,
-                    ) ?? ownerFactTimeZone,
-                });
-          // Only the time comes from the extractor; the planner's plan keeps
-          // its projection, zone and date.
-          if (plannerOmitsStatedTime) {
-            llmPlan = { ...nativeCreatePlan, timeOfDay: llmPlan.timeOfDay };
-          }
+            nativeCreatePlan ??
+            (await extractTaskCreatePlanWithLlm({
+              runtime,
+              intent,
+              state: state ?? undefined,
+              message: message,
+              timeZone:
+                normalizeLifeTimeZoneToken(
+                  detailString(details, "timeZone") ??
+                    deferredDefinitionDraft?.request.timezone ??
+                    windowPolicy?.timezone,
+                ) ?? ownerFactTimeZone,
+            }));
         } catch (error) {
           // error-policy:J4 Explicit create parameters remain usable without a
           // model; missing fields fall through to the visible clarifications.
@@ -5241,20 +5186,19 @@ async function runLifeOperationHandlerInner(
                   deferredDefinitionDraft?.request.timezone ??
                   windowPolicy?.timezone,
               ) ?? ownerFactTimeZone;
-            const llmCadence = buildCadenceFromLlmParams(
-              {
-                ...llmPlan,
-                timeOfDay:
-                  llmPlan.timeOfDay ??
-                  detailString(details, "timeOfDay") ??
-                  null,
-              },
-              {
-                allowUnscheduled: ownerSurfaceActionName === "OWNER_TODOS",
-                intent,
-                timeZone: llmCadenceTimeZone ?? undefined,
-              },
-            );
+            const llmCadence = buildCadenceFromLlmParams(llmPlan, {
+              allowUnscheduled: ownerSurfaceActionName === "OWNER_TODOS",
+              intent,
+              timeZone: llmCadenceTimeZone ?? undefined,
+            });
+            if (llmCadence && "passedAt" in llmCadence) {
+              return timePassedRejection({
+                actionName: ownerSurfaceActionName,
+                path: "createPlan.timeOfDay",
+                passedAt: llmCadence.passedAt,
+                timeZone: llmCadenceTimeZone,
+              });
+            }
             if (
               llmCadence &&
               shouldAdoptPlannerCadence({
@@ -6409,7 +6353,7 @@ async function runLifeOperationHandlerInner(
         Object.keys(details).every((key) => key === "description");
       // A complete body-only patch must not reinterpret its original creation time.
       if (!descriptionOnlyUpdate && request.cadence == null && intent) {
-        const llmFields = await extractUpdateFieldsWithLlm({
+        const extractedFields = await extractUpdateFieldsWithLlm({
           runtime,
           intent,
           currentTitle: target.definition.title,
@@ -6419,6 +6363,16 @@ async function runLifeOperationHandlerInner(
           ),
           timeZone: requestedTimeZone ?? target.definition.timezone,
         });
+        // The planner's structured clock time, read against the current
+        // local time it sees, comes before the extractor's reading.
+        const plannerTimeOfDay = detailString(details, "timeOfDay");
+        const llmFields =
+          plannerTimeOfDay === undefined
+            ? extractedFields
+            : {
+                ...(extractedFields ?? EMPTY_UPDATE_FIELDS),
+                timeOfDay: plannerTimeOfDay,
+              };
         if (llmFields) {
           if (llmFields.title) request.title = llmFields.title;
           if (llmFields.priority) request.priority = llmFields.priority;
@@ -6443,35 +6397,14 @@ async function runLifeOperationHandlerInner(
               currentWindowPolicy: target.definition.windowPolicy,
               timeZone: requestedTimeZone ?? target.definition.timezone,
               update: llmFields,
-              intent,
-              plannerTime: requestedTime,
             });
-            if (built && "passedMinutes" in built) {
-              const passedTimes = built.passedMinutes.map(
-                formatMinuteOfDayLabel,
-              );
-              return {
-                success: false,
-                text: await renderLifeActionReply({
-                  runtime,
-                  message,
-                  state,
-                  intent,
-                  scenario: "reply_only",
-                  fallback: `${passedTimes.join(" and ")} already passed today. What time should "${target.definition.title}" move to?`,
-                  context: {
-                    reason: "time_passed",
-                    passedTimes,
-                    target: target.definition.title,
-                  },
-                }),
-                values: { success: false, error: "LIFEOPS_TIME_PASSED" },
-                data: {
-                  actionName: ownerSurfaceActionName,
-                  error: "LIFEOPS_TIME_PASSED",
-                  retryable: false,
-                },
-              };
+            if (built && "passedAt" in built) {
+              return timePassedRejection({
+                actionName: ownerSurfaceActionName,
+                path: "details.timeOfDay",
+                passedAt: built.passedAt,
+                timeZone: requestedTimeZone ?? target.definition.timezone,
+              });
             }
             if (built) {
               request.cadence = built.cadence;
