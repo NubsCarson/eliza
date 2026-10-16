@@ -798,8 +798,8 @@ describe("durable background memory", () => {
     [ChannelType.GROUP, true],
     [ChannelType.VOICE_DM, true],
     [ChannelType.VOICE_GROUP, true],
-    // Stage 1 reads the checkpoint by the trigger's own channel, not its room's.
-    [undefined, false],
+    // A stored message without a channel type uses its room's.
+    [undefined, true],
   ] as const)(
     "indexes supported progressive-context sources: %s",
     async (channelType, enabled) => {
