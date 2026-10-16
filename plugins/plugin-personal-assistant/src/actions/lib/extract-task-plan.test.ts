@@ -11,6 +11,7 @@ import { buildCadenceFromLlmParams } from "../life.js";
 import {
   buildTaskCreatePlan,
   extractTaskCreatePlanWithLlm,
+  taskCreatePlanGuidance,
 } from "./extract-task-plan.js";
 import { TASK_CREATE_PLAN_PARAMETER } from "./task-create-plan-parameter.js";
 
@@ -119,7 +120,7 @@ describe("extractTaskCreatePlanWithLlm context restore", () => {
 });
 
 describe("createPlan field guide", () => {
-  it("gives the extractor and the native tool the same per-field rules", async () => {
+  it("joins the one field guide into the extractor prompt and the native tool", async () => {
     const useModel = vi.fn().mockResolvedValue(
       JSON.stringify({
         mode: "respond",
@@ -137,14 +138,11 @@ describe("createPlan field guide", () => {
       state: undefined,
     });
 
-    const prompt = useModel.mock.calls[0][1].prompt as string;
-    const timeOfDay =
-      '- timeOfDay: the clock time the owner sets for it, as HH:MM 24h, also alongside a due selector ("tomorrow at 10am" -> dueInDays 1, timeOfDay "10:00").';
-    expect(prompt).toContain(timeOfDay);
-    expect(TASK_CREATE_PLAN_PARAMETER.description).toContain(timeOfDay);
-    expect(prompt).toContain("otherwise null. title: 2-5 words.");
+    expect(useModel.mock.calls[0][1].prompt).toContain(
+      taskCreatePlanGuidance(),
+    );
     expect(TASK_CREATE_PLAN_PARAMETER.description).toContain(
-      "otherwise unspecified. title: 2-5 words.",
+      taskCreatePlanGuidance(true),
     );
   });
 });
