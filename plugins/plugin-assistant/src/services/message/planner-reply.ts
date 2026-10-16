@@ -168,6 +168,9 @@ export async function finalizePlannerReply(
     rawStageOneAck === prePatchStageOneReply?.trim()
       ? ""
       : rawStageOneAck;
+  // An accepted handoff keeps the ack the owning action held when Stage 1
+  // blanked its reply; either way the text is Stage 1's.
+  const handoffAck = stageOneAck || heldStageOneAck;
   // Answerless-final fallback: when the planner loop finished with NO final
   // text, a preserved substantive stage-0 answer is strictly better than
   // silence or filler — deliver it. This applies whether or not an early
@@ -204,7 +207,7 @@ export async function finalizePlannerReply(
               deliveredVisibleTexts,
               actionResults,
               actions: args.runtime.actions,
-              stageOneAck: stageOneAck || heldStageOneAck,
+              stageOneAck: handoffAck,
             })
           : "")
       : preservedAnswerFallback;
@@ -480,8 +483,8 @@ export async function finalizePlannerReply(
   // fallbacks remain unmarked so canned strings still receive the voice pass.
   const effectiveReplyIsModelVoice =
     (!plannedText &&
-      stageOneAck.length > 0 &&
-      effectiveReplyText === stageOneAck) ||
+      handoffAck.length > 0 &&
+      effectiveReplyText === handoffAck) ||
     (effectiveReplyReceiptIds.length > 0 &&
       plannerResult.evaluator?.messageToUser?.trim() ===
         effectiveDeliveredReplyText);

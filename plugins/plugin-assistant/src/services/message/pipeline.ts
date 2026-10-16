@@ -1004,16 +1004,37 @@ export async function runV5MessageRuntimeStage1(
       args.runtime,
       messageHandler,
     );
+    // Planning is still in progress, so Stage 1's pending-work text cannot
+    // ship an ungrounded completion claim. Never fabricate a substitute; the
+    // planner's final reply (or the final-path ack fallback) owns this turn's
+    // delivery.
+    const stageOnePendingReply = (text: string): string => {
+      const visible = sanitizeUserVisibleModelOutput(text);
+      const reply = visible.kind === "text" ? visible.text : "";
+      return reply &&
+        evaluatePlannedReplyEgress({
+          currentScope: {
+            agentId: args.runtime.agentId,
+            entityId: args.message.entityId,
+            id: args.message.id,
+          },
+          pendingWork: prePatchStageOneReplyEffectStatus === "pending",
+          providers: args.state.data.providers,
+          request: getUserMessageText(args.message),
+          reply,
+          actionResults: [],
+          actions: args.runtime.actions,
+        }).verdict !== "reject"
+        ? reply
+        : "";
+    };
     // The action that owns the early reply holds Stage 1's acknowledgement of
-    // pending work; the final reply keeps it once the action's async handoff
-    // is accepted (answerlessToolTurnReport).
-    const heldStageOneDraft = sanitizeUserVisibleModelOutput(
-      actionOwnsEarlyReply && prePatchStageOneReplyEffectStatus === "pending"
-        ? (fieldRunResult?.parsed.replyText ?? "")
-        : "",
-    );
+    // pending work behind the same gate; the final reply keeps it once the
+    // action's async handoff is accepted (answerlessToolTurnReport).
     const heldStageOneAck =
-      heldStageOneDraft.kind === "text" ? heldStageOneDraft.text : "";
+      actionOwnsEarlyReply && prePatchStageOneReplyEffectStatus === "pending"
+        ? stageOnePendingReply(fieldRunResult?.parsed.replyText ?? "")
+        : "";
     let earlyReplyText = actionOwnsEarlyReply
       ? ""
       : routedResponseHandlerReply ||
@@ -1034,33 +1055,13 @@ export async function runV5MessageRuntimeStage1(
       earlyReplyText.length > 0 &&
       (onResponseHandlerEarlyReply || args.onPlanningAcknowledgment)
     ) {
-      const visibleProgress = sanitizeUserVisibleModelOutput(earlyReplyText);
-      earlyReplyText =
-        visibleProgress.kind === "text" ? visibleProgress.text : "";
       // A pending draft is not a read result. Only whole-reply progress can
       // precede tools; answer-like text (including progress plus an answer)
-      // waits for the normal grounded final path. Never fabricate a substitute.
-      if (!replyClaimsInProgressWork(earlyReplyText)) earlyReplyText = "";
-      const earlyReplyEgressDecision = evaluatePlannedReplyEgress({
-        currentScope: {
-          agentId: args.runtime.agentId,
-          entityId: args.message.entityId,
-          id: args.message.id,
-        },
-        pendingWork: prePatchStageOneReplyEffectStatus === "pending",
-        providers: args.state.data.providers,
-        request: getUserMessageText(args.message),
-        reply: earlyReplyText,
-        actionResults: [],
-        actions: args.runtime.actions,
-      });
-      if (earlyReplyEgressDecision.verdict === "reject") {
-        // Planning is still in progress, so an ungrounded completion claim
-        // cannot ship. Drop the early reply entirely — the delivery floor
-        // must not manufacture a substitute ack; the planner's final reply
-        // (or the final-path ack fallback) owns this turn's delivery.
-        earlyReplyText = "";
-      }
+      // waits for the normal grounded final path.
+      const visibleProgress = stageOnePendingReply(earlyReplyText);
+      earlyReplyText = replyClaimsInProgressWork(visibleProgress)
+        ? visibleProgress
+        : "";
     }
     // Progress does not satisfy final delivery, persist an answer, or refresh history.
     getStreamingContext()?.abortSignal?.throwIfAborted();

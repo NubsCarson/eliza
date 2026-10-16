@@ -8557,7 +8557,15 @@ async function ensureToolTurnFinalMessage(
           ])),
     )
   )
-    return { ...result, finalMessage: undefined };
+    // The evaluator's text was judged unusable above; a nested umbrella
+    // result must not carry it in place of the message layer's ack.
+    return {
+      ...result,
+      finalMessage: undefined,
+      ...(result.evaluator
+        ? { evaluator: { ...result.evaluator, messageToUser: undefined } }
+        : {}),
+    };
   if (
     params.deferInternalReplyRecoveryToCaller === true &&
     result.evaluator?.decision === "FINISH" &&

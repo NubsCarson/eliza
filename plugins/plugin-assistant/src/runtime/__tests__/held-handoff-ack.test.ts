@@ -6,8 +6,9 @@
  * pipeline.held-handoff-ack.test.ts.
  */
 import type { Action, PlannerToolResult } from "@elizaos/core";
-import { describe, expect, it } from "vitest";
-import { runPlannerLoop } from "../planner-loop";
+import { describe, expect, it, vi } from "vitest";
+import { subPlannerResultToPlannerToolResult } from "../../services/message/planned-tool";
+import { HANDLED_STEP_FALLBACK_MESSAGE, runPlannerLoop } from "../planner-loop";
 import { runSubPlanner } from "../sub-planner";
 import { ACCEPTED_SPAWN_RECEIPT, plannerToolCall } from "./planner-fixtures";
 
@@ -32,6 +33,12 @@ async function runSpawnTurn(options: {
   result?: PlannerToolResult;
   alsoRead?: true;
   nested?: true;
+  evaluate?: () => {
+    decision: "FINISH";
+    success: true;
+    thought: string;
+    messageToUser?: string;
+  };
 }) {
   const calls: string[] = [];
   const actions = [
@@ -58,7 +65,10 @@ async function runSpawnTurn(options: {
                 : []),
               ...plannerToolCall("TASKS_SPAWN_AGENT", {
                 task: "Build a small demo page.",
-                eliza_turn_scope: "final",
+                // An evaluated turn reaches the evaluator after the handoff.
+                eliza_turn_scope: options.evaluate
+                  ? "more_work_pending"
+                  : "final",
               }).toolCalls,
             ],
           };
@@ -84,7 +94,8 @@ async function runSpawnTurn(options: {
           subActions: [{ name: "TASKS_SPAWN_AGENT", asyncHandoff: true }],
         } as never,
         ctx: { message: {}, userRoles: ["OWNER"] } as never,
-        execute: async () => spawnResult,
+        execute: async () => options.result ?? spawnResult,
+        ...(options.evaluate ? { evaluate: options.evaluate } : {}),
       })
     : await runPlannerLoop({
         deferInternalReplyRecoveryToCaller: true,
@@ -134,5 +145,24 @@ describe("accepted async handoff in the planner loop", () => {
     const { result, calls } = await runSpawnTurn({ nested: true });
     expect(calls).toHaveLength(1);
     expect(result.finalMessage).toBeUndefined();
+  });
+
+  it("leaves no unusable evaluator text on a nested handoff's umbrella result", async () => {
+    const evaluate = vi.fn(() => ({
+      decision: "FINISH" as const,
+      success: true as const,
+      thought: "",
+      messageToUser: HANDLED_STEP_FALLBACK_MESSAGE,
+    }));
+    const { result } = await runSpawnTurn({
+      nested: true,
+      evaluate,
+      // A handoff that leaves the chain open is evaluated.
+      result: { ...spawnResult, continueChain: undefined },
+    });
+    expect(evaluate).toHaveBeenCalled();
+    expect(
+      subPlannerResultToPlannerToolResult(result).userFacingText,
+    ).toBeUndefined();
   });
 });
