@@ -8,7 +8,10 @@
 import { type IAgentRuntime, ModelType } from "@elizaos/core";
 import { parseJsonObjectResponse } from "./json-model-output.js";
 import { stripInventedArtifactCriteria } from "./producible-evidence.js";
-import type { WorkdirRouteUrlMapping } from "./task-agent-routing.js";
+import {
+  describeWorkdirUrlMapping,
+  type WorkdirRouteUrlMapping,
+} from "./task-agent-routing.js";
 
 /** Coarse task classification driving which template set is applied. */
 export type OrchestratorTaskType =
@@ -164,8 +167,7 @@ function buildRefinePrompt(
   urlMappings?: readonly WorkdirRouteUrlMapping[],
 ): string {
   const servedAt = (urlMappings ?? []).map(
-    (mapping) =>
-      `- files under ${mapping.localPath} in the workdir are served at ${mapping.urlPrefix}; a directory's page URL ends with a slash (e.g. ${mapping.urlPrefix}<name>/)`,
+    (mapping) => `- ${describeWorkdirUrlMapping(mapping)}`,
   );
   return [
     "You are setting the acceptance criteria a coding sub-agent must PROVE before its task is accepted.",

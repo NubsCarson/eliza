@@ -63,6 +63,7 @@ import {
   smithersDurableRunMetadata,
 } from "../services/smithers-task-integration";
 import {
+  describeWorkdirUrlMapping,
   KNOWN_ADAPTER_TYPES,
   normalizeTaskAgentAdapter,
   type ResolvedWorkdirRoute,
@@ -639,13 +640,9 @@ function taskWithResolvedRoute(
     const instructions = route.instructions?.trim();
     const mappingLines =
       route.urlMappings && route.urlMappings.length > 0
-        ? route.urlMappings.map((mapping) => {
-            const localPath = mapping.localPath.replace(/^\/+/, "");
-            const prefix = mapping.urlPrefix.endsWith("/")
-              ? mapping.urlPrefix
-              : `${mapping.urlPrefix}/`;
-            return `- URL prefix ${prefix} maps to local path ${localPath} under the resolved workdir. For ${prefix}<slug>/, write files under ${localPath}<slug>/, not apps/<slug>/ or public/apps/<slug>/.`;
-          })
+        ? route.urlMappings.map(
+            (mapping) => `- ${describeWorkdirUrlMapping(mapping)}`,
+          )
         : [];
     sections.push(
       "--- Resolved Workspace ---",

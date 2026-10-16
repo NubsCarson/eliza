@@ -700,4 +700,39 @@ describe("default acceptance criteria for a served workdir", () => {
       DEFAULT_CRITERIA_TEMPLATES.deploy,
     );
   });
+
+  it("tells the criteria model the worker's normalised URL mapping line", async () => {
+    const routes = JSON.stringify([
+      {
+        id: "served-apps",
+        workdir: firstDir,
+        urlMappings: [
+          { urlPrefix: "https://apps.example.test/demo", localPath: "/site/" },
+        ],
+      },
+    ]);
+    const prompts: string[] = [];
+    const runtime = {
+      ...(makeRuntime(makeWorkdirCapturingAcp().service) as object),
+      getSetting: (key: string) =>
+        key === "TASK_AGENT_WORKDIR_ROUTES" ? routes : undefined,
+      useModel: async (_type: unknown, params: { prompt: string }) => {
+        prompts.push(params.prompt);
+        return "{}";
+      },
+    } as IAgentRuntime;
+    const service = new OrchestratorTaskService(runtime, {
+      store: new OrchestratorTaskStore({ backend: "memory" }),
+    });
+    await service.createTask({
+      title: "Tip calculator",
+      goal: "make a tip calculator page",
+      kind: "coding",
+      workdir: firstDir,
+    });
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain(
+      "- URL prefix https://apps.example.test/demo/ maps to local path site/ under the resolved workdir. For https://apps.example.test/demo/<slug>/, write files under site/<slug>/",
+    );
+  });
 });

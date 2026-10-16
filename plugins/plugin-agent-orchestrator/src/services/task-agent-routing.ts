@@ -68,6 +68,21 @@ export interface WorkdirRouteUrlMapping {
   requireFresh?: boolean;
 }
 
+/**
+ * The one sentence stating where a URL mapping serves workdir files. The
+ * worker's brief and the acceptance-criteria prompt both read it, so the URL
+ * form a criterion names is the form the worker writes for.
+ */
+export function describeWorkdirUrlMapping(
+  mapping: WorkdirRouteUrlMapping,
+): string {
+  const localPath = mapping.localPath.replace(/^\/+/, "");
+  const prefix = mapping.urlPrefix.endsWith("/")
+    ? mapping.urlPrefix
+    : `${mapping.urlPrefix}/`;
+  return `URL prefix ${prefix} maps to local path ${localPath} under the resolved workdir. For ${prefix}<slug>/, write files under ${localPath}<slug>/, not apps/<slug>/ or public/apps/<slug>/.`;
+}
+
 export interface ResolvedWorkdirRoute {
   id: string;
   workdir: string;
