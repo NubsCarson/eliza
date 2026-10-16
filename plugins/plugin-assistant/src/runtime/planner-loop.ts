@@ -70,7 +70,6 @@ import {
   hasReasoningResidue,
   inflectionTermKeys,
   isDiscoveryActionName,
-  isModelOutputLimitError,
   isModelProviderError,
   isObjectRecord,
   isPlainObject,
@@ -668,7 +667,6 @@ async function runPlannerLoopIterations(
   let lastCodingVerificationProgressCount = -1;
   let requiredToolMisses = 0;
   let unavailableToolCallRetries = 0;
-  let outputLimitRetries = 0;
   let silentFailedFinishRecoveries = 0;
   let repeatedNonTerminalToolCalls = 0;
   let memorySearchBudgetDeadRounds = 0;
@@ -1372,34 +1370,6 @@ async function runPlannerLoopIterations(
           err.code === PROVIDER_CONTEXT_OVERFLOW
         ) {
           throw err;
-        }
-        // error-policy:J4 An output-limit stop carried no executable call, so a
-        // replan cannot repeat an effect. Ask once for a compact response; a
-        // second stop propagates and the message boundary reports it as planner
-        // exhaustion. Coding turns keep their explicit no-retry settlement.
-        if (
-          !codingMode &&
-          outputLimitRetries === 0 &&
-          isModelOutputLimitError(err)
-        ) {
-          outputLimitRetries++;
-          params.runtime.logger?.warn?.(
-            { iteration },
-            "[planner-loop] planner response hit its output limit; replanning once with a compact-output instruction",
-          );
-          appendPlannerModelFeedbackEvent(trajectory, {
-            id: `planner-output-limit:${iteration}`,
-            type: "instruction",
-            source: "planner-loop",
-            createdAt: Date.now(),
-            metadata: {
-              code: "MODEL_OUTPUT_INCOMPLETE",
-              rejectedBeforeExecution: true,
-            },
-            content:
-              "Your previous response reached the output token limit before it was complete, so none of it was used and no call from it ran. Respond again compactly.",
-          });
-          continue;
         }
         // error-policy:J4 Post-effect replanning can fail just like evaluation.
         // Preserve pending scope and receipts before the outer message rescue
