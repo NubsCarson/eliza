@@ -10,14 +10,17 @@ const egress = (reply: string, request: string) =>
   });
 
 describe("financial holding grounding", () => {
-  it("does not read a currency-symbol price paid from a wallet as a held balance", () => {
-    expect(
-      egress(
-        "the plugin settles $0.01 usdc per call from the agent's own wallet.",
-        "go ahead",
-      ),
-    ).toEqual({ verdict: "allow" });
-  });
+  it.each(["$", "₹", "₩"])(
+    "does not read a %s price paid from a wallet as a held balance",
+    (symbol) => {
+      expect(
+        egress(
+          `the plugin settles ${symbol}0.01 usdc per call from the agent's own wallet.`,
+          "go ahead",
+        ),
+      ).toEqual({ verdict: "allow" });
+    },
+  );
 
   it("still rejects an unobserved holding", () => {
     expect(egress("You hold 12 SOL.", "what's in my wallet?")).toEqual({
