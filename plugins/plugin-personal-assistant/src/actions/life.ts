@@ -200,6 +200,8 @@ type LifeParams = {
   title?: string;
   target?: string;
   minutes?: number;
+  /** update: the new clock time as HH:MM 24h. */
+  timeOfDay?: string;
   preset?: string;
   /**
    * Declared on the owner surfaces but not read: consent to save a previewed
@@ -1922,9 +1924,11 @@ type PendingLifeActionResult = Omit<ActionResult, "text" | "userFacingText"> & {
  * update. Nothing is saved; the planner, which sees the current local time,
  * re-sends the time or asks the owner.
  */
+/** `path` names the planner argument that carried the passed instant; an
+ * extractor-read instant has none. */
 function timePassedRejection(args: {
   actionName: string;
-  path: string;
+  path: string | undefined;
   passedAt: Date;
   timeZone: string;
 }): PendingLifeActionResult {
@@ -1946,8 +1950,12 @@ function timePassedRejection(args: {
       actionName: args.actionName,
       error: "LIFEOPS_TIME_PASSED",
       coachingFailure: true,
-      parameterErrors: [{ path: args.path, message }],
-      invalidParameterNames: [args.path],
+      ...(args.path
+        ? {
+            parameterErrors: [{ path: args.path, message }],
+            invalidParameterNames: [args.path],
+          }
+        : {}),
     },
   };
 }
@@ -5194,7 +5202,7 @@ async function runLifeOperationHandlerInner(
             if (llmCadence && "passedAt" in llmCadence) {
               return timePassedRejection({
                 actionName: ownerSurfaceActionName,
-                path: "createPlan.timeOfDay",
+                path: nativeCreatePlan ? "createPlan" : undefined,
                 passedAt: llmCadence.passedAt,
                 timeZone: llmCadenceTimeZone,
               });
@@ -6365,7 +6373,8 @@ async function runLifeOperationHandlerInner(
         });
         // The planner's structured clock time, read against the current
         // local time it sees, comes before the extractor's reading.
-        const plannerTimeOfDay = detailString(details, "timeOfDay");
+        const plannerTimeOfDay =
+          typeof params.timeOfDay === "string" ? params.timeOfDay : undefined;
         const llmFields =
           plannerTimeOfDay === undefined
             ? extractedFields
@@ -6401,7 +6410,8 @@ async function runLifeOperationHandlerInner(
             if (built && "passedAt" in built) {
               return timePassedRejection({
                 actionName: ownerSurfaceActionName,
-                path: "details.timeOfDay",
+                path:
+                  plannerTimeOfDay === undefined ? undefined : "timeOfDay",
                 passedAt: built.passedAt,
                 timeZone: requestedTimeZone ?? target.definition.timezone,
               });

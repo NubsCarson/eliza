@@ -144,7 +144,7 @@ it("moves a one-off to the planner's structured time, keeps its lead and states 
   const useModel = extractorReturns("09:15");
   const render = vi.spyOn(assistant, "renderGroundedActionReply");
   const result = await invoke(
-    { action: "update", target: CAR, details: { timeOfDay: "21:15" } },
+    { action: "update", target: CAR, timeOfDay: "21:15" },
     ownerMessage(service, "actually move the car reminder to 9:15", roomId),
   );
   expect(result.success, JSON.stringify(result)).toBe(true);
@@ -180,7 +180,26 @@ it("moves an overdue one-off to that time today", async () => {
 const PASSED =
   "09:15 on 2026-10-13 is 647 minutes before the current local time 20:02 on 2026-10-13 (America/Los_Angeles). Nothing was saved.";
 
-it("returns a time-only move to a passed time to the planner and saves nothing", async () => {
+it("returns the planner's passed move time as its timeOfDay argument and saves nothing", async () => {
+  const car = await seedCar();
+  extractorReturns("21:15");
+  const result = await invoke(
+    { action: "update", target: CAR, timeOfDay: "09:15" },
+    ownerMessage(service, "move the car reminder to 9:15", roomId),
+  );
+  expect(result.success).toBe(false);
+  expect(result.data).toMatchObject({
+    error: "LIFEOPS_TIME_PASSED",
+    coachingFailure: true,
+    parameterErrors: [{ path: "timeOfDay", message: PASSED }],
+    invalidParameterNames: ["timeOfDay"],
+  });
+  expect((await service.getDefinition(car.definition.id)).definition).toEqual(
+    car.definition,
+  );
+});
+
+it("names no planner argument for a passed move time the extractor read", async () => {
   const car = await seedCar();
   extractorReturns("09:15");
   const result = await invoke(
@@ -188,12 +207,13 @@ it("returns a time-only move to a passed time to the planner and saves nothing",
     ownerMessage(service, "move the car reminder to 9:15", roomId),
   );
   expect(result.success).toBe(false);
+  expect(result.text).toBe(PASSED);
   expect(result.data).toMatchObject({
     error: "LIFEOPS_TIME_PASSED",
     coachingFailure: true,
-    parameterErrors: [{ path: "details.timeOfDay", message: PASSED }],
-    invalidParameterNames: ["details.timeOfDay"],
   });
+  expect(result.data).not.toHaveProperty("parameterErrors");
+  expect(result.data).not.toHaveProperty("invalidParameterNames");
   expect((await service.getDefinition(car.definition.id)).definition).toEqual(
     car.definition,
   );
@@ -246,8 +266,8 @@ it("returns a create for a passed time today to the planner and saves nothing", 
   expect(result.data).toMatchObject({
     error: "LIFEOPS_TIME_PASSED",
     coachingFailure: true,
-    parameterErrors: [{ path: "createPlan.timeOfDay", message: PASSED }],
-    invalidParameterNames: ["createPlan.timeOfDay"],
+    parameterErrors: [{ path: "createPlan", message: PASSED }],
+    invalidParameterNames: ["createPlan"],
   });
   expect(useModel).not.toHaveBeenCalled();
   expect(await savedDueAts()).toEqual([]);

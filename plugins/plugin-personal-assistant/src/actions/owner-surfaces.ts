@@ -202,6 +202,14 @@ function makeOwnerLifeAction(args: {
         schema: { type: "number" as const },
       },
       {
+        name: "timeOfDay",
+        subactions: ["update"],
+        description:
+          "The new clock time the owner sets, as HH:MM 24h, read against the current local time.",
+        required: false,
+        schema: TIME_OF_DAY_SCHEMA,
+      },
+      {
         name: "idempotencyKey",
         subactions: ["create"],
         description:
@@ -222,17 +230,7 @@ function makeOwnerLifeAction(args: {
         name: "details",
         description: "Structured schedule/cadence/notes/details.",
         required: false,
-        schema: {
-          type: "object" as const,
-          properties: {
-            timeOfDay: {
-              ...TIME_OF_DAY_SCHEMA,
-              description:
-                "update: the new clock time the owner sets, as HH:MM 24h, read against the current local time.",
-            },
-          },
-          additionalProperties: true,
-        },
+        schema: { type: "object" as const, additionalProperties: true },
       },
       ...(args.defaultKind === "definition"
         ? [TASK_CREATE_PLAN_PARAMETER]
