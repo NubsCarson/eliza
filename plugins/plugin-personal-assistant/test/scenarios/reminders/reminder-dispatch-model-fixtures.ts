@@ -18,7 +18,7 @@ export function reminderDispatchModelFixtures(
           modelType: "TEXT_SMALL",
           prompt: {
             pattern:
-              "\\nCharacter voice:\\n[\\s\\S]*\\nCurrent reminder:\\n[\\s\\S]*\\nRecent conversation:\\n[\\s\\S]*\\nOther reminders around this time:\\n[\\s\\S]*\\nReminder text:\\s*$",
+              "\\nCharacter voice:\\n[\\s\\S]*\\nCurrent reminder:\\n[\\s\\S]*\\nOther reminders around this time:\\n[\\s\\S]*\\nReminder text:\\s*$",
           },
         },
         response: { text: "Heads up: your reminder is due." },

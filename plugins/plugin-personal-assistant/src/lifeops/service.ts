@@ -1018,12 +1018,6 @@ export class LifeOpsService extends LifeOpsServiceBase {
     checkinSource: this,
   });
 
-  readRecentReminderConversation(
-    ...args: Parameters<RemindersDomain["readRecentReminderConversation"]>
-  ): ReturnType<RemindersDomain["readRecentReminderConversation"]> {
-    return this.remindersDomain.readRecentReminderConversation(...args);
-  }
-
   classifyReminderOwnerResponseSemantically(
     ...args: Parameters<
       RemindersDomain["classifyReminderOwnerResponseSemantically"]

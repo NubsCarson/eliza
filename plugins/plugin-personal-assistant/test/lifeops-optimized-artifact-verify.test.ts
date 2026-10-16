@@ -120,10 +120,6 @@ function renderScenario(task: VerifiableTask, runtime: IAgentRuntime): string {
         channel: "in_app",
         lifecycle: "plan",
         urgency: "high",
-        recentConversation: [
-          "Owner: remind me about my meds tonight",
-          "Eliza: will do - 9pm reminder set.",
-        ],
         nearbyReminderTitles: ["Evening walk"],
       });
     case "meeting_prep":

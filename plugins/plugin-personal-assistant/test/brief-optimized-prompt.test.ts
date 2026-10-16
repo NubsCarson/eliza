@@ -227,7 +227,6 @@ describe("LifeOps action prompts — OptimizedPromptService routing", () => {
       channel: "push",
       lifecycle: "plan",
       urgency: "high",
-      recentConversation: ["User: I'm between meetings."],
       nearbyReminderTitles: ["Call pharmacy"],
     });
 
@@ -235,7 +234,7 @@ describe("LifeOps action prompts — OptimizedPromptService routing", () => {
     expect(prompt).not.toContain("Write a short reminder nudge");
     expect(prompt).toContain("- title: Take medication");
     expect(prompt).toContain("- channel: push");
-    expect(prompt).toContain("User: I'm between meetings.");
+    expect(prompt).not.toContain("Recent conversation");
     expect(prompt).toContain("- Call pharmacy");
   });
 });

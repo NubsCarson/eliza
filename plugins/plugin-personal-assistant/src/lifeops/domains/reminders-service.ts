@@ -897,23 +897,6 @@ function buildReminderVoiceContext(runtime: IAgentRuntime): string {
   return parts.join("\n");
 }
 
-function formatReminderConversationLine(args: {
-  agentId: string;
-  agentName: string;
-  ownerEntityId: string;
-  memory: {
-    entityId?: string;
-    content?: { text?: string };
-    createdAt?: number;
-  };
-}): string | null {
-  const text = args.memory.content?.text;
-  if (!text || typeof text !== "string") return null;
-  const isAgent = args.memory.entityId === args.agentId;
-  const prefix = isAgent ? args.agentName : "User";
-  return `${prefix}: ${text}`;
-}
-
 function readMemoryCreatedAtMs(memory: { createdAt?: unknown }): number | null {
   if (
     typeof memory.createdAt === "number" &&
@@ -1065,7 +1048,6 @@ export function buildReminderDispatchPrompt(args: {
   channel: LifeOpsReminderStep["channel"];
   lifecycle: ReminderAttemptLifecycle;
   urgency: LifeOpsReminderUrgency;
-  recentConversation: readonly string[];
   nearbyReminderTitles?: string[];
   /** Owner's IANA zone; the model must anchor spoken times to it, not the host. */
   timezone?: string;
@@ -1087,11 +1069,6 @@ export function buildReminderDispatchPrompt(args: {
     `- channel: ${args.channel}`,
     `- urgency: ${args.urgency}`,
     `- lifecycle: ${args.lifecycle}`,
-    "",
-    "Recent conversation:",
-    args.recentConversation.length > 0
-      ? args.recentConversation.join("\n")
-      : "No recent conversation available.",
     "",
     "Other reminders around this time:",
     formatNearbyReminderTitlesForPrompt(args.nearbyReminderTitles ?? []),
@@ -1385,66 +1362,6 @@ export class RemindersDomain {
         { ownerType: args.ownerType, ownerId: args.ownerId },
       );
       throw error;
-    }
-  }
-
-  public async readRecentReminderConversation(args: {
-    subjectType: LifeOpsSubjectType;
-  }): Promise<string[]> {
-    if (
-      args.subjectType !== "owner" ||
-      typeof this.ctx.runtime.getRoomsForParticipants !== "function" ||
-      typeof this.ctx.runtime.getMemoriesByRoomIds !== "function"
-    ) {
-      return [];
-    }
-
-    const ownerEntityId =
-      (await this.ctx.ownerRoutingEntityId()) ?? this.ctx.ownerEntityId();
-    const agentId = this.ctx.agentId();
-    try {
-      const roomIds = await this.ctx.runtime.getRoomsForParticipants([
-        ownerEntityId,
-        agentId,
-      ]);
-      if (!Array.isArray(roomIds) || roomIds.length === 0) {
-        return [];
-      }
-      const memories = await this.ctx.runtime.getMemoriesByRoomIds({
-        tableName: "messages",
-        roomIds,
-      });
-      if (!Array.isArray(memories) || memories.length === 0) {
-        return [];
-      }
-      const agentName =
-        typeof this.ctx.runtime.character.name === "string" &&
-        this.ctx.runtime.character.name.trim().length > 0
-          ? this.ctx.runtime.character.name.trim()
-          : "Assistant";
-      return memories
-        .slice()
-        .sort(
-          (left, right) =>
-            Number(left.createdAt ?? 0) - Number(right.createdAt ?? 0),
-        )
-        .map((memory) =>
-          formatReminderConversationLine({
-            agentId,
-            agentName,
-            ownerEntityId,
-            memory,
-          }),
-        )
-        .filter((line): line is string => typeof line === "string");
-    } catch (error) {
-      // error-policy:J4 the conversation only styles the reminder body; the
-      // reminder still fires without it. Report the failed message read.
-      this.ctx.runtime.reportError(
-        "lifeops:reminders:recent-conversation",
-        error,
-      );
-      return [];
     }
   }
 
@@ -1910,7 +1827,6 @@ export class RemindersDomain {
     channel: LifeOpsReminderStep["channel"];
     lifecycle: ReminderAttemptLifecycle;
     urgency: LifeOpsReminderUrgency;
-    subjectType: LifeOpsSubjectType;
     nearbyReminderTitles?: string[];
     derivedTarget?: Record<string, unknown> | null;
     timezone?: string;
@@ -1928,9 +1844,6 @@ export class RemindersDomain {
       return fallback;
     }
 
-    const recentConversation = await this.readRecentReminderConversation({
-      subjectType: args.subjectType,
-    });
     const reminderAt = args.dueAt ?? args.scheduledFor;
     const prompt = buildReminderDispatchPrompt({
       runtime: this.ctx.runtime,
@@ -1939,7 +1852,6 @@ export class RemindersDomain {
       channel: args.channel,
       lifecycle: args.lifecycle,
       urgency: args.urgency,
-      recentConversation,
       nearbyReminderTitles: args.nearbyReminderTitles,
       timezone: args.timezone,
     });
@@ -1980,9 +1892,6 @@ export class RemindersDomain {
       return fallback;
     }
 
-    const recentConversation = await this.readRecentReminderConversation({
-      subjectType: "owner",
-    });
     const prompt = [
       `Write a short assistant update about the workflow "${args.workflow.title}".`,
       "This is a user-facing status nudge, not a system log.",
@@ -1994,11 +1903,6 @@ export class RemindersDomain {
       "Workflow run:",
       `- title: ${args.workflow.title}`,
       `- status: ${args.run.status}`,
-      "",
-      "Recent conversation:",
-      recentConversation.length > 0
-        ? recentConversation.join("\n")
-        : "No recent conversation available.",
       "",
       "Rules:",
       "- Return only the message text.",
@@ -5065,7 +4969,6 @@ export class RemindersDomain {
             channel: args.channel,
             lifecycle,
             urgency: args.urgency,
-            subjectType: args.subjectType,
             nearbyReminderTitles: args.nearbyReminderTitles,
             derivedTarget: args.derivedTarget,
             timezone: args.timezone,
