@@ -526,64 +526,6 @@ describe("durable background memory", () => {
     });
   });
 
-  it("parks a credit-exhausted memory job without auto-pausing and extracts after recovery", async () => {
-    const { runtime, service, message } = await setup();
-    // A one-message page budget gives the job two pages, so recovery must
-    // also restore the paced page cadence for the remaining page.
-    await runtime.upsertMemory(
-      { ...message, id: stringToUuid("credit-outage-earlier"), createdAt: 5 },
-      "messages",
-    );
-    await onePagePerMessage(runtime, message.roomId);
-    const process = vi.fn(async () => undefined);
-    runtime.registerEvaluator(evaluator(process));
-    // One more than the worker's maxFailures: parking must not auto-pause.
-    const outages = 6;
-    let attempts = 0;
-    runtime.useModel = vi.fn(async () => {
-      if (++attempts <= outages)
-        throw Object.assign(new Error("Payment Required"), {
-          statusCode: 402,
-        });
-      return '{"memory":{"ok":true}}';
-    }) as AgentRuntime["useModel"];
-    let now = Date.now() + 10_000;
-    const scheduler = new TaskService(runtime, {
-      now: () => now,
-      setInterval: () => {
-        throw new Error("Manual ticks only");
-      },
-      clearInterval: () => undefined,
-    });
-    await service.enqueue(message, state, { phase: "post_turn" });
-    const initial = await job(runtime);
-    for (let outage = 1; outage <= outages; outage += 1) {
-      await scheduler.runDueTasks();
-      expect(attempts).toBe(outage);
-      const parked = await job(runtime);
-      expect(parked.metadata?.paused).not.toBe(true);
-      expect(parked.metadata?.failureCount).toBe(0);
-      // The job stays parked for the interval it recorded: a minute in it
-      // has not retried, and it retries once that interval has passed.
-      now += 60_000;
-      await scheduler.runDueTasks();
-      expect(attempts).toBe(outage);
-      now += Number(parked.metadata?.updateInterval) - 60_000;
-    }
-    expect(process).not.toHaveBeenCalled();
-    await scheduler.runDueTasks();
-    expect(attempts).toBe(outages + 1);
-    expect(process).toHaveBeenCalledTimes(1);
-    expect((await job(runtime)).metadata).toMatchObject({
-      failureCount: 0,
-      updateInterval: EVIDENCE_PAGE_INTERVAL_MS,
-    });
-    now += EVIDENCE_PAGE_INTERVAL_MS;
-    await scheduler.runDueTasks();
-    expect(process).toHaveBeenCalledTimes(2);
-    expect(await runtime.getTask(initial.id)).toBeNull();
-  });
-
   it.each(["headers", "cooldown"])(
     "waits for %s retry deadlines across scheduler restart and delivery replay",
     async (kind) => {

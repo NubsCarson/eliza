@@ -21,8 +21,6 @@ import {
   EventType,
   hashStableJson,
   type IAgentRuntime,
-  isAuthError,
-  isInsufficientCreditsError,
   isObjectRecord as isRecord,
   type JSONSchema,
   type JsonValue,
@@ -109,8 +107,6 @@ const BACKGROUND_JOB_INTERVAL_MS = 1000;
 /** Spacing between evidence pages after a page that called the model, so
  * background work does not consume the foreground budget. */
 export const EVIDENCE_PAGE_INTERVAL_MS = 15_000;
-/** Poll cadence while the provider rejects credits or credentials. */
-const PROVIDER_UNAVAILABLE_INTERVAL_MS = 900_000;
 const EVIDENCE_FRONTIER_CAS_ATTEMPTS = 8;
 /** Newest source createdAt any background capture of a room has observed.
  * Journals stage only captured sources, so a later source is in none of them. */
@@ -1174,23 +1170,6 @@ export class EvaluatorService extends BaseService {
               },
               true,
             );
-            // Exhausted credits or rejected credentials outlast exponential
-            // backoff and would auto-pause the job, dropping its extraction.
-            // Keep the job pending at a slow cadence until the provider answers.
-            if (
-              result.errors.length &&
-              result.errors.every((entry) => entry.providerUnavailable)
-            ) {
-              this.runtime.logger.info(
-                {
-                  src: "service:evaluator",
-                  taskId: task.id,
-                  retryInMs: PROVIDER_UNAVAILABLE_INTERVAL_MS,
-                },
-                "Background memory waits for the model provider",
-              );
-              return { nextInterval: PROVIDER_UNAVAILABLE_INTERVAL_MS };
-            }
             if (result.errors.length)
               throw new ElizaError("Background memory remains pending", {
                 code: "EVALUATOR_JOB_PENDING",
@@ -1200,7 +1179,6 @@ export class EvaluatorService extends BaseService {
                   ...result.errors.map((entry) => entry.retryAt ?? 0),
                 ),
               });
-            // Name the cadence: a provider wait cleared the scheduler's base interval.
             if (result.hasMoreEvidence)
               return {
                 nextInterval: result.inferred
@@ -1487,7 +1465,6 @@ export class EvaluatorService extends BaseService {
     output: Record<string, unknown> | null;
     error?: string;
     retryAt?: number;
-    providerUnavailable?: true;
   }> {
     const { evaluatorId, rendered, schema } = params;
     try {
@@ -1521,13 +1498,7 @@ export class EvaluatorService extends BaseService {
         // owner recovery work after the chat/action already completed.
         diagnosticOnly: true,
       });
-      return {
-        output: null,
-        error: messageText,
-        retryAt,
-        providerUnavailable:
-          isInsufficientCreditsError(error) || isAuthError(error) || undefined,
-      };
+      return { output: null, error: messageText, retryAt };
     }
   }
   private async processPreparedEntries(params: {
@@ -1760,7 +1731,6 @@ export class EvaluatorService extends BaseService {
     errors: EvaluatorRunResult["errors"];
     error: string;
     retryAt?: number;
-    providerUnavailable?: true;
   }): EvaluatorRunResult {
     return {
       skipped: false,
@@ -1775,7 +1745,6 @@ export class EvaluatorService extends BaseService {
           evaluatorName: "post_turn",
           error: params.error,
           retryAt: params.retryAt,
-          providerUnavailable: params.providerUnavailable,
         },
       ],
     };
@@ -2184,18 +2153,13 @@ ${JSON.stringify(references.map(evaluatorEvidenceRecord))}`
           evaluatorId,
         }),
       );
-    let { output, error, retryAt, providerUnavailable } = rendered
+    let { output, error, retryAt } = rendered
       ? await this.readEvaluatorOutput({
           evaluatorId,
           rendered,
           schema,
         })
-      : {
-          output: {},
-          error: undefined,
-          retryAt: undefined,
-          providerUnavailable: undefined,
-        };
+      : { output: {}, error: undefined, retryAt: undefined };
     while (
       background &&
       output &&
@@ -2294,12 +2258,11 @@ ${JSON.stringify(references.map(evaluatorEvidenceRecord))}`
         options,
         schema,
       });
-      ({ output, error, retryAt, providerUnavailable } =
-        await this.readEvaluatorOutput({
-          evaluatorId,
-          rendered,
-          schema,
-        }));
+      ({ output, error, retryAt } = await this.readEvaluatorOutput({
+        evaluatorId,
+        rendered,
+        schema,
+      }));
     }
     if (
       !output &&
@@ -2314,7 +2277,6 @@ ${JSON.stringify(references.map(evaluatorEvidenceRecord))}`
         errors,
         error: error ?? "Evaluator model returned no output",
         retryAt,
-        providerUnavailable,
       });
     }
     if (!output)
@@ -2322,7 +2284,6 @@ ${JSON.stringify(references.map(evaluatorEvidenceRecord))}`
         evaluatorName: "post_turn",
         error: error ?? "Evaluator model returned no output",
         retryAt,
-        providerUnavailable,
       });
     const { processedEvaluators, results } = await this.inRoom(
       message,

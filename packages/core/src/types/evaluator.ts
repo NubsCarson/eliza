@@ -201,8 +201,6 @@ export interface EvaluatorRunResult {
 		processorName?: string;
 		/** Provider retry deadline, retained without transporting raw errors/secrets. */
 		retryAt?: number;
-		/** The provider rejected credits or credentials; a prompt retry cannot succeed. */
-		providerUnavailable?: true;
 		error: string;
 	}>;
 }
