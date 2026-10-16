@@ -158,6 +158,7 @@ export * from "./messaging/manage-server-authorization";
 // Export network utilities (SSRF protection, secure fetch)
 export {
 	fetchWithSsrfGuard,
+	GUARDED_HTTP_RESPONSE_BYTE_LIMIT,
 	type GuardedFetchOptions,
 	type GuardedFetchResult,
 	type PinnedLookupFetchLike,

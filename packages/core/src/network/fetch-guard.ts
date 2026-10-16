@@ -55,6 +55,14 @@ export type GuardedFetchResult = {
 const DEFAULT_MAX_REDIRECTS = 3;
 
 /**
+ * Byte ceiling for one guarded read of a complete response body. A body is
+ * read whole (JSON must be, to be parsed), and an API answer such as a release
+ * list or a package document runs to megabytes; a body past the ceiling fails
+ * instead of returning part of it.
+ */
+export const GUARDED_HTTP_RESPONSE_BYTE_LIMIT = 4 * 1024 * 1024;
+
+/**
  * Credential-bearing headers that must never follow a redirect to a different
  * origin. Standard fetch (browsers, undici) strips these when a redirect
  * crosses origins; because this guard follows redirects manually with

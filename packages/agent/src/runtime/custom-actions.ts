@@ -18,6 +18,7 @@ import net from "node:net";
 import type { CustomActionDef, CustomActionHandler } from "@elizaos/contracts";
 import {
   type Action,
+  GUARDED_HTTP_RESPONSE_BYTE_LIMIT,
   type HandlerOptions,
   type IAgentRuntime,
   isPrivateIpAddress,
@@ -569,8 +570,6 @@ async function fetchWithPinnedTarget(
   });
 }
 
-/** Real transport-resource boundary; complete bodies up to four MiB are preserved. */
-const GUARDED_HTTP_RESPONSE_BYTE_LIMIT = 4 * 1024 * 1024;
 // Redirect-hop cap for the guarded fetch: enough for a rename 301 plus a
 // canonicalization hop, small enough that a redirect loop dies fast.
 const GUARDED_GET_MAX_REDIRECTS = 3;

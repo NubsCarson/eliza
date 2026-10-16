@@ -6,6 +6,7 @@
  */
 import {
   fetchWithSsrfGuard,
+  GUARDED_HTTP_RESPONSE_BYTE_LIMIT,
   type GuardedFetchOptions,
   isJsonContentType,
   type LookupFn,
@@ -17,10 +18,8 @@ import {
 import { readTextWithinLimit } from "./web-response.js";
 
 const DEFAULT_TIMEOUT_MS = 15_000;
-const DEFAULT_MAX_BYTES = 256 * 1024;
-// JSON is parsed whole, and an API answer such as a release list or a package
-// document runs to megabytes.
-const DEFAULT_MAX_JSON_BYTES = 8 * 1024 * 1024;
+// HTML keeps a page-sized ceiling: it is converted to readable text whole.
+const DEFAULT_MAX_HTML_BYTES = 256 * 1024;
 const DEFAULT_MAX_REDIRECTS = 3;
 const DEFAULT_USER_AGENT = "ElizaCodingTools/1.0 (+https://elizaos.ai)";
 
@@ -181,9 +180,9 @@ export async function guardedTextHttpRequest(
     const text = await readTextWithinLimit(
       guarded.response,
       options.maxBytes ??
-        (isJsonContentType(contentType)
-          ? DEFAULT_MAX_JSON_BYTES
-          : DEFAULT_MAX_BYTES),
+        (contentType.toLowerCase().includes("html")
+          ? DEFAULT_MAX_HTML_BYTES
+          : GUARDED_HTTP_RESPONSE_BYTE_LIMIT),
       options.signal,
     );
     return {

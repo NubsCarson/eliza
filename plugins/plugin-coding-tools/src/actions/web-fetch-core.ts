@@ -125,17 +125,6 @@ export function htmlToReadableText(html: string): string {
 const MAX_JSON_EXTRACT_DEPTH = 16;
 const MAX_JSON_EXTRACT_PATH_LENGTH = 1024;
 const MAX_JSON_EXTRACT_SEGMENT_LENGTH = 256;
-const UNSAFE_JSON_EXTRACT_KEYS = new Set([
-  "__proto__",
-  "prototype",
-  "constructor",
-]);
-
-/**
- * Paths one extract list is read for. Each miss is reported in the result, so
- * the list is bounded.
- */
-const MAX_JSON_EXTRACT_PATHS = 32;
 
 function describeJsonValue(value: unknown): string {
   if (value === null) return "null";
@@ -147,147 +136,64 @@ function describeJsonValue(value: unknown): string {
   return typeof value;
 }
 
-type PathResolution = { value: unknown } | { miss: string };
-
-/**
- * Resolves one extract path from `root`, or says where it stopped and what
- * was there. The path is dotted keys, with `$`, `[n]` and `[*]` read as their
- * dotted form (`$.items[2].name` is `items.2.name`). A `*` key maps the rest
- * of the path over every array item (keeping positions, null where an item
- * lacks it) or object value, and resolves while at least one of them does.
- */
-function resolveExtractPath(root: unknown, path: string): PathResolution {
-  const dotted = path
-    .replace(/^\$(?=\.|\[|$)/, "")
-    .replace(/\[(\d+|\*)\]/g, ".$1")
-    .replace(/^\./, "");
-  const keys = dotted.split(".");
-  if (
-    dotted.length === 0 ||
-    dotted.length > MAX_JSON_EXTRACT_PATH_LENGTH ||
-    keys.length > MAX_JSON_EXTRACT_DEPTH ||
-    keys.some(
-      (key) =>
-        key.length === 0 ||
-        key.length > MAX_JSON_EXTRACT_SEGMENT_LENGTH ||
-        UNSAFE_JSON_EXTRACT_KEYS.has(key),
-    )
-  ) {
-    return {
-      miss: `not a valid path (an empty segment, over ${MAX_JSON_EXTRACT_DEPTH} segments, a segment over ${MAX_JSON_EXTRACT_SEGMENT_LENGTH} characters, over ${MAX_JSON_EXTRACT_PATH_LENGTH} characters, or a __proto__, prototype or constructor key)`,
-    };
-  }
-  const missAt = (at: number, current: unknown): PathResolution => {
-    const key = keys[at] as string;
-    const where = at === 0 ? "the response root" : keys.slice(0, at).join(".");
-    const wanted =
-      key === "*"
-        ? "items"
-        : Array.isArray(current) && /^\d+$/.test(key)
-          ? `index ${key}`
-          : JSON.stringify(key);
-    const mapped =
-      Array.isArray(current) && key !== "*" && !/^\d+$/.test(key)
-        ? `; ${[...keys.slice(0, at), "*", ...keys.slice(at)].join(".")} reads it from every item`
-        : "";
-    return {
-      miss: `${where} is ${describeJsonValue(current)} with no ${wanted}${mapped}`,
-    };
+/** The value at `path`, or where the path stopped and what was there. */
+function resolveJsonPath(
+  root: unknown,
+  path: string,
+): { value: unknown } | { stoppedAt: string } {
+  const invalid = {
+    stoppedAt: `not a path of dotted keys and [n] array indexes (at most ${MAX_JSON_EXTRACT_DEPTH} segments of ${MAX_JSON_EXTRACT_SEGMENT_LENGTH} characters, ${MAX_JSON_EXTRACT_PATH_LENGTH} characters in all, no __proto__, prototype or constructor key)`,
   };
-  const walk = (current: unknown, at: number): PathResolution => {
-    if (at === keys.length) return { value: current };
-    if (current === null || typeof current !== "object")
-      return missAt(at, current);
-    const key = keys[at] as string;
-    if (key === "*") {
-      const entries: [string, unknown][] = Array.isArray(current)
-        ? current.map((item, index) => [String(index), item])
-        : Object.entries(current as Record<string, unknown>);
-      let firstMiss: PathResolution | undefined;
-      let hits = 0;
-      const mapped = entries.map(([entryKey, item]): [string, unknown] => {
-        const resolved = walk(item, at + 1);
-        if ("miss" in resolved) {
-          firstMiss ??= resolved;
-          return [entryKey, null];
-        }
-        hits++;
-        return [entryKey, resolved.value];
-      });
-      if (firstMiss && hits === 0) return firstMiss;
-      return {
-        value: Array.isArray(current)
-          ? mapped.map(([, value]) => value)
-          : Object.fromEntries(mapped),
-      };
+  if (path.length === 0 || path.length > MAX_JSON_EXTRACT_PATH_LENGTH)
+    return invalid;
+  const segments: { key: string; arrayIndex: boolean }[] = [];
+  for (const [position, part] of path.split(".").entries()) {
+    const match = /^([^.[\]]*)((?:\[(?:0|[1-9]\d*)\])*)$/.exec(part);
+    if (!match || (!match[1] && (position !== 0 || !match[2]))) return invalid;
+    if (match[1]) segments.push({ key: match[1], arrayIndex: false });
+    for (const index of match[2].matchAll(/\[(\d+)\]/g)) {
+      if (!Number.isSafeInteger(Number(index[1]))) return invalid;
+      segments.push({ key: index[1], arrayIndex: true });
     }
-    if (!Object.hasOwn(current, key)) return missAt(at, current);
-    return walk((current as Record<string, unknown>)[key], at + 1);
-  };
-  return walk(root, 0);
+    if (segments.length > MAX_JSON_EXTRACT_DEPTH) return invalid;
+  }
+  let current = root;
+  let read = "";
+  for (const { key, arrayIndex } of segments) {
+    if (
+      key.length === 0 ||
+      key.length > MAX_JSON_EXTRACT_SEGMENT_LENGTH ||
+      key === "__proto__" ||
+      key === "prototype" ||
+      key === "constructor"
+    )
+      return invalid;
+    const stopped = {
+      stoppedAt: `${read || "the response root"} is ${describeJsonValue(current)} with no ${arrayIndex ? `index ${key}` : JSON.stringify(key)}`,
+    };
+    if (arrayIndex && !Array.isArray(current)) return stopped;
+    if (current === null || typeof current !== "object") return stopped;
+    let descriptor: PropertyDescriptor | undefined;
+    try {
+      descriptor = Object.getOwnPropertyDescriptor(current as object, key);
+    } catch {
+      // error-policy:J3 Untrusted path traversal cannot invoke object accessors.
+      return stopped;
+    }
+    if (!descriptor || !("value" in descriptor)) return stopped;
+    current = descriptor.value;
+    read = arrayIndex ? `${read}[${key}]` : read ? `${read}.${key}` : key;
+  }
+  return { value: current };
 }
 
 interface ExtractedBody {
   value: string;
   kind: "html" | "json" | "text";
-  /** Whether the value is the extracted paths rather than the whole body. */
+  /** Whether the value is the extract path's value rather than the body. */
   extractApplied?: boolean;
-  /** Each extract path that did not resolve, with where it stopped. */
-  extractMisses?: Record<string, string>;
-}
-
-/**
- * Applies `extract` to parsed JSON. One path yields its value; several
- * comma-separated paths yield an object keyed by path as written. Only the
- * first MAX_JSON_EXTRACT_PATHS paths are read; the rest are reported as one
- * entry, so the misses stay as small as the list allowed.
- */
-function extractJson(parsed: unknown, extract: string): ExtractedBody {
-  const listed = [
-    ...new Set(
-      extract
-        .split(",")
-        .map((path) => path.trim())
-        .filter(Boolean),
-    ),
-  ];
-  const paths =
-    listed.length > 0 ? listed.slice(0, MAX_JSON_EXTRACT_PATHS) : [extract];
-  const values = new Map<string, unknown>();
-  const misses = new Map<string, string>();
-  for (const path of paths) {
-    const resolved = resolveExtractPath(parsed, path);
-    if ("miss" in resolved) misses.set(path, resolved.miss);
-    else values.set(path, resolved.value);
-  }
-  if (listed.length > paths.length) {
-    misses.set(
-      `(${listed.length - paths.length} more paths)`,
-      `not read: extract reads at most ${MAX_JSON_EXTRACT_PATHS} paths and this one lists ${listed.length}; * reads a field from every item in one path (*.name), so never list indexes one by one`,
-    );
-  }
-  const reported =
-    misses.size > 0 ? { extractMisses: Object.fromEntries(misses) } : {};
-  // A path that resolves nowhere must not hard-fail the fetch: the full JSON
-  // comes back with every miss reported, so it is never mistaken for the field.
-  if (values.size === 0) {
-    return {
-      value: JSON.stringify(parsed),
-      kind: "json",
-      extractApplied: false,
-      ...reported,
-    };
-  }
-  return {
-    value: JSON.stringify(
-      paths.length === 1
-        ? values.get(paths[0] as string)
-        : Object.fromEntries(values),
-    ),
-    kind: "json",
-    extractApplied: true,
-    ...reported,
-  };
+  /** Where an extract path that did not resolve stopped. */
+  extractUnresolved?: string;
 }
 
 function extractBody(
@@ -307,9 +213,23 @@ function extractBody(
   ) {
     try {
       const parsed = JSON.parse(body) as unknown;
-      return extract
-        ? extractJson(parsed, extract)
-        : { value: JSON.stringify(parsed), kind: "json" };
+      if (!extract) return { value: JSON.stringify(parsed), kind: "json" };
+      const selected = resolveJsonPath(parsed, extract);
+      // An unresolved extract path must not hard-fail the fetch: the full JSON
+      // comes back with where the path stopped, so the model can still read it
+      // and never takes the whole document for the field.
+      return "value" in selected
+        ? {
+            value: JSON.stringify(selected.value),
+            kind: "json",
+            extractApplied: true,
+          }
+        : {
+            value: JSON.stringify(parsed),
+            kind: "json",
+            extractApplied: false,
+            extractUnresolved: selected.stoppedAt,
+          };
     } catch {
       // error-policy:J4 Malformed JSON falls back to raw text extraction rather than failing
       return { value: body.trim(), kind: "text" };
@@ -344,8 +264,8 @@ function bodyResultData(body: FetchedBody): Record<string, unknown> {
       ? {}
       : {
           extract_applied: body.extractApplied === true,
-          ...(body.extractMisses
-            ? { extract_unresolved: body.extractMisses }
+          ...(body.extractUnresolved
+            ? { extract_unresolved: body.extractUnresolved }
             : {}),
         }),
   };
@@ -460,7 +380,7 @@ export function createWebFetchAction(
       {
         name: "extract",
         description:
-          'Optional JSON fields to return instead of the whole JSON body. A dotted path with array indexes as [n] or as numbers (current_condition[0].temp_C, 0.name); * maps over every array item or object value (*.tag_name), so never list indexes one by one; several paths comma-separated return an object keyed by path ("*.tag_name, *.prerelease").',
+          "Optional JSON path using dotted properties and numeric array indexes (for example current_condition[0].temp_C).",
         required: false,
         schema: { type: "string" },
       },

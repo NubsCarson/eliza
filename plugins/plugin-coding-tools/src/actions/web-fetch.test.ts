@@ -119,54 +119,61 @@ it("Node JSON extraction supports bounded array indexes and refuses unsafe paths
   }
 });
 
-describe("WEB_FETCH JSON extract lists", () => {
-  const releases =
-    '{"releases":[{"tag":"v1"},{"tag":"v2"},{"draft":true}],"byName":{"a":{"v":1},"b":{"v":2}}}';
+describe("WEB_FETCH extract report", () => {
+  const releases = '{"releases":[{"tag":"v1"},{"tag":"v2"}],"count":2}';
 
   async function extractFrom(extract: string) {
     serveBody(() => releases, "application/json");
     return runFetch({ url: "https://example.com/releases", extract });
   }
 
-  it("maps * over array items, keeping positions, and over object values", async () => {
-    expect((await extractFrom("releases.*.tag"))?.text).toBe(
-      '["v1","v2",null]',
-    );
-    expect((await extractFrom("byName.*.v"))?.text).toBe('{"a":1,"b":2}');
-  });
-
-  it("returns several paths as an object keyed by path", async () => {
-    const result = await extractFrom("releases[0].tag, byName.b.v");
-    expect(result?.text).toBe('{"releases[0].tag":"v1","byName.b.v":2}');
+  it("marks a resolved path as applied", async () => {
+    const result = await extractFrom("releases[1].tag");
+    expect(result?.text).toBe('"v2"');
     expect(result?.data?.extract_applied).toBe(true);
     expect(result?.data).not.toHaveProperty("extract_unresolved");
   });
 
-  it("reports a partial miss while marking the narrowed value as extracted", async () => {
-    const result = await extractFrom("releases[0].tag, missing");
-    expect(result?.text).toBe('{"releases[0].tag":"v1"}');
-    expect(result?.data?.extract_applied).toBe(true);
-    expect(Object.keys(result?.data?.extract_unresolved ?? {})).toEqual([
-      "missing",
-    ]);
+  it("returns the whole body with where an unresolved path stopped", async () => {
+    for (const [extract, stoppedAt] of [
+      ["releases[2].tag", "releases is array(2) with no index 2"],
+      ["releases[0].name", 'releases[0] is object(1 keys) with no "name"'],
+      ["count.value", 'count is number with no "value"'],
+      ["tags", 'the response root is object(2 keys) with no "tags"'],
+    ]) {
+      const result = await extractFrom(extract);
+      expect(result?.text).toBe(releases);
+      expect(result?.data?.extract_applied).toBe(false);
+      expect(result?.data?.extract_unresolved).toBe(stoppedAt);
+    }
+  });
+});
+
+describe("WEB_FETCH body ceiling", () => {
+  it("reads a JSON or text body past an HTML page's ceiling whole", async () => {
+    const items = JSON.stringify(
+      Array.from({ length: 20_000 }, (_, i) => ({ id: i, name: `n${i}` })),
+    );
+    expect(items.length).toBeGreaterThan(256 * 1024);
+    for (const contentType of ["application/json", "text/plain"]) {
+      serveBody(() => items, contentType);
+      const result = await runFetch({
+        url: "https://example.com/items",
+        extract: "[19999].name",
+      });
+      expect(result?.success).toBe(true);
+      expect(result?.text).toBe('"n19999"');
+    }
   });
 
-  it("returns the whole body, not extracted, when no path resolves", async () => {
-    const result = await extractFrom("missing");
-    expect(result?.text).toBe(releases);
-    expect(result?.data?.extract_applied).toBe(false);
-    expect(Object.keys(result?.data?.extract_unresolved ?? {})).toEqual([
-      "missing",
-    ]);
-  });
-
-  it("reads only the first 32 paths and reports the rest as one entry", async () => {
-    const unread = Array.from({ length: 32 }, (_, i) => `missing${i}`);
-    const result = await extractFrom(["releases[0].tag", ...unread].join(","));
-    const unresolved = Object.keys(result?.data?.extract_unresolved ?? {});
-    expect(unresolved).toContain("(1 more paths)");
-    expect(unresolved).not.toContain("missing31");
-    expect(result?.data?.extract_applied).toBe(true);
+  it("keeps the page-sized ceiling for HTML", async () => {
+    serveBody(
+      () => `<p>${"x".repeat(256 * 1024)}</p>`,
+      "text/html; charset=utf-8",
+    );
+    const result = await runFetch({ url: "https://example.com/page" });
+    expect(result?.success).toBe(false);
+    expect(result?.text).toContain("safety ceiling");
   });
 });
 
