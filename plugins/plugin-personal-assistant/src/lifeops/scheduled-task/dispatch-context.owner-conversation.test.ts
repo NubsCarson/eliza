@@ -1,6 +1,7 @@
 /**
- * The owner conversation is a declared context need: a scheduled task reads
- * the bound direct chat only when its contextRequest asks for it.
+ * The owner conversation is a declared context need: a check-in or follow-up
+ * reads the bound direct chat unless its contextRequest opts out, and any
+ * other task reads it only when its contextRequest asks for it.
  */
 
 import type { IAgentRuntime, Memory } from "@elizaos/core";
@@ -13,11 +14,12 @@ const OWNER_ID = "00000000-0000-0000-0000-000000000002";
 const ROOM_ID = "00000000-0000-0000-0000-000000000003";
 
 function record(
+  kind: ScheduledTaskDispatchRecord["kind"],
   contextRequest: ScheduledTaskDispatchRecord["contextRequest"],
 ): ScheduledTaskDispatchRecord {
   return {
     taskId: "conversation-task",
-    kind: "checkin",
+    kind,
     firedAtIso: "2026-08-09T15:00:00.000Z",
     channelKey: "telegram",
     intensity: "normal",
@@ -69,27 +71,54 @@ function runtime() {
   };
 }
 
+const CONVERSATION = [
+  "Owner: I have a packed day.",
+  "Assistant: Brief and low pressure, then.",
+];
+
 describe("owner conversation context", () => {
-  it("reads the bound direct chat when the task requests it", async () => {
-    const fake = runtime();
-    const context = await resolveScheduledTaskDispatchContext(
-      fake.runtime,
-      record({ includeOwnerConversation: true }),
-    );
-    expect(context?.recentConversation).toEqual([
-      "Owner: I have a packed day.",
-      "Assistant: Brief and low pressure, then.",
-    ]);
-  });
+  it.each([
+    // A check-in stored before the field existed declares nothing.
+    ["a check-in with no context request", "checkin", undefined],
+    [
+      "a follow-up without the field",
+      "followup",
+      { includeEventPayload: false },
+    ],
+    [
+      "a reminder that requests it",
+      "reminder",
+      { includeOwnerConversation: true },
+    ],
+  ] as const)(
+    "reads the bound direct chat for %s",
+    async (_label, kind, request) => {
+      const fake = runtime();
+      const context = await resolveScheduledTaskDispatchContext(
+        fake.runtime,
+        record(kind, request),
+      );
+      expect(context?.recentConversation).toEqual(CONVERSATION);
+    },
+  );
 
   it.each([
-    ["no context request", undefined],
-    ["a request without it", { includeEventPayload: false }],
-  ] as const)("reads no conversation for %s", async (_label, request) => {
+    ["a reminder with no context request", "reminder", undefined],
+    [
+      "a reminder without the field",
+      "reminder",
+      { includeEventPayload: false },
+    ],
+    [
+      "a check-in that opts out",
+      "checkin",
+      { includeOwnerConversation: false },
+    ],
+  ] as const)("reads no conversation for %s", async (_label, kind, request) => {
     const fake = runtime();
     const context = await resolveScheduledTaskDispatchContext(
       fake.runtime,
-      record(request),
+      record(kind, request),
     );
     expect(context?.recentConversation).toBeUndefined();
     expect(fake.getMemoriesByRoomIds).not.toHaveBeenCalled();

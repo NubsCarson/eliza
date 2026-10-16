@@ -171,15 +171,19 @@ async function resolveRecentConversation(
   }
 }
 
-/** Resolve requested data, the owner conversation when requested, and activity pacing. */
+/** Resolve requested data, the owner conversation when wanted, and activity pacing. */
 export async function resolveScheduledTaskDispatchContext(
   runtime: IAgentRuntime,
   record: ScheduledTaskDispatchRecord,
 ): Promise<ScheduledTaskResolvedContext | undefined> {
   const request = record.contextRequest;
   assertContextRequestWithinLimits(record);
+  // A check-in or follow-up continues the owner conversation unless its
+  // request opts out; any other task reads it only when asked. A record
+  // stored before the field existed declares nothing, so its kind decides.
   const recentConversation =
-    request?.includeOwnerConversation === true
+    (request?.includeOwnerConversation ??
+    (record.kind === "checkin" || record.kind === "followup"))
       ? await resolveRecentConversation(runtime, record)
       : undefined;
   const resolved: ScheduledTaskResolvedContext = {

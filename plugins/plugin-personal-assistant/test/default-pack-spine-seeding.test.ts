@@ -41,7 +41,6 @@ import {
 import { describe, expect, it } from "vitest";
 import {
   DAILY_RHYTHM_RECORD_IDS,
-  dailyRhythmPack,
   MORNING_BRIEF_RECORD_IDS,
 } from "../src/default-packs/index.ts";
 import {
@@ -50,7 +49,6 @@ import {
   FIRST_RUN_OWNED_RECORD_KEYS,
   PA_DEFAULT_PACK_CATALOG_ID,
   registerDefaultPackCatalog,
-  toSpineTaskInput,
 } from "../src/default-packs/spine-registration.ts";
 import { DEFAULT_PACK_IDEMPOTENCY_KEYS } from "../src/lifeops/first-run/defaults.ts";
 import { FirstRunService } from "../src/lifeops/first-run/service.ts";
@@ -128,18 +126,6 @@ describe("default-pack catalog reconciliation", () => {
       expect(task.pipeline).toBeUndefined();
     }
     expect(new Set(keys).size).toBe(keys.length);
-  });
-
-  it("keeps the check-in follow-up's owner conversation request on the spine task", () => {
-    const followup = dailyRhythmPack.records.find(
-      (record) => record.idempotencyKey === DAILY_RHYTHM_RECORD_IDS.checkin,
-    )?.pipeline?.onSkip?.[0];
-    if (!followup || typeof followup === "string")
-      throw new Error("the daily check-in ships no inline follow-up");
-    expect(
-      toSpineTaskInput(followup, "checkin-followup").contextRequest
-        ?.includeOwnerConversation,
-    ).toBe(true);
   });
 
   it("capability-gated packs stay out without a connector registry", () => {

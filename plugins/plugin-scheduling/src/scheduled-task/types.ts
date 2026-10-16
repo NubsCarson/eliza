@@ -84,7 +84,7 @@ export interface ScheduledTaskContextRequest {
     lookbackHours?: number;
   };
   includeEventPayload?: boolean;
-  /** The owner's complete direct-chat history with the agent, for a message that continues that conversation. */
+  /** The owner's complete direct-chat history with the agent, for a message that continues that conversation. Defaults to true for a check-in or follow-up and false otherwise. */
   includeOwnerConversation?: boolean;
 }
 /**
