@@ -10,12 +10,15 @@ import path from "node:path";
 import {
 	ContentType,
 	type IAgentRuntime,
+	IMAGE_DESCRIPTION_FAILED_DESCRIPTION,
+	IMAGE_RECOGNITION_UNAVAILABLE_DESCRIPTION,
 	isImageDescriptionEnabled,
 	type Media,
 	ModelType,
 	resolveAttachmentBytes,
 	type Service,
 	ServiceType,
+	VIDEO_PROCESSING_UNAVAILABLE_DESCRIPTION,
 } from "@elizaos/core";
 import { type Attachment, Collection } from "discord.js";
 import ffmpeg from "fluent-ffmpeg";
@@ -642,7 +645,7 @@ export class AttachmentManager {
 			);
 			return this.createFallbackImageMedia(
 				attachment,
-				"An image the agent cannot see: image recognition is not available on this deployment",
+				IMAGE_RECOGNITION_UNAVAILABLE_DESCRIPTION,
 			);
 		}
 
@@ -674,7 +677,7 @@ export class AttachmentManager {
 
 			return this.createFallbackImageMedia(
 				attachment,
-				"An image the agent could not see: image description failed on the agent side",
+				IMAGE_DESCRIPTION_FAILED_DESCRIPTION,
 			);
 		}
 	}
@@ -731,8 +734,7 @@ export class AttachmentManager {
 				title: "Video Attachment",
 				source: "Video",
 				contentType: ContentType.VIDEO,
-				description:
-					"A video the agent cannot watch: video processing is not available on this deployment",
+				description: VIDEO_PROCESSING_UNAVAILABLE_DESCRIPTION,
 				text: "",
 			};
 		}

@@ -95,17 +95,27 @@ export function hashAttachmentIdForLocator(attachmentId: string): string {
 	return sha256(`attachment-id\0${attachmentId}`);
 }
 
-// Superseded stub wordings stay listed because stored messages still carry them.
+/** Stub description of an image the deployment has no recognition model for. */
+export const IMAGE_RECOGNITION_UNAVAILABLE_DESCRIPTION =
+	"An image the agent cannot see: image recognition is not available on this deployment";
+/** Stub description of an image whose description call failed. */
+export const IMAGE_DESCRIPTION_FAILED_DESCRIPTION =
+	"An image the agent could not see: image description failed on the agent side";
+/** Stub description of a video the deployment has no video service for. */
+export const VIDEO_PROCESSING_UNAVAILABLE_DESCRIPTION =
+	"A video the agent cannot watch: video processing is not available on this deployment";
+
+// Old stub wordings stay listed for stored messages.
 function isUnreadableAttachmentDescription(value: string): boolean {
 	return [
 		"An image attachment (recognition failed)",
-		"An image the agent cannot see: image recognition is not available on this deployment",
-		"An image the agent could not see: image description failed on the agent side",
+		IMAGE_RECOGNITION_UNAVAILABLE_DESCRIPTION,
+		IMAGE_DESCRIPTION_FAILED_DESCRIPTION,
 		"An image attachment (image bytes unavailable)",
 		"An audio/video attachment (transcription failed)",
 		"User-uploaded audio/video attachment (no transcription available)",
 		"Could not process video attachment because the required service is not available.",
-		"A video the agent cannot watch: video processing is not available on this deployment",
+		VIDEO_PROCESSING_UNAVAILABLE_DESCRIPTION,
 		"A PDF document that could not be converted to text",
 		"A plaintext document that could not be retrieved",
 		"A generic attachment",
