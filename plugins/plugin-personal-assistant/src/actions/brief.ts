@@ -566,28 +566,15 @@ async function loadCommitmentsFromLedger(args: {
 async function loadEngagementSummariesFromLifeOps(args: {
   runtime: IAgentRuntime;
 }): Promise<readonly LifeOpsBriefItemEngagementSummary[]> {
-  try {
-    const repository = new LifeOpsRepository(args.runtime);
-    await repository.finalizeExpiredBriefItemEngagements(args.runtime.agentId);
-    await retryBriefEngagementRewards({
-      runtime: args.runtime,
-      repository,
-    });
-    return await repository.summarizeBriefItemEngagements(
-      args.runtime.agentId,
-      {
-        sinceIso: engagementSinceIso(),
-      },
-    );
-  } catch (error) {
-    // error-policy:J4 engagement history improves editorial ranking but is not
-    // required to render a brief. Keep the degradation observable instead of
-    // presenting the missing history as a successful database read.
-    args.runtime.reportError("Brief.loadEngagementSummaries", error, {
-      surface: "brief-editorial-engagement",
-    });
-    return [];
-  }
+  const repository = new LifeOpsRepository(args.runtime);
+  await repository.finalizeExpiredBriefItemEngagements(args.runtime.agentId);
+  await retryBriefEngagementRewards({
+    runtime: args.runtime,
+    repository,
+  });
+  return repository.summarizeBriefItemEngagements(args.runtime.agentId, {
+    sinceIso: engagementSinceIso(),
+  });
 }
 
 /**
