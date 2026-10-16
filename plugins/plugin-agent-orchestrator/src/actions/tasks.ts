@@ -1383,11 +1383,22 @@ async function runCreateLegacy(
     };
   }
 
-  // Planner-facing only, like spawn_agent's result: it states the async
-  // handoff and ends the planner loop; the model phrases the ack.
+  const widgetBlock = threadId
+    ? `\n\n[TASK:${threadId}]${taskTitle}[/TASK]`
+    : "";
+  const createdText = `Created task agent${results.length > 1 ? "s" : ""}.`;
+  const proseText = `${createdText}${widgetBlock}`;
+  await callbackText(callback, proseText);
+
+  // The creation ack and its [TASK] block (the app's task card) are the
+  // turn's single delivery. The planner-facing text states the async handoff,
+  // and continueChain: false ends the planner loop as spawn_agent's does.
   return {
     success: true,
-    text: `Created task agent${results.length > 1 ? "s" : ""}. The delegated work continues asynchronously — its verified result is not available yet and will arrive as a follow-up message.`,
+    text: `${createdText} The delegated work continues asynchronously — its verified result is not available yet and will arrive as a follow-up message.`,
+    userFacingText: proseText,
+    verifiedUserFacing: true,
+    turnComplete: true,
     continueChain: false,
     data: {
       agents: results,
@@ -5224,13 +5235,13 @@ async function settleTasksOperation(args: {
   // list_agents/history/share — whose internal text otherwise leaks verbatim
   // (live 2026-08-10: a status-y ask routed to list_agents shipped
   // "No active task agents. Use TASKS { action: \"create\" }..." to chat).
-  // An accepted create or spawn_agent is an async handoff with the same
-  // contract: its text states the delegation to the planner, and the model
-  // phrases the turn's ack.
+  // An accepted spawn_agent is an async handoff with the same contract: its
+  // text states the delegation to the planner, and the model phrases the
+  // turn's ack.
   const plannerOnly =
     TASKS_READ_ONLY_OPERATIONS.has(args.operation) ||
     isIssueReadOperation(args.operation, args.params, args.content) ||
-    ((args.operation === "create" || args.operation === "spawn_agent") &&
+    (args.operation === "spawn_agent" &&
       args.result.success &&
       receipt.outcome === "applied");
   const {
@@ -5534,9 +5545,10 @@ export const tasksAction: Action & {
   suppressPostActionContinuation: true,
   // When the planner picks any TASKS_* subaction (spawn_agent, send, etc.),
   // hold the response-handler's draft reply instead of sending it before the
-  // planner runs. An accepted create returns no user-facing text, so the
-  // model phrases the turn's ack (or keeps the held draft) once the launch is
-  // accepted; the sub-agent's real answer comes back via the router.
+  // planner runs. A create's own callback carries its ack and task card; an
+  // accepted spawn_agent returns no user-facing text, so the model phrases
+  // the turn's ack (or keeps the held draft). The sub-agent's real answer
+  // comes back via the router.
   suppressEarlyReply: true,
   // Sub-agent work continues after the turn returns and the real result
   // arrives later via the router — the structural signal that a pre-planner

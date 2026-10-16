@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { IAgentRuntime } from "@elizaos/core";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { findTaskRegions } from "../../../../packages/ui/src/components/chat/message-task-parser.js";
 import { createTaskAction } from "../../src/actions/tasks.js";
 import { OrchestratorTaskService } from "../../src/services/orchestrator-task-service.js";
 import { OrchestratorTaskStore } from "../../src/services/orchestrator-task-store.js";
@@ -251,6 +252,7 @@ describe("TASKS Smithers restart recovery", () => {
         },
       };
       const actionRuntime = runtimeFor(firstAcp, actionTaskService);
+      const createCallback = callback();
 
       const firstResult = await createTaskAction.handler(
         actionRuntime,
@@ -268,7 +270,7 @@ describe("TASKS Smithers restart recovery", () => {
             timeout_ms: 30_000,
           },
         },
-        callback(),
+        createCallback,
       );
       // The launch is accepted once the run is linked and marked running; the
       // prompt and its completion write continue after the action returns.
@@ -284,6 +286,18 @@ describe("TASKS Smithers restart recovery", () => {
         await firstTaskService.listTasks({ includeArchived: true })
       )[0]?.id;
       expect(taskId).toBeTypeOf("string");
+      // The reply carries the [TASK] block the app renders as the task card.
+      const reply = String(firstResult?.userFacingText);
+      expect(findTaskRegions(reply)).toEqual([
+        expect.objectContaining({
+          threadId: taskId,
+          title: "Restart-safe task",
+        }),
+      ]);
+      expect(createCallback).toHaveBeenCalledWith(
+        expect.objectContaining({ text: reply }),
+        undefined,
+      );
       const beforeRestart = await firstStore.getTask(taskId as string);
       const running = beforeRestart?.sessions
         .map((session) => readSmithersDurableRunLink(session.metadata))
