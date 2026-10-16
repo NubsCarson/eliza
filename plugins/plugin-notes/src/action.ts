@@ -224,9 +224,14 @@ function committed(data: Record<string, unknown>): ActionResult {
   };
 }
 
+/** One note as a NOTES read returns it. */
+function readRecord(service: NotesService, note: StickyNote) {
+  return { ...note, sourceNote: service.sourceReference(note) };
+}
+
 /**
  * A rejection the planner can correct in one call: it carries the named note
- * and the revision of the same snapshot beside the error.
+ * as a read returns it and the revision of the same snapshot.
  */
 function coachingRejection(
   service: NotesService,
@@ -241,7 +246,7 @@ function coachingRejection(
     ...(note
       ? {
           promptData: notesPromptData({
-            notes: [note],
+            notes: [readRecord(service, note)],
             notesRevision: snapshot.revision,
           }),
         }
@@ -251,7 +256,7 @@ function coachingRejection(
 
 /** The NOTES umbrella schema cannot require patch's own arguments, so a patch rejected for its shape states them. */
 const PATCH_SHAPE =
-  'A patch names its note with target {"kind":"id"|"text","value"} (noteId and content are not patch arguments) and takes changes ([] with textEdit), optional textEdit, and expectedRevision copied from notesRevision. Nothing changed.';
+  'A patch names its note with target {"kind":"id"|"text","value"} and takes changes ([] with textEdit), optional textEdit, and expectedRevision copied from notesRevision. Nothing changed.';
 
 /** Preserve a title reference when the planner substitutes an index ID. */
 function updateNoteFromChatReference(
@@ -660,10 +665,7 @@ export const notesAction: Action = {
         ...(noteId ? { requestedNoteId: noteId } : {}),
         ...(topic ? { topic } : {}),
         ...(dateRange ? { dateRange } : {}),
-        notes: matches.map((note) => ({
-          ...note,
-          sourceNote: service.sourceReference(note),
-        })),
+        notes: matches.map((note) => readRecord(service, note)),
         notesRevision: snapshot.revision,
       });
       return emptyInventory

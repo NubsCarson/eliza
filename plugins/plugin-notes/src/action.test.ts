@@ -139,6 +139,12 @@ function execute(
   );
 }
 
+/** The note exactly as a NOTES_GET read shows it to the model. */
+async function readView(runtime: IAgentRuntime, noteId: string) {
+  return (await execute(runtime, { name: "NOTES_GET", params: { noteId } }))
+    .promptData?.notes;
+}
+
 describe("promoted Notes execution", () => {
   it.each([
     ["NOTES_LIST", "NOTES_GET"],
@@ -1999,7 +2005,9 @@ describe("literal Notes edits", () => {
       expect(result.data?.coachingFailure).toBe(true);
       expect(result.effectReceipts).toBeUndefined();
       expect(service.snapshot()).toEqual(before);
-      expect(result.promptData?.notes).toEqual([projectNoteForModel(note)]);
+      expect(result.promptData?.notes).toEqual(
+        await readView(runtime, note.id),
+      );
       expect(result.promptData?.notesRevision).toBe(before.revision);
     },
   );
@@ -2022,7 +2030,9 @@ describe("literal Notes edits", () => {
         success: false,
         data: { error: "NOTES_EDIT_REVISION_REQUIRED", coachingFailure: true },
       });
-      expect(rejected.promptData?.notes).toEqual([projectNoteForModel(note)]);
+      expect(rejected.promptData?.notes).toEqual(
+        await readView(runtime, note.id),
+      );
       const retried = await execute(runtime, {
         name: "NOTES_UPDATE",
         params: {
@@ -2225,9 +2235,7 @@ describe("structured Notes field patches", () => {
         actionResultToPlannerToolResult(result),
       );
       expect(wire.data).toMatchObject({ error: "NOTES_EDIT_CONFLICT" });
-      expect(wire.promptData?.notes).toEqual([
-        projectNoteForModel(service.getNote(note.id)),
-      ]);
+      expect(wire.promptData?.notes).toEqual(await readView(runtime, note.id));
       expect(wire.promptData?.notesRevision).toBe(committed.revision);
       const retried = await execute(runtime, {
         name: writeName,
@@ -2560,7 +2568,7 @@ describe("field patch literal alternative", () => {
     const wire = projectToolResultForModel(
       actionResultToPlannerToolResult(byNoteId),
     );
-    expect(wire.promptData?.notes).toEqual([projectNoteForModel(note)]);
+    expect(wire.promptData?.notes).toEqual(await readView(runtime, note.id));
     expect(wire.promptData?.notesRevision).toBe(before.revision);
     const named = (wire.promptData?.notes as StickyNote[] | undefined)?.[0];
     const retried = await execute(runtime, {
@@ -2640,7 +2648,9 @@ describe("conflicting update and list arguments", () => {
           parameterErrors: [`Conflicting argument '${argument}'`],
         },
       });
-      expect(result.promptData?.notes).toEqual([projectNoteForModel(note)]);
+      expect(result.promptData?.notes).toEqual(
+        await readView(runtime, note.id),
+      );
       expect(result.promptData?.notesRevision).toBe(before.revision);
       expect(service.snapshot()).toEqual(before);
     },
