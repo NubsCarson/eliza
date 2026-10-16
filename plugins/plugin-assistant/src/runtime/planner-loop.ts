@@ -2701,12 +2701,10 @@ async function runPlannerLoopIterations(
     }
     if (isDiscoveryActionName(toolCall.name)) {
       // Discovery spends no tool-call budget, so a planner that keeps
-      // describing families it never uses runs to the prompt-token budget
-      // (live: six DISCOVER_ACTIONS rounds in one 174K-token group turn). Past
-      // the unavailable-tool retry bound of discovery calls since the last
-      // domain tool, answer from what the turn already has instead of running
-      // another. Checked before dispatch, so a tool the last allowed call
-      // loaded can still run.
+      // describing families it never uses runs to the prompt-token budget.
+      // Past the bound of discovery calls since the last domain tool, answer
+      // from what the turn already has instead of running another. Checked
+      // before dispatch, so a tool the last allowed call loaded can still run.
       let discoveryRun = 0;
       const steps = [...trajectory.archivedSteps, ...trajectory.steps];
       for (let index = steps.length - 1; index >= 0; index--) {
@@ -2715,7 +2713,7 @@ async function runPlannerLoopIterations(
         if (!isDiscoveryActionName(name)) break;
         discoveryRun++;
       }
-      if (discoveryRun > config.maxUnavailableToolCallRetries) {
+      if (discoveryRun > config.maxConsecutiveDiscoveryCalls) {
         return finishWithForcedSynthesis({
           loop: params,
           config,

@@ -291,6 +291,7 @@ describe("consecutive discovery limit", () => {
   // A planner call without tools is the forced synthesis.
   async function runScriptedTurn(
     script: ReadonlyArray<{ name: string; arguments: object }>,
+    limits?: { maxConsecutiveDiscoveryCalls: number },
   ) {
     const runtime = createSQLiteTestRuntime({
       character: { name: "Discovery limit", bio: "Test" },
@@ -399,7 +400,7 @@ describe("consecutive discovery limit", () => {
       const result = await runPlannerLoop({
         runtime: plannerRuntime,
         context,
-        config: { maxIterations: 12 },
+        config: { maxIterations: 12, ...limits },
         tools,
         executeToolCall: (toolCall) =>
           executeV5PlannedToolCall({
@@ -448,6 +449,25 @@ describe("consecutive discovery limit", () => {
     });
     // The fifth discovery call was planned and refused before it ran.
     expect(planIndex).toBe(5);
+    expect(syntheses).toBe(1);
+    expect(result.finalMessage).toBe(SYNTHESIZED);
+  });
+
+  it("bounds discovery by its own limit, not the unavailable-tool retries", async () => {
+    const { result, executed, planIndex, syntheses } = await runScriptedTurn(
+      [
+        discover(["READ_PAGE"]),
+        discover(["WRITE_RECORD"]),
+        discover(["READ_PAGE", "WRITE_RECORD"]),
+        reply,
+      ],
+      { maxConsecutiveDiscoveryCalls: 1 },
+    );
+    expect(executed.map((step) => step.toolCall?.name)).toEqual([
+      "DISCOVER_ACTIONS",
+      "DISCOVER_ACTIONS",
+    ]);
+    expect(planIndex).toBe(3);
     expect(syntheses).toBe(1);
     expect(result.finalMessage).toBe(SYNTHESIZED);
   });
