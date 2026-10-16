@@ -863,28 +863,9 @@ export function preferredOperationNames(
     }
     if (operation === "open") wanted.add("show");
   }
-  // "Add X to the note" can create a note or edit an existing one, and so can
-  // append, prepend and insert ("insert a meeting into my calendar"). This
-  // wording names the create and the update and patch operations of the same
-  // record; a family without a create (PERSONALITY_ADD_DIRECTIVE) gains
-  // nothing. A line break separates clauses, so the phrase stays on one line.
-  const addsToRecord =
-    /\b(?:add|append|prepend|insert)\b[^.?!;\n]*\b(?:to|into|onto)\s+(?:the|my|this|that|our)\b/iu.test(
-      query,
-    );
-  if (addsToRecord) wanted.add("create");
-  const addedTo = new Set(
-    addsToRecord
-      ? names.flatMap((name) => operationRecord(name, ["create"]))
-      : [],
-  );
   return new Set(
-    names.filter(
-      (name) =>
-        tokenizeActionSearchText(name).some((term) => wanted.has(term)) ||
-        operationRecord(name, ["update", "patch"]).some((record) =>
-          addedTo.has(record),
-        ),
+    names.filter((name) =>
+      tokenizeActionSearchText(name).some((term) => wanted.has(term)),
     ),
   );
 }

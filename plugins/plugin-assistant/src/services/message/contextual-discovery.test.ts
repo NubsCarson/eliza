@@ -28,7 +28,6 @@ import { createContactActions } from "../../actions/contact.ts";
 import { memoryAction } from "../../actions/memories.ts";
 import { messageAction } from "../../features/advanced-capabilities/actions/message.ts";
 import { postAction } from "../../features/advanced-capabilities/actions/post.ts";
-import { preferredOperationNames } from "../../runtime/action-retrieval.ts";
 import { DEFAULT_CONTEXT_DEFINITIONS } from "../../runtime/default-contexts.ts";
 import { runPlannerLoop } from "../../runtime/planner-loop.ts";
 import {
@@ -1658,90 +1657,6 @@ describe("contextual native discovery", () => {
       for (const action of result) expect(actions).toContain(action);
     },
   );
-
-  const noteNames = (notesPlugin.actions ?? []).map((action) => action.name);
-  it.each([
-    [
-      "update the bike lights note to include bring a helmet",
-      noteNames,
-      ["NOTES_PATCH", "NOTES_UPDATE"],
-    ],
-    [
-      "add 'and the passport' to the charger note",
-      noteNames,
-      ["NOTES_CREATE", "NOTES_PATCH", "NOTES_UPDATE"],
-    ],
-    [
-      "append 'and oat milk' to the coffee filters note",
-      noteNames,
-      ["NOTES_CREATE", "NOTES_PATCH", "NOTES_UPDATE"],
-    ],
-    [
-      "prepend 'urgent' to the rent note",
-      noteNames,
-      ["NOTES_CREATE", "NOTES_PATCH", "NOTES_UPDATE"],
-    ],
-    [
-      "insert 'and eggs' into the grocery note",
-      noteNames,
-      ["NOTES_CREATE", "NOTES_PATCH", "NOTES_UPDATE"],
-    ],
-    ["add a note: buy milk", noteNames, ["NOTES_CREATE"]],
-    ["add a note: buy milk\nsend it to my wife", noteNames, ["NOTES_CREATE"]],
-    [
-      "add milk to my shopping list",
-      [
-        "TODOS_CREATE",
-        "TODOS_UPDATE",
-        "TODOS_DELETE",
-        "CHARACTER_UPDATE_IDENTITY",
-      ],
-      ["TODOS_CREATE", "TODOS_UPDATE"],
-    ],
-    [
-      "append eggs to my shopping list",
-      ["TODOS_CREATE", "TODOS_UPDATE", "TODOS_DELETE"],
-      ["TODOS_CREATE", "TODOS_UPDATE"],
-    ],
-    [
-      "insert a meeting into my calendar",
-      [
-        "CALENDAR_CREATE_EVENT",
-        "CALENDAR_UPDATE_EVENT",
-        "CALENDAR_DELETE_EVENT",
-        "CALENDAR_NEXT_EVENT",
-      ],
-      ["CALENDAR_CREATE_EVENT", "CALENDAR_UPDATE_EVENT"],
-    ],
-    [
-      "add a strict rule to my personality: never say 'bet'",
-      [
-        "PERSONALITY_ADD_DIRECTIVE",
-        "PERSONALITY_SET_TRAIT",
-        "CHARACTER_UPDATE_IDENTITY",
-      ],
-      [],
-    ],
-  ])("names the operations for %j", (intent, names, expected) => {
-    expect([...preferredOperationNames(intent, names)].sort()).toEqual(
-      expected,
-    );
-  });
-
-  it("loads the Notes create and edit operations, not the umbrella, for an append", () => {
-    const intent = "append 'and oat milk' to the coffee filters note";
-    const found = retrieveContextualPlannerActions({
-      actions: notesPlugin.actions ?? [],
-      query: intent,
-      intents: [intent],
-      contexts: ["notes"],
-    }).actions;
-    expect(found.map((action) => action.name).sort()).toEqual([
-      "NOTES_CREATE",
-      "NOTES_PATCH",
-      "NOTES_UPDATE",
-    ]);
-  });
 
   it.each([
     [["list saved notes"], ["NOTES_LIST"]],
