@@ -8506,10 +8506,17 @@ function hasSuccessfulNonTerminalToolStep(
 
 /** Stage 1's plan and held draft text from its latest message-handler event. */
 function stageOneEventMetadata(events: readonly ContextEvent[]) {
-  const metadata = events.findLast(
-    (event) =>
-      event.type === "message_handler" && event.source === "message-service",
-  )?.metadata;
+  let metadata: ContextEvent["metadata"];
+  for (let index = events.length - 1; index >= 0; index--) {
+    const event = events[index];
+    if (
+      event.type === "message_handler" &&
+      event.source === "message-service"
+    ) {
+      metadata = event.metadata;
+      break;
+    }
+  }
   const draft = metadata?.undeliveredDraft;
   return {
     plan: metadata?.plan,
