@@ -118,38 +118,8 @@ export function buildActionCatalog(
   options: BuildActionCatalogOptions = {},
 ): ActionCatalog {
   const warnings: ActionCatalogWarning[] = [];
-  const actionByName = new Map<string, RuntimeActionLike>();
+  const actionByName = indexActionsByName(actions, warnings);
   const referencedChildNames = new Set<string>();
-
-  for (const action of actions) {
-    if (!isRuntimeActionLike(action)) {
-      warnings.push({
-        code: "INVALID_ACTION",
-        message: "Action catalogue entry is missing a valid name.",
-      });
-      continue;
-    }
-
-    const normalizedName = normalizeActionName(action.name);
-    if (!normalizedName) {
-      warnings.push({
-        code: "INVALID_ACTION",
-        message: "Action catalogue entry has an empty normalized name.",
-      });
-      continue;
-    }
-
-    if (actionByName.has(normalizedName)) {
-      warnings.push({
-        code: "DUPLICATE_ACTION",
-        actionName: action.name,
-        message: `Duplicate action "${action.name}" ignored while building catalogue.`,
-      });
-      continue;
-    }
-
-    actionByName.set(normalizedName, action);
-  }
 
   const childEntriesByParent = new Map<string, ActionCatalogChild[]>();
   const localizedExamples = options.localizedExamples;
@@ -243,6 +213,85 @@ export function buildActionCatalog(
     parentByName,
     children,
     childByName,
+    warnings,
+  };
+}
+
+/** Valid actions by normalized name; the first of duplicate spellings wins. */
+function indexActionsByName(
+  actions: readonly RuntimeActionLike[],
+  warnings: ActionCatalogWarning[],
+): Map<string, RuntimeActionLike> {
+  const actionByName = new Map<string, RuntimeActionLike>();
+  for (const action of actions) {
+    if (!isRuntimeActionLike(action)) {
+      warnings.push({
+        code: "INVALID_ACTION",
+        message: "Action catalogue entry is missing a valid name.",
+      });
+      continue;
+    }
+
+    const normalizedName = normalizeActionName(action.name);
+    if (!normalizedName) {
+      warnings.push({
+        code: "INVALID_ACTION",
+        message: "Action catalogue entry has an empty normalized name.",
+      });
+      continue;
+    }
+
+    if (actionByName.has(normalizedName)) {
+      warnings.push({
+        code: "DUPLICATE_ACTION",
+        actionName: action.name,
+        message: `Duplicate action "${action.name}" ignored while building catalogue.`,
+      });
+      continue;
+    }
+
+    actionByName.set(normalizedName, action);
+  }
+  return actionByName;
+}
+
+/** Entries of childless actions, reused while every own value of the action
+ * is unchanged: validate() may reassign a description. */
+const flatParentEntries = new WeakMap<
+  RuntimeActionLike,
+  { fields: readonly unknown[]; parent: ActionCatalogParent }
+>();
+
+/**
+ * The catalog of `actions` as individual operations, without grouping
+ * sub-actions under their parents. Its entries are reused across builds, so
+ * retrieval's per-entry token caches survive between calls.
+ */
+export function buildFlatActionCatalog(
+  actions: readonly RuntimeActionLike[],
+): ActionCatalog {
+  const warnings: ActionCatalogWarning[] = [];
+  const parents = [...indexActionsByName(actions, warnings).values()]
+    .map((action) => {
+      const fields = Object.values(action);
+      const cached = flatParentEntries.get(action);
+      if (
+        cached?.fields.length === fields.length &&
+        cached.fields.every((value, index) => Object.is(value, fields[index]))
+      )
+        return cached.parent;
+      const parent = materializeParent(action, []);
+      flatParentEntries.set(action, { fields, parent });
+      return parent;
+    })
+    .sort(compareCatalogEntries);
+  return {
+    parents,
+    parentByName: new Map(
+      parents.map((parent) => [parent.normalizedName, parent]),
+    ),
+    children: [],
+    childByName: new Map(),
     warnings,
   };
 }
