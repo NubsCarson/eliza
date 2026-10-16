@@ -1763,6 +1763,8 @@ describe("Stage 1 response format", () => {
     expect(routed.plan.simple).toBe(false);
     expect(routed.plan.requiresTool).toBe(true);
     expect(routed.plan.candidateActions).toEqual(["GENERATE_MEDIA"]);
+    // A repeated denial must not be accepted early on inferred evidence.
+    expect(routed.plan.requiredToolEvidence).toBeUndefined();
   });
 
   it("parses Stage 1 output from GenerateTextResult content parts when text is blank", async () => {

@@ -868,24 +868,42 @@ const MEDIA_GENERATION_ACTION_NAMES = [
  * and the model declared "I don't have an image generator" — an hour after
  * the same runtime generated and delivered one. Capability self-belief
  * follows tool exposure, so the deterministic candidate is what keeps the
- * answer consistent. Generation verbs, including their re- forms ("remake
- * the image without the watermark"), must pair with a visual-artifact noun:
- * "create a todo", "draw up a plan" and "regenerate the api key" never match.
+ * answer consistent.
+ *
+ * Generation verbs, including their re- forms ("remake the image without the
+ * watermark"), must pair with a media-artifact noun that heads its phrase:
+ * the noun is followed by the end of the clause or a preposition/conjunction,
+ * so "create a todo", "regenerate the api key" and technical compounds that
+ * only use the noun as a modifier ("redo the image upload", "regenerate the
+ * photo thumbnails cache") never match. The container/disk sense of "image"
+ * is excluded the same way. The noun list matches GENERATE_MEDIA's own
+ * validate() list plus chat shorthand ("pic", "pfp").
+ *
  * An ask may instead name the generator itself ("try it with image gen"),
- * but only as a request: the attempt verb must open a clause or follow
- * "can/could/would/will you" or "please/just", so capability questions ("do
- * you have image gen?", "what image generator do you use?") stay in chat.
+ * but only in request shape: the attempt verb opens a clause (optionally
+ * after a mention, a lead-in like "ok"/"lol", or "can/could/would/will
+ * you"), and the generator noun ends its phrase. Capability questions ("do
+ * you have image gen?"), negations ("don't use image gen"), conditionals
+ * ("try image gen if you're bored") and generator settings or tests ("run
+ * the image generator benchmark") stay in chat. Quoted lines ("> ...") are
+ * someone else's words and are ignored.
  */
 export function looksLikeMediaGenerationRequest(text: string): boolean {
-  const normalized = text.toLowerCase().replace(/\s+/gu, " ").trim();
+  const normalized = text
+    .split("\n")
+    .filter((line) => !/^\s*>/u.test(line))
+    .join(" ")
+    .toLowerCase()
+    .replace(/\s+/gu, " ")
+    .trim();
   if (!normalized || looksLikeActionExplanationRequest(normalized)) {
     return false;
   }
   return (
-    /\b(?:generate|make|draw|create|render|paint|produce|re-?(?:generate|make|draw|create|render|do))\b[^.!?]{0,60}\b(?:image|picture|photo|art(?:work)?|illustration|logo|sticker|wallpaper|drawing|painting|meme|gif)s?\b/iu.test(
+    /\b(?:generate|make|draw|create|render|paint|produce|design|re-?(?:generate|make|draw|create|render|do))\b[^.!?]{0,60}\b(?<!\b(?:docker|container|base|disk|vm|os)\s)(?:image|img|pic|pfp|picture|photo|art(?:work)?|illustration|logo|sticker|wallpaper|banner|drawing|painting|meme|gif|video|animation|clip|music|song|audio|sound(?:\s?effect)?|sfx|voice(?:over)?|speech)s?\b(?=\s*(?:$|[^\w\s'’-]|(?:without|with|in|on|at|as|of|from|for|into|to|like|about|that|which|where|showing|depicting|featuring|but|and|or|so|again|instead|pls|please|lol|rn|now)\b))/iu.test(
       normalized,
     ) ||
-    /(?:^|[.!?,;:]\s*|\b(?:can|could|would|will)\s+(?:you|u)\s+|\b(?:please|pls|just)\s+)(?:try|use|run|do\s+(?:it|that|this))\b[^.!?]{0,40}\b(?:image|img|picture|photo|video|art)[- ]?gen(?:eration|erator)?s?\b/iu.test(
+    /(?:^|[.!?,;:]\s*|^@[\w.-]+(?:\s[\w.-]+)?\s|<@!?\d+>\s*|\(@\d+\)\s*)(?:(?:ok(?:ay)?|yeah|yes|yep|sure|alright|lol|so|then|now|pls|please|just)[,.!]?\s)*(?:(?:can|could|would|will)\s(?:you|u)\s(?:(?:pls|please|just)\s)?)?(?:try|use|run|do\s(?:it|that|this)|give\sit\sa\s(?:shot|go|try))\b(?:\s[\w'’-]+){0,4}?\s(?:image|img|picture|pic|photo|video|art)[- ]?gen(?:eration|erator)?s?\b(?=\s*(?:$|[^\w\s'’-]|(?:for|on|to|with|instead|again|now|rn|pls|please|too)\b))/iu.test(
       normalized,
     )
   );
