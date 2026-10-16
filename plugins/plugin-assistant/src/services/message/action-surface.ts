@@ -35,7 +35,6 @@ import {
   parentAliasesForCandidateAction,
   preferredOperationNames,
   QUOTED_TEXT,
-  requestOperationText,
   retrieveActions,
   tokenizeActionSearchText,
 } from "../../runtime/action-retrieval.ts";
@@ -582,8 +581,8 @@ export function retrieveContextualPlannerActions(args: {
       operationNames.size > 0 &&
       resourceQuery &&
       (args.intents?.length ?? 0) <= 1 &&
-      tokenizeActionSearchText(requestOperationText(resourceQuery)).filter(
-        (word) => GENERIC_OPERATION_WORDS.has(word),
+      tokenizeActionSearchText(resourceQuery).filter((word) =>
+        GENERIC_OPERATION_WORDS.has(word),
       ).length === 1 &&
       !COMPOUND_INTENT_BOUNDARY.test(resourceQuery)
     ) {
@@ -701,13 +700,8 @@ export function retrieveContextualPlannerActions(args: {
     // A family word ("message") is not a request for every sibling operation.
     // Keep its authorized umbrella when the operation is unresolved. Explicit
     // child words ("inbox", "triage") still select their complete definitions,
-    // including operations outside the generic verb vocabulary above. A
-    // generic verb counts only in the request's own wording; a child's own
-    // word names its resource anywhere ("check my inbox").
+    // including operations outside the generic verb vocabulary above.
     const queryWords = new Set(tokenizeActionSearchText(operationQuery));
-    const requestWords = new Set(
-      tokenizeActionSearchText(requestOperationText(operationQuery)),
-    );
     const deferredFamilyNames = new Set<string>();
     for (const parent of owners) {
       const childNames = new Set(
@@ -720,9 +714,7 @@ export function retrieveContextualPlannerActions(args: {
       const parentWords = new Set(tokenizeActionSearchText(parent.name));
       const explicitChildren = children.filter((action) =>
         operationWords(action.name, parentWords).some((word) =>
-          (GENERIC_OPERATION_WORDS.has(word) ? requestWords : queryWords).has(
-            word,
-          ),
+          queryWords.has(word),
         ),
       );
       if (explicitChildren.length === 0 && typeof parent.handler !== "function")

@@ -18,14 +18,8 @@ import {
   briefDeliveredImpressionsAction,
 } from "../../../../plugin-personal-assistant/src/actions/brief.ts";
 import {
-  calendarActionPromotionOptions,
-  calendarAction as ownerCalendarAction,
-} from "../../../../plugin-personal-assistant/src/actions/calendar.ts";
-import {
   ownerAlarmsAction,
   ownerRemindersAction,
-  ownerRemindersPromotionOptions,
-  ownerTodosAction,
 } from "../../../../plugin-personal-assistant/src/actions/owner-surfaces.ts";
 import { scheduledTaskAction } from "../../../../plugin-personal-assistant/src/actions/scheduled-task.ts";
 import { createHouseholdOperationsAction } from "../../../../plugin-personal-assistant/src/lifeops/household-operations/action.ts";
@@ -431,11 +425,6 @@ describe("contextual native discovery", () => {
   });
 
   it.each([
-    [
-      ["general"],
-      "move the dentist appointment to noon",
-      ["CALENDAR_UPDATE_EVENT"],
-    ],
     // CONTACT owns people, not stored facts, so it stays out of memory work.
     [
       ["memory"],
@@ -1305,25 +1294,6 @@ describe("contextual native discovery", () => {
     expect(selected.map((action) => action.name)).toContain("NOTES_LIST");
   });
 
-  it("keeps a note's creation, not its content's operation, beside selected navigation", () => {
-    const view: Action = {
-      name: "VIEWS_SHOW",
-      description: "Open a view",
-      contexts: ["general", "notes", "calendar"],
-    };
-    const selected = retrieveContextualPlannerActions({
-      actions: [view, ...(notesPlugin.actions ?? [])],
-      query: "Open Notes and save a note: delete the old photos",
-      intents: ["Open Notes view", "save a note: delete the old photos"],
-      contexts: ["general", "notes"],
-      selectedActions: [view],
-    }).actions;
-    expect(selected.map((action) => action.name)).toEqual([
-      "VIEWS_SHOW",
-      "NOTES_CREATE",
-    ]);
-  });
-
   it.each([
     ["Navigate to Notes", []],
     ["Open Notes", []],
@@ -1690,19 +1660,6 @@ describe("contextual native discovery", () => {
   );
 
   const noteNames = (notesPlugin.actions ?? []).map((action) => action.name);
-  const reminderActions = promoteSubactionsToActions(
-    ownerRemindersAction,
-    ownerRemindersPromotionOptions,
-  );
-  const reminderNames = reminderActions.map((action) => action.name);
-  const calendarActions = promoteSubactionsToActions(
-    ownerCalendarAction,
-    calendarActionPromotionOptions,
-  );
-  const calendarNames = calendarActions.map((action) => action.name);
-  const messageNames = promoteSubactionsToActions(messageAction).map(
-    (action) => action.name,
-  );
   it.each([
     [
       "update the bike lights note to include bring a helmet",
@@ -1756,7 +1713,6 @@ describe("contextual native discovery", () => {
       ],
       ["CALENDAR_CREATE_EVENT", "CALENDAR_UPDATE_EVENT"],
     ],
-    ["delete the stretch reminder", reminderNames, ["OWNER_REMINDERS_DELETE"]],
     [
       "add a strict rule to my personality: never say 'bet'",
       [
@@ -1765,81 +1721,6 @@ describe("contextual native discovery", () => {
         "CHARACTER_UPDATE_IDENTITY",
       ],
       [],
-    ],
-    // The content of a record being created names no operation, and neither
-    // does quoted text.
-    [
-      "set a timed reminder to move the laundry over in 35 minutes",
-      reminderNames,
-      ["OWNER_REMINDERS_CREATE"],
-    ],
-    [
-      "can you create a reminder to delete the old photos tomorrow",
-      reminderNames,
-      ["OWNER_REMINDERS_CREATE"],
-    ],
-    [
-      "I want to save a note: delete the old backups",
-      noteNames,
-      ["NOTES_CREATE"],
-    ],
-    [
-      "put 'move out inspection' on my calendar friday at 10",
-      calendarNames,
-      [],
-    ],
-    // A request that names another operation keeps every verb after it.
-    [
-      "find the 'move the car' reminder and delete it",
-      reminderNames,
-      ["OWNER_REMINDERS_DELETE"],
-    ],
-    [
-      "don't delete the 'cancel gym' reminder, just move it to 5pm",
-      reminderNames,
-      ["OWNER_REMINDERS_DELETE", "OWNER_REMINDERS_UPDATE"],
-    ],
-    [
-      "find the dentist note and add 'cancel the cleaning' to it",
-      noteNames,
-      ["NOTES_CREATE", "NOTES_LIST"],
-    ],
-    [
-      "write a 'cancel dinner' message to send to mom",
-      messageNames,
-      ["MESSAGE_SCHEDULE_DRAFT_SEND", "MESSAGE_SEND", "MESSAGE_SEND_DRAFT"],
-    ],
-    // An unnamed creation reads like a label or lead-in, so the creation is
-    // offered beside what the words after it name.
-    [
-      "jot note: get new wiper blades",
-      noteNames,
-      ["NOTES_CREATE", "NOTES_GET", "NOTES_LIST"],
-    ],
-    [
-      "jot down a note to delete the old photos",
-      noteNames,
-      ["NOTES_CREATE", "NOTES_DELETE"],
-    ],
-    [
-      "Reschedule: move the user's haircut to noon",
-      calendarNames,
-      [
-        "CALENDAR_CREATE_EVENT",
-        "CALENDAR_UPDATE_EVENT",
-        "CALENDAR_UPDATE_PREFERENCES",
-      ],
-    ],
-    // Each line is its own request.
-    [
-      "list notes\nschedule a reminder to call mom",
-      reminderNames,
-      ["OWNER_REMINDERS_CREATE"],
-    ],
-    [
-      "list notes\nset a reminder to call mom",
-      reminderNames,
-      ["OWNER_REMINDERS_CREATE"],
     ],
   ])("names the operations for %j", (intent, names, expected) => {
     expect([...preferredOperationNames(intent, names)].sort()).toEqual(
@@ -1861,51 +1742,6 @@ describe("contextual native discovery", () => {
       "NOTES_UPDATE",
     ]);
   });
-
-  it.each([
-    [
-      "set a timed reminder to move the laundry over in 35 minutes",
-      "tasks",
-      ["OWNER_REMINDERS_CREATE"],
-    ],
-    [
-      "create a reminder to delete the old photos tomorrow",
-      "tasks",
-      ["OWNER_REMINDERS_CREATE"],
-    ],
-    [
-      "can you add a todo to replace the smoke detector battery",
-      "tasks",
-      ["OWNER_TODOS_CREATE"],
-    ],
-    [
-      "jot down note: check the build, delete me later",
-      "notes",
-      ["NOTES_CREATE", "NOTES_DELETE"],
-    ],
-    [
-      "put 'move out inspection' on my calendar friday at 10",
-      "calendar",
-      ["CALENDAR"],
-    ],
-    ["note 'get milk'", "notes", ["NOTES"]],
-  ])(
-    "offers %j in %s the operations it names, not those its content names",
-    (request, context, expected) => {
-      const offered = retrieveContextualPlannerActions({
-        actions: [
-          ...reminderActions,
-          ...promoteSubactionsToActions(ownerTodosAction),
-          ...calendarActions,
-          ...(notesPlugin.actions ?? []),
-        ],
-        query: request,
-        intents: [request],
-        contexts: [context],
-      }).actions;
-      expect(offered.map((action) => action.name).sort()).toEqual(expected);
-    },
-  );
 
   it.each([
     [["list saved notes"], ["NOTES_LIST"]],

@@ -797,10 +797,7 @@ const OPERATION_TERMS: Readonly<Record<string, readonly string[]>> = {
   list: ["list", "enumerate", "count"],
   search: ["search", "find", "lookup"],
   create: ["create", "add", "write", "save"],
-  update: ["update", "edit", "change", "modify", "replace", "move"],
-  // Moving a record updates it, so the word names both: a family with its
-  // own MOVE operation keeps it, the rest resolve to their update.
-  move: ["move"],
+  update: ["update", "edit", "change", "modify", "replace"],
   delete: ["delete", "remove", "erase"],
   get: ["get", "read", "retrieve"],
   next: ["next", "upcoming"],
@@ -813,68 +810,9 @@ export const OPERATION_WORDS: ReadonlySet<string> = new Set(
   Object.values(OPERATION_TERMS).flat(),
 );
 
-function namedOperations(text: string): Set<string> {
-  const words = new Set(tokenizeActionSearchText(text));
-  const named = new Set(
-    Object.entries(OPERATION_TERMS).flatMap(([operation, terms]) =>
-      terms.some((term) => words.has(term)) ? [operation] : [],
-    ),
-  );
-  // An imperative scheduling outcome creates a record. A schedule mentioned
-  // as data ("read my schedule") and rescheduling retain their own operations.
-  if (/^\s*schedule\s+(?:an?\s+|one(?:[- ]time)?\s+|new\s+)?/imu.test(text))
-    named.add("create");
-  // "Set a reminder" names creation however the new reminder is qualified
-  // ("set a timed reminder"); setting an existing record's fields or
-  // configuration does not. Unknown/ambiguous wording keeps full discovery.
-  if (
-    /^\s*set\s+(?:an?\s+(?:[\p{L}\p{N}-]+\s+){0,2}|(?:new\s+)?(?:(?:one[- ](?:shot|time)|new|[\p{L}\p{N}-]+[- ](?:minute|hour|day|week)s?)\s+)?)(?:reminder|alarm)s?(?=\s+(?:for|to|at|on|in|about|here|there|tomorrow|today|next|every)\b|[\s.!?]*$)/imu.test(
-      text,
-    )
-  )
-    named.add("create");
-  return named;
-}
-
 /** Quoted text is a record's title or content, never the request's wording. */
 export const QUOTED_TEXT =
   /"[^"]*"|(?<![\p{L}\p{N}])'[^']*'(?![\p{L}\p{N}])|“[^”]*”|‘[^’]*’|`[^`]*`/gu;
-
-// Where the free text of a new record can start: after a colon, or at an
-// infinitive whose verb would otherwise read as an operation. "Write a
-// message to send" sends what it writes, so that verb stays the request's.
-const CONTENT_START = new RegExp(
-  `:\\s|\\bto\\s+(?=(?:${Object.entries(OPERATION_TERMS)
-    .flatMap(([operation, terms]) => (operation === "send" ? [] : terms))
-    .join("|")})\\b)`,
-  "giu",
-);
-
-/**
- * A request without the free text of a record it creates. Quoted text is
- * content. So is what follows a colon or an infinitive once the words before
- * it name a creation and nothing else ("save a note: delete old backups",
- * "create a reminder to delete the old photos"). A request that names another
- * operation first, or none yet, keeps its text: "move it to noon" and "I want
- * to delete the note" name theirs after the same words. Callers join separate
- * intents with line breaks.
- */
-export function requestOperationText(query: string): string {
-  return query
-    .replace(QUOTED_TEXT, " ")
-    .split("\n")
-    .map((line) => {
-      for (const { index } of line.matchAll(CONTENT_START)) {
-        const named = namedOperations(line.slice(0, index));
-        if (named.size > 0)
-          return named.size === 1 && named.has("create")
-            ? line.slice(0, index)
-            : line;
-      }
-      return line;
-    })
-    .join("\n");
-}
 
 /**
  * The record an operation name acts on: the name without its operation verb
@@ -900,43 +838,23 @@ export function preferredOperationNames(
   query: string,
   names: readonly string[],
 ): Set<string> {
-  const request = requestOperationText(query);
-  const wanted = namedOperations(request);
-  // Words that name no operation before a colon, or before the infinitive of
-  // an indefinite object, are an unnamed creation ("jot note: get wiper
-  // blades", "jot down a note to delete the old photos") or a label or lead-in
-  // ("Reschedule: move the haircut"). What follows is the new record's
-  // content or the request itself, so the creation stays offered beside it.
+  const words = new Set(tokenizeActionSearchText(query));
+  const wanted = new Set<string>();
+  // An imperative scheduling outcome creates a record. A schedule mentioned
+  // as data ("read my schedule") and rescheduling retain their own operations.
+  if (/^\s*schedule\s+(?:an?\s+|one(?:[- ]time)?\s+|new\s+)?/iu.test(query))
+    wanted.add("create");
+  // "Set a reminder" names creation; setting an existing record's fields or
+  // configuration does not. Unknown/ambiguous wording keeps full discovery.
   if (
-    request.split("\n").some(
-      (line) =>
-        namedOperations(line).size > 0 &&
-        [...line.matchAll(CONTENT_START)].some(({ 0: start, index }) => {
-          const before = line.slice(0, index);
-          return (
-            (start.startsWith(":") || /\ban?\s/iu.test(before)) &&
-            namedOperations(before).size === 0
-          );
-        }),
+    /^\s*set\s+(?:(?:an?|new)\s+)?(?:(?:one[- ](?:shot|time)|new|[\p{L}\p{N}-]+[- ](?:minute|hour|day|week)s?)\s+)?(?:reminder|alarm)s?(?=\s+(?:for|to|at|on|in|about|here|there|tomorrow|today|next|every)\b|[\s.!?]*$)/iu.test(
+      query,
     )
   )
     wanted.add("create");
-  // "Add X to the note" can create a note or edit an existing one, and so can
-  // append, prepend and insert ("insert a meeting into my calendar"). This
-  // wording names the create and the update and patch operations of the same
-  // record; a family without a create (PERSONALITY_ADD_DIRECTIVE) gains
-  // nothing. A line break separates clauses, so the phrase stays on one line.
-  const addsToRecord =
-    /\b(?:add|append|prepend|insert)\b[^.?!;\n]*\b(?:to|into|onto)\s+(?:the|my|this|that|our)\b/iu.test(
-      request,
-    );
-  if (addsToRecord) wanted.add("create");
-  const addedTo = new Set(
-    addsToRecord
-      ? names.flatMap((name) => operationRecord(name, ["create"]))
-      : [],
-  );
-  for (const operation of [...wanted]) {
+  for (const [operation, terms] of Object.entries(OPERATION_TERMS)) {
+    if (!terms.some((term) => words.has(term))) continue;
+    wanted.add(operation);
     if (operation === "search") wanted.add("list");
     if (operation === "update") wanted.add("patch");
     if (operation === "get") {
@@ -945,6 +863,21 @@ export function preferredOperationNames(
     }
     if (operation === "open") wanted.add("show");
   }
+  // "Add X to the note" can create a note or edit an existing one, and so can
+  // append, prepend and insert ("insert a meeting into my calendar"). This
+  // wording names the create and the update and patch operations of the same
+  // record; a family without a create (PERSONALITY_ADD_DIRECTIVE) gains
+  // nothing. A line break separates clauses, so the phrase stays on one line.
+  const addsToRecord =
+    /\b(?:add|append|prepend|insert)\b[^.?!;\n]*\b(?:to|into|onto)\s+(?:the|my|this|that|our)\b/iu.test(
+      query,
+    );
+  if (addsToRecord) wanted.add("create");
+  const addedTo = new Set(
+    addsToRecord
+      ? names.flatMap((name) => operationRecord(name, ["create"]))
+      : [],
+  );
   return new Set(
     names.filter(
       (name) =>
