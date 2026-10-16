@@ -218,7 +218,7 @@ export function taskCreatePlanGuidance(nativeTool = false): string {
     '- cadenceKind: once = a single date and/or clock time without a recurrence word; a deadline ("by the 20th", "before Friday") is once on that date, never a reason to ask for a time. daily = every day; weekly = named weekdays; times_per_day = only explicitly named clock times; count_per_day = a count quota without invented clock slots; interval = every N minutes or hours.',
     UNDATED_TODO_EXTRACTION_GUIDANCE,
     "- windows (morning, afternoon, evening, night): wake up/before work -> morning, lunch -> afternoon, after work/dinner -> evening, before bed -> night. weekdays and dueWeekday: 0=Sun..6=Sat. timeZone: only an IANA zone the owner names.",
-    '- everyMinutes: the interval ("every 2 hours" -> 120). timesPerDay: how many named clock times a day. durationMinutes: how long it takes, when said.',
+    '- everyMinutes: the interval ("every 2 hours" -> 120). timesPerDay: how many times a day when no clock times are named ("four times a day" -> 4). durationMinutes: how long it takes, when said.',
     `- "25 pushups, 3 sets a day": quotaTargetCount 3, quotaUnit "set", perOccurrenceWork "25 pushups". checkInRequested: true only when asked to be nudged about remaining quota progress, false when declined, otherwise ${unknownField}; checkInWindows: windows allowed for those nudges.`,
     "- priority: 1 critical, 2 high, 3 medium, 4-5 low.",
     '- Due selectors (mode=create): at most one, only for once, from the current date in context; null otherwise, all four for recurring or clock-only tasks. dueDate: a named date\'s next occurrence as YYYY-MM-DD; dueInDays: today 0, tomorrow 1; dueWeekday: a named weekday; dueInMinutes: an offset ("in 2 hours" -> 120).',
