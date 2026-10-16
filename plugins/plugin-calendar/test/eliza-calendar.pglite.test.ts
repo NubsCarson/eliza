@@ -1076,6 +1076,29 @@ describe("built-in Eliza calendar (real PGlite)", { timeout: 30_000 }, () => {
     });
   });
 
+  it("lets a typed target's planner date yield to the only title match when the owner names no day", async () => {
+    const created = await service.createCalendarEventMutation(
+      INTERNAL_URL,
+      originalEvent,
+    );
+    const updated = await runUpdate(
+      "Push Willow Harbor QA to 11 AM UTC for 15 minutes.",
+      {},
+      {
+        startAt: "2026-08-09T11:00:00",
+        endAt: "2026-08-09T11:15:00",
+        timeZone: "UTC",
+      },
+      true,
+      "Willow Harbor QA on August 11, 2026",
+    );
+    expect(updated).toMatchObject({
+      id: created.event?.id,
+      startAt: "2026-08-09T11:00:00.000Z",
+      endAt: "2026-08-09T11:15:00.000Z",
+    });
+  });
+
   it("does not write or report success for an empty extracted update", async () => {
     const created = await service.createCalendarEventMutation(
       INTERNAL_URL,

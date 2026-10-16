@@ -2109,9 +2109,7 @@ export function resolveCalendarMutationCandidates(args: {
   titleHint: string | undefined;
   texts: (string | undefined)[];
   timeZone: string;
-  /** The planner supplied a date, as `details.date` or inside a typed `targetKind: "query"` target, so a contradiction only it causes can be told apart from one the user stated. */
-  plannerAuthoredDate?: boolean;
-  /** Target text with the planner's date field excluded by provenance. */
+  /** Target text with the planner's date field excluded by provenance, given only when the planner supplied a date, so a contradiction only it causes can be told apart from one the user stated. */
   nonPlannerDateTexts?: (string | undefined)[];
 }): LifeOpsCalendarEvent[] {
   const titleHint = args.titleHint;
@@ -2166,7 +2164,6 @@ export function resolveCalendarMutationCandidates(args: {
     onDate.length === 0 &&
     byTitle.length === 1 &&
     titleHint?.trim() &&
-    args.plannerAuthoredDate &&
     args.nonPlannerDateTexts
   ) {
     // The only date came from the planner (its `details.date`, or a day it
@@ -2918,6 +2915,32 @@ function mutationTargetTexts(args: {
   return messageNamesSeveralDays
     ? [intent, explicitDate, message]
     : [message, intent, explicitDate];
+}
+
+/**
+ * The target texts without the planner's date, when the planner supplied one
+ * as `details.date` or inside a typed `targetKind: "query"` target; undefined
+ * when every date in the target came from the user.
+ */
+function nonPlannerDateTargetTexts(args: {
+  details: Record<string, unknown> | undefined;
+  currentMessage: string;
+  intent: string;
+  timeZone: string;
+  explicitSourceQuery: string | undefined;
+}): (string | undefined)[] | undefined {
+  if (
+    args.explicitSourceQuery === undefined &&
+    detailString(args.details, "date") === undefined
+  )
+    return undefined;
+  return mutationTargetTexts({
+    details: args.details,
+    currentMessage: args.currentMessage,
+    intent: args.intent,
+    timeZone: args.timeZone,
+    excludePlannerDate: true,
+  });
 }
 
 const PAST_START_GRACE_MS = 5 * 60 * 1000;
@@ -6154,15 +6177,12 @@ const calendarAction: CalendarHandlerAction = {
                   intent,
                   timeZone: planningTimeZone,
                 }),
-            plannerAuthoredDate:
-              explicitSourceQuery !== undefined ||
-              detailString(details, "date") !== undefined,
-            nonPlannerDateTexts: mutationTargetTexts({
+            nonPlannerDateTexts: nonPlannerDateTargetTexts({
               details,
               currentMessage: messageText(message),
               intent,
               timeZone: planningTimeZone,
-              excludePlannerDate: true,
+              explicitSourceQuery,
             }),
             timeZone: planningTimeZone,
           });
@@ -6675,15 +6695,12 @@ const calendarAction: CalendarHandlerAction = {
               intent,
               timeZone: planningTimeZone,
             }),
-            plannerAuthoredDate:
-              explicitSourceQuery !== undefined ||
-              detailString(details, "date") !== undefined,
-            nonPlannerDateTexts: mutationTargetTexts({
+            nonPlannerDateTexts: nonPlannerDateTargetTexts({
               details,
               currentMessage: messageText(message),
               intent,
               timeZone: planningTimeZone,
-              excludePlannerDate: true,
+              explicitSourceQuery,
             }),
             timeZone: planningTimeZone,
           });
