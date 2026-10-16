@@ -552,8 +552,16 @@ export function renderContextObject(
 		renderPrefixTool(rendered, tool);
 	}
 
+	// After a provider rejected the complete input at its context limit, a
+	// provider that declares a lossless retrieval form renders that form.
+	const overflow = context.metadata?.providerOverflow === true;
 	for (const event of context.events ?? []) {
-		renderEvent(rendered, event);
+		renderEvent(
+			rendered,
+			overflow && isProviderEvent(event) && event.overflowText
+				? { ...event, text: event.overflowText }
+				: event,
+		);
 	}
 
 	return rendered;

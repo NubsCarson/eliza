@@ -31,6 +31,7 @@ export function asProviderRecord(value: unknown):
   | {
       text?: unknown;
       discoveryText?: unknown;
+      overflowText?: unknown;
       reviewableSources?: ProviderResult["reviewableSources"];
       providerName?: unknown;
       data?: unknown;
@@ -42,6 +43,7 @@ export function asProviderRecord(value: unknown):
   return value as {
     text?: unknown;
     discoveryText?: unknown;
+    overflowText?: unknown;
     reviewableSources?: ProviderResult["reviewableSources"];
     providerName?: unknown;
     data?: unknown;
@@ -794,6 +796,9 @@ export function appendStateProviderEvents(
       ...(originals ? { data: { originalMessages: originals } } : {}),
       ...(typeof provider.discoveryText === "string"
         ? { discoveryText: provider.discoveryText }
+        : {}),
+      ...(typeof provider.overflowText === "string"
+        ? { overflowText: provider.overflowText }
         : {}),
       reviewableSources: provider.reviewableSources,
       cacheStable: cacheStableByName.get(resolvedName.toUpperCase()),

@@ -461,6 +461,9 @@ export class ProviderStateComposer {
 				discoveryText: freshResult.discoveryText
 					? this.runtime.redactSecrets(freshResult.discoveryText)
 					: freshResult.discoveryText,
+				overflowText: freshResult.overflowText
+					? this.runtime.redactSecrets(freshResult.overflowText)
+					: freshResult.overflowText,
 				values:
 					freshResult.values && typeof freshResult.values === "object"
 						? Object.fromEntries(

@@ -85,6 +85,12 @@ export interface ContextProviderEvent extends ContextEventBase {
 	text?: string;
 	/** Provider-owned index; the complete text stays in the original context. */
 	discoveryText?: string;
+	/**
+	 * The provider's `ProviderResult.overflowText`: rendered in place of `text`
+	 * once the context carries `metadata.providerOverflow` (set after the model
+	 * rejected the complete input at its context limit).
+	 */
+	overflowText?: string;
 	values?: Record<string, JsonValue | undefined>;
 	data?: Record<string, unknown>;
 	/**

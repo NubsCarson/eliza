@@ -5010,18 +5010,14 @@ function providerContextOverflowFailure(
  * boundary answer honestly ("that needed more context — want a smaller
  * range?") instead of surfacing a raw provider 400 or falsifying history.
  *
- * COMPOSITION with the pre-emptive input budget (model-input-budget.ts +
- * `ProviderResult.overflowText` in services/message.ts): that mechanism is
- * estimation-driven and runs BEFORE dispatch — when the utf8-upper-bound
- * estimate crosses the dispatch threshold, Stage-1 composition swaps provider
- * blocks for their explicitly declared lossless `overflowText` retrieval
- * forms, and `buildModelInputBudget` stamps diagnostics into providerOptions.
- * It never rewrites tool results. This boundary is rejection-driven and runs
- * AT dispatch: the provider's actual length rejection is ground truth for
- * what the estimator missed (tool results land after provider composition and
- * estimation is heuristic). It preserves every projection and terminates the
- * turn with a typed error. Ordered stages: the estimator lowers the odds of
- * hitting this boundary; this boundary is the integrity-preserving backstop.
+ * One lossless substitution comes first. Estimates never rewrite model input
+ * (model-input-budget.ts), so the provider's actual length rejection is the
+ * only trigger: when the context holds a provider that declares
+ * `ProviderResult.overflowText` (a complete retrieval form of its bodies),
+ * the context is marked `providerOverflow` and dispatched once more, and every
+ * later render of it shows those providers in their retrieval form. Tool
+ * results are never rewritten. A rejection with nothing left to substitute is
+ * terminal with the typed error.
  */
 async function callPlanner(
   params: Parameters<typeof dispatchPlannerModelCall>[0],
@@ -5150,6 +5146,35 @@ async function callPlanner(
     // error-policy:J2 only a structurally classified provider length rejection
     // is translated; every other failure propagates intact.
     if (!isProviderContextOverflowError(error)) throw error;
+    const original = params.trajectory.modelBaseContext ?? params.context;
+    const substitutable = original.events.filter(
+      (event): event is ContextProviderEvent =>
+        event.type === "provider" &&
+        Boolean((event as ContextProviderEvent).overflowText?.trim()),
+    );
+    if (
+      original.metadata?.providerOverflow !== true &&
+      substitutable.length > 0
+    ) {
+      params.runtime.logger?.warn?.(
+        {
+          src: "planner-loop",
+          iteration: params.iteration,
+          providers: substitutable.map((event) => event.name),
+        },
+        "Planner input exceeded the model's context limit; dispatching once more with the providers' declared retrieval forms",
+      );
+      const marked = (context: ContextObject): ContextObject => ({
+        ...context,
+        metadata: { ...context.metadata, providerOverflow: true },
+      });
+      params.trajectory.modelBaseContext = marked(original);
+      params.trajectory.context = marked(params.trajectory.context);
+      return await callPlanner({
+        ...params,
+        context: params.trajectory.context,
+      });
+    }
     throw providerContextOverflowFailure(error, {
       iteration: params.iteration,
       recovery: "typed_boundary_terminal",
