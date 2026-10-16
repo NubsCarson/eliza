@@ -1,4 +1,4 @@
-/** Runs the recent-conversations provider against real PGlite for an attested owner DM: under the inline limit every authorized cross-room body is inline; over it, a permitted reader gets a room manifest whose rooms the MEMORY action reads back in full, and without a reader every body stays inline. */
+/** Runs the recent-conversations provider against real PGlite for an attested owner DM: every authorized cross-room body is inline; with a permitted reader the result also declares a room manifest as overflowText, whose rooms the MEMORY action reads back in full. */
 import { randomUUID } from "node:crypto";
 import {
   attestDeliveryAudienceFromCanonicalRoom,
@@ -10,10 +10,7 @@ import {
 import { memoryAction } from "@elizaos/plugin-assistant";
 import { createTestRuntime } from "@elizaos/testing/runtime";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import {
-  MAX_INLINE_CHARS,
-  recentConversationsProvider,
-} from "../src/providers/recent-conversations.ts";
+import { recentConversationsProvider } from "../src/providers/recent-conversations.ts";
 
 const OWNER_ID = randomUUID() as UUID;
 const WORLD_ID = randomUUID() as UUID;
@@ -113,57 +110,25 @@ it("inlines every authorized cross-room body without a recall action", async () 
   expect(result.values?.recentConversationCount).toBe(BODIES.length);
 }, 60_000);
 
-it("keeps every body inline and only adds a room index when a recall action exists", async () => {
-  const result = await withMemoryAction(async () =>
-    recentConversationsProvider.get(
-      fixture.runtime,
-      await currentTurn(),
-      emptyState,
-    ),
-  );
-  for (const body of BODIES) expect(result.text).toContain(body);
-  expect(result.text).toContain(`roomId=${OTHER_ROOM}`);
-  expect(result.overflowText).toBeUndefined();
-  expect(result.values?.recentConversationCount).toBe(BODIES.length);
-}, 60_000);
-
-it("replaces the oversize history atomically with a complete room manifest that the recall action reads back", async () => {
-  await fixture.runtime.createMemory(
-    {
-      id: randomUUID() as UUID,
-      entityId: OWNER_ID,
-      agentId: fixture.runtime.agentId,
-      roomId: OTHER_ROOM,
-      content: { text: "x".repeat(MAX_INLINE_CHARS + 1), source: "telegram" },
-      createdAt: Date.now() - 30_000,
-    },
-    "messages",
-  );
+it("keeps every body inline and declares a room manifest that the recall action reads back", async () => {
   const message = await currentTurn();
-
-  // Without a permitted reader the oversize history stays complete inline.
-  const inline = await recentConversationsProvider.get(
-    fixture.runtime,
-    message,
-    emptyState,
-  );
-  for (const body of BODIES) expect(inline.text).toContain(body);
-  expect(inline.overflowText).toBeUndefined();
-
   await withMemoryAction(async () => {
     const result = await recentConversationsProvider.get(
       fixture.runtime,
       message,
       emptyState,
     );
-    const text = result.text ?? "";
-    // All-or-none: no seeded body, no partial transcript.
-    for (const body of BODIES) expect(text).not.toContain(body);
-    expect(text).toContain(
-      `roomId=${OTHER_ROOM} messages=${BODIES.length + 1}`,
+    for (const body of BODIES) expect(result.text).toContain(body);
+    expect(result.text).toContain(`roomId=${OTHER_ROOM}`);
+    expect(result.values?.recentConversationCount).toBe(BODIES.length);
+
+    // The manifest is complete and body-free: no seeded body, no partial
+    // transcript, every room with its exact count.
+    const manifest = result.overflowText ?? "";
+    for (const body of BODIES) expect(manifest).not.toContain(body);
+    expect(manifest).toContain(
+      `roomId=${OTHER_ROOM} messages=${BODIES.length}`,
     );
-    expect(result.overflowText).toBeUndefined();
-    expect(result.values?.recentConversationCount).toBe(BODIES.length + 1);
 
     // The manifest's read contract, executed as written, returns every body.
     const read = await memoryAction.handler(

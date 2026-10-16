@@ -3,14 +3,14 @@
  * with a room index for exact storage-backed reads when a permitted
  * memory-read action exists. Current dialogue stays in RECENT_MESSAGES;
  * relevant-conversations independently recalls matching historical evidence.
- * The provider renders one of two complete representations and never a
- * shortened or partial body set: every authorized body inline, or — only when
- * that rendering exceeds the inline limit AND a permitted memory-read action
- * can page every stored body back — a body-free room manifest naming each
- * room, its message count and the exact read contract. Without such an action
- * the bodies stay inline and a genuine model input boundary rejects
- * explicitly. Automation/page rooms are excluded and owner-private disclosure
- * is checked before identity expansion or history reads.
+ * No authorized body is replaced by the index, shortened or dropped under an
+ * estimated budget. When a permitted memory-read action can page every stored
+ * body back, the result also declares `overflowText`: a body-free room
+ * manifest with each room's message count and the exact read contract, which
+ * the planner renders instead only after the model rejected the complete
+ * input at its context limit. Automation/page rooms are excluded and
+ * owner-private disclosure is checked before identity expansion or history
+ * reads.
  */
 import {
   actionGateRejection,
@@ -59,15 +59,12 @@ function attachmentPromptSummary(attachments: readonly Media[]): string {
     .join(" ");
 }
 
-/** Largest cross-room history rendered inline; above it a permitted reader gets the room manifest. */
-export const MAX_INLINE_CHARS = 96_000;
-
 export const recentConversationsProvider: Provider = {
   name: "recent-conversations",
   description:
-    "Complete authorized cross-platform conversation history, or a complete room manifest with an exact read contract when the history exceeds the inline limit.",
+    "Complete authorized cross-platform conversation history with a room index for storage-backed recall.",
   descriptionCompressed:
-    "authorized cross platform conversation history room index manifest stored recall",
+    "authorized cross platform conversation history room index stored recall",
   dynamic: true,
   // Cross-room originals load for selected recall contexts; current-room
   // dialogue remains available independently through RECENT_MESSAGES.
@@ -152,9 +149,9 @@ export const recentConversationsProvider: Provider = {
         });
         return rejection === undefined;
       });
-      // Read the complete authorized set: it is either rendered inline in full
-      // or, when oversize and a recall action exists, counted per room for a
-      // body-free manifest. It is never truncated to a partial body set.
+      // Complete authorized bodies are always inline. A recall action adds a
+      // room index for exact reads and a manifest the planner falls back to
+      // when the model rejects the complete input.
       const memories = await runtime.getMemoriesByRoomIds({
         tableName: "messages",
         roomIds,
@@ -240,14 +237,12 @@ export const recentConversationsProvider: Provider = {
           ...rooms.map((room) => `- ${room.label} roomId=${room.id}`),
         );
       }
-      const inlineText = lines.join("\n");
-      let text = inlineText;
       // Without a permitted reader a manifest would leave the bodies
-      // unreachable, so they stay inline at any size. Oversize with a
-      // permitted reader: one atomic body-free manifest. Every authorized room
-      // with stored messages is listed with its exact count, and the read
-      // contract pages each room completely on demand.
-      if (recallCall && inlineText.length > MAX_INLINE_CHARS) {
+      // unreachable, so none is declared. With one, every authorized room with
+      // stored messages is listed with its exact count, and the read contract
+      // pages each room completely on demand.
+      let overflowText: string | undefined;
+      if (recallCall) {
         const stats = new Map<string, { count: number; newest: number }>();
         for (const memory of sorted) {
           const entry = stats.get(memory.roomId) ?? { count: 0, newest: 0 };
@@ -261,8 +256,8 @@ export const recentConversationsProvider: Provider = {
             return entry ? [{ room, entry }] : [];
           })
           .sort((left, right) => right.entry.newest - left.entry.newest);
-        text = [
-          `Stored conversation manifest (bodies not inline: the complete authorized cross-room history is ${inlineText.length} characters, above the ${MAX_INLINE_CHARS}-character inline limit):`,
+        overflowText = [
+          "Stored conversation manifest (bodies not inline: the complete authorized cross-room history did not fit the model's input):",
           `${sorted.length} stored message(s) across ${indexedRooms.length} authorized room(s). Every body remains stored and readable on demand. This is a room index, not a summary or a claim about what was said.`,
           "Use current dialogue and relevant recalled evidence for continuity. If an answer needs history not already present, select the memory context and read it before answering; do not guess or treat this index as empty history.",
           `Read with ${recallCall}, author=any, type=messages and an exact roomId below. query optionally narrows by text; an empty or omitted query reads the whole room. Request a limit and follow nextOffset/snapshot with identical filters until the needed range is complete. Never treat a page as all history.`,
@@ -273,7 +268,8 @@ export const recentConversationsProvider: Provider = {
         ].join("\n");
       }
       return {
-        text,
+        text: lines.join("\n"),
+        ...(overflowText ? { overflowText } : {}),
         values: {
           recentConversationCount: sorted.length,
           recentConversationRoomCount: rooms.length,
