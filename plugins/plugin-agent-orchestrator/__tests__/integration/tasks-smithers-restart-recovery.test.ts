@@ -355,4 +355,67 @@ describe("TASKS Smithers restart recovery", () => {
       });
     }
   }, 60_000);
+
+  it("replies with the task card when create runs without a callback", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tasks-create-no-callback-"));
+    let taskService: OrchestratorTaskService | undefined;
+    try {
+      const persistedAcp: PersistedAcpState = {
+        sessions: new Map(),
+        prompts: [],
+        nextId: 0,
+      };
+      const acp = new RestartableAcp(persistedAcp);
+      const serviceRuntime = runtimeFor(acp, null);
+      const service = new OrchestratorTaskService(serviceRuntime, {
+        store: new OrchestratorTaskStore({
+          stateFile: join(dir, "orchestrator-tasks.json"),
+        }),
+      });
+      taskService = service;
+      serviceRuntime.getService = vi.fn((serviceType: string) =>
+        serviceType === "ORCHESTRATOR_TASK_SERVICE" ? service : acp,
+      ) as never;
+      await service.start();
+
+      const result = await createTaskAction.handler(
+        runtimeFor(acp, service),
+        memory({ text: "implement callback-free work" }),
+        state,
+        {
+          parameters: {
+            action: "create",
+            title: "Callback-free task",
+            goal: "Return one durable result",
+            task: "implement callback-free work",
+            agentType: "codex",
+            workdir: dir,
+            approvalPreset: "readonly",
+            timeout_ms: 30_000,
+          },
+        },
+      );
+      await vi.waitFor(() => expect(persistedAcp.prompts).toHaveLength(1), {
+        timeout: 30_000,
+      });
+
+      const taskId = (await service.listTasks({ includeArchived: true }))[0]
+        ?.id;
+      expect(result?.verifiedUserFacing).toBe(true);
+      expect(findTaskRegions(String(result?.userFacingText))).toEqual([
+        expect.objectContaining({
+          threadId: taskId,
+          title: "Callback-free task",
+        }),
+      ]);
+    } finally {
+      await taskService?.stop();
+      await rm(dir, {
+        recursive: true,
+        force: true,
+        maxRetries: 5,
+        retryDelay: 50,
+      });
+    }
+  }, 60_000);
 });

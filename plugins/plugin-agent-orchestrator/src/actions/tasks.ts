@@ -5256,18 +5256,23 @@ async function settleTasksOperation(args: {
   let canonical = helperEmittedCallback
     ? args.capturedCallbacks.at(-1)
     : undefined;
-  if (!plannerOnly && !canonical && effectString(result.text)) {
-    canonical = { response: { text: effectString(result.text) } };
+  // An op's own user-facing text outranks its `text`, which may brief the
+  // planner instead (create's async-delegation note, control's resumed task
+  // id) and must not become the reply when no single callback carried it.
+  const replyText =
+    effectString(args.result.userFacingText) ?? effectString(args.result.text);
+  if (!plannerOnly && !canonical && replyText) {
+    canonical = { response: { text: replyText } };
   }
   if (
     !plannerOnly &&
     args.capturedCallbacks.length > 1 &&
-    effectString(result.text) !== undefined
+    replyText !== undefined
   ) {
     canonical = {
       response: {
         ...canonical?.response,
-        text: effectString(result.text),
+        text: replyText,
       },
       actionName: canonical?.actionName,
     };
