@@ -225,7 +225,9 @@ export function preservedVerifiedFailure(
   return undefined;
 }
 
-export function hasAcceptedAsyncHandoff(result: ActionResult): boolean {
+export function hasAcceptedAsyncHandoff(
+  result: Pick<ActionResult, "success" | "effectReceipts">,
+): boolean {
   if (result.success !== true) return false;
   return (
     result.effectReceipts?.some(

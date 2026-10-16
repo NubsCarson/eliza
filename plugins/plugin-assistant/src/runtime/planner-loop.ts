@@ -142,6 +142,10 @@ import {
   referenceRepeatedHistory,
 } from "../services/message/history-wire.ts";
 import {
+  candidateActionsIncludeAsyncHandoff,
+  hasAcceptedAsyncHandoff,
+} from "../services/message/reply-policy.ts";
+import {
   replyClaimsCompletedSideEffect,
   replyClaimsInProgressWork,
 } from "../services/message/side-effect-claims.ts";
@@ -676,8 +680,22 @@ async function runPlannerLoopIterations(
   // gate on (when real coding tools are exposed) so such a turn is re-prompted
   // into actually acting instead of being accepted as the final answer. A
   // genuinely blocking question still surfaces after the miss budget.
-  const { plan: stageOnePlan, undeliveredDraftText: undeliveredStageOneDraft } =
-    stageOneEventMetadata(plannerContext.events);
+  let stageOnePlan: unknown;
+  let undeliveredStageOneDraft: string | undefined;
+  for (let index = plannerContext.events.length - 1; index >= 0; index--) {
+    const event = plannerContext.events[index];
+    if (
+      event.type === "message_handler" &&
+      event.source === "message-service"
+    ) {
+      stageOnePlan = event.metadata?.plan;
+      const draft = event.metadata?.undeliveredDraft;
+      if (isPlainObject(draft)) {
+        undeliveredStageOneDraft = getNonEmptyString(draft.replyText);
+      }
+      break;
+    }
+  }
   const discoveryWasRequested =
     !codingMode &&
     isPlainObject(stageOnePlan) &&
@@ -8432,66 +8450,6 @@ function hasSuccessfulNonTerminalToolStep(
   );
 }
 
-/** Stage 1's plan and held draft text from its latest message-handler event. */
-function stageOneEventMetadata(events: readonly ContextEvent[]) {
-  let metadata: ContextEvent["metadata"];
-  for (let index = events.length - 1; index >= 0; index--) {
-    const event = events[index];
-    if (
-      event.type === "message_handler" &&
-      event.source === "message-service"
-    ) {
-      metadata = event.metadata;
-      break;
-    }
-  }
-  const draft = metadata?.undeliveredDraft;
-  return {
-    plan: metadata?.plan,
-    undeliveredDraftText: isPlainObject(draft)
-      ? getNonEmptyString(draft.replyText)
-      : undefined,
-  };
-}
-
-/**
- * Stage 1's held acknowledgement when every executed operation is an accepted
- * async handoff: a successful call to an `asyncHandoff` action whose receipts
- * are all applied. The handoff action held the draft until the launch was
- * accepted; its result arrives later as a follow-up. Anything else (a read, a
- * failed or previewed effect or a draft for applied work) returns undefined
- * and keeps the ordinary path.
- */
-function heldAsyncHandoffAck(
-  trajectory: PlannerTrajectory,
-): string | undefined {
-  const work = [...trajectory.archivedSteps, ...trajectory.steps].filter(
-    (step) =>
-      step.toolCall !== undefined &&
-      !isDiscoveryActionName(step.toolCall.name) &&
-      !isTerminalToolCall(step.toolCall),
-  );
-  const accepted = (step: PlannerStep) =>
-    step.result?.success === true &&
-    step.result.asyncHandoff === true &&
-    (step.result.effectReceipts?.length ?? 0) > 0 &&
-    step.result.effectReceipts?.every(
-      (receipt) =>
-        receipt.outcome === "applied" && receipt.commit.id.trim().length > 0,
-    ) === true;
-  if (work.length === 0 || !work.every(accepted)) return undefined;
-  const { plan, undeliveredDraftText } = stageOneEventMetadata(
-    trajectory.context.events ?? [],
-  );
-  if (!isPlainObject(plan) || plan.replyEffectStatus !== "pending")
-    return undefined;
-  const draft = sanitizePlannerMessage(
-    undeliveredDraftText ?? getNonEmptyString(plan.reply),
-  );
-  if (!draft || isUnsafeUserVisibleText(draft)) return undefined;
-  return draft;
-}
-
 /**
  * Tool-turn reply guarantee (post-pass of {@link runPlannerLoop}). A finished
  * turn that executed at least one successful non-terminal tool but carries no
@@ -8558,11 +8516,23 @@ async function ensureToolTurnFinalMessage(
   // and pay for another model call without adding effect evidence.
   if (!unusable) return result;
   if (!hasSuccessfulNonTerminalToolStep(result.trajectory)) return result;
-  // An accepted handoff has nothing more to report this turn. Deliver Stage
-  // 1's held acknowledgement instead of a forced synthesis, a rescue and the
-  // host's reply recovery with its grounding review.
-  const heldAck = heldAsyncHandoffAck(result.trajectory);
-  if (heldAck) return { ...result, finalMessage: heldAck };
+  // Accepted async handoffs have nothing more to report this turn; their
+  // results arrive later. The message layer's answerless tool-turn report
+  // delivers Stage 1's acknowledgement for them, so do not synthesize one.
+  if (
+    [...result.trajectory.archivedSteps, ...result.trajectory.steps].every(
+      (step) =>
+        step.toolCall === undefined ||
+        isDiscoveryActionName(step.toolCall.name) ||
+        isTerminalToolCall(step.toolCall) ||
+        (step.result !== undefined &&
+          hasAcceptedAsyncHandoff(step.result) &&
+          candidateActionsIncludeAsyncHandoff(params.runtime.actions, [
+            step.toolCall.name,
+          ])),
+    )
+  )
+    return { ...result, finalMessage: undefined };
   if (
     params.deferInternalReplyRecoveryToCaller === true &&
     result.evaluator?.decision === "FINISH" &&
@@ -10881,7 +10851,7 @@ function ensureToolCallId(
  */
 export function actionResultToPlannerToolResult(
   result: ActionResult,
-  options: { summary?: string; asyncHandoff?: boolean } = {},
+  options: { summary?: string } = {},
 ): PlannerToolResult {
   const data: Record<string, unknown> = {};
   if (result.data) {
@@ -10920,7 +10890,6 @@ export function actionResultToPlannerToolResult(
   if (options.summary) {
     plannerResult.summary = options.summary;
   }
-  if (options.asyncHandoff === true) plannerResult.asyncHandoff = true;
   return plannerResult;
 }
 

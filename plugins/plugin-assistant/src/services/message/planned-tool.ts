@@ -363,11 +363,7 @@ export async function executeV5PlannedToolCall(
       recorder: args.recorder,
       trajectoryId: args.trajectoryId,
     });
-    const subPlannerResult = subPlannerResultToPlannerToolResult(subResult);
-    // The loop holds tool definitions, not actions: only the executor knows
-    // an async handoff ran.
-    if (action.asyncHandoff === true) subPlannerResult.asyncHandoff = true;
-    return subPlannerResult;
+    return subPlannerResultToPlannerToolResult(subResult);
   }
 
   const dispatchCall = inferred?.toolCall ?? toolCall;
@@ -409,7 +405,6 @@ export async function executeV5PlannedToolCall(
       dispatchCall.params,
       args.runtime,
     ),
-    asyncHandoff: action?.asyncHandoff,
   });
   const parentName = action ? promotedSubactionParent(action) : undefined;
   const parent = parentName

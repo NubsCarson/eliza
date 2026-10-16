@@ -46,6 +46,7 @@ export async function finalizePlannerReply(
     prePatchStageOneReplyIsUngroundedAppliedClaim,
     prePatchStageOneReply,
     earlyReplyText,
+    heldStageOneAck,
     settledPlannerToolResults,
     deliveredVisibleTexts,
     recoveredReply,
@@ -60,6 +61,8 @@ export async function finalizePlannerReply(
     prePatchStageOneReplyIsUngroundedAppliedClaim: boolean;
     prePatchStageOneReply: string | undefined;
     earlyReplyText: string;
+    /** Stage 1's acknowledgement held by the action that owns the early reply. */
+    heldStageOneAck: string;
     settledPlannerToolResults: Array<{
       name: string;
       result: PlannerToolResult;
@@ -201,7 +204,7 @@ export async function finalizePlannerReply(
               deliveredVisibleTexts,
               actionResults,
               actions: args.runtime.actions,
-              stageOneAck,
+              stageOneAck: stageOneAck || heldStageOneAck,
             })
           : "")
       : preservedAnswerFallback;

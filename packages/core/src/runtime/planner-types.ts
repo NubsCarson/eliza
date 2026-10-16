@@ -11,6 +11,7 @@ import type {
 } from "../types/action-failure";
 import type { ActionReplyFailure } from "../types/action-reply";
 import type {
+	Action,
 	ActionResult,
 	CompletionContextSelection,
 	EvaluationResult,
@@ -123,6 +124,8 @@ export type EvaluatorOutput = EvaluationResult & {
 };
 
 export interface PlannerRuntime {
+	/** Registered actions, to resolve an executed tool name to its action. */
+	actions?: readonly Action[];
 	getService?(service: string): unknown;
 	/** Model metadata forwarded to completion evaluation by host facades. */
 	getModelRegistrations?(): ModelRegistrationInfo[];
@@ -283,8 +286,6 @@ export interface PlannerToolResult {
 	modelReplyFallback?: string;
 	/** An explicit false aborts the remaining planner queue, including failed and fire-and-forget results. This differs from the conservative turnComplete fast path. */
 	continueChain?: boolean;
-	/** The action that produced this result is an `asyncHandoff`. */
-	asyncHandoff?: true;
 }
 
 export interface PlannerStep {

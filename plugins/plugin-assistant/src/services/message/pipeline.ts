@@ -1000,10 +1000,21 @@ export async function runV5MessageRuntimeStage1(
             ]);
     }
     const routedResponseHandlerReply = getMessageHandlerReply(messageHandler);
-    let earlyReplyText = actionOwnsResponseHandlerEarlyReply(
+    const actionOwnsEarlyReply = actionOwnsResponseHandlerEarlyReply(
       args.runtime,
       messageHandler,
-    )
+    );
+    // The action that owns the early reply holds Stage 1's acknowledgement of
+    // pending work; the final reply keeps it once the action's async handoff
+    // is accepted (answerlessToolTurnReport).
+    const heldStageOneDraft = sanitizeUserVisibleModelOutput(
+      actionOwnsEarlyReply && prePatchStageOneReplyEffectStatus === "pending"
+        ? (fieldRunResult?.parsed.replyText ?? "")
+        : "",
+    );
+    const heldStageOneAck =
+      heldStageOneDraft.kind === "text" ? heldStageOneDraft.text : "";
+    let earlyReplyText = actionOwnsEarlyReply
       ? ""
       : routedResponseHandlerReply ||
         parsedResponseHandlerReply ||
@@ -1642,6 +1653,7 @@ export async function runV5MessageRuntimeStage1(
       supportsModelAttemptPreparation?: boolean;
     };
     const plannerRuntime: PlannerRuntime = {
+      actions: args.runtime.actions,
       getSetting: (key) => args.runtime.getSetting?.(key) ?? null,
       getModelRegistrations: () => args.runtime.getModelRegistrations?.() ?? [],
       supportsModelAttemptPreparation:
@@ -2730,6 +2742,7 @@ export async function runV5MessageRuntimeStage1(
       prePatchStageOneReplyIsUngroundedAppliedClaim,
       prePatchStageOneReply,
       earlyReplyText,
+      heldStageOneAck,
       settledPlannerToolResults,
       deliveredVisibleTexts,
     });

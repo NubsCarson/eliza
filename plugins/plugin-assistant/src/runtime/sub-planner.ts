@@ -468,7 +468,6 @@ export async function runSubPlanner(
           toolCall.params,
           params.runtime,
         ),
-        asyncHandoff: resolvedChildAction.asyncHandoff,
       });
     },
   });
