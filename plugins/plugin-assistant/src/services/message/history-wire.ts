@@ -19,6 +19,7 @@ const DIALOGUE_LABELS = new Set(["prior_message:user", "prior_message:agent"]);
 const RECEIPT_LABELS = new Set([
   "runtime:historical_effects",
   "runtime:historical_observations",
+  "runtime:historical_web_reads",
   "runtime:historical_navigation",
   "runtime:historical_navigation_scope",
   "runtime:interrupted_turn",

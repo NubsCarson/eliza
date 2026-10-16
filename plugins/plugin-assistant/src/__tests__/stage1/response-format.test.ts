@@ -2167,8 +2167,8 @@ describe("Stage 1 response format", () => {
     // ("I told you X" when it never did, or denying things it did say).
     // The agent's own turns must be visible, clearly role-tagged, while
     // non-dialogue agent artifacts (sub-agent transcripts) stay excluded.
-    // A reply based on a web fetch keeps that URL, so "where did you get
-    // that?" is answered from the record instead of an invented site.
+    // A reply based on a web fetch keeps that URL beside it, so "where did
+    // you get that?" is answered from the record instead of an invented site.
     const priceUrl =
       "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd";
     const lookup = makeRuntime([
@@ -2283,8 +2283,20 @@ describe("Stage 1 response format", () => {
     // The user's turn keeps the user tag; the agent's own reply is present
     // and role-tagged with the character name so recall is grounded.
     expect(userContent).toContain("1gig: whats the btc price");
+    // The reply's dialogue text stays exact; what it read is a separate
+    // record, so a new reply has no note format to copy.
+    const conversation = userContent.slice(
+      userContent.indexOf("# Conversation"),
+    );
+    expect(conversation.split("\n")).toContain(
+      "Test Agent: BTC is around $63,000 right now.",
+    );
+    expect(conversation).not.toContain(priceUrl);
     expect(userContent).toContain(
-      `Test Agent: BTC is around $63,000 right now. [fetched ${priceUrl}]`,
+      `runtime:historical_web_reads:\n{"replySourceEventId":"history:${storedReply?.id}",`,
+    );
+    expect(userContent).toContain(
+      `"webReads":[${JSON.stringify({ url: priceUrl })}]`,
     );
     // Chronological interleave: the agent reply follows the user turn.
     expect(userContent.indexOf("1gig: whats the btc price")).toBeLessThan(

@@ -24,7 +24,6 @@ import {
   visibleHistoryEventIds,
 } from "../../runtime/history-retention.ts";
 import { readContextRequests } from "./context-discovery.ts";
-import { quotableDialogue } from "./dialogue-context.ts";
 import { labelHistorySources } from "./history-wire.ts";
 
 import {
@@ -391,12 +390,7 @@ export function requestedHistory(
     ...bound.sources.flatMap((source, index) =>
       selected.includes(source.id) &&
       source.event.segment.label === "prior_message:agent"
-        ? [
-            {
-              text: quotableDialogue(source.event.segment),
-              beforeSourceIndex: index,
-            },
-          ]
+        ? [{ text: source.event.segment.content, beforeSourceIndex: index }]
         : [],
     ),
   ].filter(({ text }) => /["'“‘`«「]/.test(text));
@@ -443,10 +437,9 @@ function referencedHistorySources(
   const body = (segment: ContextObjectPromptSegment) => {
     const speaker = segment.metadata?.speakerName;
     const prefix = typeof speaker === "string" ? `${speaker}: ` : "";
-    const content = quotableDialogue(segment);
-    return prefix && content.startsWith(prefix)
-      ? content.slice(prefix.length)
-      : content;
+    return prefix && segment.content.startsWith(prefix)
+      ? segment.content.slice(prefix.length)
+      : segment.content;
   };
   const pending = new Set(sourceIds);
   includeLinkedSources(pending, projection.dependencySourceGroups ?? []);
@@ -461,7 +454,7 @@ function referencedHistorySources(
     const stored = reply.event.segment.metadata?.sourceReplyReferences;
     const references =
       readSourceReplyReferences(stored, text) ??
-      readSourceReplyReferences(stored, quotableDialogue(reply.event.segment));
+      readSourceReplyReferences(stored, reply.event.segment.content);
     for (const reference of references?.sources ?? []) {
       const target = byEvent.get(reference.eventId);
       if (
@@ -512,12 +505,12 @@ function quotedHistorySources(
         const earlierQuotes = quotationTexts.filter(
           ({ beforeSourceIndex }) => index < beforeSourceIndex,
         );
-        const content = quotableDialogue(event.segment);
+        const { content, metadata } = event.segment;
         if (
           earlierQuotes.some(({ text }) => quotesCompleteSource(text, content))
         )
           return true;
-        const speaker = event.segment.metadata?.speakerName;
+        const speaker = metadata?.speakerName;
         const prefix = typeof speaker === "string" ? `${speaker}: ` : undefined;
         // A displayed speaker prefix need not be quoted. This only finds
         // a read candidate; load the complete original with its identity.
@@ -745,12 +738,7 @@ export function loadHistoryReferences(
     loadedSourceIds.has(source.id) &&
     !projection.loadedSourceIds.has(source.id) &&
     source.event.segment.label === "prior_message:agent"
-      ? [
-          {
-            text: quotableDialogue(source.event.segment),
-            beforeSourceIndex: index,
-          },
-        ]
+      ? [{ text: source.event.segment.content, beforeSourceIndex: index }]
       : [],
   );
   for (const source of quotedHistorySources(
