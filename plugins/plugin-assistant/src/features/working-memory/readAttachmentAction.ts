@@ -11,6 +11,7 @@ import {
   type HandlerCallback,
   type HandlerOptions,
   type IAgentRuntime,
+  isTranscriptionAvailable,
   logger,
   MediaFetchError,
   type Memory,
@@ -682,7 +683,7 @@ async function transcribeMediaOnDemand(
     const { attachment } = record;
     if (!isMediaAttachment(record) || record.content.trim()) continue;
     if (typeof attachment.url !== "string" || !attachment.url.trim()) continue;
-    if (typeof runtime.getModel(ModelType.TRANSCRIPTION) !== "function") {
+    if (!isTranscriptionAvailable(runtime)) {
       attachment.notProcessed = NO_TRANSCRIPTION_MODEL;
       continue;
     }

@@ -7,6 +7,7 @@ import {
   fetchRemoteMedia,
   getLocalServerUrl,
   isImageDescriptionEnabled,
+  isTranscriptionAvailable,
   MediaFetchError,
   ModelType,
   readResponseWithLimit,
@@ -59,7 +60,7 @@ export class MessageAttachments {
             (attachment.contentType === ContentType.AUDIO ||
               attachment.contentType === ContentType.VIDEO) &&
             !attachment.text &&
-            typeof runtime.getModel(ModelType.TRANSCRIPTION) !== "function"
+            !isTranscriptionAvailable(runtime)
           ) {
             Object.assign(
               processedAttachment,

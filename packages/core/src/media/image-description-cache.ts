@@ -22,6 +22,10 @@ export function isImageDescriptionEnabled(runtime: IAgentRuntime): boolean {
 		typeof runtime.getModel(ModelType.IMAGE_DESCRIPTION) === "function"
 	);
 }
+/** True when a TRANSCRIPTION handler is registered. */
+export function isTranscriptionAvailable(runtime: IAgentRuntime): boolean {
+	return typeof runtime.getModel(ModelType.TRANSCRIPTION) === "function";
+}
 function imageDescriptionCacheKey(
 	runtime: IAgentRuntime,
 	imageUrl: string,

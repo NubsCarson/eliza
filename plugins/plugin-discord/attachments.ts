@@ -13,6 +13,7 @@ import {
 	IMAGE_DESCRIPTION_FAILED_DESCRIPTION,
 	IMAGE_RECOGNITION_UNAVAILABLE_DESCRIPTION,
 	isImageDescriptionEnabled,
+	isTranscriptionAvailable,
 	type Media,
 	ModelType,
 	resolveAttachmentBytes,
@@ -219,8 +220,7 @@ export class AttachmentManager {
 			media = await this.processPlaintextAttachment(attachment);
 		} else if (
 			mimeType.startsWith("audio/") ||
-			(mimeType.startsWith("video/") &&
-				typeof this.runtime.getModel(ModelType.TRANSCRIPTION) === "function")
+			(mimeType.startsWith("video/") && isTranscriptionAvailable(this.runtime))
 		) {
 			media = await this.processAudioVideoAttachment(attachment);
 		} else if (mimeType.startsWith("image/")) {
