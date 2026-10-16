@@ -425,7 +425,6 @@ async function missResult(
         op: action,
         entityId,
         notFound: true,
-        readOnlyOperation: true,
       },
     };
   }

@@ -137,6 +137,13 @@ describe("TODO visible-content addressing — real PGLite (#29690)", () => {
     expect(result.text).toBe(
       '[Todos] not_found: no todo matching "renew gym membership" found for this user',
     );
+    expect(result.data).toEqual({
+      actionName: "TODO",
+      action: "delete",
+      op: "delete",
+      entityId,
+      notFound: true,
+    });
     expect(result.effectReceipts).toBeUndefined();
     expect((await rows(entityId)).map((todo) => todo.id)).toEqual([kept.id]);
   });
