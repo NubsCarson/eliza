@@ -122,20 +122,40 @@ const stringSchema: ActionParameterSchema = { type: "string" };
 // Pacific owner; the runtime applies the owner's zone to offset-less values.
 const LOCAL_WALL_TIME_FORMAT =
   "local wall-clock time formatted YYYY-MM-DDTHH:mm:ss with NO trailing Z and NO UTC offset, paired with the intended IANA timeZone (normally the user's configured timezone); never fabricate a UTC instant";
-// Each field is described once, on one spelling; alias spellings stay
-// declared without text so validation accepts them.
+const CALENDAR_ID_DESCRIPTION =
+  "Optional; omit unless selecting an exact calendarId from a Calendar result. New events use the built-in calendar by default. Never invent a calendar ID or derive one from an event title.";
+const EVENT_ID_DESCRIPTION =
+  "For update_event/delete_event only: the exact externalId from a Calendar result. Omit for create_event. Never invent an event ID or derive it from a title; use query and date to find an existing event when its ID is unknown.";
 const CALENDAR_DETAIL_STRING_DESCRIPTIONS: Partial<
   Record<(typeof CALENDAR_DETAIL_STRING_KEYS)[number], string>
 > = {
   grantId:
     "Exact grantId from a Calendar result for the user-selected connected account. Omit only when using the default built-in Eliza calendar. If the user requests Google or another connected provider, read the Calendar feed to resolve its accounts first; ask which account when more than one matches, before creating an event. Never substitute the built-in calendar for an explicitly requested provider.",
-  calendarId:
-    "Optional; omit unless selecting an exact calendarId from a Calendar result. New events use the built-in calendar by default. Never invent a calendar ID or derive one from an event title.",
+  ...Object.fromEntries(
+    ["calendarId", "calendarid", "calendar_id"].map((key) => [
+      key,
+      CALENDAR_ID_DESCRIPTION,
+    ]),
+  ),
+  ...Object.fromEntries(
+    [
+      "eventId",
+      "eventid",
+      "event_id",
+      "externaleventid",
+      "external_event_id",
+      "googleeventid",
+      "google_event_id",
+    ].map((key) => [key, EVENT_ID_DESCRIPTION]),
+  ),
   description:
     "New description only when the user changes it. For updates, omit unchanged fields; to remove the description explicitly, use clearFields instead of an empty string.",
   location:
     "New location only when the user changes it. For updates, omit unchanged fields; to remove the location explicitly, use clearFields instead of an empty string.",
+  startAt: `Event start as ${LOCAL_WALL_TIME_FORMAT}.`,
   start: `Event start as ${LOCAL_WALL_TIME_FORMAT}.`,
+  endAt:
+    "Event end in the same local wall-clock format as startAt; omit it to use durationMinutes.",
   end: "Event end in the same local wall-clock format as start; omit it to use durationMinutes.",
   timeMin: `Window start as ${LOCAL_WALL_TIME_FORMAT}, or RFC 3339 with an explicit numeric offset.`,
   timeMax:
@@ -150,7 +170,7 @@ const CALENDAR_DETAIL_STRING_DESCRIPTIONS: Partial<
   newTitle:
     "Proposed replacement title for update_event, never a lookup selector; the applied rename is extracted from the user's request. Identify the existing event with query, oldTitle, or eventId.",
   eventId:
-    "For update_event/delete_event only: the exact externalId from a Calendar feed/search result, not the row's composite id; takes precedence over title/query lookup. Never invent it or derive it from a title; when unknown, use query and date.",
+    "Existing provider event ID from the externalId field returned by the calendar feed or search, not the feed row's composite id; takes precedence over title or query lookup for update_event/delete_event.",
 };
 const CALENDAR_DETAIL_BOOLEAN_DESCRIPTIONS: Partial<
   Record<(typeof CALENDAR_DETAIL_BOOLEAN_KEYS)[number], string>
@@ -337,11 +357,16 @@ export const CALENDAR_FEED_DETAILS_PARAMETER_SCHEMA: ActionParameterSchema = {
         "Final included YYYY-MM-DD date for a whole-day range beginning at date. Omit for a single day. Requires date; never combine with timeMin/timeMax or windowDays.",
     },
     ...pickDetailProperties(CALENDAR_READ_DETAIL_KEYS),
-    calendarId: {
-      type: "string",
-      description:
-        "Optional exact calendar ID from a Calendar result. Omit unless restricting to that calendar; never invent an ID or derive it from a title.",
-    },
+    ...Object.fromEntries(
+      ["calendarId", "calendarid", "calendar_id"].map((key) => [
+        key,
+        {
+          type: "string",
+          description:
+            "Optional exact calendar ID from a Calendar result. Omit unless restricting to that calendar; never invent an ID or derive it from a title.",
+        },
+      ]),
+    ),
     timeZone: {
       type: "string",
       description:
