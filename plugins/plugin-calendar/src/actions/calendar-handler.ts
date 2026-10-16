@@ -40,6 +40,7 @@ import {
   ElizaError,
   normalizeEffectReceipt,
   resolveOptimizedPromptForRuntime,
+  selectedActionConversationTexts,
   selectedActionSources,
   unwrapUserMessageText,
   userReferenceLogView,
@@ -4084,19 +4085,11 @@ export function buildCreateEventRequest(
 export function formatCreateEventRecentConversation(
   state: State | undefined,
 ): string {
-  const sources = selectedActionSources(state);
-  if (sources) {
-    // The model reads each source complete: when it was said, by which side,
-    // and its whole text with continuation lines. Identifiers, room and entity
-    // bindings and hashes serve only the code-side authority check.
-    return JSON.stringify(
-      sources.map((source) => ({
-        createdAt: source.createdAt,
-        label: source.segment.label,
-        content: source.segment.content,
-      })),
-    );
-  }
+  // The planner's selection reads as every other extractor reads it: each
+  // source's complete segment text. Identifiers, room and entity bindings and
+  // hashes serve only the code-side authority check.
+  const selectedTexts = selectedActionConversationTexts(state);
+  if (selectedTexts) return selectedTexts.join("\n");
   const selected = state?.values?.selectedActionConversation;
   if (typeof selected === "string") return selected;
   const conversation = state?.values?.recentMessages;

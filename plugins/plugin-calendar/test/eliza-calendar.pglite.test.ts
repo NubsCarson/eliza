@@ -663,22 +663,23 @@ describe("built-in Eliza calendar (real PGlite)", { timeout: 30_000 }, () => {
   });
 
   it("preserves a guest from selected user history after a time-only follow-up", async () => {
+    const prompts: string[] = [];
     const action = createCalendarActionRunner({
       runTextModel: vi.fn(async () => null),
-      runJsonModel: vi.fn(async ({ actionType }) =>
-        actionType === "lifeops.calendar.extract_create_event"
-          ? {
-              rawResponse: "{}",
-              parsed: {
-                grantId: "eliza-calendar",
-                calendarId: "primary",
-                startAt: "2026-09-18T15:00:00-04:00",
-                endAt: "2026-09-18T16:00:00-04:00",
-                timeZone: "America/New_York",
-              },
-            }
-          : null,
-      ),
+      runJsonModel: vi.fn(async ({ actionType, prompt }) => {
+        if (actionType !== "lifeops.calendar.extract_create_event") return null;
+        prompts.push(prompt);
+        return {
+          rawResponse: "{}",
+          parsed: {
+            grantId: "eliza-calendar",
+            calendarId: "primary",
+            startAt: "2026-09-18T15:00:00-04:00",
+            endAt: "2026-09-18T16:00:00-04:00",
+            timeZone: "America/New_York",
+          },
+        };
+      }),
       recentConversationTexts: vi.fn(async () => []),
     });
     const result = await action.handler(
@@ -739,6 +740,14 @@ describe("built-in Eliza calendar (real PGlite)", { timeout: 30_000 }, () => {
     expect(feed.events[0].attendees).toEqual([
       expect.objectContaining({ email: "dana@acme.com" }),
     ]);
+    // The extractor reads the selected source's text, not its identifiers
+    // and room/entity bindings.
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain(
+      "speaker identities):\nCreate a meeting with dana@acme.com.\n",
+    );
+    expect(prompts[0]).not.toContain("history:request");
+    expect(prompts[0]).not.toContain("00000000-0000-0000-0000-000000000103");
   });
 
   it("preserves supplied note content when scheduling extraction rewrites the description", async () => {

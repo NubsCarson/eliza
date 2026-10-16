@@ -61,6 +61,7 @@ export {
 export {
 	recentConversationTexts,
 	recentConversationTextsFromState,
+	selectedActionConversationTexts,
 	selectedActionSources,
 } from "./actions/recent-context";
 export {
