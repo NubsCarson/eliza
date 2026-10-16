@@ -154,10 +154,6 @@ import {
 } from "./subscription-coding-adapters.js";
 import { normalizeTaskAgentAdapter } from "./task-agent-routing.js";
 import {
-  OWNER_REQUESTED_METADATA_KEY,
-  ownerOnlyBackendRefusal,
-} from "./task-policy.js";
-import {
   type AcpCapacity,
   type AcpEventCallback,
   type AcpJsonRpcMessage,
@@ -2000,20 +1996,6 @@ export class AcpService extends Service {
     const agentType =
       normalizeTaskAgentAdapter(opts.agentType ?? this.defaultAgent) ??
       this.defaultAgent;
-    // Every spawn path ends here, and work enters stamped with its owner
-    // provenance, so this is where an owner-only backend fails closed.
-    const ownerOnlyRefusal = await ownerOnlyBackendRefusal(
-      this.runtime,
-      agentType,
-      async () => opts.metadata?.[OWNER_REQUESTED_METADATA_KEY] === true,
-    );
-    if (ownerOnlyRefusal) {
-      throw new ElizaError(ownerOnlyRefusal, {
-        code: "OWNER_ONLY_CODING_BACKEND",
-        context: { agentType },
-        severity: "ephemeral",
-      });
-    }
     const subscriptionExecutionAuthorization =
       subscriptionExecutionAuthorizationFromMetadata(
         opts.subscriptionExecutionAuthorization

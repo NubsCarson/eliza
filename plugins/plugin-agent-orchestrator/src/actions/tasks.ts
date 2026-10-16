@@ -68,12 +68,7 @@ import {
   type ResolvedWorkdirRoute,
   resolveSpawnWorkdir,
 } from "../services/task-agent-routing.js";
-import {
-  isOwnerRequest,
-  OWNER_REQUESTED_METADATA_KEY,
-  ownerOnlyBackendRefusal,
-  requireTaskAgentAccess,
-} from "../services/task-policy.js";
+import { requireTaskAgentAccess } from "../services/task-policy.js";
 import {
   type AgentType,
   createSubscriptionExecutionAuthorization,
@@ -904,13 +899,11 @@ async function runCreateLegacy(
   // > operator pin > planner guess. Per-task `framework:` prefixes (e.g.
   // "claude: do X") still override this per-part in the parseAgentPrefix step
   // below — they are the most explicit per-subtask signal.
-  const ownerRequested = await isOwnerRequest(runtime, message);
   const routedBase = resolveCodingBackendLogged({
     runtime,
     explicit: pickString(params, content, "requestedBackend"),
     tag: pickString(params, content, "taskComplexity"),
     plannerGuess: pickString(params, content, "agentType"),
-    ownerRequested,
   });
   const baseAgentType =
     routedBase?.agentType ??
@@ -920,14 +913,6 @@ async function runCreateLegacy(
         subtaskCount: tasks.length,
       })) ?? "codex",
     );
-  for (const part of tasks) {
-    const refusal = await ownerOnlyBackendRefusal(
-      runtime,
-      parseAgentPrefix(part, baseAgentType).agentType,
-      async () => ownerRequested,
-    );
-    if (refusal) return errorResult("FORBIDDEN", refusal);
-  }
   const explicitWorkdir = pickString(params, content, "workdir");
   const fallbackWorkdir = explicitWorkdir ?? process.cwd();
   const model = pickString(params, content, "model");
@@ -1086,7 +1071,6 @@ async function runCreateLegacy(
           ...(objectValue(extraMetadata.lane)
             ? { waveId: extraMetadata.waveId, lane: extraMetadata.lane }
             : {}),
-          [OWNER_REQUESTED_METADATA_KEY]: ownerRequested,
         },
       });
       threadId = detail?.id ?? null;
@@ -1209,7 +1193,6 @@ async function runCreateLegacy(
           workdirRoute: route,
           keepAliveAfterComplete,
           ...(durableRun ? smithersDurableRunMetadata(durableRun) : {}),
-          [OWNER_REQUESTED_METADATA_KEY]: ownerRequested,
         },
       });
 
@@ -1929,13 +1912,11 @@ async function runSpawnAgent(
     // The pin does not unconditionally override: declared character routing or
     // an explicitly named backend takes precedence over it, while a bare
     // planner guess sits below the pin (it routinely guesses from context tokens).
-    const ownerRequested = await isOwnerRequest(runtime, message);
     const routed = resolveCodingBackendLogged({
       runtime,
       explicit: pickString(params, content, "requestedBackend"),
       tag: pickString(params, content, "taskComplexity"),
       plannerGuess: pickString(params, content, "agentType"),
-      ownerRequested,
     });
     const agentType = (routed?.agentType ??
       (await service.resolveAgentType?.({
@@ -1943,12 +1924,6 @@ async function runSpawnAgent(
         workdir: pickString(params, content, "workdir"),
       })) ??
       "codex") as AgentType;
-    const ownerOnlyRefusal = await ownerOnlyBackendRefusal(
-      runtime,
-      agentType,
-      async () => ownerRequested,
-    );
-    if (ownerOnlyRefusal) return errorResult("FORBIDDEN", ownerOnlyRefusal);
     // Resolve the spawn workdir. A matching `TASK_AGENT_WORKDIR_ROUTES`
     // route outranks the planner-supplied workdir — the planner just
     // guesses a path-shaped string from context, while a route is
@@ -2191,7 +2166,6 @@ async function runSpawnAgent(
         // sub-agent on a failed verification without reconstructing it.
         // SessionInfo itself doesn't carry initialTask; metadata does.
         initialTask: taskWithRouteHints,
-        [OWNER_REQUESTED_METADATA_KEY]: ownerRequested,
       },
     });
 
@@ -2242,7 +2216,6 @@ async function runSpawnAgent(
             metadata: {
               ...(resolvedSpawnSource ? { source: resolvedSpawnSource } : {}),
               spawnPath: "spawn_agent",
-              [OWNER_REQUESTED_METADATA_KEY]: ownerRequested,
             },
           });
           durableTaskId = detail?.id ?? null;
@@ -2380,7 +2353,7 @@ function taskSelectorWithoutSession(
 
 async function runSend(
   runtime: IAgentRuntime,
-  message: Memory,
+  _message: Memory,
   state: State | undefined,
   params: Record<string, unknown>,
   content: Record<string, unknown>,
@@ -2424,14 +2397,6 @@ async function runSend(
         "No active task-agent sessions; spawn an agent first.",
       );
     }
-
-    // Input to an owner-only session is work on that backend.
-    const ownerOnlyRefusal = await ownerOnlyBackendRefusal(
-      runtime,
-      target.session.agentType,
-      () => isOwnerRequest(runtime, message),
-    );
-    if (ownerOnlyRefusal) return errorResult("FORBIDDEN", ownerOnlyRefusal);
 
     if (keys) {
       await service.sendKeysToSession(target.session.id, keys);

@@ -234,7 +234,6 @@ import {
   resolveRouteForWorkdir,
   type WorkdirRouteUrlMapping,
 } from "./task-agent-routing.js";
-import { OWNER_REQUESTED_METADATA_KEY } from "./task-policy.js";
 import {
   TASK_SUPERVISOR_SERVICE_TYPE,
   type TaskSupervisorService,
@@ -5483,8 +5482,6 @@ export class OrchestratorTaskService extends Service {
         source: "independent-verifier",
         keepAliveAfterComplete: false,
         nestingDepth: parentDepth + 1,
-        [OWNER_REQUESTED_METADATA_KEY]:
-          isRecord(meta) && meta[OWNER_REQUESTED_METADATA_KEY] === true,
       },
     });
     const verifierSessionId = spawn.sessionId;
@@ -6356,9 +6353,6 @@ export class OrchestratorTaskService extends Service {
           // Orchestrator sessions outlive their first prompt so follow-ups and
           // validation re-dispatch can reuse them.
           keepAliveAfterComplete: true,
-          // Every session continuing the task carries its owner provenance.
-          [OWNER_REQUESTED_METADATA_KEY]:
-            doc.task.metadata?.[OWNER_REQUESTED_METADATA_KEY] === true,
           // Carried so a child this sub-agent spawns can compute its own depth
           // (parent depth + 1) and the nesting guard above can enforce the cap.
           nestingDepth,
