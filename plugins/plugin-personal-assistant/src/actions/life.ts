@@ -6410,8 +6410,7 @@ async function runLifeOperationHandlerInner(
             if (built && "passedAt" in built) {
               return timePassedRejection({
                 actionName: ownerSurfaceActionName,
-                path:
-                  plannerTimeOfDay === undefined ? undefined : "timeOfDay",
+                path: plannerTimeOfDay === undefined ? undefined : "timeOfDay",
                 passedAt: built.passedAt,
                 timeZone: requestedTimeZone ?? target.definition.timezone,
               });
