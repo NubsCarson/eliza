@@ -60,8 +60,6 @@ export const shouldRespondFieldEvaluator: ResponseHandlerFieldEvaluator<
   name: "shouldRespond",
   description:
     "Respond to addressed conversation and direct follow-ups; apply room policy to ambient/group input. Ignore noise or others' conversation; stop only on explicit disengagement.",
-  descriptionCompressed:
-    "Respond to addressed conversation and direct follow-ups; apply room policy to ambient/group input. Ignore noise or others' conversation; stop only on explicit disengagement.",
   priority: 5,
   schema: {
     type: "string",
@@ -92,8 +90,6 @@ export const shouldRespondFieldEvaluator: ResponseHandlerFieldEvaluator<
 export const contextsFieldEvaluator: ResponseHandlerFieldEvaluator<string[]> = {
   name: "contexts",
   description:
-    "Available context IDs for requested work; simple alone means a complete supplied-evidence answer with no pending runtime work.",
-  descriptionCompressed:
     "Available context IDs for requested work; simple alone means a complete supplied-evidence answer with no pending runtime work.",
   priority: 10,
   schema: {
@@ -152,8 +148,6 @@ export const contextRequestsFieldEvaluator: ResponseHandlerFieldEvaluator<
   name: "contextRequests",
   description:
     "Exact advertised references needed before deciding; prefer READ_CONTEXT. Otherwise request them here with simple context, empty reply and no action candidates. Reads never execute domain work.",
-  descriptionCompressed:
-    "Exact advertised references needed before deciding; prefer READ_CONTEXT. Otherwise request them here with simple context, empty reply and no action candidates. Reads never execute domain work.",
   priority: 14,
   schema: {
     type: "array",
@@ -173,8 +167,6 @@ export const completionContextFieldEvaluator: ResponseHandlerFieldEvaluator<
   name: "completionContext",
   description:
     "Follow the source-selection contract for complete original dialogue, including corrections, constraints and referenced unfinished work; never summarize sources or claim execution.",
-  descriptionCompressed:
-    "Follow the source-selection contract for complete original dialogue, including corrections, constraints and referenced unfinished work; never summarize sources or claim execution.",
   priority: 16,
   schema: COMPLETION_CONTEXT_SCHEMA,
   parse: parseCompletionContextSelection,
@@ -190,8 +182,6 @@ export const candidateActionNamesFieldEvaluator: ResponseHandlerFieldEvaluator<
 > = {
   name: "candidateActionNames",
   description:
-    "Optional exact action-name retrieval hints when known; otherwise empty and the planner discovers operations from contexts and intents. Hints grant neither availability nor permission. Exclude hypothetical, prohibited, cancelled or clarification-dependent effects.",
-  descriptionCompressed:
     "Optional exact action-name retrieval hints when known; otherwise empty and the planner discovers operations from contexts and intents. Hints grant neither availability nor permission. Exclude hypothetical, prohibited, cancelled or clarification-dependent effects.",
   priority: 50,
   schema: {
@@ -261,8 +251,6 @@ export const replyEffectStatusFieldEvaluator: ResponseHandlerFieldEvaluator<Repl
     name: "replyEffectStatus",
     description:
       "Classify current-request work: pending=work executable now, including recording approval, rejection or cancellation of an existing pending request; applied=claims a completed state change, never proof; non_applied=failed, unavailable, preview, awaiting input or declining unstarted work with no persisted decision required; none=no current action decision. Historical recall alone is none.",
-    descriptionCompressed:
-      "Classify current-request work: pending=work executable now, including recording approval, rejection or cancellation of an existing pending request; applied=claims a completed state change, never proof; non_applied=failed, unavailable, preview, awaiting input or declining unstarted work with no persisted decision required; none=no current action decision. Historical recall alone is none.",
     priority: 25,
     schema: {
       type: "string",
@@ -280,8 +268,6 @@ export const replyEffectStatusFieldEvaluator: ResponseHandlerFieldEvaluator<Repl
 export const factsFieldEvaluator: ResponseHandlerFieldEvaluator<string[]> = {
   name: "facts",
   description:
-    "Durable assertions newly stated by the user in this message only; exclude recalled answers, transient state and facts owned by explicit memory mutations. Preserve fictional framing; empty when none.",
-  descriptionCompressed:
     "Durable assertions newly stated by the user in this message only; exclude recalled answers, transient state and facts owned by explicit memory mutations. Preserve fictional framing; empty when none.",
   priority: 80,
   schema: {
@@ -345,8 +331,6 @@ export const relationshipsFieldEvaluator: ResponseHandlerFieldEvaluator<
 > = {
   name: "relationships",
   description:
-    "New user-stated subject/predicate/object relationships; snake_case predicate, empty when none. Exclude relationships owned by explicit memory mutations.",
-  descriptionCompressed:
     "New user-stated subject/predicate/object relationships; snake_case predicate, empty when none. Exclude relationships owned by explicit memory mutations.",
   priority: 85,
   schema: relationshipsSchema,
@@ -412,8 +396,6 @@ export const topicsFieldEvaluator: ResponseHandlerFieldEvaluator<string[]> = {
     ].some((type) => type === message.content.channelType),
   description:
     "Short lowercase topic labels for group/social discussion; empty when none.",
-  descriptionCompressed:
-    "Short lowercase topic labels for group/social discussion; empty when none.",
   priority: 88,
   schema: {
     type: "array",
@@ -436,8 +418,6 @@ export const addressedToFieldEvaluator: ResponseHandlerFieldEvaluator<
   name: "addressedTo",
   description:
     "Entity UUIDs (preferred) or participant names addressed by this message. Drives addressed-to graph. Empty when broadcast/unsure.",
-  descriptionCompressed:
-    "Entity UUIDs/names this message addresses; empty when broadcast/unsure.",
   priority: 90,
   schema: {
     type: "array",
@@ -478,8 +458,6 @@ export const emotionFieldEvaluator: ResponseHandlerFieldEvaluator<ExpressiveEmot
     name: "emotion",
     description:
       "Current user emotion from this turn's text/transcript metadata only, never prior turns. One tag: none/happy/sad/angry/nervous/calm/excited/whisper; default none for ambiguous/no strong cue. Assistant emotion instead uses inline [happy]/[sad]/[excited] replyText tags when TTS supports.",
-    descriptionCompressed:
-      "User emotion tag this turn; none when ambiguous/no strong cue.",
     priority: 95,
     schema: {
       type: "string",
