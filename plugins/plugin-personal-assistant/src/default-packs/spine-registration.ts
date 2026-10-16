@@ -144,6 +144,12 @@ export function toSpineTaskInput(
                     record.contextRequest.includeEventPayload,
                 }
               : {}),
+            ...(record.contextRequest.includeOwnerConversation !== undefined
+              ? {
+                  includeOwnerConversation:
+                    record.contextRequest.includeOwnerConversation,
+                }
+              : {}),
           },
         }
       : {}),

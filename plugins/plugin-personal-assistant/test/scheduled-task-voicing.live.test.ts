@@ -123,6 +123,10 @@ await describeLive(
           preferredName: "Sam",
           timezone: "America/Los_Angeles",
         },
+        recentConversation: [
+          "Owner: I have a packed day, so keep nudges short.",
+          "Assistant: Got it — brief and low pressure.",
+        ],
       };
       const gmBody = await renderBody(
         runtime,

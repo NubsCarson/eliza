@@ -105,6 +105,7 @@ export interface ScheduledTaskContextRequest {
     lookbackHours?: number;
   };
   includeEventPayload?: boolean;
+  includeOwnerConversation?: boolean;
 }
 
 /**

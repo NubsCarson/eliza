@@ -4,7 +4,13 @@
  * spine receives only the typed, minimal result and never imports LifeOps.
  */
 
-import { ElizaError, type IAgentRuntime } from "@elizaos/core";
+import {
+  ElizaError,
+  type IAgentRuntime,
+  type Memory,
+  resolveOwnerEntityId,
+  toWellFormedUnicode,
+} from "@elizaos/core";
 import { resolveKnowledgeGraphService } from "@elizaos/plugin-relationships";
 import {
   normalizeScheduledEventPayload,
@@ -18,6 +24,7 @@ import {
   resolveOwnerFactStore,
 } from "../owner/fact-store.js";
 import { readActivityProfile } from "./activity-gates.js";
+import { readScheduledTaskChatDeliveryBinding } from "./delivery-binding.js";
 
 const CONTEXT_ID_LIMIT = 100;
 const CONTEXT_LOOKBACK_HOURS_LIMIT = 24 * 365;
@@ -76,14 +83,108 @@ function assertContextRequestWithinLimits(
   }
 }
 
-/** Resolve requested data plus the owner's activity pacing. */
+async function resolveRecentConversation(
+  runtime: IAgentRuntime,
+  record: ScheduledTaskDispatchRecord,
+): Promise<string[] | undefined> {
+  if (
+    !record.ownerVisible ||
+    typeof runtime.getMemoriesByRoomIds !== "function"
+  ) {
+    return undefined;
+  }
+  try {
+    const binding = readScheduledTaskChatDeliveryBinding(record.metadata);
+    let roomIds: string[];
+    let ownerEntityId: string;
+    let agentEntityId: string;
+    if (binding) {
+      roomIds = [binding.roomId];
+      ownerEntityId = binding.audience.ownerEntityId;
+      agentEntityId = binding.audience.agentEntityId;
+    } else {
+      if (
+        typeof runtime.getRoomsForParticipants !== "function" ||
+        typeof runtime.getParticipantsForRoom !== "function"
+      ) {
+        return undefined;
+      }
+      const resolvedOwnerEntityId = await resolveOwnerEntityId(runtime);
+      if (!resolvedOwnerEntityId) return undefined;
+      ownerEntityId = resolvedOwnerEntityId;
+      agentEntityId = String(runtime.agentId);
+      // Adapter semantics are a UNION across supplied participants, not an
+      // intersection. Start from owner rooms, then retain only exact two-party
+      // owner/agent rooms so group or unrelated agent rooms cannot bleed into
+      // an owner-only scheduled message.
+      const candidateRoomIds = await runtime.getRoomsForParticipants([
+        ownerEntityId as never,
+      ]);
+      const directRoomIds = await Promise.all(
+        candidateRoomIds.map(async (roomId) => {
+          const participants = await runtime.getParticipantsForRoom(roomId);
+          const participantIds = new Set(participants.map(String));
+          return participantIds.size === 2 &&
+            participantIds.has(ownerEntityId) &&
+            participantIds.has(agentEntityId)
+            ? String(roomId)
+            : null;
+        }),
+      );
+      roomIds = directRoomIds.filter(
+        (roomId): roomId is string => roomId !== null,
+      );
+    }
+    if (roomIds.length === 0) return undefined;
+    const memories = await runtime.getMemoriesByRoomIds({
+      tableName: "messages",
+      roomIds: roomIds as never[],
+    });
+    const lines = memories
+      .slice()
+      .sort(
+        (left: Memory, right: Memory) =>
+          Number(left.createdAt ?? 0) - Number(right.createdAt ?? 0),
+      )
+      .map((memory: Memory) => {
+        const entityId = String(memory.entityId);
+        if (entityId !== ownerEntityId && entityId !== agentEntityId) {
+          return null;
+        }
+        const text =
+          typeof memory.content.text === "string"
+            ? memory.content.text.trim()
+            : "";
+        if (!text) return null;
+        const speaker = entityId === agentEntityId ? "Assistant" : "Owner";
+        return toWellFormedUnicode(`${speaker}: ${text}`);
+      })
+      .filter((line: string | null): line is string => line !== null);
+    return lines.length > 0 ? lines : undefined;
+  } catch (error) {
+    // error-policy:J4 recent conversation is optional tone context; requested
+    // facts still resolve and the dispatch remains visibly usable without it.
+    runtime.reportError("lifeops:scheduled-task:conversation-context", error, {
+      taskId: record.taskId,
+    });
+    return undefined;
+  }
+}
+
+/** Resolve requested data, the owner conversation when requested, and activity pacing. */
 export async function resolveScheduledTaskDispatchContext(
   runtime: IAgentRuntime,
   record: ScheduledTaskDispatchRecord,
 ): Promise<ScheduledTaskResolvedContext | undefined> {
   const request = record.contextRequest;
   assertContextRequestWithinLimits(record);
-  const resolved: ScheduledTaskResolvedContext = {};
+  const recentConversation =
+    request?.includeOwnerConversation === true
+      ? await resolveRecentConversation(runtime, record)
+      : undefined;
+  const resolved: ScheduledTaskResolvedContext = {
+    ...(recentConversation ? { recentConversation } : {}),
+  };
 
   if (typeof runtime.getTasks === "function") {
     try {

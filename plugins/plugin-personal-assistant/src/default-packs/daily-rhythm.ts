@@ -110,6 +110,7 @@ const checkinFollowupDefinition: FollowUpTaskDefinition = {
   contextRequest: {
     includeOwnerFacts: ["preferredName"],
     includeRecentTaskStates: { kind: "checkin", lookbackHours: 24 },
+    includeOwnerConversation: true,
   },
   // The parent's `pipeline.onSkip` fires this 30 minutes after the parent skips.
   trigger: { kind: "manual" },
@@ -142,6 +143,7 @@ const checkinDefinition: CheckInTaskDefinition = {
   contextRequest: {
     includeOwnerFacts: ["preferredName", "morningWindow", "timezone"],
     includeRecentTaskStates: { kind: "checkin", lookbackHours: 48 },
+    includeOwnerConversation: true,
   },
   // 30 minutes after wake.confirmed.
   trigger: {

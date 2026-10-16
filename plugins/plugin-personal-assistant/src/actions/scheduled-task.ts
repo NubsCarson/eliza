@@ -2070,7 +2070,7 @@ export const scheduledTaskAction: Action & {
     {
       name: "contextRequest",
       description:
-        "create-only: contextRequest facts/entities/relationships/recent task states/event payload.",
+        "create-only: contextRequest facts/entities/relationships/recent task states/event payload/owner conversation.",
       schema: { type: "object" as const, additionalProperties: true },
     },
     {

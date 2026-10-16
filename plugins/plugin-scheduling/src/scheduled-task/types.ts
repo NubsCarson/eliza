@@ -84,6 +84,8 @@ export interface ScheduledTaskContextRequest {
     lookbackHours?: number;
   };
   includeEventPayload?: boolean;
+  /** The owner's complete direct-chat history with the agent, for a message that continues that conversation. */
+  includeOwnerConversation?: boolean;
 }
 /**
  * Push-fired kinds (never wall-clock due; `isScheduledTaskDue` reports them
@@ -245,6 +247,7 @@ export interface ScheduledTaskResolvedContext {
     minutesSinceLastSeen?: number;
     lastSeenPlatform?: string;
   };
+  recentConversation?: string[];
 }
 export type ScheduledTaskMetadata = Record<string, unknown>;
 export interface ScheduledTaskPipeline {

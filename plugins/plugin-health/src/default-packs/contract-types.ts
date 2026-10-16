@@ -119,6 +119,7 @@ export interface ScheduledTask {
       lookbackHours?: number;
     };
     includeEventPayload?: boolean;
+    includeOwnerConversation?: boolean;
   };
   trigger: ScheduledTaskTrigger;
   priority: ScheduledTaskPriority;

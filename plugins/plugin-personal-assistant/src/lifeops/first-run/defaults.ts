@@ -220,6 +220,7 @@ export function buildDefaultsPack(
       contextRequest: {
         includeOwnerFacts: ["preferredName", "morningWindow", "timezone"],
         includeRecentTaskStates: { kind: "checkin", lookbackHours: 48 },
+        includeOwnerConversation: true,
       },
       metadata: {
         firstRunPack: "defaults",

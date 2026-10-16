@@ -190,6 +190,7 @@ const scheduledTaskContextRequestSchema = z.object({
     })
     .optional(),
   includeEventPayload: z.boolean().optional(),
+  includeOwnerConversation: z.boolean().optional(),
 });
 
 /**
