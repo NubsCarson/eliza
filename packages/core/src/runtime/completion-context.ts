@@ -212,7 +212,7 @@ export function collectCompletionContextSources(
 	return sources;
 }
 
-function isHistoricalRequestEvidenceEvent(
+function isHistoricalEvidenceEvent(
 	event: ContextEvent,
 ): event is ContextSegmentEvent {
 	if (
@@ -228,7 +228,8 @@ function isHistoricalRequestEvidenceEvent(
 		!Array.isArray(segment) &&
 		"label" in segment &&
 		(segment.label === "runtime:historical_navigation" ||
-			segment.label === "runtime:historical_observations") &&
+			segment.label === "runtime:historical_observations" ||
+			segment.label === "runtime:historical_web_reads") &&
 		"content" in segment &&
 		typeof segment.content === "string" &&
 		"id" in segment &&
@@ -237,8 +238,9 @@ function isHistoricalRequestEvidenceEvent(
 }
 
 /** Historical navigation and owner-declared read observations follow their
- * original requests, never current state or mutation authority.
- * Only known, unambiguous request bindings may follow a history projection.
+ * original requests, never current state or mutation authority; a reply's web
+ * reads follow that reply.
+ * Only known, unambiguous source bindings may follow a history projection.
  * Unknown or malformed records stay inline; originals are never modified. */
 export function selectHistoricalNavigation(
 	context: ContextObject,
@@ -258,24 +260,24 @@ export function selectHistoricalNavigation(
 	return {
 		...context,
 		events: context.events.filter((event) => {
-			if (!isHistoricalRequestEvidenceEvent(event)) return true;
+			if (!isHistoricalEvidenceEvent(event)) return true;
 			try {
 				const receipt: unknown = JSON.parse(event.segment.content);
-				if (
-					!receipt ||
-					typeof receipt !== "object" ||
-					Array.isArray(receipt) ||
-					!("requestSourceEventId" in receipt) ||
-					typeof receipt.requestSourceEventId !== "string" ||
-					!known.has(receipt.requestSourceEventId)
-				)
+				if (!receipt || typeof receipt !== "object" || Array.isArray(receipt))
+					return true;
+				const sourceEventId = (receipt as Record<string, unknown>)[
+					event.segment.label === "runtime:historical_web_reads"
+						? "replySourceEventId"
+						: "requestSourceEventId"
+				];
+				if (typeof sourceEventId !== "string" || !known.has(sourceEventId))
 					return true;
 				if (event.segment.label === "runtime:historical_observations") {
 					// The message-service collector owns exact operation admission. This
 					// boundary independently rejects unsafe or unfamiliar receipt shapes.
 					if (
 						eventIdCounts.get(event.id) !== 1 ||
-						!requests.has(receipt.requestSourceEventId) ||
+						!requests.has(sourceEventId) ||
 						Object.keys(receipt).sort().join(",") !==
 							"observations,requestSourceEventId,scope" ||
 						!("scope" in receipt) ||
@@ -307,7 +309,7 @@ export function selectHistoricalNavigation(
 					)
 						return true;
 				}
-				return includedEventIds.has(receipt.requestSourceEventId);
+				return includedEventIds.has(sourceEventId);
 			} catch {
 				// error-policy:J3 A malformed binding cannot authorize context omission.
 				return true;
@@ -328,9 +330,7 @@ export function completionContextSources(context: ContextObject): {
 			roomId: context.metadata?.roomId,
 			messageId: context.metadata?.messageId,
 			sources: sources.map(({ id, event }) => ({ id, event })),
-			navigationEvidence: context.events.filter(
-				isHistoricalRequestEvidenceEvent,
-			),
+			navigationEvidence: context.events.filter(isHistoricalEvidenceEvent),
 		}),
 		sources,
 	};

@@ -1,5 +1,6 @@
 import {
   completionContextSources,
+  type ContextEvent,
   type IAgentRuntime,
   type Memory,
 } from "@elizaos/core";
@@ -25,22 +26,25 @@ import {
 import { executeV5PlannedToolCall } from "./planned-tool.ts";
 import { renderMessageHandlerModelInput } from "./stage1-input.ts";
 
-function fixture(owner = "owner") {
+function fixture(owner = "owner", evidence: ContextEvent[] = []) {
   const context = {
     id: "turn",
     metadata: { roomId: "room", messageId: "turn" },
-    events: Array.from({ length: 30 }, (_, i) => ({
-      id: `history:${i}`,
-      type: "segment" as const,
-      source: "prior-dialogue",
-      segment: {
+    events: [
+      ...Array.from({ length: 30 }, (_, i) => ({
         id: `history:${i}`,
-        label: i % 2 ? "prior_message:agent" : "prior_message:user",
-        content: `original-${i}: ${i === 0 ? "Never send mail" : "completed unrelated exchange"}`,
-        stable: false,
-        metadata: { roomId: "room", entityId: i % 2 ? "agent" : owner },
-      },
-    })),
+        type: "segment" as const,
+        source: "prior-dialogue",
+        segment: {
+          id: `history:${i}`,
+          label: i % 2 ? "prior_message:agent" : "prior_message:user",
+          content: `original-${i}: ${i === 0 ? "Never send mail" : "completed unrelated exchange"}`,
+          stable: false,
+          metadata: { roomId: "room", entityId: i % 2 ? "agent" : owner },
+        },
+      })),
+      ...evidence,
+    ],
   };
   const scope = { agentId: "agent", roomId: "room" };
   const prepared = prepareHistoryRetention(
@@ -216,6 +220,34 @@ it("keeps non-dialogue committed effects even when an external event ID collides
   const projected = projectBackgroundHistory(full);
   expect(projected.applied).toBe(true);
   expect(projected.context.events).toContain(effect);
+});
+
+it("keeps a reply's web reads only while that reply is visible", () => {
+  const webReads = (reply: number) => ({
+    id: `historical-web-reads:${reply}`,
+    type: "segment" as const,
+    source: "message-service",
+    segment: {
+      id: `historical-web-reads:${reply}`,
+      label: "runtime:historical_web_reads",
+      content: JSON.stringify({
+        replySourceEventId: `history:${reply}`,
+        scope:
+          "Web pages fetched and searches made for that earlier reply. Not part of its text.",
+        webReads: [{ url: `https://example.com/${reply}` }],
+      }),
+      stable: false,
+    },
+  });
+  const deferred = webReads(3);
+  const visible = webReads(29);
+  const { context, history } = fixture("owner", [deferred, visible]);
+  const projected = projectBackgroundHistory(
+    withBackgroundHistory(context, history),
+  );
+  expect(projected.applied).toBe(true);
+  expect(projected.context.events).not.toContain(deferred);
+  expect(projected.context.events).toContain(visible);
 });
 
 it("restores background originals for the evaluator without releasing a premature reply", async () => {
