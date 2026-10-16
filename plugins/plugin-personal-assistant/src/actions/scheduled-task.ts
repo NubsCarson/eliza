@@ -71,6 +71,7 @@ import {
   ScheduledTaskValidationError,
 } from "../lifeops/scheduled-task/index.js";
 import { getScheduledTaskRunner } from "../lifeops/scheduled-task/service.js";
+import { LifeOpsService } from "../lifeops/service.js";
 import {
   latestDeferredLifeDraft,
   readDeferredLifeDraftCache,
@@ -1111,19 +1112,36 @@ async function handleList(
   params: ScheduledTaskParams,
 ): Promise<ActionResult> {
   if (hasHalfSuppliedSubject(params)) return subjectIncompleteResult("list");
-  const tasks = await scope.runner.list(buildFilter(params));
+  const filter = buildFilter(params);
+  const tasks = await scope.runner.list(filter);
   const dueWindow = normalizeDueWindow(params.dueWindow);
   const filtered = dueWindow
     ? await filterByDueWindow(scope, tasks, dueWindow)
     : tasks;
+  // Owner reminders, todos and routines are LifeOps occurrences, a store this
+  // runner does not hold. A due-window read over every kind covers them too,
+  // by the same rule: overdue is due by now, today is due by the day's end.
+  const now = Date.now();
+  const occurrences =
+    dueWindow && !filter.kind && !filter.status && !filter.subject
+      ? (
+          await new LifeOpsService(scope.runtime).listOwnerOccurrencesDueToday(
+            new Date(now),
+          )
+        ).filter(
+          (occurrence) =>
+            dueWindow === "today" ||
+            Date.parse(occurrence.dueAt ?? occurrence.scheduledAt ?? "") <= now,
+        )
+      : [];
   const windowNote = dueWindow ? ` (${dueWindow})` : "";
   return {
     success: true,
-    text: `${filtered.length} scheduled item${filtered.length === 1 ? "" : "s"} match${windowNote}.`,
+    text: `${filtered.length} scheduled item${filtered.length === 1 ? "" : "s"}${dueWindow ? ` and ${occurrences.length} owner LifeOps item${occurrences.length === 1 ? "" : "s"}` : ""} match${windowNote}.`,
     data: {
       subaction: "list",
       tasks: filtered,
-      ...(dueWindow ? { dueWindow } : {}),
+      ...(dueWindow ? { dueWindow, occurrences } : {}),
     },
   };
 }

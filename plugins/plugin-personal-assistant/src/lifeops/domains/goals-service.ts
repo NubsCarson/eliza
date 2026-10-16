@@ -1077,11 +1077,18 @@ export class GoalsDomain {
     return refreshed;
   }
 
-  async getOverview(now = new Date()): Promise<LifeOpsOverview> {
-    const schedule = await this.deps.refreshEffectiveScheduleState({
-      timezone: await resolveOwnerTimeZone(this.ctx.runtime, now),
-      now,
-    });
+  /**
+   * The open occurrences of every active definition the caller can read,
+   * relevant before `horizonIso`, after refreshing each definition's
+   * occurrences; with those definitions by ID.
+   */
+  async listOpenOccurrenceViews(
+    horizonIso: string,
+    now = new Date(),
+  ): Promise<{
+    definitionsById: Map<string, LifeOpsTaskDefinition>;
+    occurrences: LifeOpsOccurrenceView[];
+  }> {
     const definitions = await listCallerDefinitions(
       this.ctx.repository,
       this.ctx,
@@ -1093,14 +1100,26 @@ export class GoalsDomain {
     const definitionsById = new Map(
       definitions.map((definition) => [definition.id, definition]),
     );
-    const horizon = addMinutes(now, OVERVIEW_HORIZON_MINUTES).toISOString();
-    const overviewOccurrences = (
+    const occurrences = (
       await this.ctx.repository.listOccurrenceViewsForOverview(
         this.ctx.agentId(),
-        horizon,
+        horizonIso,
         callerDefinitionScopes(this.ctx),
       )
     ).filter((occurrence) => definitionsById.has(occurrence.definitionId));
+    return { definitionsById, occurrences };
+  }
+
+  async getOverview(now = new Date()): Promise<LifeOpsOverview> {
+    const schedule = await this.deps.refreshEffectiveScheduleState({
+      timezone: await resolveOwnerTimeZone(this.ctx.runtime, now),
+      now,
+    });
+    const { definitionsById, occurrences: overviewOccurrences } =
+      await this.listOpenOccurrenceViews(
+        addMinutes(now, OVERVIEW_HORIZON_MINUTES).toISOString(),
+        now,
+      );
     const reminderPlans = await this.ctx.repository.listReminderPlansForOwners(
       this.ctx.agentId(),
       "definition",

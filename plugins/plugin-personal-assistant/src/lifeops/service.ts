@@ -222,7 +222,11 @@ import type {
 import { LifeOpsServiceBase } from "./service-mixin-core.js";
 import { fail, requireNonEmptyString } from "./service-normalize.js";
 import type { TransactionalDb } from "./sql.js";
-import { getZonedDateParts } from "./time.js";
+import {
+  addDaysToLocalDate,
+  buildUtcDateFromLocalParts,
+  getZonedDateParts,
+} from "./time.js";
 import type {
   FlightBookingExecutionResult,
   PreparedFlightBooking,
@@ -1738,6 +1742,41 @@ export class LifeOpsService extends LifeOpsServiceBase {
 
   async getOverview(now = new Date()): Promise<LifeOpsOverview> {
     return this.goalsDomain.getOverview(now);
+  }
+
+  /**
+   * Open owner occurrences due by the end of the owner's local day, overdue
+   * ones included. Unlike the overview, the list is complete: it is the
+   * LifeOps half of a "due today" read.
+   */
+  async listOwnerOccurrencesDueToday(
+    now = new Date(),
+  ): Promise<LifeOpsOccurrenceView[]> {
+    const timeZone = await resolveOwnerTimeZone(this.runtime, now);
+    const today = getZonedDateParts(now, timeZone);
+    const endOfToday = buildUtcDateFromLocalParts(timeZone, {
+      ...addDaysToLocalDate(
+        { year: today.year, month: today.month, day: today.day },
+        1,
+      ),
+      hour: 0,
+      minute: 0,
+      second: 0,
+    });
+    const { occurrences } = await this.goalsDomain.listOpenOccurrenceViews(
+      endOfToday.toISOString(),
+      now,
+    );
+    return occurrences.filter((occurrence) => {
+      const dueMs = Date.parse(
+        occurrence.dueAt ?? occurrence.scheduledAt ?? "",
+      );
+      return (
+        occurrence.subjectType === "owner" &&
+        Number.isFinite(dueMs) &&
+        dueMs < endOfToday.getTime()
+      );
+    });
   }
 
   /**

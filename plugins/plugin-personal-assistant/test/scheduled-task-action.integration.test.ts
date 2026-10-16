@@ -24,8 +24,14 @@ import {
 } from "@elizaos/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { scheduledTaskAction } from "../src/actions/scheduled-task.ts";
+import { resolveOwnerTimeZone } from "../src/lifeops/owner/fact-store.ts";
 import type { ScheduledTask } from "../src/lifeops/scheduled-task/index.ts";
 import { getScheduledTaskRunner } from "../src/lifeops/scheduled-task/service.ts";
+import { LifeOpsService } from "../src/lifeops/service.ts";
+import {
+  buildUtcDateFromLocalParts,
+  getZonedDateParts,
+} from "../src/lifeops/time.ts";
 import {
   createLifeOpsTestRuntime,
   type RealTestRuntimeResult,
@@ -64,6 +70,7 @@ describe("SCHEDULED_TASK action", () => {
   let runtimeResult: RealTestRuntimeResult | null = null;
 
   afterEach(async () => {
+    vi.useRealTimers();
     if (runtimeResult) {
       await runtimeResult.cleanup();
       runtimeResult = null;
@@ -991,5 +998,60 @@ describe("SCHEDULED_TASK action", () => {
     expect(scopedEntries.every((entry) => entry.taskId === taskIds[0])).toBe(
       true,
     );
+  });
+
+  it("lists the owner's LifeOps reminders in a due-window read", async () => {
+    // No zone reaches 23:59 local at this instant, so the reminder below is
+    // always later today.
+    vi.setSystemTime(new Date("2026-10-15T18:00:00.000Z"));
+    runtimeResult = await createLifeOpsTestRuntime();
+    const { runtime } = runtimeResult;
+    const service = new LifeOpsService(runtime);
+    const ownerId = service.ownerEntityId() as UUID;
+    if (!(await runtime.getEntityById(ownerId))) {
+      await runtime.createEntity({
+        id: ownerId,
+        agentId: runtime.agentId,
+        names: ["List fixture owner"],
+        metadata: {},
+      });
+    }
+    const timeZone = await resolveOwnerTimeZone(runtime, new Date());
+    const now = new Date();
+    const today = getZonedDateParts(now, timeZone);
+    const lastMinute = buildUtcDateFromLocalParts(timeZone, {
+      year: today.year,
+      month: today.month,
+      day: today.day,
+      hour: 23,
+      minute: 59,
+      second: 0,
+    });
+    const reminder = await service.createDefinition({
+      title: "Water the test plant",
+      kind: "habit",
+      timezone: timeZone,
+      priority: 3,
+      cadence: { kind: "once", dueAt: lastMinute.toISOString() },
+      metadata: { ownerSurface: "OWNER_REMINDERS" },
+    });
+    const list = (dueWindow: string) =>
+      scheduledTaskAction.handler?.(
+        runtime,
+        ownerMessage(runtime.agentId, "what reminders do i have for today?"),
+        undefined,
+        { parameters: { subaction: "list", dueWindow } },
+        undefined,
+        [],
+      );
+    const listed = (result: ActionResult | undefined) =>
+      (
+        (result?.data as { occurrences?: { definitionId: string }[] })
+          ?.occurrences ?? []
+      ).map((occurrence) => occurrence.definitionId);
+    const todayList = await list("today");
+    expect(todayList?.success, JSON.stringify(todayList)).toBe(true);
+    expect(listed(todayList)).toEqual([reminder.definition.id]);
+    expect(listed(await list("overdue"))).toEqual([]);
   });
 });
