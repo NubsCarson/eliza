@@ -3,9 +3,8 @@ import { validateSchema } from "@elizaos/core";
 import {
   buildTaskCreatePlan,
   type ExtractedTaskCreatePlan,
-  NATIVE_PROJECTION_GUIDANCE,
+  taskCreatePlanGuidance,
 } from "./extract-task-plan.js";
-import { UNDATED_TODO_EXTRACTION_GUIDANCE } from "./undated-todo-intent.js";
 
 // The native planner and fallback extractor share the same semantic plan.
 // Omitted tool fields normalize to the extractor's unknown (null) values.
@@ -135,25 +134,9 @@ export const TASK_CREATE_PLAN_PARAMETER: ActionParameter = {
   required: false,
   subactions: ["create"],
   requiredForSubactions: ["create"],
-  // Semantics the field names, enums, patterns and required lists above do not
-  // already carry. Every OWNER_* definition tool offers this parameter, so its
-  // weight repeats per turn; restating the schema here only adds tokens.
   description: [
-    "Semantic plan for this definition create from the whole current owner request, any language; recent conversation only resolves short follow-ups. The owner's full request goes in intent, not duplicated in title/details. The umbrella may omit createPlan when context is unavailable.",
-    'mode=create whenever what to track and when are given, even for "preview the plan" or "don\'t save yet": the plan never grants permission to save or confirm a pending draft; the handler applies consent and draft rules. mode=respond (a short clarifying response; omit cadenceKind and every due/time field) only when what or when is missing or the owner says not to guess it; never invent a task or schedule. Omit other unknown fields.',
-    "- requestKind: alarm or reminder only when explicitly requested; otherwise unspecified. title: 2-5 words.",
-    // Required and nullable in the schema. Stated here as well because the
-    // body must stay independent of title, which the field text does not say.
-    "- description: always include it for mode=create. Copy an explicit requested reminder body exactly, independently of the title; use null when no separate alert body was requested. Do not silently reduce an explicit body to the title or put delivery instructions in it.",
-    `- nativeProjection: ${NATIVE_PROJECTION_GUIDANCE}`,
-    '- cadenceKind: once = a single date and/or clock time without a recurrence word; a deadline ("by the 20th", "before Friday") is once on that date, never a reason to ask for a time. weekly = named weekdays; times_per_day = only explicitly named clock times; count_per_day = a count quota without invented clock slots.',
-    UNDATED_TODO_EXTRACTION_GUIDANCE,
-    "- windows: wake up/before work -> morning, lunch -> afternoon, after work/dinner -> evening, before bed -> night. weekdays and dueWeekday: 0=Sun..6=Sat. timeZone: only an IANA zone the owner names.",
-    '- "25 pushups, 3 sets a day": quotaTargetCount 3, quotaUnit "set", perOccurrenceWork "25 pushups". checkInRequested: true only when asked to be nudged about remaining quota progress, false when declined; checkInWindows: windows allowed for those nudges.',
-    "- priority: 1 critical, 2 high, 3 medium, 4-5 low.",
-    '- Due selectors (mode=create): at most one, only for once, from the current date in context; null otherwise, all four for recurring or clock-only tasks. dueDate: a named date\'s next occurrence; dueInDays: today 0, tomorrow 1; dueWeekday: a named weekday; dueInMinutes: an offset ("in 2 hours" -> 120).',
-    '- timeOfDay: the clock time the owner sets for it, as HH:MM 24h, also alongside a due selector ("tomorrow at 10am" -> dueInDays 1, timeOfDay "10:00").',
-    "- multiStep: true when the request covers more than one distinct task or milestone.",
+    "Semantic plan for this definition create. The owner's full request goes in intent, not duplicated in title/details. The umbrella may omit createPlan when context is unavailable. Omit other unknown fields.",
+    taskCreatePlanGuidance(true),
   ].join("\n"),
   schema,
 };

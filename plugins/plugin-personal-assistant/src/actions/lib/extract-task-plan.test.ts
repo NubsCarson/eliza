@@ -12,6 +12,7 @@ import {
   buildTaskCreatePlan,
   extractTaskCreatePlanWithLlm,
 } from "./extract-task-plan.js";
+import { TASK_CREATE_PLAN_PARAMETER } from "./task-create-plan-parameter.js";
 
 describe("buildTaskCreatePlan field normalization", () => {
   it("normalizes cadence casing and window whitespace like the update path", () => {
@@ -114,5 +115,36 @@ describe("extractTaskCreatePlanWithLlm context restore", () => {
       restored.split("Selected: dentist appointment reminder").length - 1,
     ).toBe(1);
     expect(restored).not.toContain("Complete stored conversation and state");
+  });
+});
+
+describe("createPlan field guide", () => {
+  it("gives the extractor and the native tool the same per-field rules", async () => {
+    const useModel = vi.fn().mockResolvedValue(
+      JSON.stringify({
+        mode: "respond",
+        response: "What time?",
+        requestKind: null,
+        title: null,
+      }),
+    );
+    await extractTaskCreatePlanWithLlm({
+      runtime: {
+        character: { name: "Eliza", bio: [] },
+        useModel,
+      } as unknown as IAgentRuntime,
+      intent: "remind me tomorrow at 10am to call mom",
+      state: undefined,
+    });
+
+    const prompt = useModel.mock.calls[0][1].prompt as string;
+    const timeOfDay =
+      '- timeOfDay: the clock time the owner sets for it, as HH:MM 24h, also alongside a due selector ("tomorrow at 10am" -> dueInDays 1, timeOfDay "10:00").';
+    expect(prompt).toContain(timeOfDay);
+    expect(TASK_CREATE_PLAN_PARAMETER.description).toContain(timeOfDay);
+    expect(prompt).toContain("otherwise null. title: 2-5 words.");
+    expect(TASK_CREATE_PLAN_PARAMETER.description).toContain(
+      "otherwise unspecified. title: 2-5 words.",
+    );
   });
 });
