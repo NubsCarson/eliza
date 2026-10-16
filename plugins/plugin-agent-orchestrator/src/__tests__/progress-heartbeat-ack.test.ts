@@ -6,7 +6,8 @@
 
 import type { IAgentRuntime } from "@elizaos/core";
 import { afterEach, expect, it, vi } from "vitest";
-import { registerProgressHook } from "../index.ts";
+import { createAgentOrchestratorPlugin } from "../index.ts";
+import { AcpService } from "../services/acp-service.ts";
 
 type SessionListener = (
   sessionId: string,
@@ -39,6 +40,7 @@ it("posts no heartbeat for a running verify-retry session in ack mode", async ()
       },
     }),
     getSessionOutput: async () => "Recreating the missing index.html",
+    stop: async () => {},
   };
   const sendMessageToTarget = vi.fn();
   const useModel = vi.fn(async () => "Recreating the missing files.");
@@ -47,17 +49,23 @@ it("posts no heartbeat for a running verify-retry session in ack mode", async ()
     logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     getSetting: (key: string) =>
       key === "ACPX_PROGRESS_MODE" ? "ack" : undefined,
-    getService: () => acp,
+    registerEvent: () => {},
+    getServiceLoadPromise: async () => undefined,
+    getService: (type: string) =>
+      type === AcpService.serviceType ? acp : null,
     getRoom: async () => null,
     sendMessageToTarget,
     useModel,
   } as unknown as IAgentRuntime;
-  const dispose = registerProgressHook(runtime);
+  const plugin = createAgentOrchestratorPlugin();
+  await plugin.init?.({}, runtime);
+  await vi.advanceTimersByTimeAsync(0);
 
-  expect(listeners).toHaveLength(1);
+  // The progress hook and the inbox flush each subscribe once.
+  expect(listeners).toHaveLength(2);
   for (const listener of listeners) await listener("retry-1", "ready", {});
   await vi.advanceTimersByTimeAsync(60_000);
-  dispose();
+  await plugin.dispose?.(runtime);
 
   expect(useModel).not.toHaveBeenCalled();
   expect(sendMessageToTarget).not.toHaveBeenCalled();
