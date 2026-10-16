@@ -1,3 +1,5 @@
+import { spawnSync } from "node:child_process";
+
 // Transports git may use for any spawn here. Blocks `ext` (arbitrary command
 // execution), `file` (local repo disclosure) and the `git://` daemon
 // (unauthenticated / MITM-able) while keeping the transports real remotes use.
@@ -5,13 +7,11 @@ const GIT_ALLOWED_PROTOCOLS = "http:https:ssh";
 
 // Highest-precedence config that a helper-writable repository cannot override.
 // Only `-c` outranks repo-local config, so these neutralise a hostile
-// core.fsmonitor (status/diff), core.hooksPath (commit and push hooks),
-// core.sshCommand (a push over ssh still needs ssh itself), and commit and
-// push signing.
+// core.fsmonitor (status/diff), core.hooksPath (commit and push hooks), and
+// commit and push signing.
 const HARDENED_GIT_CONFIG = [
   "core.fsmonitor=false",
   "core.hooksPath=/dev/null",
-  "core.sshCommand=ssh",
   "commit.gpgSign=false",
   "push.gpgSign=false",
 ].flatMap((override) => ["-c", override]);
@@ -24,7 +24,9 @@ const HARDENED_GIT_CONFIG = [
  * that close those vectors, for both async spawn and sync spawnSync/execFileSync
  * call sites, so the policy lives in one place.
  *
- * `-c` overrides outrank repo-local config. GIT_NO_LAZY_FETCH stops git
+ * `-c` overrides outrank repo-local config, and GIT_SSH_COMMAND outranks every
+ * core.sshCommand, so a push over ssh runs the deployment's ssh command and
+ * never the work tree's. GIT_NO_LAZY_FETCH stops git
  * fetching a missing object from a promisor remote the repository names, which
  * would run that remote's transport, credential helper or askpass; the command
  * fails on the missing object instead. Where git is too old to honour it,
@@ -56,8 +58,37 @@ export function hardenedGitSpawn(
       ...(subcommand === "diff" ? ["--no-ext-diff", "--no-textconv"] : []),
       ...rest,
     ],
-    env: hardenedGitEnv(base),
+    env: {
+      ...hardenedGitEnv(base),
+      GIT_SSH_COMMAND: deploymentSshCommand(base),
+    },
   };
+}
+
+/**
+ * The ssh command git would use outside any repository, in git's own order:
+ * GIT_SSH_COMMAND, then core.sshCommand from system, global or command-line
+ * config (never local or worktree), then GIT_SSH, then ssh.
+ */
+function deploymentSshCommand(base: NodeJS.ProcessEnv): string {
+  if (base.GIT_SSH_COMMAND) return base.GIT_SSH_COMMAND;
+  // NUL-separated scope/value pairs, lowest precedence first.
+  const fields =
+    spawnSync(
+      "git",
+      ["config", "--show-scope", "-z", "--get-all", "core.sshCommand"],
+      { env: base, encoding: "utf8", windowsHide: true },
+    ).stdout?.split("\0") ?? [];
+  const configured = fields
+    .filter(
+      (value, index) =>
+        index % 2 === 1 &&
+        value &&
+        ["system", "global", "command"].includes(fields[index - 1]),
+    )
+    .at(-1);
+  if (configured) return configured;
+  return base.GIT_SSH ? `'${base.GIT_SSH.replaceAll("'", "'\\''")}'` : "ssh";
 }
 
 /**

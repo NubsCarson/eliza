@@ -257,6 +257,49 @@ describe("push (real git, bare remote over HTTP)", () => {
     expect(readdirSync(markers)).toEqual(["ssh"]);
   });
 
+  it.each([
+    [
+      "global core.sshCommand",
+      (command: string, config: string) => {
+        writeFileSync(config, `[core]\n\tsshCommand = ${command}\n`);
+        return { GIT_CONFIG_GLOBAL: config };
+      },
+    ],
+    ["GIT_SSH_COMMAND", (command: string) => ({ GIT_SSH_COMMAND: command })],
+  ])(
+    "reaches an ssh remote through the deployment's %s, not the work tree's",
+    async (_choice, deployment) => {
+      const { work } = makeRepoPair();
+      const markers = tempDir("git-ops-markers-");
+      const bin = tempDir("git-ops-bin-");
+      writeFileSync(
+        join(bin, "ssh"),
+        `#!/bin/sh\ntouch ${join(markers, "ssh")}\nexit 1\n`,
+        { mode: 0o755 },
+      );
+      git(
+        work,
+        "config",
+        "core.sshCommand",
+        `touch ${join(markers, "work-tree-command")}; false`,
+      );
+      git(work, "remote", "set-url", "origin", "ssh://host.invalid/repo.git");
+      const env = {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        ...deployment(
+          `touch ${join(markers, "deployment-command")}; false`,
+          join(bin, "gitconfig"),
+        ),
+      };
+
+      await expect(
+        push(work, "main", { setUpstream: true }, noopLog, env),
+      ).rejects.toThrow();
+      expect(readdirSync(markers)).toEqual(["deployment-command"]);
+    },
+  );
+
   it("surfaces a non-fast-forward push rejection instead of swallowing it", async () => {
     const { bare, work } = makeRepoPair();
     // Advance the remote's main from a second clone so `work` is behind.
