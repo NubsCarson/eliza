@@ -2835,18 +2835,6 @@ async function runPlannerLoopIterations(
       };
     }
     if (
-      subPlannerParentAction(plannerContext) !== undefined &&
-      latestResult?.success === false &&
-      latestResult.failureProvenance?.kind === "missing_capability" &&
-      !hasExecutionPrerequisite(latestResult)
-    ) {
-      // A nested planner sees only one umbrella's children. A missing
-      // capability means none of them can do this now and nothing ran, yet
-      // the narrowed surface left the model only those children. Return the
-      // failure unevaluated; the parent judges it with its full tool surface.
-      return { status: "finished", trajectory };
-    }
-    if (
       isDiscoveryActionName(toolCall.name) &&
       !discoveryWasRequested &&
       latestResult?.success === false &&
