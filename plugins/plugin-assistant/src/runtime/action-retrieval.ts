@@ -802,7 +802,6 @@ const OPERATION_TERMS: Readonly<Record<string, readonly string[]>> = {
   // own MOVE operation keeps it, the rest resolve to their update.
   move: ["move"],
   delete: ["delete", "remove", "erase"],
-  cancel: ["cancel"],
   get: ["get", "read", "retrieve"],
   next: ["next", "upcoming"],
   open: ["open", "navigate"],
@@ -855,7 +854,7 @@ const CONTENT_START = new RegExp(
  * A request without the free text of a record it creates. Quoted text is
  * content. So is what follows a colon or an infinitive once the words before
  * it name a creation and nothing else ("save a note: delete old backups",
- * "create a reminder to cancel the gym"). A request that names another
+ * "create a reminder to delete the old photos"). A request that names another
  * operation first, or none yet, keeps its text: "move it to noon" and "I want
  * to delete the note" name theirs after the same words. Callers join separate
  * intents with line breaks.
@@ -905,7 +904,7 @@ export function preferredOperationNames(
   const wanted = namedOperations(request);
   // Words that name no operation before a colon, or before the infinitive of
   // an indefinite object, are an unnamed creation ("jot note: get wiper
-  // blades", "jot down a note to cancel the gym") or a label or lead-in
+  // blades", "jot down a note to delete the old photos") or a label or lead-in
   // ("Reschedule: move the haircut"). What follows is the new record's
   // content or the request itself, so the creation stays offered beside it.
   if (
@@ -937,18 +936,9 @@ export function preferredOperationNames(
       ? names.flatMap((name) => operationRecord(name, ["create"]))
       : [],
   );
-  // Families without a CANCEL operation cancel by deleting ("cancel the
-  // meeting" is CALENDAR_DELETE_EVENT); a family with one cancels without
-  // deleting. One occurrence of a recurring item ("cancel tomorrow's alarm")
-  // is a skip.
-  const cancels = wanted.has("cancel");
-  const cancellable = new Set(
-    cancels ? names.flatMap((name) => operationRecord(name, ["cancel"])) : [],
-  );
   for (const operation of [...wanted]) {
     if (operation === "search") wanted.add("list");
     if (operation === "update") wanted.add("patch");
-    if (operation === "cancel") wanted.add("skip");
     if (operation === "get") {
       wanted.add("read");
       wanted.add("list");
@@ -961,11 +951,7 @@ export function preferredOperationNames(
         tokenizeActionSearchText(name).some((term) => wanted.has(term)) ||
         operationRecord(name, ["update", "patch"]).some((record) =>
           addedTo.has(record),
-        ) ||
-        (cancels &&
-          operationRecord(name, ["delete"]).some(
-            (record) => !cancellable.has(record),
-          )),
+        ),
     ),
   );
 }

@@ -433,11 +433,6 @@ describe("contextual native discovery", () => {
   it.each([
     [
       ["general"],
-      "cancel the stretch reminder",
-      ["OWNER_REMINDERS_CANCEL", "OWNER_REMINDERS_SKIP"],
-    ],
-    [
-      ["general"],
       "move the dentist appointment to noon",
       ["CALENDAR_UPDATE_EVENT"],
     ],
@@ -1318,8 +1313,8 @@ describe("contextual native discovery", () => {
     };
     const selected = retrieveContextualPlannerActions({
       actions: [view, ...(notesPlugin.actions ?? [])],
-      query: "Open Notes and save a note: cancel the gym",
-      intents: ["Open Notes view", "save a note: cancel the gym"],
+      query: "Open Notes and save a note: delete the old photos",
+      intents: ["Open Notes view", "save a note: delete the old photos"],
       contexts: ["general", "notes"],
       selectedActions: [view],
     }).actions;
@@ -1761,25 +1756,7 @@ describe("contextual native discovery", () => {
       ],
       ["CALENDAR_CREATE_EVENT", "CALENDAR_UPDATE_EVENT"],
     ],
-    // A family with its own cancel operation cancels without deleting; the
-    // rest cancel by deleting.
-    [
-      "cancel the stretch reminder",
-      reminderNames,
-      ["OWNER_REMINDERS_CANCEL", "OWNER_REMINDERS_SKIP"],
-    ],
-    [
-      "cancel the stretch reminder",
-      [...reminderNames, ...calendarNames],
-      [
-        "CALENDAR_DELETE_EVENT",
-        "OWNER_REMINDERS_CANCEL",
-        "OWNER_REMINDERS_SKIP",
-      ],
-    ],
     ["delete the stretch reminder", reminderNames, ["OWNER_REMINDERS_DELETE"]],
-    ["cancel the haircut", calendarNames, ["CALENDAR_DELETE_EVENT"]],
-    ["cancel the standup meeting", calendarNames, ["CALENDAR_DELETE_EVENT"]],
     [
       "add a strict rule to my personality: never say 'bet'",
       [
@@ -1797,7 +1774,7 @@ describe("contextual native discovery", () => {
       ["OWNER_REMINDERS_CREATE"],
     ],
     [
-      "can you create a reminder to cancel the gym membership tomorrow",
+      "can you create a reminder to delete the old photos tomorrow",
       reminderNames,
       ["OWNER_REMINDERS_CREATE"],
     ],
@@ -1813,9 +1790,9 @@ describe("contextual native discovery", () => {
     ],
     // A request that names another operation keeps every verb after it.
     [
-      "find the 'move the car' reminder and cancel it",
+      "find the 'move the car' reminder and delete it",
       reminderNames,
-      ["OWNER_REMINDERS_CANCEL", "OWNER_REMINDERS_SKIP"],
+      ["OWNER_REMINDERS_DELETE"],
     ],
     [
       "don't delete the 'cancel gym' reminder, just move it to 5pm",
@@ -1840,7 +1817,7 @@ describe("contextual native discovery", () => {
       ["NOTES_CREATE", "NOTES_GET", "NOTES_LIST"],
     ],
     [
-      "jot down a note to cancel the gym membership",
+      "jot down a note to delete the old photos",
       noteNames,
       ["NOTES_CREATE", "NOTES_DELETE"],
     ],
@@ -1892,7 +1869,7 @@ describe("contextual native discovery", () => {
       ["OWNER_REMINDERS_CREATE"],
     ],
     [
-      "create a reminder to cancel the gym membership tomorrow",
+      "create a reminder to delete the old photos tomorrow",
       "tasks",
       ["OWNER_REMINDERS_CREATE"],
     ],
