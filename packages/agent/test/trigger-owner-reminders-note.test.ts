@@ -1,6 +1,7 @@
 /** TRIGGER's note about the owner's reminder family, judged by the real role and delivery-audience gates. */
 import { randomUUID } from "node:crypto";
 import {
+  _resetActionRolePolicyCacheForTests,
   type Action,
   attestAuthenticatedApiDeliveryAudience,
   attestDeliveryAudienceFromCanonicalRoom,
@@ -12,7 +13,7 @@ import {
   type UUID,
 } from "@elizaos/core";
 import { createTestRuntime } from "@elizaos/testing/runtime";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { triggerAction } from "../src/actions/trigger.ts";
 
 const owner = randomUUID() as UUID;
@@ -169,5 +170,30 @@ it("keeps the reminder wording when OWNER_REMINDERS is not registered", async ()
     );
   } finally {
     runtime.actions.splice(index, 0, ownerReminders);
+  }
+});
+
+it("judges the sender's role by the operator's ACTION_ROLE_POLICY", async () => {
+  // Without a disclosure gate, the role gate alone decides whose family it is.
+  const index = runtime.actions.indexOf(ownerReminders);
+  runtime.actions.splice(index, 1, {
+    ...ownerReminders,
+    disclosureGate: undefined,
+  });
+  vi.stubEnv(
+    "ACTION_ROLE_POLICY",
+    JSON.stringify({ OWNER_REMINDERS: "ADMIN" }),
+  );
+  _resetActionRolePolicyCacheForTests();
+  try {
+    const { list, miss } = await listAndMiss(messageFrom(admin, groupRoomId));
+    for (const text of [list, miss.text]) {
+      expect(text).toContain(OTHER_FAMILIES);
+    }
+    expect(miss.userFacingText).toBeUndefined();
+  } finally {
+    vi.unstubAllEnvs();
+    _resetActionRolePolicyCacheForTests();
+    runtime.actions.splice(index, 1, ownerReminders);
   }
 });

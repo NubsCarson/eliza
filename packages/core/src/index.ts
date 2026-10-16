@@ -188,6 +188,7 @@ export {
 	actionGateFailure,
 	actionGateNeedsCallerRoles,
 	actionGateRejection,
+	actionRoleAllowed,
 	canActionRun,
 	resolveActionCallerRoles,
 	resolveActionExecutionGateFailure,

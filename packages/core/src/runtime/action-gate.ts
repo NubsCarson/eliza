@@ -16,7 +16,7 @@ import {
 	renewExpiredTrustedDeliveryAudience,
 } from "../security/trusted-delivery-audience";
 import type { Action } from "../types/components";
-import type { AgentContext, RoleGate, RoleGateRole } from "../types/contexts";
+import type { AgentContext, RoleGateRole } from "../types/contexts";
 import type { Memory } from "../types/memory";
 import type { IAgentRuntime } from "../types/runtime";
 import { resolveActionRolePolicyRole } from "./action-role-policy";
@@ -94,11 +94,11 @@ export function withActionGatePolicy<T>(
  *
  * 1. the private-action gate (unless `skipPrivateGate`),
  * 2. the non-overridable destination disclosure gate,
- * 3. the operator `ACTION_ROLE_POLICY` override — when set for this action it
- * **replaces** the declared gates and access is decided solely by the
- * policy role,
- * 4. the contextGate (derived from `contextGate ?? {contexts, roleGate}`),
- * 5. the top-level roleGate.
+ * 3. the host's request policy,
+ * 4. the role decision ({@link actionRoleAllowed}) — an operator
+ * `ACTION_ROLE_POLICY` role **replaces** the declared gates, and then access
+ * is decided solely by that role,
+ * 5. the contextGate (derived from `contextGate ?? {contexts, roleGate}`).
  *
  * Returns a human-readable failure reason, or `undefined` when the action is
  * allowed. Every exposure and execution path — planner selection, sub-planner
@@ -137,23 +137,13 @@ export function actionGateRejection(
 	const requestFailure = requestPolicy.getStore()?.(action, ctx);
 	if (requestFailure) return { kind: "context", reason: requestFailure };
 
-	const policyRole = resolveActionRolePolicyRole(action);
-	if (policyRole) {
-		return satisfiesRoleGate(ctx.userRoles, { minRole: policyRole })
-			? undefined
-			: {
-					kind: "role",
-					reason: `Action ${action.name} is not allowed for the current role`,
-				};
-	}
-
-	const contextRoleGate = action.contextGate?.roleGate ?? action.roleGate;
-	if (!satisfiesRoleGate(ctx.userRoles, contextRoleGate)) {
+	if (!actionRoleAllowed(action, ctx.userRoles)) {
 		return {
 			kind: "role",
 			reason: `Action ${action.name} is not allowed for the current role`,
 		};
 	}
+	if (resolveActionRolePolicyRole(action)) return undefined;
 
 	const contextGate = action.contextGate ?? { contexts: action.contexts };
 	if (!satisfiesContextGate(ctx.activeContexts, contextGate, ctx.userRoles)) {
@@ -163,16 +153,26 @@ export function actionGateRejection(
 		};
 	}
 
-	if (
-		!satisfiesRoleGate(ctx.userRoles, action.roleGate as RoleGate | undefined)
-	) {
-		return {
-			kind: "role",
-			reason: `Action ${action.name} is not allowed for the current role`,
-		};
-	}
-
 	return undefined;
+}
+
+/**
+ * The role decision of {@link actionGateRejection}. An operator
+ * `ACTION_ROLE_POLICY` role for the action replaces its declared gates;
+ * otherwise both the context role gate and the top-level role gate apply.
+ */
+export function actionRoleAllowed(
+	action: GateableAction,
+	userRoles: readonly RoleGateRole[] | undefined,
+): boolean {
+	const policyRole = resolveActionRolePolicyRole(action);
+	if (policyRole) return satisfiesRoleGate(userRoles, { minRole: policyRole });
+	return (
+		satisfiesRoleGate(
+			userRoles,
+			action.contextGate?.roleGate ?? action.roleGate,
+		) && satisfiesRoleGate(userRoles, action.roleGate)
+	);
 }
 
 /** Human-readable compatibility form of {@link actionGateRejection}. */

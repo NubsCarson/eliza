@@ -21,6 +21,7 @@ import {
   type Action,
   type ActionExample,
   type ActionResult,
+  actionRoleAllowed,
   type EffectReceipt,
   evaluateOwnerExclusiveDisclosure,
   type HandlerCallback,
@@ -31,7 +32,6 @@ import {
   renewExpiredTrustedDeliveryAudience,
   resolveActionCallerRoles,
   type State,
-  satisfiesRoleGate,
   stringToUuid,
   type Task,
   TRIGGER_SCHEMA_VERSION,
@@ -112,7 +112,7 @@ async function ownerRemindersNote(
     runtime.reportError("TRIGGER.ownerRemindersNote", error);
     return TRIGGER_SCOPE_NOTE;
   }
-  if (!satisfiesRoleGate(roles, ownerReminders.roleGate)) return undefined;
+  if (!actionRoleAllowed(ownerReminders, roles)) return undefined;
   if (ownerReminders.disclosureGate?.require !== "owner_exclusive") {
     return TRIGGER_SCOPE_NOTE;
   }
