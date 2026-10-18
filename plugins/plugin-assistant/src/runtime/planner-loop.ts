@@ -158,7 +158,6 @@ import {
   type SourceReplyRendering,
   transformSourceReplyProse,
 } from "../services/message/source-reply.ts";
-import { correlationContentTerms } from "../text/content-terms.ts";
 import { QUOTED_TEXT } from "../text/quoted-text.ts";
 import {
   declaredIntentsFromContext,
@@ -7100,6 +7099,77 @@ const TARGET_PARAMETER_KEY_PATTERN =
 
 /** One lowercase token (or a boolean/number) is an enum-like descriptor, not a target. */
 const DESCRIPTOR_TOKEN_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
+
+/**
+ * Function words dropped when a malformed call's prose target is matched
+ * against the corrected call. Pronouns are included because the planner
+ * restates first-person content in the third person ("I like my coffee" →
+ * "The user likes their coffee"). A single UPPERCASE letter is kept as an
+ * identifier ("Note A" vs "Note B") while the article "a" and the pronoun
+ * "I" are dropped.
+ */
+const CORRELATION_STOP_WORDS = new Set([
+  "a",
+  "an",
+  "the",
+  "and",
+  "or",
+  "of",
+  "to",
+  "in",
+  "on",
+  "at",
+  "for",
+  "with",
+  "that",
+  "this",
+  "these",
+  "those",
+  "is",
+  "are",
+  "was",
+  "were",
+  "be",
+  "been",
+  "am",
+  "do",
+  "does",
+  "did",
+  "have",
+  "has",
+  "had",
+  "please",
+  "user",
+  "users",
+  "i",
+  "me",
+  "my",
+  "mine",
+  "you",
+  "your",
+  "we",
+  "our",
+  "us",
+  "he",
+  "him",
+  "his",
+  "she",
+  "her",
+  "they",
+  "them",
+  "their",
+  "it",
+  "its",
+]);
+
+function correlationContentTerms(text: string): string[] {
+  return text.split(/[^\p{L}\p{N}]+/u).filter((token) => {
+    if (!token) return false;
+    const lower = token.toLowerCase();
+    if (!CORRELATION_STOP_WORDS.has(lower)) return true;
+    return token.length === 1 && token !== lower && lower !== "i";
+  });
+}
 
 function isSuppliedParameterValue(value: unknown): boolean {
   if (value === undefined || value === null) return false;
