@@ -178,7 +178,7 @@ it("moves an overdue one-off to that time today", async () => {
 });
 
 const PASSED =
-  "09:15 on 2026-10-13 is 647 minutes before the current local time 20:02 on 2026-10-13 (America/Los_Angeles). Nothing was saved.";
+  "Tuesday 2026-10-13 09:15 (America/Los_Angeles) is 647 minutes before the current local time Tuesday 2026-10-13 20:02 (America/Los_Angeles). Nothing was saved.";
 
 it("returns the planner's passed move time as its timeOfDay argument and saves nothing", async () => {
   const car = await seedCar();

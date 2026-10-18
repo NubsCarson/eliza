@@ -108,6 +108,7 @@ import { normalizeExplicitTimeZoneToken } from "../lifeops/time/timezone.js";
 import {
   addDaysToLocalDate,
   buildUtcDateFromLocalParts,
+  describeNowForPrompt,
   getZonedDateParts,
 } from "../lifeops/time.js";
 import {
@@ -127,7 +128,6 @@ import {
   textStatesExplicitSchedule,
 } from "./lib/extract-task-plan.js";
 import {
-  EMPTY_UPDATE_FIELDS,
   type ExtractedUpdateFields,
   extractUpdateFieldsWithLlm,
 } from "./lib/extract-update-fields.js";
@@ -1917,12 +1917,11 @@ type PendingLifeActionResult = Omit<ActionResult, "text" | "userFacingText"> & {
 };
 
 /**
- * A one-off whose requested instant is not after now, from a create or an
- * update. Nothing is saved; the planner, which sees the current local time,
- * re-sends the time or asks the owner.
+ * A one-off whose instant is not after now, from a create or an update:
+ * nothing is saved; the planner, which sees the current local time, re-sends
+ * the time or asks the owner. `path` names the planner argument that carried
+ * the instant; an extractor-read instant has none.
  */
-/** `path` names the planner argument that carried the passed instant; an
- * extractor-read instant has none. */
 function timePassedRejection(args: {
   actionName: string;
   path: string | undefined;
@@ -1930,15 +1929,10 @@ function timePassedRejection(args: {
   timeZone: string;
 }): PendingLifeActionResult {
   const now = new Date();
-  const local = (instant: Date) => {
-    const parts = getZonedDateParts(instant, args.timeZone);
-    const pad = (value: number) => String(value).padStart(2, "0");
-    return `${pad(parts.hour)}:${pad(parts.minute)} on ${parts.year}-${pad(parts.month)}-${pad(parts.day)}`;
-  };
   const minutesBefore = Math.floor(
     (now.getTime() - args.passedAt.getTime()) / 60_000,
   );
-  const message = `${local(args.passedAt)} is ${minutesBefore} minutes before the current local time ${local(now)} (${args.timeZone}). Nothing was saved.`;
+  const message = `${describeNowForPrompt(args.passedAt, args.timeZone)} is ${minutesBefore} minutes before the current local time ${describeNowForPrompt(now, args.timeZone)}. Nothing was saved.`;
   return {
     success: false,
     text: message,
@@ -6358,7 +6352,7 @@ async function runLifeOperationHandlerInner(
         Object.keys(details).every((key) => key === "description");
       // A complete body-only patch must not reinterpret its original creation time.
       if (!descriptionOnlyUpdate && request.cadence == null && intent) {
-        const extractedFields = await extractUpdateFieldsWithLlm({
+        const llmFields = await extractUpdateFieldsWithLlm({
           runtime,
           intent,
           currentTitle: target.definition.title,
@@ -6372,13 +6366,8 @@ async function runLifeOperationHandlerInner(
         // local time it sees, comes before the extractor's reading.
         const plannerTimeOfDay =
           typeof params.timeOfDay === "string" ? params.timeOfDay : undefined;
-        const llmFields =
-          plannerTimeOfDay === undefined
-            ? extractedFields
-            : {
-                ...(extractedFields ?? EMPTY_UPDATE_FIELDS),
-                timeOfDay: plannerTimeOfDay,
-              };
+        if (plannerTimeOfDay !== undefined)
+          llmFields.timeOfDay = plannerTimeOfDay;
         if (llmFields) {
           if (llmFields.title) request.title = llmFields.title;
           if (llmFields.priority) request.priority = llmFields.priority;

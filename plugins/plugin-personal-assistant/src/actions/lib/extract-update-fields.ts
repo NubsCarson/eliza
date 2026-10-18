@@ -53,7 +53,7 @@ export interface ExtractedUpdateFields {
   dueInMinutes: number | null;
 }
 
-export const EMPTY_UPDATE_FIELDS: ExtractedUpdateFields = {
+const EMPTY_UPDATE_FIELDS: ExtractedUpdateFields = {
   title: null,
   cadenceKind: null,
   windows: null,
