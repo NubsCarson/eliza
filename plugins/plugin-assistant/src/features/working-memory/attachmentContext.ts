@@ -7,6 +7,7 @@ import {
   fetchRemoteMedia,
   hashAttachmentIdForLocator,
   type IAgentRuntime,
+  IMAGE_BYTES_UNAVAILABLE_DESCRIPTION,
   type Media,
   MediaFetchError,
   type Memory,
@@ -189,12 +190,6 @@ async function inlineAttachmentImage(
     res.headers.get("content-type") || "application/octet-stream";
   return `data:${contentType};base64,${buffer.toString("base64")}`;
 }
-/**
- * Visibly distinct unavailable state for a describe attempt whose image bytes
- * could not be resolved; recognized by canonicalAttachmentText so a
- * stored copy is never mistaken for readable content.
- */
-const IMAGE_BYTES_UNAVAILABLE = "An image attachment (image bytes unavailable)";
 async function describeImageAttachment(
   runtime: IAgentRuntime,
   attachment: AttachmentWithInlineData,
@@ -215,7 +210,7 @@ async function describeImageAttachment(
       runtime.reportError("WorkingMemory.describeImageAttachment", error, {
         url: attachment.url,
       });
-      return IMAGE_BYTES_UNAVAILABLE;
+      return IMAGE_BYTES_UNAVAILABLE_DESCRIPTION;
     }
   }
   if (!imageUrl) {

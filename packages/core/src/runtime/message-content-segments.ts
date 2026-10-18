@@ -101,6 +101,9 @@ export const IMAGE_RECOGNITION_UNAVAILABLE_DESCRIPTION =
 /** Stub description of an image whose description call failed. */
 export const IMAGE_DESCRIPTION_FAILED_DESCRIPTION =
 	"An image the agent could not see: image description failed on the agent side";
+/** Stub description of an image whose bytes could not be fetched for description. */
+export const IMAGE_BYTES_UNAVAILABLE_DESCRIPTION =
+	"An image attachment (image bytes unavailable)";
 /** Stub description of a video the deployment has no video service for. */
 export const VIDEO_PROCESSING_UNAVAILABLE_DESCRIPTION =
 	"A video the agent cannot watch: video processing is not available on this deployment";
@@ -111,7 +114,7 @@ function isUnreadableAttachmentDescription(value: string): boolean {
 		"An image attachment (recognition failed)",
 		IMAGE_RECOGNITION_UNAVAILABLE_DESCRIPTION,
 		IMAGE_DESCRIPTION_FAILED_DESCRIPTION,
-		"An image attachment (image bytes unavailable)",
+		IMAGE_BYTES_UNAVAILABLE_DESCRIPTION,
 		"An audio/video attachment (transcription failed)",
 		"User-uploaded audio/video attachment (no transcription available)",
 		"Could not process video attachment because the required service is not available.",
