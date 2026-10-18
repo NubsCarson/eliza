@@ -7162,13 +7162,21 @@ const CORRELATION_STOP_WORDS = new Set([
   "its",
 ]);
 
+/**
+ * Content words of `text`. Apostrophes are removed so "don't" stays one word
+ * instead of leaving "don", and combining marks stay inside a word so
+ * Devanagari, Bengali and Thai words are not cut at their vowel signs.
+ */
 function correlationContentTerms(text: string): string[] {
-  return text.split(/[^\p{L}\p{N}]+/u).filter((token) => {
-    if (!token) return false;
-    const lower = token.toLowerCase();
-    if (!CORRELATION_STOP_WORDS.has(lower)) return true;
-    return token.length === 1 && token !== lower && lower !== "i";
-  });
+  return text
+    .replace(/['’]/g, "")
+    .split(/[^\p{L}\p{M}\p{N}]+/u)
+    .filter((token) => {
+      if (!token) return false;
+      const lower = token.toLowerCase();
+      if (!CORRELATION_STOP_WORDS.has(lower)) return true;
+      return token.length === 1 && token !== lower && lower !== "i";
+    });
 }
 
 function isSuppliedParameterValue(value: unknown): boolean {
