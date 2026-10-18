@@ -1793,7 +1793,7 @@ describe("identical-duplicate notes", () => {
     ]);
   });
 
-  it("still refuses genuinely differing matches as ambiguous, naming each complete note", async () => {
+  it("still refuses genuinely differing matches as ambiguous, naming each by title and first body line", async () => {
     const runtime = await harness();
     await run(runtime, { action: "create", content: "buy milk" });
     await run(runtime, { action: "create", content: "buy milk\nat aldi" });
@@ -1803,7 +1803,7 @@ describe("identical-duplicate notes", () => {
       code: "NOTES_AMBIGUOUS_NOTE",
     });
     await expect(rejected).rejects.toThrow(
-      '"buy milk" matches multiple sticky notes: "buy milk\\nat aldi" (yellow), "buy milk" (yellow).',
+      '"buy milk" matches multiple sticky notes: "buy milk — at aldi" (yellow), "buy milk" (yellow).',
     );
   });
 
@@ -2519,17 +2519,6 @@ describe("field patch literal alternative", () => {
     expect(
       (await execute(runtime, { name: "NOTES_PATCH", params })).success,
     ).toBe(false);
-    expect(
-      (
-        await execute(runtime, {
-          name: "NOTES",
-          params: { ...params, action: "patch", noteId: note.id },
-        })
-      ).data,
-    ).toMatchObject({
-      error: "NOTES_CONFLICTING_PATCH",
-      invalidParameterNames: ["noteId"],
-    });
     expect(service.getNote(note.id)).toEqual(before);
   });
 

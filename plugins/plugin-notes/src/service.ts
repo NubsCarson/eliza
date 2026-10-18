@@ -8,7 +8,13 @@ import { reconstructNoteContent } from "./types.js";
 
 import { createHash, randomUUID } from "node:crypto";
 import type { CalendarNoteSourceReference } from "@elizaos/contracts";
-import { ElizaError, type IAgentRuntime, logger, Service } from "@elizaos/core";
+import {
+  ElizaError,
+  type IAgentRuntime,
+  logger,
+  Service,
+  truncateWellFormed,
+} from "@elizaos/core";
 import { NotesStore } from "./store.js";
 import type {
   NotesSnapshot,
@@ -112,13 +118,15 @@ function lookupError(
       ? `No sticky note matches "${target}".`
       : code === "NOTES_DELETE_NAME_MISMATCH"
         ? `The closest note is "${candidates[0]?.title ?? target}" — that isn't what you named, so nothing was deleted. Delete it?`
-        : // Candidates may share a title, so each is named by its complete
-          // content: that is what the user can choose between.
+        : // Candidates may share a title, so each also names its first body line.
           `"${target}" matches multiple sticky notes: ${candidates
-            .map(
-              (note) =>
-                `${JSON.stringify(reconstructNoteContent(note))} (${note.color})`,
-            )
+            .map((note) => {
+              const detail = truncateWellFormed(
+                note.body.trim().split("\n", 1)[0] ?? "",
+                80,
+              );
+              return `"${detail ? `${note.title} — ${detail}` : note.title}" (${note.color})`;
+            })
             .join(", ")}.`,
     {
       code,
