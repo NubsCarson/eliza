@@ -420,10 +420,8 @@ export interface PlannerLoopParams {
 		runtime: PlannerRuntime;
 		context: ContextObject;
 		trajectory: PlannerTrajectory;
-		/** Loop-computed failure authority; forward it as RunEvaluatorParams.hasUnresolvedToolFailure. */
-		hasUnresolvedToolFailure?: boolean;
-		/** The planner's non-terminal tools; forward it as RunEvaluatorParams.plannerToolNames. */
-		plannerToolNames?: readonly string[];
+		hasUnresolvedToolFailure: boolean;
+		plannerToolNames: readonly string[];
 	}) => Promise<EvaluatorOutput> | EvaluatorOutput;
 	onToolCallEnqueued?: (
 		toolCall: PlannerToolCall,
