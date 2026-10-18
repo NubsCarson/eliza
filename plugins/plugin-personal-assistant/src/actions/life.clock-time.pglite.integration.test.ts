@@ -1,9 +1,7 @@
 /** Owner clock times through the real executor, service and PGlite store. */
 
-import type { LifeOpsCadence, LifeOpsWindowPolicy } from "@elizaos/contracts";
 import {
   attestDeliveryAudienceFromCanonicalRoom,
-  ChannelType,
   executePlannedToolCall,
   type Memory,
   type State,
@@ -14,7 +12,9 @@ import * as assistant from "@elizaos/plugin-assistant";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import {
   createLifeOpsTestRuntime,
+  createOwnerDmRoom,
   ownerMessage,
+  seedOwnerReminder,
 } from "../../test/helpers/runtime.js";
 import { LifeOpsService } from "../lifeops/service.js";
 import { writeDeferredLifeDraftCache } from "./lib/lifeops-deferred-draft.js";
@@ -33,33 +33,7 @@ beforeAll(async () => {
   fixture = await createLifeOpsTestRuntime({ withLLM: false });
   await TaskService.stop(fixture.runtime);
   service = new LifeOpsService(fixture.runtime);
-  const ownerId = service.ownerEntityId() as UUID;
-  if (!(await fixture.runtime.getEntityById(ownerId))) {
-    await fixture.runtime.createEntity({
-      id: ownerId,
-      agentId: fixture.runtime.agentId,
-      names: ["Clock fixture owner"],
-      metadata: {},
-    });
-  }
-  const worldId = crypto.randomUUID() as UUID;
-  await fixture.runtime.ensureWorldExists({
-    id: worldId,
-    agentId: fixture.runtime.agentId,
-    name: "Clock owner world",
-    metadata: { ownership: { ownerId }, roles: { [ownerId]: "OWNER" } },
-  });
-  roomId = await fixture.runtime.createRoom({
-    id: crypto.randomUUID() as UUID,
-    worldId,
-    source: "client_chat",
-    type: ChannelType.DM,
-    name: "Clock owner DM",
-  });
-  await fixture.runtime.createRoomParticipants(
-    [ownerId, fixture.runtime.agentId],
-    roomId,
-  );
+  roomId = await createOwnerDmRoom(service);
 }, 120_000);
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -92,28 +66,6 @@ async function invoke(
   );
 }
 
-function seedReminder(
-  title: string,
-  cadence: LifeOpsCadence,
-  windowPolicy?: LifeOpsWindowPolicy,
-) {
-  return service.createDefinition({
-    title,
-    kind: "habit",
-    timezone: ZONE,
-    priority: 3,
-    cadence,
-    windowPolicy,
-    metadata: {
-      ownerSurface: "OWNER_REMINDERS",
-      nativeProjection: "in_app_only",
-    },
-    reminderPlan: {
-      steps: [{ channel: "in_app", offsetMinutes: 0, label: "Notify" }],
-    },
-  });
-}
-
 /** The update extractor returns this time. */
 function extractorReturns(timeOfDay: string) {
   return vi.spyOn(fixture.runtime, "useModel").mockResolvedValue(
@@ -137,7 +89,10 @@ function extractorReturns(timeOfDay: string) {
 const CAR = "Move car for street sweeping";
 // 20:42 PDT on Oct 13, with a 10-minute early-visibility lead.
 const seedCar = (dueAt = "2026-10-14T03:42:01.907Z") =>
-  seedReminder(CAR, { kind: "once", dueAt, visibilityLeadMinutes: 10 });
+  seedOwnerReminder(service, CAR, {
+    timezone: ZONE,
+    cadence: { kind: "once", dueAt, visibilityLeadMinutes: 10 },
+  });
 
 it("moves a one-off to the planner's structured time, keeps its lead and states the saved time", async () => {
   const car = await seedCar();

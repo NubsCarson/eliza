@@ -27,6 +27,8 @@ import { runV5MessageRuntimeStage1 } from "../../../plugin-assistant/src/service
 import { BUILTIN_RESPONSE_HANDLER_EVALUATORS } from "../../../plugin-assistant/src/services/message/stage1-evaluators.ts";
 import {
   createLifeOpsTestRuntime,
+  createOwnerDmRoom,
+  ownerMessage,
   seedOwnerReminder,
 } from "../../test/helpers/runtime.js";
 import { LifeOpsService } from "../lifeops/service.js";
@@ -44,33 +46,7 @@ beforeAll(async () => {
   fixture = await createLifeOpsTestRuntime({ withLLM: false });
   await TaskService.stop(fixture.runtime);
   service = new LifeOpsService(fixture.runtime);
-  const ownerId = service.ownerEntityId() as UUID;
-  if (!(await fixture.runtime.getEntityById(ownerId))) {
-    await fixture.runtime.createEntity({
-      id: ownerId,
-      agentId: fixture.runtime.agentId,
-      names: ["Cancellation fixture owner"],
-      metadata: {},
-    });
-  }
-  const worldId = crypto.randomUUID() as UUID;
-  await fixture.runtime.ensureWorldExists({
-    id: worldId,
-    agentId: fixture.runtime.agentId,
-    name: "Cancellation owner world",
-    metadata: { ownership: { ownerId }, roles: { [ownerId]: "OWNER" } },
-  });
-  roomId = await fixture.runtime.createRoom({
-    id: crypto.randomUUID() as UUID,
-    worldId,
-    source: "client_chat",
-    type: ChannelType.DM,
-    name: "Cancellation owner DM",
-  });
-  await fixture.runtime.createRoomParticipants(
-    [ownerId, fixture.runtime.agentId],
-    roomId,
-  );
+  roomId = await createOwnerDmRoom(service);
 }, 120_000);
 beforeEach(() => {
   vi.spyOn(fixture.runtime, "useModel").mockRejectedValue(
@@ -94,16 +70,8 @@ async function invoke(
   before?: (message: Memory) => Promise<void>,
   toolName = "OWNER_REMINDERS",
 ) {
-  const message = {
-    id: crypto.randomUUID() as UUID,
-    agentId: fixture.runtime.agentId,
-    entityId:
-      userRoles[0] === "OWNER"
-        ? (service.ownerEntityId() as UUID)
-        : (crypto.randomUUID() as UUID),
-    roomId,
-    content: { text, source: "client_chat" },
-  } as Memory;
+  const message = ownerMessage(service, text, roomId);
+  if (userRoles[0] === "USER") message.entityId = crypto.randomUUID() as UUID;
   await attestDeliveryAudienceFromCanonicalRoom(fixture.runtime, message);
   await before?.(message);
   return executePlannedToolCall(
@@ -208,7 +176,11 @@ const seedOwnerTodo = (title: string) =>
 /** A one-off reminder that was due an hour ago and has since been cancelled. */
 const seedCancelledReminder = async (title: string) =>
   service.updateDefinition(
-    (await seedOwnerReminder(service, title, -3_600_000)).definition.id,
+    (
+      await seedOwnerReminder(service, title, {
+        cadence: { kind: "once", dueAt: "2026-10-02T19:00:00.000Z" },
+      })
+    ).definition.id,
     { status: "archived" },
   );
 
@@ -299,7 +271,9 @@ it.each([
 );
 
 it("cancels the planner's exact title when a past-due reminder shares a word of the request", async () => {
-  const basil = await seedOwnerReminder(service, "water the basil", -3_600_000);
+  const basil = await seedOwnerReminder(service, "water the basil", {
+    cadence: { kind: "once", dueAt: "2026-10-02T19:00:00.000Z" },
+  });
   const bottle = await seedOwnerReminder(service, "Refill water bottle");
   try {
     const result = await invoke(
@@ -320,10 +294,16 @@ it("cancels the planner's exact title when a past-due reminder shares a word of 
 });
 
 it("cancels the same-title reminder at the clock time the owner states when another title shares that time", async () => {
-  const tonight = await seedOwnerReminder(service, "Stretch break", 7_200_000);
+  const tonight = await seedOwnerReminder(service, "Stretch break", {
+    cadence: { kind: "once", dueAt: "2026-10-02T22:00:00.000Z" },
+  });
   const others = [
-    await seedOwnerReminder(service, "Stretch break", 50_400_000),
-    await seedOwnerReminder(service, "Stretch hamstrings", 7_200_000),
+    await seedOwnerReminder(service, "Stretch break", {
+      cadence: { kind: "once", dueAt: "2026-10-03T10:00:00.000Z" },
+    }),
+    await seedOwnerReminder(service, "Stretch hamstrings", {
+      cadence: { kind: "once", dueAt: "2026-10-02T22:00:00.000Z" },
+    }),
   ];
   try {
     const result = await invoke(
@@ -440,17 +420,17 @@ it("finds no reminder to cancel when the ID sent is that of a cancelled one", as
 });
 
 it("lists both active reminders of a title with their IDs, one past due and snoozed, and cancels the one whose ID the next call sends", async () => {
-  const snoozed = await seedOwnerReminder(service, "Stretch break", -60_000);
+  const snoozed = await seedOwnerReminder(service, "Stretch break", {
+    cadence: { kind: "once", dueAt: "2026-10-02T19:59:00.000Z" },
+  });
   const [occurrence] = await service.repository.listOccurrencesForDefinition(
     fixture.runtime.agentId,
     snoozed.definition.id,
   );
   await service.snoozeOccurrence(occurrence.id, { minutes: 30 });
-  const tomorrow = await seedOwnerReminder(
-    service,
-    "Stretch break",
-    86_400_000,
-  );
+  const tomorrow = await seedOwnerReminder(service, "Stretch break", {
+    cadence: { kind: "once", dueAt: "2026-10-03T20:00:00.000Z" },
+  });
   try {
     const asked = await invoke(
       { action: "cancel", title: "Stretch break", target: "Stretch break" },

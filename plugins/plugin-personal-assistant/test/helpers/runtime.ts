@@ -4,7 +4,13 @@
  * host closely enough that passive services cannot degrade while tests appear healthy.
  */
 
-import { type Memory, ModelType, type Plugin, type UUID } from "@elizaos/core";
+import {
+  ChannelType,
+  type Memory,
+  ModelType,
+  type Plugin,
+  type UUID,
+} from "@elizaos/core";
 import {
   KnowledgeGraphService,
   knowledgeGraphSchema,
@@ -150,11 +156,12 @@ export async function createLifeOpsTestRuntime(
   }
 }
 
-/** Saves a one-off OWNER_REMINDERS item that notifies in the app when due. */
+/** Saves an OWNER_REMINDERS item, by default a one-off due in an hour, that
+ * notifies in the app when due. */
 export function seedOwnerReminder(
   service: LifeOpsService,
   title: string,
-  dueInMs = 3_600_000,
+  definition: Partial<Parameters<LifeOpsService["createDefinition"]>[0]> = {},
 ) {
   return service.createDefinition({
     title,
@@ -164,7 +171,7 @@ export function seedOwnerReminder(
     priority: 3,
     cadence: {
       kind: "once",
-      dueAt: new Date(Date.now() + dueInMs).toISOString(),
+      dueAt: new Date(Date.now() + 3_600_000).toISOString(),
     },
     metadata: {
       ownerSurface: "OWNER_REMINDERS",
@@ -173,7 +180,41 @@ export function seedOwnerReminder(
     reminderPlan: {
       steps: [{ channel: "in_app", offsetMinutes: 0, label: "Notify" }],
     },
+    ...definition,
   });
+}
+
+/** Creates the owner's client-chat DM with the agent in a world the owner
+ * owns, so owner messages there carry the owner's role and audience. */
+export async function createOwnerDmRoom(
+  service: LifeOpsService,
+): Promise<UUID> {
+  const { runtime } = service;
+  const ownerId = service.ownerEntityId() as UUID;
+  if (!(await runtime.getEntityById(ownerId))) {
+    await runtime.createEntity({
+      id: ownerId,
+      agentId: runtime.agentId,
+      names: ["Owner"],
+      metadata: {},
+    });
+  }
+  const worldId = crypto.randomUUID() as UUID;
+  await runtime.ensureWorldExists({
+    id: worldId,
+    agentId: runtime.agentId,
+    name: "Owner world",
+    metadata: { ownership: { ownerId }, roles: { [ownerId]: "OWNER" } },
+  });
+  const roomId = await runtime.createRoom({
+    id: crypto.randomUUID() as UUID,
+    worldId,
+    source: "client_chat",
+    type: ChannelType.DM,
+    name: "Owner DM",
+  });
+  await runtime.createRoomParticipants([ownerId, runtime.agentId], roomId);
+  return roomId;
 }
 
 /** A client-chat message from the service's owner. */
