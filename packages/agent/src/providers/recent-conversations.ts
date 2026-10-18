@@ -174,15 +174,19 @@ export const recentConversationsProvider: Provider = {
         bucket.push(memory);
         byRoom.set(memory.roomId, bucket);
       }
-      const sorted = [...byRoom.values()]
-        .flatMap((roomMemories) =>
+      for (const [roomId, roomMemories] of byRoom) {
+        byRoom.set(
+          roomId,
           dedupeHygienicDialogueMessages(
             roomMemories.sort(
               (left, right) => (left.createdAt ?? 0) - (right.createdAt ?? 0),
             ),
             runtime.agentId,
           ),
-        )
+        );
+      }
+      const sorted = [...byRoom.values()]
+        .flat()
         .sort((left, right) => (right.createdAt ?? 0) - (left.createdAt ?? 0));
       if (sorted.length === 0) {
         return { text: "", values: {}, data: {} };
@@ -230,40 +234,39 @@ export const recentConversationsProvider: Provider = {
       const recallCall = recallAction
         ? `${recallAction.name}${recallAction.name === "MEMORY" ? " action=search" : ""}`
         : undefined;
-      if (recallCall) {
-        lines.push(
-          "",
-          `Room index for exact reads with ${recallCall}, type=messages and a roomId below:`,
-          ...rooms.map((room) => `- ${room.label} roomId=${room.id}`),
-        );
-      }
       // Without a permitted reader a manifest would leave the bodies
       // unreachable, so none is declared. With one, every authorized room with
       // stored messages is listed with its exact count, and the read contract
       // pages each room completely on demand.
       let overflowText: string | undefined;
       if (recallCall) {
-        const stats = new Map<string, { count: number; newest: number }>();
-        for (const memory of sorted) {
-          const entry = stats.get(memory.roomId) ?? { count: 0, newest: 0 };
-          entry.count += 1;
-          entry.newest = Math.max(entry.newest, memory.createdAt ?? 0);
-          stats.set(memory.roomId, entry);
-        }
+        lines.push(
+          "",
+          `Room index for exact reads with ${recallCall}, type=messages and a roomId below:`,
+          ...rooms.map((room) => `- ${room.label} roomId=${room.id}`),
+        );
         const indexedRooms = rooms
           .flatMap((room) => {
-            const entry = stats.get(room.id);
-            return entry ? [{ room, entry }] : [];
+            const list = byRoom.get(room.id);
+            return list
+              ? [
+                  {
+                    room,
+                    count: list.length,
+                    newest: list.at(-1)?.createdAt ?? 0,
+                  },
+                ]
+              : [];
           })
-          .sort((left, right) => right.entry.newest - left.entry.newest);
+          .sort((left, right) => right.newest - left.newest);
         overflowText = [
           "Stored conversation manifest (bodies not inline: the complete authorized cross-room history did not fit the model's input):",
           `${sorted.length} stored message(s) across ${indexedRooms.length} authorized room(s). Every body remains stored and readable on demand. This is a room index, not a summary or a claim about what was said.`,
           "Use current dialogue and relevant recalled evidence for continuity. If an answer needs history not already present, select the memory context and read it before answering; do not guess or treat this index as empty history.",
           `Read with ${recallCall}, author=any, type=messages and an exact roomId below. query optionally narrows by text; an empty or omitted query reads the whole room. Request a limit and follow nextOffset/snapshot with identical filters until the needed range is complete. Never treat a page as all history.`,
-          ...indexedRooms.map(({ room, entry }) => {
-            const newest = formatRelativeTimestamp(entry.newest);
-            return `- ${room.label} roomId=${room.id} messages=${entry.count}${newest ? ` newest=${newest}` : ""}`;
+          ...indexedRooms.map(({ room, count, newest }) => {
+            const age = formatRelativeTimestamp(newest);
+            return `- ${room.label} roomId=${room.id} messages=${count}${age ? ` newest=${age}` : ""}`;
           }),
         ].join("\n");
       }
