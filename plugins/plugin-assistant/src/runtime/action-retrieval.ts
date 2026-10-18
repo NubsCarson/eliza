@@ -822,11 +822,11 @@ export const QUOTED_TEXT =
 export function operationRecord(
   name: string,
   verbs: readonly string[],
-): string[] {
+): string | undefined {
   const terms = tokenizeActionSearchText(name);
   return terms.some((term) => verbs.includes(term))
-    ? [terms.filter((term) => !verbs.includes(term)).join(" ")]
-    : [];
+    ? terms.filter((term) => !verbs.includes(term)).join(" ")
+    : undefined;
 }
 
 /**

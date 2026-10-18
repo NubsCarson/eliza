@@ -1042,14 +1042,13 @@ export function appliedRecordUpdateOperations(
     ? byName.get(promotedSubactionParent(operation) ?? "")
     : undefined;
   const created = operationRecord(child, ["create"]);
+  if (created === undefined) return [];
   return (family?.subActions ?? [])
     .map((sibling) => (typeof sibling === "string" ? sibling : sibling.name))
     .filter(
       (name) =>
         byName.has(name) &&
-        operationRecord(name, ["update", "patch"]).some((record) =>
-          created.includes(record),
-        ),
+        operationRecord(name, ["update", "patch"]) === created,
     );
 }
 
