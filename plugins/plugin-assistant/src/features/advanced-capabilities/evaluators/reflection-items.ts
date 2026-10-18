@@ -1429,15 +1429,10 @@ async function storeTaskCompletionReflection(
   else await runtime.createMemory(reflection, "memories");
 
   if (message.id) {
+    const { reason: _reason, ...verdict } = taskCompletion;
     await runtime.setCache<TaskCompletionVerdict>(
       getTaskCompletionCacheKey(message.id),
-      {
-        assessed: taskCompletion.assessed,
-        completed: taskCompletion.completed,
-        source: taskCompletion.source,
-        evaluatedAt: taskCompletion.evaluatedAt,
-        messageId: taskCompletion.messageId,
-      },
+      verdict,
     );
   }
 }
