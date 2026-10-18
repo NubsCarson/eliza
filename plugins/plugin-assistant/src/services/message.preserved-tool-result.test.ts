@@ -2050,12 +2050,8 @@ describe("planner-loop death after a completed tool", () => {
       h.callback,
     );
     expect(result.responseContent?.text).toBe("I couldn't finish that one.");
-    const failurePrompt = prompts.find((prompt) =>
-      prompt.includes("Request:"),
-    );
-    expect(failurePrompt).toContain(
-      "Request:\nlook up the eliza-test entry\n",
-    );
+    const failurePrompt = prompts.find((prompt) => prompt.includes("Request:"));
+    expect(failurePrompt).toContain("Request:\nlook up the eliza-test entry\n");
     expect(failurePrompt).not.toContain("RENDERED_ROOM");
     expect(failurePrompt).not.toContain("COMPOSED_PROVIDERS");
   });
