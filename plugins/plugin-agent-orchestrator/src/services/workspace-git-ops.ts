@@ -21,27 +21,30 @@ import type {
   WorkspaceStatusResult,
 } from "./workspace-types.js";
 
+async function git(
+  cwd: string,
+  args: string[],
+  env?: NodeJS.ProcessEnv,
+): Promise<string> {
+  const { execFileSync } = await import("node:child_process");
+  const hardened = hardenedGitSpawn(args, env);
+  return execFileSync("git", hardened.args, {
+    cwd,
+    env: hardened.env,
+    encoding: "utf-8",
+  });
+}
+
 /**
  * Get workspace git status (branch, staged/modified/untracked files).
  */
 export async function getStatus(
   workspacePath: string,
 ): Promise<WorkspaceStatusResult> {
-  const { execFileSync } = await import("node:child_process");
-
-  const status = hardenedGitSpawn(["status", "--porcelain"]);
-  const statusOutput = execFileSync("git", status.args, {
-    cwd: workspacePath,
-    env: status.env,
-    encoding: "utf-8",
-  });
-
-  const branch = hardenedGitSpawn(["branch", "--show-current"]);
-  const branchOutput = execFileSync("git", branch.args, {
-    cwd: workspacePath,
-    env: branch.env,
-    encoding: "utf-8",
-  }).trim();
+  const statusOutput = await git(workspacePath, ["status", "--porcelain"]);
+  const branchOutput = (
+    await git(workspacePath, ["branch", "--show-current"])
+  ).trim();
 
   const lines = statusOutput.split("\n").filter(Boolean);
   const modified: string[] = [];
@@ -84,25 +87,11 @@ export async function commit(
   options: CommitOptions,
   log: (msg: string) => void,
 ): Promise<string> {
-  const { execFileSync } = await import("node:child_process");
-
   if (options.all) {
-    const add = hardenedGitSpawn(["add", "-A"]);
-    execFileSync("git", add.args, { cwd: workspacePath, env: add.env });
+    await git(workspacePath, ["add", "-A"]);
   }
-
-  const commitSpawn = hardenedGitSpawn(["commit", "-m", options.message]);
-  execFileSync("git", commitSpawn.args, {
-    cwd: workspacePath,
-    env: commitSpawn.env,
-  });
-
-  const revParse = hardenedGitSpawn(["rev-parse", "HEAD"]);
-  const hash = execFileSync("git", revParse.args, {
-    cwd: workspacePath,
-    env: revParse.env,
-    encoding: "utf-8",
-  }).trim();
+  await git(workspacePath, ["commit", "-m", options.message]);
+  const hash = (await git(workspacePath, ["rev-parse", "HEAD"])).trim();
 
   log(`Committed ${hash.slice(0, 8)} in workspace at ${workspacePath}`);
   return hash;
@@ -118,8 +107,6 @@ export async function push(
   log: (msg: string) => void,
   env?: NodeJS.ProcessEnv,
 ): Promise<void> {
-  const { execFileSync } = await import("node:child_process");
-
   const args = ["push"];
   if (options?.setUpstream) {
     args.push("-u", "origin", branch);
@@ -128,8 +115,7 @@ export async function push(
     args.push("--force");
   }
 
-  const hardened = hardenedGitSpawn(args, env);
-  execFileSync("git", hardened.args, { cwd: workspacePath, env: hardened.env });
+  await git(workspacePath, args, env);
   log(`Pushed workspace at ${workspacePath}`);
 }
 
