@@ -1086,7 +1086,7 @@ export class GoalsDomain {
    */
   async listOpenOccurrenceViews(
     horizonIso: string,
-    now = new Date(),
+    now: Date,
   ): Promise<{
     definitionsById: Map<string, LifeOpsTaskDefinition>;
     occurrences: LifeOpsOccurrenceView[];

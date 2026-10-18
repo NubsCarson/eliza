@@ -44,11 +44,7 @@ import {
   computeOccurrenceStreaks,
 } from "../service-helpers-occurrence.js";
 import { executeRawSql, parseJsonRecord, sqlQuote, toText } from "../sql.js";
-import {
-  addDaysToLocalDate,
-  buildUtcDateFromLocalParts,
-  getZonedDateParts,
-} from "../time.js";
+import { localDayWindow } from "../time.js";
 import {
   type BriefingEngagement,
   buildBriefingSignals,
@@ -546,40 +542,6 @@ function summarizeCount(
 ): string {
   return `${count} ${count === 1 ? singular : plural}`;
 }
-function localDayWindow(
-  date: Date,
-  timezone: string,
-  dayOffset = 0,
-): {
-  start: Date;
-  end: Date;
-  key: string;
-} {
-  const parts = addDaysToLocalDate(
-    getZonedDateParts(date, timezone),
-    dayOffset,
-  );
-  const start = buildUtcDateFromLocalParts(timezone, {
-    year: parts.year,
-    month: parts.month,
-    day: parts.day,
-    hour: 0,
-    minute: 0,
-    second: 0,
-  });
-  const end = buildUtcDateFromLocalParts(timezone, {
-    ...addDaysToLocalDate(parts, 1),
-    hour: 0,
-    minute: 0,
-    second: 0,
-  });
-  return {
-    start,
-    end,
-    key: `${parts.year}-${String(parts.month).padStart(2, "0")}-${String(parts.day).padStart(2, "0")}`,
-  };
-}
-
 /** All-day bounds are civil dates encoded at UTC midnight, not zoned instants. */
 function calendarDayPredicate(day: ReturnType<typeof localDayWindow>): string {
   return `(

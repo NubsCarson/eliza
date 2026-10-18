@@ -222,11 +222,7 @@ import type {
 import { LifeOpsServiceBase } from "./service-mixin-core.js";
 import { fail, requireNonEmptyString } from "./service-normalize.js";
 import type { TransactionalDb } from "./sql.js";
-import {
-  addDaysToLocalDate,
-  buildUtcDateFromLocalParts,
-  getZonedDateParts,
-} from "./time.js";
+import { getZonedDateParts, localDayWindow } from "./time.js";
 import type {
   FlightBookingExecutionResult,
   PreparedFlightBooking,
@@ -1739,24 +1735,18 @@ export class LifeOpsService extends LifeOpsServiceBase {
   }
 
   /**
-   * Open owner occurrences due by the end of the owner's local day, overdue
-   * ones included. Unlike the overview, the list is complete: it is the
-   * LifeOps half of a "due today" read.
+   * Open owner occurrences in a due window of the owner's local day: overdue
+   * is due by now, today is due by the day's end. Unlike the overview, the
+   * list is complete: it is the LifeOps half of a due-window read.
    */
-  async listOwnerOccurrencesDueToday(
-    now = new Date(),
+  async listOwnerOccurrencesDue(
+    now: Date,
+    window: "overdue" | "today",
   ): Promise<LifeOpsOccurrenceView[]> {
-    const timeZone = await resolveOwnerTimeZone(this.runtime, now);
-    const today = getZonedDateParts(now, timeZone);
-    const endOfToday = buildUtcDateFromLocalParts(timeZone, {
-      ...addDaysToLocalDate(
-        { year: today.year, month: today.month, day: today.day },
-        1,
-      ),
-      hour: 0,
-      minute: 0,
-      second: 0,
-    });
+    const endOfToday = localDayWindow(
+      now,
+      await resolveOwnerTimeZone(this.runtime, now),
+    ).end;
     const { occurrences } = await this.goalsDomain.listOpenOccurrenceViews(
       endOfToday.toISOString(),
       now,
@@ -1768,7 +1758,9 @@ export class LifeOpsService extends LifeOpsServiceBase {
       return (
         occurrence.subjectType === "owner" &&
         Number.isFinite(dueMs) &&
-        dueMs < endOfToday.getTime()
+        (window === "overdue"
+          ? dueMs <= now.getTime()
+          : dueMs < endOfToday.getTime())
       );
     });
   }

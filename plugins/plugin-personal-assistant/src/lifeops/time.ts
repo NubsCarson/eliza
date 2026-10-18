@@ -260,6 +260,41 @@ export function getLocalDateKey(
     .toString()
     .padStart(2, "0")}-${dateOnly.day.toString().padStart(2, "0")}`;
 }
+/** The local calendar day holding `date`, shifted by `dayOffset` days:
+ * its UTC bounds and `YYYY-MM-DD` key. */
+export function localDayWindow(
+  date: Date,
+  timezone: string,
+  dayOffset = 0,
+): {
+  start: Date;
+  end: Date;
+  key: string;
+} {
+  const parts = addDaysToLocalDate(
+    getZonedDateParts(date, timezone),
+    dayOffset,
+  );
+  const start = buildUtcDateFromLocalParts(timezone, {
+    year: parts.year,
+    month: parts.month,
+    day: parts.day,
+    hour: 0,
+    minute: 0,
+    second: 0,
+  });
+  const end = buildUtcDateFromLocalParts(timezone, {
+    ...addDaysToLocalDate(parts, 1),
+    hour: 0,
+    minute: 0,
+    second: 0,
+  });
+  return {
+    start,
+    end,
+    key: getLocalDateKey(parts),
+  };
+}
 /**
  * Parse a `YYYY-MM-DD` key into calendar parts, or `null` when it is not a real
  * calendar day. `Date.parse`/`Date.UTC` roll `2026-02-30` into March, so a

@@ -21,6 +21,7 @@ import {
   buildUtcDateFromLocalParts,
   formatInstantAsRfc3339InTimeZone,
   getZonedDateParts,
+  localDayWindow,
 } from "./time.js";
 
 type RelativeTimeScheduleFields = Pick<
@@ -70,27 +71,10 @@ function localDayBoundary(args: {
   nowMs: number;
   timezone: string;
 }): Pick<LifeOpsDayBoundary, "startOfDayAt" | "endOfDayAt"> {
-  const parts = getZonedDateParts(new Date(args.nowMs), args.timezone);
-  const start = buildUtcDateFromLocalParts(args.timezone, {
-    year: parts.year,
-    month: parts.month,
-    day: parts.day,
-    hour: 0,
-    minute: 0,
-    second: 0,
-  });
-  const nextDate = addDaysToLocalDate(parts, 1);
-  const end = buildUtcDateFromLocalParts(args.timezone, {
-    year: nextDate.year,
-    month: nextDate.month,
-    day: nextDate.day,
-    hour: 0,
-    minute: 0,
-    second: 0,
-  });
+  const day = localDayWindow(new Date(args.nowMs), args.timezone);
   return {
-    startOfDayAt: start.toISOString(),
-    endOfDayAt: end.toISOString(),
+    startOfDayAt: day.start.toISOString(),
+    endOfDayAt: day.end.toISOString(),
   };
 }
 const DAY_MS = 24 * 60 * 60 * 1000;

@@ -1119,19 +1119,12 @@ async function handleList(
     ? await filterByDueWindow(scope, tasks, dueWindow)
     : tasks;
   // Owner reminders, todos and routines are LifeOps occurrences, a store this
-  // runner does not hold. A due-window read over every kind covers them too,
-  // by the same rule: overdue is due by now, today is due by the day's end.
-  const now = Date.now();
+  // runner does not hold. A due-window read over every kind covers them too.
   const occurrences =
     dueWindow && !filter.kind && !filter.status && !filter.subject
-      ? (
-          await new LifeOpsService(scope.runtime).listOwnerOccurrencesDueToday(
-            new Date(now),
-          )
-        ).filter(
-          (occurrence) =>
-            dueWindow === "today" ||
-            Date.parse(occurrence.dueAt ?? occurrence.scheduledAt ?? "") <= now,
+      ? await new LifeOpsService(scope.runtime).listOwnerOccurrencesDue(
+          new Date(),
+          dueWindow,
         )
       : [];
   const windowNote = dueWindow ? ` (${dueWindow})` : "";
