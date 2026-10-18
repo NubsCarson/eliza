@@ -1797,30 +1797,30 @@ const calendarMutationTargetParameters = (
         parameter.name !== "targetKind" && parameter.name !== "target",
     )
     .map((parameter) => {
-    if (parameter.name === "title")
-      return {
-        ...parameter,
-        description:
-          "Top-level, never inside details. Never selects the target; on update_event it is the new name of a rename.",
-        descriptionCompressed:
-          "title TOP-LEVEL; NOT details. Never the target; update_event: NEW name of a rename.",
-      };
-    if (parameter.name === "query")
-      return {
-        ...parameter,
-        description: "Superseded by targetKind/target; omit.",
-      };
-    return parameter.name === "details"
-      ? {
+      if (parameter.name === "title")
+        return {
           ...parameter,
-          schema: detailsSchema,
           description:
-            "Optional fields for this change: replacement values (update only; for a move the time the user names is the new start and the previous duration is kept unless a new end is given), the target's current day, IANA timezone, exact connector/calendar scope copied from a Calendar result, recurrence scope and guest notification. Omit unknown values; the event itself goes in targetKind/target.",
+            "Top-level, never inside details. Never selects the target; on update_event it is the new name of a rename.",
           descriptionCompressed:
-            "Replacement values (update), target day, IANA timeZone, exact connector/calendar scope, recurrenceScope, notifyAttendees. Event itself in targetKind/target.",
-        }
-      : parameter;
-  }),
+            "title TOP-LEVEL; NOT details. Never the target; update_event: NEW name of a rename.",
+        };
+      if (parameter.name === "query")
+        return {
+          ...parameter,
+          description: "Superseded by targetKind/target; omit.",
+        };
+      return parameter.name === "details"
+        ? {
+            ...parameter,
+            schema: detailsSchema,
+            description:
+              "Optional fields for this change: replacement values (update only; for a move the time the user names is the new start and the previous duration is kept unless a new end is given), the target's current day, IANA timezone, exact connector/calendar scope copied from a Calendar result, recurrence scope and guest notification. Omit unknown values; the event itself goes in targetKind/target.",
+            descriptionCompressed:
+              "Replacement values (update), target day, IANA timeZone, exact connector/calendar scope, recurrenceScope, notifyAttendees. Event itself in targetKind/target.",
+          }
+        : parameter;
+    }),
   {
     name: "targetKind",
     required: true,
