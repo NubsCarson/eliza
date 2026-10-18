@@ -643,6 +643,7 @@ async function resolveTriggerRef(
 
   const names = all.map((c) => `"${c.trigger.displayName}"`).join(", ");
   const ownerNote = await ownerRemindersNote(runtime, message);
+  const noun = ownerNote ? "trigger" : "reminder";
   if (matches.length > 1) {
     const shown = matches.map((c) => `"${c.trigger.displayName}"`).join(", ");
     return failed(
@@ -650,7 +651,7 @@ async function resolveTriggerRef(
       `Several triggers match: ${shown}. Name one exactly.`,
       "TRIGGER_AMBIGUOUS",
       undefined,
-      `More than one ${ownerNote ? "trigger" : "reminder"} matches that: ${shown}. Which one?`,
+      `More than one ${noun} matches that: ${shown}. Which one?`,
     );
   }
   // Nothing was changed by a miss, so the failure never outranks a later
@@ -659,7 +660,6 @@ async function resolveTriggerRef(
   // are a separate family for this sender, a trigger miss is no evidence about
   // them, so it claims nothing to the user and tells the planner what this
   // read covers.
-  const noun = ownerNote ? "trigger" : "reminder";
   const scope = ownerNote ? ` ${ownerNote}` : "";
   const triggers = all.length
     ? `Active triggers: ${names}.`
