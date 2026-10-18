@@ -32,9 +32,9 @@ import {
 } from "@elizaos/core";
 import { lifeOpsPassiveConnectorsEnabled } from "@elizaos/host/protocol";
 import {
-	characterTemplate,
 	type FetchedDocumentUrl as FetchedKnowledgeUrl,
 	fetchDocumentFromUrl,
+	replyUnavailableFailureReply,
 } from "@elizaos/plugin-assistant";
 import {
 	type ActionRowBuilder,
@@ -3294,13 +3294,7 @@ export class MessageManager {
 
 				if (!responseEmitted) {
 					// No retry prompt: the turn's actions may already be applied.
-					await sendFailureReply(
-						characterTemplate(
-							this.runtime,
-							{ values: {}, data: {}, text: "" },
-							"replyUnavailableFailureReply",
-						) || "Something went wrong before I could finish my reply.",
-					);
+					await sendFailureReply(replyUnavailableFailureReply(this.runtime));
 				}
 				if (!inboundMemoryCommitted) {
 					inboundMemoryCommitted =

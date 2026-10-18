@@ -57,6 +57,17 @@ const DEFAULT_FAILURE_REPLY: Record<StructuredFailureCause, string> = {
   transient: GENERIC_FAILURE_REPLY,
 };
 
+/** The line sent when a connector gives up on a turn before any reply went out. */
+export function replyUnavailableFailureReply(runtime: IAgentRuntime): string {
+  return (
+    characterTemplate(
+      runtime,
+      { values: {}, data: {}, text: "" },
+      "replyUnavailableFailureReply",
+    ) || "Something went wrong before I could finish my reply."
+  );
+}
+
 /** A character template, authored as a string or as a function of state. */
 export function characterTemplate(
   runtime: IAgentRuntime,
