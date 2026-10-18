@@ -232,7 +232,6 @@ import {
 import {
   normalizeTaskAgentAdapter,
   resolveRouteForWorkdir,
-  type WorkdirRouteUrlMapping,
 } from "./task-agent-routing.js";
 import {
   TASK_SUPERVISOR_SERVICE_TYPE,
@@ -3829,14 +3828,11 @@ export class OrchestratorTaskService extends Service {
   // ---- lifecycle ---------------------------------------------------------
 
   async createTask(input: CreateTaskInput): Promise<TaskThreadDetailDto> {
-    // The workdir hint is dropped by bindProject; read the served-URL facts
-    // of its route first so generated criteria name the URL the route serves.
-    const route = input.workdir
-      ? resolveRouteForWorkdir(this.runtime, input.workdir)
-      : undefined;
-    const bound = this.bindProject(input);
     const doc = await this.store.createTask(
-      await this.withDefaultAcceptanceCriteria(bound, route?.urlMappings),
+      await this.withDefaultAcceptanceCriteria(
+        this.bindProject(input),
+        input.workdir,
+      ),
     );
     if (input.originalRequest) {
       await this.recordMessage(doc.task.id, {
@@ -3890,7 +3886,7 @@ export class OrchestratorTaskService extends Service {
    */
   private async withDefaultAcceptanceCriteria(
     input: CreateTaskInput,
-    urlMappings?: readonly WorkdirRouteUrlMapping[],
+    workdir: string | undefined,
   ): Promise<CreateTaskInput> {
     const supplied = input.acceptanceCriteria;
     // Caller-supplied criteria are authoritative — never overwrite them.
@@ -3906,6 +3902,10 @@ export class OrchestratorTaskService extends Service {
     if (!shouldRequireGoalContract()) return input;
     if (!isNonTrivialGoal(input.goal)) return input;
 
+    // bindProject drops the workdir hint, so the caller passes it separately.
+    const urlMappings = workdir
+      ? resolveRouteForWorkdir(this.runtime, workdir)?.urlMappings
+      : undefined;
     // A workdir served at URLs makes a task of no specific kind (none, or the
     // generic "coding" TASKS records) an app build; a specific kind stays.
     const kindHint = this.taskTypeHintFor(input);
