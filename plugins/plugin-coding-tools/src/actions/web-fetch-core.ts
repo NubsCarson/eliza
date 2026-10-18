@@ -190,9 +190,7 @@ function resolveJsonPath(
 interface ExtractedBody {
   value: string;
   kind: "html" | "json" | "text";
-  /** Whether the value is the extract path's value rather than the body. */
-  extractApplied?: boolean;
-  /** Where an extract path that did not resolve stopped. */
+  /** Why the extract path was not applied. */
   extractUnresolved?: string;
 }
 
@@ -204,7 +202,11 @@ function extractBody(
   const type = contentType.toLowerCase();
   const trimmed = body.trim();
   if (type.includes("html")) {
-    return { value: htmlToReadableText(body), kind: "html" };
+    return {
+      value: htmlToReadableText(body),
+      kind: "html",
+      ...(extract ? { extractUnresolved: "the body is HTML, not JSON" } : {}),
+    };
   }
   if (
     type.includes("json") ||
@@ -219,23 +221,26 @@ function extractBody(
       // comes back with where the path stopped, so the model can still read it
       // and never takes the whole document for the field.
       return "value" in selected
-        ? {
-            value: JSON.stringify(selected.value),
-            kind: "json",
-            extractApplied: true,
-          }
+        ? { value: JSON.stringify(selected.value), kind: "json" }
         : {
             value: JSON.stringify(parsed),
             kind: "json",
-            extractApplied: false,
             extractUnresolved: selected.stoppedAt,
           };
     } catch {
       // error-policy:J4 Malformed JSON falls back to raw text extraction rather than failing
-      return { value: body.trim(), kind: "text" };
+      return {
+        value: body.trim(),
+        kind: "text",
+        ...(extract ? { extractUnresolved: "the body is not valid JSON" } : {}),
+      };
     }
   }
-  return { value: body.trim(), kind: "text" };
+  return {
+    value: body.trim(),
+    kind: "text",
+    ...(extract ? { extractUnresolved: "the body is text, not JSON" } : {}),
+  };
 }
 
 interface FetchedBody extends ExtractedBody {
@@ -263,7 +268,7 @@ function bodyResultData(body: FetchedBody): Record<string, unknown> {
     ...(body.extract === undefined
       ? {}
       : {
-          extract_applied: body.extractApplied === true,
+          extract_applied: body.extractUnresolved === undefined,
           ...(body.extractUnresolved
             ? { extract_unresolved: body.extractUnresolved }
             : {}),
