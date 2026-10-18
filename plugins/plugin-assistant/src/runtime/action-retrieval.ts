@@ -810,10 +810,6 @@ export const OPERATION_WORDS: ReadonlySet<string> = new Set(
   Object.values(OPERATION_TERMS).flat(),
 );
 
-/** Quoted text is a record's title or content, never the request's wording. */
-export const QUOTED_TEXT =
-  /"[^"]*"|(?<![\p{L}\p{N}])'[^']*'(?![\p{L}\p{N}])|“[^”]*”|‘[^’]*’|`[^`]*`/gu;
-
 /**
  * The record an operation name acts on: the name without its operation verb
  * (CALENDAR_UPDATE_EVENT with ["update"] is "calendar event"), or nothing when

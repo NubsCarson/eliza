@@ -158,6 +158,7 @@ import {
   transformSourceReplyProse,
 } from "../services/message/source-reply.ts";
 import { correlationContentTerms } from "../text/content-terms.ts";
+import { QUOTED_TEXT } from "../text/quoted-text.ts";
 import {
   declaredIntentsFromContext,
   evaluatorRestorableContext,
@@ -10653,10 +10654,7 @@ const IN_FLIGHT_ACTION_CLAIM = [
 
 /** Mask quoted examples/titles only for prose classification, never delivery. */
 function unquotedReplyText(candidate: string): string {
-  return candidate.replace(
-    /"(?:\\.|[^"\\])*"|“[^”]*”|‘[^’]*’|(?<!\w)'(?:\\.|[^'\\])*'(?!\w)|`[^`]*`/g,
-    (quoted) => " ".repeat(quoted.length),
-  );
+  return candidate.replace(QUOTED_TEXT, (quoted) => " ".repeat(quoted.length));
 }
 
 /** Reject imminent work while allowing offers contingent on a new user input. */

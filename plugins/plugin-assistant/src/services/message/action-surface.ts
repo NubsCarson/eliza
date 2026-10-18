@@ -34,11 +34,11 @@ import {
   OPERATION_WORDS,
   parentAliasesForCandidateAction,
   preferredOperationNames,
-  QUOTED_TEXT,
   retrieveActions,
   tokenizeActionSearchText,
 } from "../../runtime/action-retrieval.ts";
 import { tierActionResults } from "../../runtime/action-tiering.ts";
+import { QUOTED_TEXT } from "../../text/quoted-text.ts";
 import {
   buildRuntimeActionLookup,
   resolveRuntimeAction,
