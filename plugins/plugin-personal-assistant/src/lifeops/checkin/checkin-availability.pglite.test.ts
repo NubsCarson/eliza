@@ -408,11 +408,16 @@ describe("check-in source availability and generation failures", () => {
     },
     {
       ownerTimezone: undefined,
+      defaultTimezone: "Europe/London",
+      configuredTimezone: "America/Los_Angeles",
+    },
+    {
+      ownerTimezone: undefined,
       defaultTimezone: "America/Los_Angeles",
-      configuredTimezone: "Europe/London",
+      configuredTimezone: undefined,
     },
   ])(
-    "composes the scheduled brief with owner zone $ownerTimezone, then scheduling zone $defaultTimezone, then configured zone $configuredTimezone",
+    "composes the scheduled brief with owner zone $ownerTimezone, then configured zone $configuredTimezone, then scheduling zone $defaultTimezone",
     async ({ ownerTimezone, defaultTimezone, configuredTimezone }) => {
       vi.stubEnv("TZ", "UTC");
       const now = new Date("2026-10-02T18:30:00.000Z");
