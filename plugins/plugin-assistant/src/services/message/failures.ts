@@ -68,7 +68,7 @@ export function characterTemplate(
 }
 
 /** The character's own line for a failure cause; undefined leaves the caller's built-in default. */
-export function characterFailureTemplate(
+function characterFailureTemplate(
   runtime: IAgentRuntime,
   state: State,
   cause: StructuredFailureCause,

@@ -19,7 +19,6 @@ import {
   CONTEXT_ROUTING_STATE_KEY,
   canActionRun,
   captureToolStageIO,
-  classifyStructuredFailureCause,
   createUnavailableGroundedActionReply,
   DISCOVER_ACTIONS_NAME,
   ElizaError,
@@ -123,7 +122,7 @@ import {
   evaluatePlannedReplyEgress,
   resolvePlannedReplyEgress,
 } from "./egress-policy.js";
-import { characterFailureTemplate } from "./failures.ts";
+import { characterTemplate } from "./failures.ts";
 import {
   withBackgroundHistory,
   withHistoryReadEvidence,
@@ -2494,14 +2493,12 @@ export async function runV5MessageRuntimeStage1(
             sanitizedPartial?.kind === "text"
               ? sanitizedPartial.text
               : undefined;
-          // The character voices the stop; the neutral notice remains only
-          // for characters that define no line for this cause.
-          const failureCause = classifyStructuredFailureCause(error);
+          // Tools already ran, so the character's line must not invite a retry.
           const notice =
-            characterFailureTemplate(
+            characterTemplate(
               args.runtime,
               plannerState,
-              failureCause,
+              "replyUnavailableFailureReply",
             )?.trim() ||
             "The request remains incomplete because processing stopped unexpectedly. Recorded tool outcomes are preserved; remaining work has not been completed.";
           const text = [safePartial, notice].filter(Boolean).join("\n\n");
@@ -2519,10 +2516,7 @@ export async function runV5MessageRuntimeStage1(
                 text,
                 thought: messageHandler.thought,
                 terminalFailure: {
-                  kind:
-                    failureCause === "transient"
-                      ? "handler_error"
-                      : failureCause,
+                  kind: "handler_error",
                   code: "PLANNER_INTERRUPTED_AFTER_ACTION",
                   transient: false,
                   message: notice,

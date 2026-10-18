@@ -1976,24 +1976,15 @@ describe("planner-loop death after a completed tool", () => {
   const FAILURE_TEMPLATES = {
     transientFailureReply: "sentinel: transient",
     plannerExhaustionFailureReply: "sentinel: exhausted",
+    replyUnavailableFailureReply: "sentinel: unavailable",
   } satisfies Partial<CharacterFailureTemplates>;
 
   it.each([
-    {
-      failure: "an unexpected error",
-      error: EVALUATOR_FAILURE,
-      template: "transientFailureReply" as const,
-      kind: "handler_error",
-    },
-    {
-      failure: "an output-limit stop",
-      error: modelOutputIncomplete(),
-      template: "plannerExhaustionFailureReply" as const,
-      kind: "planner_exhaustion",
-    },
+    { failure: "an unexpected error", error: EVALUATOR_FAILURE },
+    { failure: "an output-limit stop", error: modelOutputIncomplete() },
   ])(
-    "voices $failure after a completed tool with the character's own line",
-    async ({ error, template, kind }) => {
+    "voices $failure after a completed tool without inviting a retry",
+    async ({ error }) => {
       const harness = await createHarness({
         actionResult: {
           success: true,
@@ -2012,12 +2003,15 @@ describe("planner-loop death after a completed tool", () => {
       );
 
       expect(result.responseContent?.text).toBe(
-        `${USER_FACING}\n\n${FAILURE_TEMPLATES[template]}`,
+        `${USER_FACING}\n\n${FAILURE_TEMPLATES.replyUnavailableFailureReply}`,
       );
       expect(result.requestFulfilled).toBe(false);
       expect(result.outcome).toMatchObject({
         status: "failed",
-        error: { kind, code: "PLANNER_INTERRUPTED_AFTER_ACTION" },
+        error: {
+          kind: "handler_error",
+          code: "PLANNER_INTERRUPTED_AFTER_ACTION",
+        },
       });
       expect(visibleTexts(harness.callbacks)).toEqual([
         result.responseContent?.text,
