@@ -233,14 +233,14 @@ export function normalizeRawParsedForFieldRegistry(
  * terminal answer. Coding work is anchored to an operation plus a code
  * artifact; relaxing it lets a planner ship a repeated progress/fallback
  * answer without ever executing delegation. Media generation is anchored to
- * a generation verb on a media artifact; relaxing it lets a planner repeat a
- * capability denial carried in room history instead of calling the generator
- * it was handed.
+ * a generation verb on a media artifact (or a request naming the generator);
+ * relaxing it lets a planner repeat a capability denial carried in room
+ * history instead of calling the generator it was handed.
  */
 function keepsFullRequiredToolBudget(
-  inference: Pick<DirectCurrentRequestCandidateInference, "kind">,
+  kind: DirectCurrentRequestCandidateInference["kind"],
 ): boolean {
-  return inference.kind === "coding" || inference.kind === "media-generation";
+  return kind === "coding" || kind === "media-generation";
 }
 
 function requireCompleteIntents(value: unknown): string[] {
@@ -769,7 +769,7 @@ export function messageHandlerFromFieldResult(
     !modelRequiresTool &&
     effectiveCandidateActions.length > 0 &&
     rawCandidateActions.length === 0 &&
-    !keepsFullRequiredToolBudget(directCurrentInference)
+    !keepsFullRequiredToolBudget(directCurrentInference.kind)
   ) {
     plan.requiredToolEvidence = "inferred";
   }
@@ -1041,7 +1041,7 @@ export function applyDirectCurrentCandidateBackstopToMessageHandler(
       // Same relaxable-inference stamp as the structured path; strong
       // inferences keep the full corrective budget.
       ...(getMessageHandlerCandidateActions(messageHandler).length === 0
-        ? keepsFullRequiredToolBudget(directCurrentInference)
+        ? keepsFullRequiredToolBudget(directCurrentInference.kind)
           ? {}
           : { requiredToolEvidence: "inferred" as const }
         : {}),

@@ -1738,7 +1738,7 @@ describe("Stage 1 response format", () => {
     expect(routed.plan.candidateActions).toEqual(["TASKS"]);
   });
 
-  it("escalates a simple Stage 1 capability denial on an image ask to media generation", () => {
+  it("escalates a simple Stage 1 capability denial on an image remake ask to media generation", () => {
     const routed = messageHandlerFromFieldResult(
       {
         shouldRespond: "RESPOND",
@@ -1756,7 +1756,7 @@ describe("Stage 1 response format", () => {
       {
         actions: [{ name: "REPLY" }, { name: "GENERATE_MEDIA" }],
         messageText:
-          "damn i didnt even see the watermark, can you make the image again without it",
+          "damn i didnt even see the watermark, can you try to remake the image without it",
       },
     );
 
