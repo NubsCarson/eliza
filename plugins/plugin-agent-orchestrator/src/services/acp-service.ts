@@ -5138,16 +5138,9 @@ export class AcpService extends Service {
     return session;
   }
 
-  /**
-   * A session occupies a slot until it reaches a terminal status. Kept as a
-   * narrow list (not `TERMINAL_SESSION_STATUSES`) because an `error`-status
-   * session may still be mid-teardown and holding its subprocess; only the
-   * fully-settled statuses free the slot.
-   */
+  /** A session occupies a slot until it reaches a terminal status. */
   private static isActiveSession(session: SessionInfo): boolean {
-    return !["stopped", "errored", "completed", "cancelled"].includes(
-      session.status,
-    );
+    return !TERMINAL_SESSION_STATUSES.has(session.status);
   }
 
   private static slotClassOf(session: SessionInfo): SessionSlotClass {
