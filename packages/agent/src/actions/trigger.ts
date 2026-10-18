@@ -49,6 +49,7 @@ import {
   AUTONOMY_SERVICE_TYPE,
   resolveMessageTimeZone,
 } from "@elizaos/plugin-assistant";
+import { findRuntimeAction } from "../runtime/runtime-action-ownership.ts";
 import {
   describeCronSchedule,
   describeIntervalMs,
@@ -99,9 +100,7 @@ async function ownerRemindersNote(
   runtime: IAgentRuntime,
   message: Memory,
 ): Promise<string | undefined> {
-  const ownerReminders = runtime.actions.find(
-    (action) => action.name === "OWNER_REMINDERS",
-  );
+  const ownerReminders = findRuntimeAction(runtime, "OWNER_REMINDERS");
   if (!ownerReminders) return undefined;
   let roles: RoleGateRole[];
   try {

@@ -42,6 +42,7 @@ import {
   getViewsBroadcastWs,
   getViewsBroadcastWsToClientId,
 } from "../api/views-routes.ts";
+import { findRuntimeAction } from "./runtime-action-ownership.ts";
 import { getActiveViewContext } from "./view-action-affinity.ts";
 
 /** How long a single agent-surface step waits for the frontend to resolve. */
@@ -427,13 +428,6 @@ function ownedActions(
 
 type ScopedActionRuntime = IAgentRuntime;
 
-function findRuntimeAction(
-  runtime: Pick<IAgentRuntime, "actions">,
-  name: string,
-): Action | undefined {
-  return runtime.actions.find((action) => action.name === name);
-}
-
 function unregisterOwnedScopedActions(
   runtime: ScopedActionRuntime,
   owner: string,
@@ -449,10 +443,7 @@ function unregisterOwnedScopedActions(
     return;
   }
   for (const [name, action] of previous) {
-    if (
-      findRuntimeAction(runtime as Pick<IAgentRuntime, "actions">, name) !==
-      action
-    ) {
+    if (findRuntimeAction(runtime, name) !== action) {
       logger.warn(
         { src: "ViewScopedActions", owner, actionName: name },
         `[ViewScopedActions] scoped action "${name}" for owner "${owner}" is no longer installed by that owner; skipping unregister`,
@@ -508,8 +499,7 @@ export function registerViewScopedActions(
       runtime.registerAction(action);
       if (
         Array.isArray(runtime.actions) &&
-        findRuntimeAction(runtime as Pick<IAgentRuntime, "actions">, name) !==
-          action
+        findRuntimeAction(runtime, name) !== action
       ) {
         logger.warn(
           {

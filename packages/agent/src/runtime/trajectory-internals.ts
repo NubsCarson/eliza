@@ -36,7 +36,7 @@ import {
 } from "@elizaos/core";
 import { composePrompt } from "@elizaos/plugin-assistant/text/template-rendering";
 import { observationExtractionTemplate } from "./observation-prompt.js";
-import { hasActionNamed } from "./runtime-action-ownership.js";
+import { findRuntimeAction } from "./runtime-action-ownership.js";
 
 export { asRecord };
 // ---------------------------------------------------------------------------
@@ -484,7 +484,7 @@ export function shouldRunObservationExtraction(
   );
   const explicitValue = toOptionalBoolean(explicitSetting);
   if (explicitValue !== undefined) return explicitValue;
-  if (hasActionNamed(runtime, "REFLECTION")) {
+  if (findRuntimeAction(runtime, "REFLECTION")) {
     return false;
   }
   return true;

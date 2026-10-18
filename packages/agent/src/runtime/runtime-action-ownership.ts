@@ -9,11 +9,11 @@ import type { Action, IAgentRuntime } from "@elizaos/core";
 
 type ActionRegistryRuntime = Pick<IAgentRuntime, "actions" | "registerAction">;
 
-export function hasActionNamed(
+export function findRuntimeAction(
   runtime: Pick<IAgentRuntime, "actions">,
   name: string,
-): boolean {
-  return runtime.actions.some((action) => action.name === name);
+): Action | undefined {
+  return runtime.actions.find((action) => action.name === name);
 }
 
 /** Register a host fallback action only when no loaded plugin already owns it. */
@@ -21,7 +21,7 @@ export function registerFallbackActionIfAbsent(
   runtime: ActionRegistryRuntime,
   action: Action,
 ): boolean {
-  if (hasActionNamed(runtime, action.name)) return false;
+  if (findRuntimeAction(runtime, action.name)) return false;
   runtime.registerAction(action);
   return true;
 }
