@@ -32,7 +32,7 @@ import {
   MAX_WELL_FORMED_DEPTH,
   MODEL_PROVIDER_ATTEMPTS,
   ModelType,
-  modelProviderErrorDetail,
+  modelProviderErrorStatus,
   providerRetryAfterMs,
   recordLlmCall,
   resolveEffectiveSystemPrompt,
@@ -3184,10 +3184,9 @@ async function generateTextByModelType(
           },
         }
       : params;
-  const yieldRateLimit = (error: unknown) => {
-    if (!canFallback || delivered || params.signal?.aborted) return false;
-    return modelProviderErrorDetail(error)?.status === 429;
-  };
+  const rateLimitedBeforeDelivery = (error: unknown) =>
+    !delivered && !params.signal?.aborted && modelProviderErrorStatus(error) === 429;
+  const yieldRateLimit = (error: unknown) => canFallback && rateLimitedBeforeDelivery(error);
   try {
     return await generateTextAtEndpoint(
       runtime,
@@ -3201,10 +3200,8 @@ async function generateTextByModelType(
     let error = primaryError;
     if (
       fallbackTakesOver(route) &&
-      modelProviderErrorDetail(error)?.status === 429 &&
-      !isPermanentQuotaError(RetryError.isInstance(error) ? error.lastError : error) &&
-      !delivered &&
-      !params.signal?.aborted
+      rateLimitedBeforeDelivery(error) &&
+      !isPermanentQuotaError(error)
     ) {
       try {
         return await generateTextAtEndpoint(
@@ -3223,8 +3220,7 @@ async function generateTextByModelType(
     }
     // error-policy:J4 operator-approved alternate inference preserves the
     // complete request after rate limiting, only before any output delivery.
-    if (!canFallback || !modelName || !apiKey || delivered || params.signal?.aborted) throw error;
-    if (modelProviderErrorDetail(error)?.status !== 429) throw error;
+    if (!modelName || !apiKey || !yieldRateLimit(error)) throw error;
     logger.info(
       { src: "plugin:openai", modelType, model: modelName, provider: "openrouter" },
       "[OpenAI] Cerebras rate limited; retrying this model call through the configured OpenRouter fallback"
@@ -3798,7 +3794,7 @@ async function generateTextAtEndpoint(
         (getSetting(runtime, "OPENROUTER_FALLBACK_MODEL") &&
           getSetting(runtime, "OPENROUTER_API_KEY")))
     ) {
-      if (modelProviderErrorDetail(capturedStreamError)?.status === 429) {
+      if (modelProviderErrorStatus(capturedStreamError) === 429) {
         // Record the failed attempt as the stream finalizer would have.
         stampStreamError(runtime, details, capturedStreamError);
         logActiveTrajectoryLlmCall(runtime, {

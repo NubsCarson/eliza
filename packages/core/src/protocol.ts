@@ -536,6 +536,7 @@ export {
 	type ModelOutputEvidence,
 	modelOutputIncompleteEvidence,
 	modelProviderErrorDetail,
+	modelProviderErrorStatus,
 	PROVIDER_CONTEXT_OVERFLOW,
 } from "./utils/model-errors";
 export * from "./utils/model-retry";
