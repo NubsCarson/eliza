@@ -11,6 +11,7 @@ import {
   MESSAGE_SOURCE_SUB_AGENT,
   OWNER_PRIVATE_DESTINATION_DISCLOSURE_BASIS,
   toWellFormedUnicode,
+  truncateToCompleteSentence,
   unwrapUserMessageText,
 } from "@elizaos/core";
 import { readProviderOriginalMessages } from "../../runtime/provider-originals.ts";
@@ -122,21 +123,41 @@ function replyWebReads(memory: Memory) {
   });
 }
 
-export function verifiedCrossRoomContent(memory: Memory): string {
-  const text = getUserMessageText(memory);
-  const attachmentText = (memory.content.attachments ?? [])
+/** Attachment metadata shown beside a message's text, without URLs. */
+export function attachmentSummary(memory: Memory): string {
+  return (memory.content.attachments ?? [])
     .map((attachment) => {
-      const label =
-        attachment.filename ??
-        attachment.title ??
-        attachment.id ??
-        "attachment";
+      const title = attachment.filename ?? attachment.title;
       const mediaType = attachment.mimeType ?? attachment.contentType;
-      const readable = attachment.text ?? attachment.description;
-      return `[attachment: ${label}${mediaType ? `; ${mediaType}` : ""}${readable ? `; ${readable}` : ""}]`;
+      // Vision descriptions run to ~900 chars; one capped line per attachment.
+      const readable = truncateToCompleteSentence(
+        (attachment.description ?? attachment.text ?? "")
+          .trim()
+          .split(/\s+/)
+          .join(" "),
+        160,
+      );
+      return `[attachment ${attachment.id}${title ? `: ${title}` : ""}${mediaType ? `; ${mediaType}` : ""}${readable ? `; ${readable}` : ""}]`;
     })
     .join(" ");
-  return [text, attachmentText].filter(Boolean).join(" ");
+}
+
+/** A prior message's dialogue segment: its text, attachments and speaker. */
+export function priorDialogueSegmentContent(
+  memory: Memory,
+  text: string,
+  speaker?: string,
+): string {
+  return priorDialogueContent(
+    [text, attachmentSummary(memory)].filter(Boolean).join(" "),
+    speaker,
+  );
+}
+
+export function verifiedCrossRoomContent(memory: Memory): string {
+  return [getUserMessageText(memory), attachmentSummary(memory)]
+    .filter(Boolean)
+    .join(" ");
 }
 
 /** The unaugmented original behind a rendered dialogue segment. */
@@ -368,7 +389,8 @@ export function appendPriorDialogueEvents(
       segment: {
         id: `history:${memory.id}`,
         label: isOwnReply ? "prior_message:agent" : "prior_message:user",
-        content: priorDialogueContent(
+        content: priorDialogueSegmentContent(
+          memory,
           text,
           speakerName ?? (isOwnReply ? "assistant" : "user"),
         ),
