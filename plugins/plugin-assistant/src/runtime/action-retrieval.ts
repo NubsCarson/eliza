@@ -812,8 +812,8 @@ export const OPERATION_WORDS: ReadonlySet<string> = new Set(
 
 /**
  * The record an operation name acts on: the name without its operation verb
- * (CALENDAR_UPDATE_EVENT with ["update"] is "calendar event"), or nothing when
- * the name holds none of `verbs`.
+ * (CALENDAR_UPDATE_EVENT with ["update"] is "calendar event"), or undefined
+ * when the name holds none of `verbs`.
  */
 export function operationRecord(
   name: string,
