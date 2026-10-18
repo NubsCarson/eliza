@@ -103,8 +103,9 @@ export async function webStreamToNodeStream(webStream: ReadableStream<Uint8Array
 }
 
 export function parseImageDescriptionResponse(responseText: string): ImageDescriptionResult {
-  const titleMatch = responseText.match(/^Title:[ \t]*([^\r\n]+)/i);
-  const title = titleMatch?.[1]?.trim() || "Image Analysis";
+  // Vision models often bold the label: "**Title:** Foo" or "**Title**: Foo".
+  const titleMatch = responseText.match(/^\s*(?:\*\*)?Title(?:\*\*)?:(?:\*\*)?[ \t]*([^\r\n]+)/i);
+  const title = titleMatch?.[1]?.replace(/\*\*$/, "").trim() || "Image Analysis";
 
   return { title, description: responseText };
 }
