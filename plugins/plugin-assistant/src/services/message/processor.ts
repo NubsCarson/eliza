@@ -84,7 +84,11 @@ import {
   enforceTrustedDeliveryAudienceOnResult,
   evaluatePlannedReplyEgress,
 } from "./egress-policy.js";
-import type { MessageFailures } from "./failures.js";
+import {
+  type MessageFailures,
+  terminalProviderFailure,
+  terminalRuntimeFailure,
+} from "./failures.js";
 import { resolveEffectiveMuteState } from "./mute-state";
 import { runV5MessageRuntimeStage1 } from "./pipeline.js";
 import {
@@ -1042,12 +1046,15 @@ export class MessageProcessor {
           shouldRespondToMessage = false;
           terminalDecision = "IGNORE";
           // Silence is the delivery policy, not the outcome: the turn failed.
-          terminalFailure = {
-            kind:
-              failureCause === "transient" ? "transient_failure" : failureCause,
-            transient: failureCause === "transient",
-            message: errMsg,
-          };
+          // A provider rejection or 429 keeps its typed kind and detail, as
+          // it would on an addressed turn.
+          terminalFailure = terminalRuntimeFailure(
+            failureCause,
+            failureCause === "transient"
+              ? terminalProviderFailure(error)
+              : undefined,
+            errMsg,
+          );
         }
       }
     } else if (!hasTextGenerationHandler(runtime)) {

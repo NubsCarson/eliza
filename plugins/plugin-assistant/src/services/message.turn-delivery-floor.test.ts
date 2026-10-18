@@ -355,6 +355,40 @@ describe("silent failure on an unaddressed group turn", () => {
       error: { kind: "transient_failure", transient: true },
     });
   });
+
+  it("records a silent Stage-1 429 with its typed rate-limit detail", async () => {
+    const rateLimit = { kind: "rate_limited", retryAfterMs: 3000 };
+    const h = createHarness(async () => {
+      throw Object.assign(new Error("Too Many Requests"), {
+        status: 429,
+        rateLimit,
+      });
+    });
+    vi.mocked(h.runtime.getRoom).mockResolvedValue({
+      id: h.roomId,
+      source: "discord",
+      type: ChannelType.GROUP,
+    } as Room);
+    const message = h.makeMessage("anyone around?");
+    message.content.channelType = ChannelType.GROUP;
+    const deliveries: Content[] = [];
+
+    const result = await h.service.handleMessage(
+      h.runtime,
+      message,
+      async (content) => {
+        deliveries.push(content);
+        return [];
+      },
+    );
+    await drainPostDeliveryTasks(h.runtime);
+
+    expect(visibleTexts(deliveries)).toEqual([]);
+    expect(result.outcome).toMatchObject({
+      status: "failed",
+      error: { kind: "rate_limited", transient: true, rateLimit },
+    });
+  });
 });
 
 describe("MESSAGE_SENT commits only after the delivery boundary succeeds", () => {

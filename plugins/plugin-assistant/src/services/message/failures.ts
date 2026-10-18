@@ -4,6 +4,7 @@ import type {
   Content,
   IAgentRuntime,
   Memory,
+  RuntimeFailure,
   State,
   UUID,
 } from "@elizaos/core";
@@ -100,7 +101,7 @@ function rateLimitedAttempt(error: unknown): FailureReplyAttempt {
 }
 
 /** An apology cannot repair provider rejection or an exhausted rate-limit window. */
-function terminalProviderFailure(
+export function terminalProviderFailure(
   error: unknown,
 ): FailureReplyAttempt | undefined {
   if (isInsufficientCreditsError(error)) {
@@ -115,6 +116,40 @@ function terminalProviderFailure(
   if (isRateLimitError(error)) return rateLimitedAttempt(error);
   if (isProviderSchemaRejection(error)) return { kind: "schemaRejected" };
   return undefined;
+}
+
+/**
+ * The failure a turn records, whether or not a reply is delivered. A provider
+ * failure takes precedence over the cause because it names the condition the
+ * user hit. Capability, action, persistence, auth, and credit failures remain
+ * stable until their cause changes; throttling and generic infrastructure
+ * failures can be retried without presenting a durable success record.
+ */
+export function terminalRuntimeFailure(
+  cause: StructuredFailureCause,
+  attempt: FailureReplyAttempt | undefined,
+  message: string,
+): RuntimeFailure {
+  const kind =
+    attempt?.kind === "creditsExhausted"
+      ? "insufficient_credits"
+      : attempt?.kind === "rateLimited"
+        ? "rate_limited"
+        : attempt?.kind === "authFailed" || attempt?.kind === "schemaRejected"
+          ? "provider_issue"
+          : cause === "transient"
+            ? "transient_failure"
+            : cause;
+  return {
+    kind,
+    transient: kind === "transient_failure" || kind === "rate_limited",
+    message,
+    ...((attempt?.kind === "rateLimited" ||
+      attempt?.kind === "creditsExhausted") &&
+    attempt.rateLimit
+      ? { rateLimit: attempt.rateLimit }
+      : {}),
+  };
 }
 
 export class MessageFailures {
@@ -327,29 +362,13 @@ export class MessageFailures {
 
     replyText = replyText.trim();
 
-    // Preserve the terminal cause at the delivery boundary. Provider failures
-    // encountered while generating the apology take precedence because the
-    // canned reply describes that condition. Capability, action, persistence,
-    // auth, and credit failures remain stable until their cause changes;
-    // throttling, planner exhaustion, and generic infrastructure failures can
-    // be retried without presenting a durable success record.
-    const failureKind =
-      attempt.kind === "creditsExhausted"
-        ? "insufficient_credits"
-        : attempt.kind === "rateLimited"
-          ? "rate_limited"
-          : attempt.kind === "authFailed" || attempt.kind === "schemaRejected"
-            ? "provider_issue"
-            : cause === "transient"
-              ? "transient_failure"
-              : cause;
+    const terminalFailure = terminalRuntimeFailure(cause, attempt, replyText);
     const responseContent: Content = {
       thought: `Handle a ${cause} reply failure during ${stage}.`,
       actions: ["REPLY"],
-      failureKind,
+      failureKind: terminalFailure.kind,
       elizaSyntheticFailure: true,
-      transient:
-        failureKind === "transient_failure" || failureKind === "rate_limited",
+      transient: terminalFailure.transient,
       doNotPersist: true,
       text: replyText,
       responseId,
@@ -371,16 +390,7 @@ export class MessageFailures {
       responseMessages,
       state,
       mode: "simple",
-      terminalFailure: {
-        kind: failureKind,
-        transient: responseContent.transient === true,
-        message: replyText,
-        ...((attempt.kind === "rateLimited" ||
-          attempt.kind === "creditsExhausted") &&
-        attempt.rateLimit
-          ? { rateLimit: attempt.rateLimit }
-          : {}),
-      },
+      terminalFailure,
     };
   }
 
