@@ -47,21 +47,26 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function parseWidgetRecord(body: string): Record<string, unknown> | null {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(body);
+	} catch {
+		// error-policy:J3 untrusted model output — null signals malformed so the
+		// block degrades to its body text instead of a fake-valid widget.
+		return null;
+	}
+	return isRecord(parsed) ? parsed : null;
+}
+
 /**
  * Project a `[CHECKLIST]` JSON body onto plain task-list lines. Returns null
  * for a body the dashboard would also treat as malformed, so the caller can
  * apply the shared strip-markers-keep-body fallback.
  */
 function checklistBodyToPlainText(body: string): string | null {
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(body);
-	} catch {
-		// error-policy:J3 untrusted model output — null signals malformed so the
-		// block degrades to its body text instead of a fake-valid empty list.
-		return null;
-	}
-	if (!isRecord(parsed) || !Array.isArray(parsed.items)) return null;
+	const parsed = parseWidgetRecord(body);
+	if (!parsed || !Array.isArray(parsed.items)) return null;
 	const lines: string[] = [];
 	for (const raw of parsed.items) {
 		if (!isRecord(raw) || typeof raw.content !== "string") continue;
@@ -87,15 +92,8 @@ function checklistBodyToPlainText(body: string): string | null {
  * Null signals malformed, same contract as {@link checklistBodyToPlainText}.
  */
 function workflowBodyToPlainText(body: string): string | null {
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(body);
-	} catch {
-		// error-policy:J3 untrusted model output — null signals malformed so the
-		// block degrades to its body text instead of a fake-valid empty pipeline.
-		return null;
-	}
-	if (!isRecord(parsed) || !Array.isArray(parsed.steps)) return null;
+	const parsed = parseWidgetRecord(body);
+	if (!parsed || !Array.isArray(parsed.steps)) return null;
 	const lines: string[] = [];
 	for (const raw of parsed.steps) {
 		if (!isRecord(raw) || typeof raw.label !== "string") continue;
@@ -123,15 +121,8 @@ function workflowBodyToPlainText(body: string): string | null {
  * Null signals malformed, same contract as {@link checklistBodyToPlainText}.
  */
 function mapsCardBodyToPlainText(body: string): string | null {
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(body);
-	} catch {
-		// error-policy:J3 untrusted model-visible text — null signals malformed so
-		// the block degrades to its body text instead of vanishing.
-		return null;
-	}
-	if (!isRecord(parsed)) return null;
+	const parsed = parseWidgetRecord(body);
+	if (!parsed) return null;
 	switch (parsed.kind) {
 		case "place":
 		case "places":
@@ -147,25 +138,27 @@ function mapsCardBodyToPlainText(body: string): string | null {
 	}
 }
 
+const WIDGET_RENDERERS = {
+	CHECKLIST: checklistBodyToPlainText,
+	WORKFLOW: workflowBodyToPlainText,
+	MAPSCARD: mapsCardBodyToPlainText,
+};
+
 function degradeWidgetBlocks(text: string): string {
-	return replaceDashboardBlocks(
-		replaceDashboardBlocks(
-			replaceDashboardBlocks(
-				text,
-				"CHECKLIST",
-				(body) => checklistBodyToPlainText(body) ?? body.trim(),
-			),
-			"WORKFLOW",
-			(body) => workflowBodyToPlainText(body) ?? body.trim(),
-		),
-		"MAPSCARD",
-		(body) => mapsCardBodyToPlainText(body) ?? body.trim(),
-	);
+	let degraded = text;
+	for (const [kind, render] of Object.entries(WIDGET_RENDERERS)) {
+		degraded = replaceDashboardBlocks(
+			degraded,
+			kind,
+			(body) => render(body) ?? body.trim(),
+		);
+	}
+	return degraded;
 }
 
 function replaceDashboardBlocks(
 	text: string,
-	kind: "CHECKLIST" | "WORKFLOW" | "MAPSCARD",
+	kind: string,
 	render: (body: string) => string,
 ): string {
 	const opening = `[${kind}]\n`;
