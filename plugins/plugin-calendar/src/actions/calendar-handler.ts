@@ -41,6 +41,7 @@ import {
   describeUserReference,
   ElizaError,
   normalizeEffectReceipt,
+  recentConversationTextsFromState,
   resolveOptimizedPromptForRuntime,
   selectedActionConversationTexts,
   selectedActionSources,
@@ -4086,15 +4087,10 @@ export function buildCreateEventRequest(
 export function formatCreateEventRecentConversation(
   state: State | undefined,
 ): string {
-  // The planner's selection reads as every other extractor reads it: each
-  // source's complete segment text. Identifiers, room and entity bindings and
-  // hashes serve only the code-side authority check.
-  const selectedTexts = selectedActionConversationTexts(state);
-  if (selectedTexts) return selectedTexts.join("\n");
-  const conversation = state?.values?.recentMessages;
-  if (typeof conversation === "string" && conversation.length > 0)
-    return conversation;
-  return state?.text || "(none)";
+  const texts =
+    selectedActionConversationTexts(state) ??
+    recentConversationTextsFromState(state);
+  return texts.join("\n") || "(none)";
 }
 
 /** Reuse only selected same-room originals authored by this requester.
