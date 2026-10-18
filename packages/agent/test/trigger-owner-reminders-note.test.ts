@@ -5,7 +5,6 @@ import {
   type Action,
   attestAuthenticatedApiDeliveryAudience,
   attestDeliveryAudienceFromCanonicalRoom,
-  ChannelType,
   evaluateOwnerExclusiveDisclosure,
   type IAgentRuntime,
   type Memory,
@@ -15,11 +14,10 @@ import {
 import { createTestRuntime } from "@elizaos/testing/runtime";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { triggerAction } from "../src/actions/trigger.ts";
+import { seedOwnerWorld } from "./support/owner-world.ts";
 
 const owner = randomUUID() as UUID;
 const admin = randomUUID() as UUID;
-const groupRoomId = randomUUID() as UUID;
-const dmRoomId = randomUUID() as UUID;
 const OTHER_FAMILIES = "separate families this read does not see";
 const DM_POINTER = "ask for them in a DM";
 const ownerReminders: Action = {
@@ -33,6 +31,7 @@ const ownerReminders: Action = {
 
 let harness: Awaited<ReturnType<typeof createTestRuntime>>;
 let runtime: IAgentRuntime;
+let world: Awaited<ReturnType<typeof seedOwnerWorld>>;
 
 beforeAll(async () => {
   harness = await createTestRuntime({
@@ -40,57 +39,12 @@ beforeAll(async () => {
     settings: { ELIZA_ADMIN_ENTITY_ID: owner },
   });
   runtime = harness.runtime;
-  const worldId = randomUUID() as UUID;
-  await runtime.createWorld({
-    id: worldId,
-    agentId: runtime.agentId,
-    name: "Owner world",
-    metadata: {
-      roles: { [owner]: "OWNER", [admin]: "ADMIN" },
-      ownership: { ownerId: owner },
-    },
-  });
-  await runtime.createEntities([
-    { id: owner, agentId: runtime.agentId, names: ["Owner"] },
-    { id: admin, agentId: runtime.agentId, names: ["Admin"] },
-  ]);
-  await runtime.createRooms([
-    {
-      id: groupRoomId,
-      agentId: runtime.agentId,
-      worldId,
-      type: ChannelType.GROUP,
-      source: "test",
-    },
-    {
-      id: dmRoomId,
-      agentId: runtime.agentId,
-      worldId,
-      type: ChannelType.DM,
-      source: "test",
-    },
-  ]);
-  for (const entityId of [owner, admin, runtime.agentId]) {
-    await runtime.addParticipant(entityId, groupRoomId);
-  }
-  for (const entityId of [owner, runtime.agentId]) {
-    await runtime.addParticipant(entityId, dmRoomId);
-  }
+  world = await seedOwnerWorld(runtime, owner, admin);
   runtime.registerAction(ownerReminders);
 });
 afterAll(async () => {
   await harness?.cleanup();
 });
-
-function messageFrom(entityId: UUID, roomId: UUID): Memory {
-  return {
-    id: randomUUID() as UUID,
-    entityId,
-    agentId: runtime.agentId,
-    roomId,
-    content: { text: "what reminders do i have tomorrow" },
-  };
-}
 
 async function listAndMiss(message: Memory) {
   const list = await triggerAction.handler(runtime, message, undefined, {
@@ -114,7 +68,7 @@ it.each([
 ])(
   "tells the owner in a shared channel %s that their reminders are private here",
   async (_evidence, attest) => {
-    const message = messageFrom(owner, groupRoomId);
+    const message = world.messageFrom(owner, world.groupRoomId);
     await attest(message);
     const { list, miss } = await listAndMiss(message);
     for (const text of [list, miss.text]) {
@@ -139,7 +93,7 @@ it.each([
       }),
   ],
 ])("keeps the separate-family note on the %s", async (_surface, attest) => {
-  const message = messageFrom(owner, dmRoomId);
+  const message = world.messageFrom(owner, world.dmRoomId);
   await attest(message);
   expect(evaluateOwnerExclusiveDisclosure(message).allowed).toBe(true);
   const { list, miss } = await listAndMiss(message);
@@ -150,7 +104,9 @@ it.each([
 });
 
 it("treats triggers as a non-owner's own reminders, with no DM pointer", async () => {
-  const { list, miss } = await listAndMiss(messageFrom(admin, groupRoomId));
+  const { list, miss } = await listAndMiss(
+    world.messageFrom(admin, world.groupRoomId),
+  );
   expect(list).toBe("No reminders or scheduled triggers are set.");
   expect(miss.text).not.toContain(DM_POINTER);
   expect(miss.text).not.toContain(OTHER_FAMILIES);
@@ -163,7 +119,9 @@ it("keeps the reminder wording when OWNER_REMINDERS is not registered", async ()
   const index = runtime.actions.indexOf(ownerReminders);
   runtime.actions.splice(index, 1);
   try {
-    const { list, miss } = await listAndMiss(messageFrom(owner, groupRoomId));
+    const { list, miss } = await listAndMiss(
+      world.messageFrom(owner, world.groupRoomId),
+    );
     expect(list).toBe("No reminders or scheduled triggers are set.");
     expect(miss.userFacingText).toBe(
       "You don't have any reminders set right now.",
@@ -186,7 +144,9 @@ it("judges the sender's role by the operator's ACTION_ROLE_POLICY", async () => 
   );
   _resetActionRolePolicyCacheForTests();
   try {
-    const { list, miss } = await listAndMiss(messageFrom(admin, groupRoomId));
+    const { list, miss } = await listAndMiss(
+      world.messageFrom(admin, world.groupRoomId),
+    );
     for (const text of [list, miss.text]) {
       expect(text).toContain(OTHER_FAMILIES);
     }

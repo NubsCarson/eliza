@@ -14,6 +14,7 @@ import {
 } from "@elizaos/core";
 import { createTestRuntime } from "@elizaos/testing/runtime";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { seedOwnerWorld } from "../../test/support/owner-world.ts";
 import { pageDelegateAction } from "./page-action-groups.ts";
 
 function recordingChild(
@@ -206,8 +207,6 @@ describe("PAGE_DELEGATE call shape", () => {
 describe("PAGE_DELEGATE child gate", () => {
   const owner = randomUUID() as UUID;
   const admin = randomUUID() as UUID;
-  const groupRoomId = randomUUID() as UUID;
-  const dmRoomId = randomUUID() as UUID;
   const apiRoomId = randomUUID() as UUID;
   const runs: string[] = [];
   const ownerOnly = (name: string, gates: Partial<Action>): Action => ({
@@ -224,6 +223,7 @@ describe("PAGE_DELEGATE child gate", () => {
   });
   let harness: Awaited<ReturnType<typeof createTestRuntime>>;
   let runtime: IAgentRuntime;
+  let world: Awaited<ReturnType<typeof seedOwnerWorld>>;
 
   beforeAll(async () => {
     harness = await createTestRuntime({
@@ -231,52 +231,20 @@ describe("PAGE_DELEGATE child gate", () => {
       settings: { ELIZA_ADMIN_ENTITY_ID: owner },
     });
     runtime = harness.runtime;
-    const worldId = randomUUID() as UUID;
-    await runtime.createWorld({
-      id: worldId,
-      agentId: runtime.agentId,
-      name: "Owner world",
-      metadata: {
-        roles: { [owner]: "OWNER", [admin]: "ADMIN" },
-        ownership: { ownerId: owner },
-      },
-    });
-    await runtime.createEntities([
-      { id: owner, agentId: runtime.agentId, names: ["Owner"] },
-      { id: admin, agentId: runtime.agentId, names: ["Admin"] },
-    ]);
+    world = await seedOwnerWorld(runtime, owner, admin);
+    // The owner's dashboard conversation: a client_chat DM room whose
+    // audience comes from the authenticated API session.
     await runtime.createRooms([
-      {
-        id: groupRoomId,
-        agentId: runtime.agentId,
-        worldId,
-        type: ChannelType.GROUP,
-        source: "test",
-      },
-      {
-        id: dmRoomId,
-        agentId: runtime.agentId,
-        worldId,
-        type: ChannelType.DM,
-        source: "test",
-      },
-      // The owner's dashboard conversation: a client_chat DM room whose
-      // audience comes from the authenticated API session.
       {
         id: apiRoomId,
         agentId: runtime.agentId,
-        worldId,
+        worldId: world.worldId,
         type: ChannelType.DM,
         source: "client_chat",
       },
     ]);
-    for (const entityId of [owner, admin, runtime.agentId]) {
-      await runtime.addParticipant(entityId, groupRoomId);
-    }
-    for (const roomId of [dmRoomId, apiRoomId]) {
-      for (const entityId of [owner, runtime.agentId]) {
-        await runtime.addParticipant(entityId, roomId);
-      }
+    for (const entityId of [owner, runtime.agentId]) {
+      await runtime.addParticipant(entityId, apiRoomId);
     }
     runtime.registerAction(pageDelegateAction);
     runtime.registerAction(
@@ -290,16 +258,6 @@ describe("PAGE_DELEGATE child gate", () => {
     await harness?.cleanup();
   });
 
-  function messageFrom(entityId: UUID, roomId: UUID): Memory {
-    return {
-      id: randomUUID() as UUID,
-      entityId,
-      agentId: runtime.agentId,
-      roomId,
-      content: { text: "what reminders do i have tomorrow" },
-    };
-  }
-
   async function delegate(message: Memory, action: string) {
     runs.length = 0;
     return pageDelegateAction.handler(runtime, message, undefined, {
@@ -309,7 +267,7 @@ describe("PAGE_DELEGATE child gate", () => {
 
   it("refuses an owner-private child the group turn withholds", async () => {
     const result = await delegate(
-      messageFrom(owner, groupRoomId),
+      world.messageFrom(owner, world.groupRoomId),
       "OWNER_REMINDERS",
     );
     expect(runs).toEqual([]);
@@ -320,7 +278,7 @@ describe("PAGE_DELEGATE child gate", () => {
   });
 
   it("runs the owner-private child in the owner's attested DM and marks the disclosure", async () => {
-    const message = messageFrom(owner, dmRoomId);
+    const message = world.messageFrom(owner, world.dmRoomId);
     await attestDeliveryAudienceFromCanonicalRoom(runtime, message);
     const result = await delegate(message, "OWNER_REMINDERS");
     expect(result).toMatchObject({ success: true });
@@ -329,7 +287,7 @@ describe("PAGE_DELEGATE child gate", () => {
   });
 
   it("runs the owner-private child in the owner API room (api_private) and marks the disclosure", async () => {
-    const message = messageFrom(owner, apiRoomId);
+    const message = world.messageFrom(owner, apiRoomId);
     const audience = await attestAuthenticatedApiDeliveryAudience(
       runtime,
       message,
@@ -344,7 +302,7 @@ describe("PAGE_DELEGATE child gate", () => {
 
   it("refuses an owner-role child to an admin", async () => {
     const result = await delegate(
-      messageFrom(admin, groupRoomId),
+      world.messageFrom(admin, world.groupRoomId),
       "OWNER_SETTINGS",
     );
     expect(runs).toEqual([]);
@@ -360,7 +318,7 @@ describe("PAGE_DELEGATE child gate", () => {
       .mockRejectedValueOnce(new Error("role store unavailable"));
     try {
       await expect(
-        delegate(messageFrom(owner, dmRoomId), "OWNER_SETTINGS"),
+        delegate(world.messageFrom(owner, world.dmRoomId), "OWNER_SETTINGS"),
       ).rejects.toMatchObject({ code: "ACTION_CALLER_ROLE_LOOKUP_FAILED" });
       expect(runs).toEqual([]);
     } finally {
