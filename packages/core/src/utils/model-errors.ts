@@ -85,13 +85,6 @@ export function isModelOutputLimitFinishReason(reason: unknown): boolean {
 	return OUTPUT_LIMIT_FINISH_REASONS.has(normalized);
 }
 
-/** A MODEL_OUTPUT_INCOMPLETE error whose provider finish reason is the output-token ceiling. */
-export function isModelOutputLimitError(error: unknown): boolean {
-	return isModelOutputLimitFinishReason(
-		modelOutputIncompleteEvidence(error)?.finishReason,
-	);
-}
-
 /** Safe accounting evidence for a rejected model output. */
 export interface ModelOutputEvidence {
 	/** The gateway's wire reason need not be the underlying provider's reason. */
