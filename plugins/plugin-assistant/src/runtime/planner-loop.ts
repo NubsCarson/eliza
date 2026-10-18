@@ -8545,7 +8545,7 @@ async function ensureToolTurnFinalMessage(
   // results arrive later. The message layer's answerless tool-turn report
   // delivers Stage 1's acknowledgement for them, so do not synthesize one.
   if (
-    [...result.trajectory.archivedSteps, ...result.trajectory.steps].every(
+    allTrajectorySteps(result.trajectory).every(
       (step) =>
         step.toolCall === undefined ||
         isDiscoveryActionName(step.toolCall.name) ||
