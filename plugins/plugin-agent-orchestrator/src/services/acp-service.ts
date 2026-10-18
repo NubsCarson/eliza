@@ -5591,8 +5591,7 @@ export class AcpService extends Service {
     }
     if (
       agentType === "codex" &&
-      ((typeof env.CODEX_HOME === "string" &&
-        isCodexSubscriptionHome(env.CODEX_HOME)) ||
+      (isCodexSubscriptionHome(env.CODEX_HOME) ||
         codexCliSubscriptionState(env.CODEX_HOME || undefined) === "valid")
     ) {
       // A Codex ChatGPT subscription login lives in the injected CODEX_HOME,
