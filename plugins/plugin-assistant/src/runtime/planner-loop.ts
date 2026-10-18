@@ -123,6 +123,7 @@ import {
   withGuidedDecodeProviderOptions,
   withModelInputBudgetProviderOptions,
 } from "@elizaos/core";
+import type { EvaluatorRestorableContext } from "../prompts/evaluator.ts";
 import {
   buildPlannerTemplate,
   plannerBatchScopeDescription,
@@ -3367,15 +3368,15 @@ function restorableContextScopes(original: ContextObject) {
   };
 }
 
-function restoreContextToolFor(original: ContextObject): ToolDefinition {
-  const restorable = restorableContextScopes(original);
-  const parameters = RESTORE_CONTEXT_TOOL.parameters;
+function restoreContextToolFor(
+  restorable: EvaluatorRestorableContext,
+): ToolDefinition {
   return {
     ...RESTORE_CONTEXT_TOOL,
     parameters: {
-      ...parameters,
+      ...RESTORE_CONTEXT_TOOL.parameters,
       properties: {
-        ...parameters?.properties,
+        ...RESTORE_CONTEXT_TOOL.parameters.properties,
         scope: {
           type: "string",
           enum: [
@@ -3616,18 +3617,19 @@ function renderPlannerModelInput(params: {
       stepMessages: completeStepMessages,
     }),
   );
-  const sourceSelectionApplied =
-    selected.applied ||
-    background.applied ||
-    diagnosticProjection.applied ||
-    deferred.available.length > 0;
+  const restorable = {
+    history:
+      selected.applied || background.applied || diagnosticProjection.applied,
+    providers: deferred.available.length > 0,
+  };
+  const sourceSelectionApplied = restorable.history || restorable.providers;
   return {
     messages,
     promptSegments,
     cacheKeySegments,
     actionSourceSelectionSchema,
     restoreContextTool: sourceSelectionApplied
-      ? restoreContextToolFor(original)
+      ? restoreContextToolFor(restorable)
       : undefined,
     sourceSelectionApplied,
   };
