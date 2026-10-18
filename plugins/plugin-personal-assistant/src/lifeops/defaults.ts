@@ -14,6 +14,7 @@ import {
   normalizeTimeZone,
   resolveDefaultTimeZone,
 } from "@elizaos/contracts";
+import { configuredDefaultTimeZone } from "@elizaos/plugin-scheduling";
 import type { ActivityProfile } from "../activity-profile/types";
 
 export {
@@ -23,10 +24,13 @@ export {
   resolveKnownTimeZone,
 } from "@elizaos/contracts";
 
-/** Resolve the configured IANA time zone before falling back to the host zone. */
+/** The configured IANA time zone: the scheduling settings zone, then
+ * `TIMEZONE`, then the host zone. */
 export function resolveConfiguredTimeZone(runtime: {
   getSetting?: (key: string) => unknown;
 }): string {
+  const schedulingZone = configuredDefaultTimeZone(runtime);
+  if (schedulingZone) return schedulingZone;
   const configured = runtime.getSetting?.("TIMEZONE");
   const candidate = typeof configured === "string" ? configured.trim() : "";
   if (candidate && isValidTimeZone(candidate)) return candidate;

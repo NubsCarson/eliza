@@ -1056,6 +1056,25 @@ export async function resolveOwnerTimeZone(
   return (await readOwnerTimeZoneResolver(runtime))(now);
 }
 
+/** The {@link resolveOwnerTimeZone} projection of facts already read. */
+export function ownerTimeZoneAt(
+  runtime: IAgentRuntime,
+  facts: OwnerFacts,
+  instant: Date,
+): string {
+  const view = ownerFactsToView(facts, instant);
+  if (view.timezone && isValidTimeZone(view.timezone)) {
+    return view.timezone;
+  }
+  if (view.timezone) {
+    logger.warn(
+      { src: "lifeops:owner:resolve-timezone", storedZone: view.timezone },
+      "Owner timezone fact is not a valid IANA zone; falling back to the configured zone for time resolution.",
+    );
+  }
+  return resolveConfiguredTimeZone(runtime);
+}
+
 /**
  * Reads the owner facts once and returns the {@link resolveOwnerTimeZone}
  * projection for any instant. Use it when one call needs the owner's zone at
@@ -1067,19 +1086,7 @@ export async function readOwnerTimeZoneResolver(
 ): Promise<(instant: Date) => string> {
   try {
     const facts = await resolveOwnerFactStore(runtime).read();
-    return (instant) => {
-      const view = ownerFactsToView(facts, instant);
-      if (view.timezone && isValidTimeZone(view.timezone)) {
-        return view.timezone;
-      }
-      if (view.timezone) {
-        logger.warn(
-          { src: "lifeops:owner:resolve-timezone", storedZone: view.timezone },
-          "Owner timezone fact is not a valid IANA zone; falling back to the configured zone for time resolution.",
-        );
-      }
-      return resolveConfiguredTimeZone(runtime);
-    };
+    return (instant) => ownerTimeZoneAt(runtime, facts, instant);
   } catch (error) {
     // error-policy:J4 — a fact-store read failure (missing/unavailable cache
     // backend) must not break time resolution. Degrade to the configured zone, the
