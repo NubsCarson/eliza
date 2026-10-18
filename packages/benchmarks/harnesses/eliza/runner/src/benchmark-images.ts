@@ -4,8 +4,8 @@ import {
   ContentType,
   ElizaError,
   type IAgentRuntime,
+  isImageDescriptionEnabled,
   type Media,
-  ModelType,
 } from "@elizaos/core";
 
 import type { BenchmarkContext } from "./plugin.js";
@@ -96,13 +96,7 @@ export async function processBenchmarkImages(
 ): Promise<Media[]> {
   if (!attachments.length) return [];
   const processor = runtime.messageService?.processAttachments;
-  const disabled = runtime.getSetting("DISABLE_IMAGE_DESCRIPTION");
-  if (
-    !processor ||
-    disabled === true ||
-    disabled === "true" ||
-    !runtime.getModel(ModelType.IMAGE_DESCRIPTION)
-  ) {
+  if (!processor || !isImageDescriptionEnabled(runtime)) {
     throw new ElizaError(
       "This benchmark requires a configured native image-description provider",
       {
