@@ -141,6 +141,7 @@ export {
 
 // Shared media boundary: fetching, attachment decoding, MIME detection, and cache.
 export * from "./media/attachments.js";
+export * from "./media/capabilities.js";
 export * from "./media/fetch.js";
 export * from "./media/image-description-cache.js";
 export * from "./media/local-store.js";
