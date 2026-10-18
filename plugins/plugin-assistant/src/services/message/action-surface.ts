@@ -38,6 +38,7 @@ import {
   tokenizeActionSearchText,
 } from "../../runtime/action-retrieval.ts";
 import { tierActionResults } from "../../runtime/action-tiering.ts";
+import { SIMPLE_CONTEXT_ID } from "../../runtime/message-handler";
 import { QUOTED_TEXT } from "../../text/quoted-text.ts";
 import {
   buildRuntimeActionLookup,
@@ -57,6 +58,11 @@ import {
   uiViewActionNames,
   uiViewActionPriority,
 } from "./provider-state.ts";
+
+/** Routing tiers ("general", "simple") are not domains. */
+export function isDomainContext(context: string): boolean {
+  return context !== "general" && context !== SIMPLE_CONTEXT_ID;
+}
 
 /** Explicit resource/domain ownership outranks an incidental execution context.
  * A single-domain owner is more specific than a cross-domain coordinator.
@@ -78,7 +84,7 @@ function plannerDomainOwnership(action: Action, domain: string): number {
   if (domains.has(domain)) return 2 + 1 / domains.size;
   const contexts = actionDiscoveryContexts(action)
     .map(normalizeContextId)
-    .filter((context) => context !== "general" && context !== "simple");
+    .filter(isDomainContext);
   return domains.size === 0 && contexts.length === 1 && contexts[0] === domain
     ? 3
     : 0;
@@ -287,9 +293,7 @@ export function retrieveContextualPlannerActions(args: {
   // unknown domain with no matches falls back to the authorized global search;
   // DISCOVER_ACTIONS also permits explicit searches outside the initial domains.
   const declaredDomains = new Set(
-    (args.contexts ?? [])
-      .map(normalizeContextId)
-      .filter((context) => context !== "general" && context !== "simple"),
+    (args.contexts ?? []).map(normalizeContextId).filter(isDomainContext),
   );
   const domains = new Set([
     ...declaredDomains,

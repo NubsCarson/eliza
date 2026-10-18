@@ -30,6 +30,7 @@ import {
   actionDiscoveryContexts,
   DEFAULT_PLANNER_QUERY_TOOL_LIMIT,
   inferActionSearchContexts,
+  isDomainContext,
   retrieveContextualPlannerActions,
 } from "./action-surface.js";
 import {
@@ -282,9 +283,7 @@ export function createPlannerToolDiscoveryAction(
         const domainContexts =
           mode === "describe" && query === undefined
             ? explicitContexts
-            : explicitContexts?.filter(
-                (context) => context !== "general" && context !== "simple",
-              );
+            : explicitContexts?.filter(isDomainContext);
         const scopedContexts = domainContexts?.length
           ? domainContexts
           : undefined;
