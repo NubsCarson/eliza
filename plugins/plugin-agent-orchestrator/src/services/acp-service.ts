@@ -994,9 +994,10 @@ export class AcpService extends Service {
     }
   >();
   private readonly reclaimingSessionIds = new Set<string>();
-  // Sessions whose latest prompt turn already reported its outcome (a
-  // task_complete or error event). Closing one between turns is teardown, and
-  // its `stopped` event says so (STOPPED_AFTER_REPORTED_TURN_KEY).
+  // Sessions whose latest prompt turn already reported its outcome: an
+  // in-turn task_complete or error event adds the session. Closing one between
+  // turns is teardown, and its `stopped` event says so
+  // (STOPPED_AFTER_REPORTED_TURN_KEY).
   private readonly reportedTurnSessionIds = new Set<string>();
   private readonly acpCallbacks: AcpEventCallback[] = [];
   private readonly activeProcesses = new Map<string, ProcessRecord>();
@@ -2521,16 +2522,7 @@ export class AcpService extends Service {
           [SESSION_LAST_USER_INPUT_AT_KEY]: Date.now(),
         });
       }
-      const result = await this.sendPromptTurn(session, text, opts);
-      // The turn emitted its own task_complete or error.
-      if (
-        !isIncompletePromptStopReason(result.stopReason) &&
-        result.stopReason !== "cancelled" &&
-        result.stopReason !== "stopped"
-      ) {
-        this.reportedTurnSessionIds.add(sessionId);
-      }
-      return result;
+      return await this.sendPromptTurn(session, text, opts);
     } finally {
       turn.resolveSettled();
       if (this.promptTurns.get(sessionId)?.id === turn.id) {
@@ -5062,6 +5054,9 @@ export class AcpService extends Service {
   ): void {
     this.recordEventTrail(sessionId, event, data);
     const turn = this.promptTurns.get(sessionId);
+    if (turn && (event === "task_complete" || event === "error")) {
+      this.reportedTurnSessionIds.add(sessionId);
+    }
     for (const callback of [...this.sessionCallbacks]) {
       try {
         const result = callback(
