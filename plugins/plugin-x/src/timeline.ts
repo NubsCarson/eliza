@@ -10,6 +10,7 @@ import {
   createUniqueUuid,
   ElizaError,
   type IAgentRuntime,
+  isImageDescriptionEnabled,
   logger,
   type Memory,
   ModelType,
@@ -242,19 +243,17 @@ export class TwitterTimelineClient {
    * each through the IMAGE_DESCRIPTION model. Returns a formatted block of
    * descriptions to inject into the action/reply/quote prompts so the agent
    * reasons about what the media actually shows, not just the tweet text.
-   * Returns "" when the tweet has no media or no IMAGE_DESCRIPTION model is
-   * registered.
+   * Returns "" when the tweet has no media or image description is
+   * unavailable.
    */
   async describeTweetMedia(tweet: ActionableTweet): Promise<string> {
     const mediaUrls = collectTweetMediaUrls(tweet);
     if (mediaUrls.length === 0) {
       return "";
     }
-    if (
-      typeof this.runtime.getModel(ModelType.IMAGE_DESCRIPTION) !== "function"
-    ) {
+    if (!isImageDescriptionEnabled(this.runtime)) {
       logger.debug(
-        `No IMAGE_DESCRIPTION model registered; skipping media interpretation for tweet ${tweet.id}`,
+        `Image description unavailable; skipping media interpretation for tweet ${tweet.id}`,
       );
       return "";
     }

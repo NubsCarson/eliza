@@ -108,7 +108,8 @@ export const IMAGE_BYTES_UNAVAILABLE_DESCRIPTION =
 export const VIDEO_PROCESSING_UNAVAILABLE_DESCRIPTION =
 	"A video the agent cannot watch: video processing is not available on this deployment";
 
-// Old stub wordings stay listed for stored messages.
+// Discord's live stubs, plus the two wordings the constants replaced, which
+// stored messages still carry.
 function isUnreadableAttachmentDescription(value: string): boolean {
 	return [
 		"An image attachment (recognition failed)",

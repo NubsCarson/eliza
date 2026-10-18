@@ -7,6 +7,7 @@
 import {
   type ContentType,
   type IAgentRuntime,
+  IMAGE_DESCRIPTION_FAILED_DESCRIPTION,
   isImageDescriptionEnabled,
   type Media,
   ModelType,
@@ -86,8 +87,7 @@ export async function describeTweetPhotos(
           title: "Image Attachment",
           source: "twitter",
           contentType: IMAGE_CONTENT_TYPE,
-          description:
-            photo.alt_text || "An image attachment (recognition failed)",
+          description: photo.alt_text || IMAGE_DESCRIPTION_FAILED_DESCRIPTION,
           text: photo.alt_text || "",
         };
       }
