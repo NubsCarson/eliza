@@ -8,7 +8,10 @@ import {
   stage1Response,
   useModelCalls,
 } from "../../__tests__/stage1/fixtures.js";
-import { ACCEPTED_SPAWN_RECEIPT } from "../../runtime/__tests__/planner-fixtures";
+import {
+  ACCEPTED_SPAWN_RECEIPT,
+  plannerToolCall,
+} from "../../runtime/__tests__/planner-fixtures";
 
 const spawnHandler = () =>
   vi.fn(async () => ({
@@ -28,13 +31,6 @@ const spawnAction = {
   parameters: [{ name: "task", schema: { type: "string" } }],
   validate: async () => true,
 };
-
-function plannerCall(name: string, args: Record<string, unknown>) {
-  return {
-    text: "",
-    toolCalls: [{ id: name.toLowerCase(), name, arguments: args }],
-  };
-}
 
 async function runHandoffTurn(options: {
   draft: string;
@@ -71,7 +67,7 @@ describe("accepted async handoff through the message pipeline", () => {
       draft: DRAFT,
       candidate: "BUILD_SPAWN",
       plannerCalls: [
-        plannerCall("BUILD_SPAWN", {
+        plannerToolCall("BUILD_SPAWN", {
           task: "Build a demo page.",
           eliza_turn_scope: "final",
         }),
@@ -95,11 +91,11 @@ describe("accepted async handoff through the message pipeline", () => {
       candidate: "BUILD",
       plannerCalls: [
         // The umbrella without its discriminator runs the sub-planner.
-        plannerCall("BUILD", {
+        plannerToolCall("BUILD", {
           task: "Build a demo page.",
           eliza_turn_scope: "final",
         }),
-        plannerCall("BUILD_SPAWN", {
+        plannerToolCall("BUILD_SPAWN", {
           task: "Build a demo page.",
           eliza_turn_scope: "final",
         }),
