@@ -238,7 +238,7 @@ function lookupDefaultBranch(
       {
         timeout: 10_000,
         encoding: "utf-8",
-        env: hardenedGitEnv(gitHubTokenEnv(repoUrl, token)),
+        env: gitHubTokenEnv(repoUrl, token),
       },
       (err, stdout) => {
         if (err) {
@@ -363,11 +363,12 @@ export function createGitHubPatProvider(
 }
 
 function gitHubTokenEnv(repo: string, token?: string): NodeJS.ProcessEnv {
+  const base = hardenedGitEnv(process.env);
   if (!token || !isGitHubRepository(repo)) {
-    return process.env;
+    return base;
   }
   return {
-    ...process.env,
+    ...base,
     GIT_CONFIG_COUNT: "1",
     GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
     GIT_CONFIG_VALUE_0: `Authorization: Basic ${Buffer.from(
@@ -636,7 +637,7 @@ export class CodingWorkspaceService {
           ],
           {
             cwd: workspace.path,
-            env: hardenedGitEnv(gitHubTokenEnv(workspace.repo, token)),
+            env: gitHubTokenEnv(workspace.repo, token),
             timeout: 120_000,
           },
           (error) => {
