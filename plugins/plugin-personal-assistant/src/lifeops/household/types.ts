@@ -495,22 +495,31 @@ function requireZonedInstant(
     value,
   );
   const resolvedLocal = localDateTimeAt(instant, timezone);
-  if (
-    suppliedOffset !== undefined &&
-    (timeZoneOffsetAt(instant, timezone) !== suppliedOffset ||
+  if (suppliedOffset !== undefined) {
+    const resolvedOffset = timeZoneOffsetAt(instant, timezone);
+    if (resolvedOffset === undefined) {
+      throw new HouseholdCoordinationError(
+        "Could not resolve the IANA time-zone offset at the supplied instant",
+        "HOUSEHOLD_INVALID_CONTRACT",
+        { timezone, instant: instant.toISOString() },
+      );
+    }
+    if (
+      resolvedOffset !== suppliedOffset ||
       !suppliedLocal ||
       resolvedLocal.year !== suppliedLocal[1] ||
       resolvedLocal.month !== suppliedLocal[2] ||
       resolvedLocal.day !== suppliedLocal[3] ||
       resolvedLocal.hour !== suppliedLocal[4] ||
       resolvedLocal.minute !== suppliedLocal[5] ||
-      resolvedLocal.second !== suppliedLocal[6])
-  ) {
-    throw new HouseholdCoordinationError(
-      `${field} offset is inconsistent with ${timezone} at that instant`,
-      "HOUSEHOLD_INVALID_CONTRACT",
-      { field, value, timezone },
-    );
+      resolvedLocal.second !== suppliedLocal[6]
+    ) {
+      throw new HouseholdCoordinationError(
+        `${field} offset is inconsistent with ${timezone} at that instant`,
+        "HOUSEHOLD_INVALID_CONTRACT",
+        { field, value, timezone },
+      );
+    }
   }
   return instant.toISOString();
 }
