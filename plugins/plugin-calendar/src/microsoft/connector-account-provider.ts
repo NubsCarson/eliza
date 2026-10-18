@@ -32,6 +32,7 @@ import {
   ElizaError,
   type FetchLike,
   type IAgentRuntime,
+  isJsonContentType,
   logger,
 } from "@elizaos/core";
 import { MICROSOFT_CALENDAR_PROVIDER } from "./accounts.js";
@@ -546,11 +547,7 @@ async function jsonObjectResponse(args: {
   code: string;
 }): Promise<UnknownRecord> {
   const contentType = args.response.headers.get("content-type")?.toLowerCase();
-  if (
-    !contentType ||
-    (!contentType.startsWith("application/json") &&
-      !contentType.includes("+json"))
-  ) {
+  if (!isJsonContentType(contentType)) {
     throw new ElizaError(args.message, {
       code: args.code,
       context: { contentType: contentType ?? null },

@@ -1,6 +1,6 @@
 import type http from "node:http";
 import type { AgentRuntime, Service } from "@elizaos/core";
-import { logger } from "@elizaos/core";
+import { isJsonContentType, logger } from "@elizaos/core";
 import { normalizeCloudSiteUrl } from "../cloud/base-url.js";
 import {
   type CloudAuthApiKeyService,
@@ -21,7 +21,6 @@ export interface CloudCompatRouteState {
 
 const PROXY_TIMEOUT_MS = 15_000;
 const MAX_BODY_BYTES = 1_048_576;
-const JSON_CONTENT_TYPE_RE = /\b(?:application\/json|[^;\s]+\+json)\b/i;
 
 export function resolveCloudBaseUrl(config: CloudProxyConfigLike): string {
   return normalizeCloudSiteUrl(config.cloud?.baseUrl);
@@ -167,7 +166,7 @@ async function parseUpstreamJsonResponse(
   }
 
   const contentType = upstreamRes.headers.get("content-type");
-  const expectsJson = JSON_CONTENT_TYPE_RE.test(contentType ?? "");
+  const expectsJson = isJsonContentType(contentType);
 
   if (!expectsJson && !/^\s*[[{]/.test(bodyText)) {
     return { kind: "non-json", bodyText };

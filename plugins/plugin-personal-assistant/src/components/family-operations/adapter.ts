@@ -1,5 +1,6 @@
 /** Production Family Operations adapter over owner-authorized local APIs. */
 
+import { isJsonContentType } from "@elizaos/core";
 import { client } from "@elizaos/ui";
 import type {
   MonthlyFamilyDraft,
@@ -248,12 +249,7 @@ async function downloadFile(
   );
   if (!response.ok) {
     const failureMessage = `Download failed (${response.status})`;
-    const mediaType = response.headers
-      .get("content-type")
-      ?.split(";", 1)[0]
-      ?.trim()
-      .toLowerCase();
-    if (mediaType !== "application/json" && !mediaType?.endsWith("+json")) {
+    if (!isJsonContentType(response.headers.get("content-type"))) {
       throw new Error(failureMessage);
     }
     const payload = await response.json().catch((cause) => {

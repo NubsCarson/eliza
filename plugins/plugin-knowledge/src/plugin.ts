@@ -10,6 +10,7 @@ import type http from "node:http";
 import {
   type AccessContext,
   type AgentRuntime,
+  isJsonContentType,
   resolveOwnerEntityIdOrDefault,
 } from "@elizaos/core";
 import {
@@ -167,8 +168,7 @@ function capturedToResult(captured: CapturedResponse): RouteHandlerResult {
   const contentTypeHeader = captured.headers["content-type"];
   const isJson =
     typeof contentTypeHeader === "string" &&
-    (contentTypeHeader.includes("application/json") ||
-      contentTypeHeader.includes("+json"));
+    isJsonContentType(contentTypeHeader);
   if (buffer.length === 0) {
     return {
       status: captured.statusCode || 200,

@@ -12,6 +12,7 @@ import {
   type LookupFn,
   nodeLookupFn,
   nodePinnedFetch,
+  normalizeHeaderMime,
   type PinnedLookupFetchLike,
 } from "@elizaos/core";
 
@@ -70,7 +71,7 @@ export interface GuardedTextHttpResult {
 }
 
 function isTextualContentType(contentType: string): boolean {
-  const normalized = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
+  const normalized = normalizeHeaderMime(contentType);
   if (!normalized) return true;
   if (normalized.startsWith("text/")) return true;
   if (isJsonContentType(normalized)) return true;

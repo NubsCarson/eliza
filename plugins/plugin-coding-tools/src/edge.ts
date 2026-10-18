@@ -2,8 +2,10 @@
 
 import {
   isBlockedHostname,
+  isJsonContentType,
   isPrivateIpAddress,
   isSensitiveKeyName,
+  normalizeHeaderMime,
   redactSensitiveText,
 } from "@elizaos/core";
 import { fetchKeylessWeb } from "@elizaos/plugin-web-search/edge";
@@ -75,12 +77,10 @@ async function readTrustedPublicOrigin(url: string, caller?: AbortSignal) {
     if (response.status >= 300 && response.status < 400)
       throw new Error("Public API redirect refused");
     const contentType = response.headers.get("content-type") ?? "";
-    const type = contentType.split(";")[0].trim().toLowerCase();
     if (
       !(
-        type.startsWith("text/") ||
-        type === "application/json" ||
-        type.endsWith("+json")
+        normalizeHeaderMime(contentType)?.startsWith("text/") ||
+        isJsonContentType(contentType)
       )
     )
       throw new Error("Public API content type refused");
