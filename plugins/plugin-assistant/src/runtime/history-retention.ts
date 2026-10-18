@@ -55,12 +55,10 @@ function requireValue(value: unknown, message: string): asserts value {
 }
 function scopeHash(scope: HistoryRetentionScope): string {
   requireValue(
-    scope &&
-      ["agentId", "roomId"].every(
-        (k) =>
-          typeof scope[k as keyof HistoryRetentionScope] === "string" &&
-          scope[k as keyof HistoryRetentionScope].length > 0,
-      ),
+    typeof scope?.agentId === "string" &&
+      scope.agentId.length > 0 &&
+      typeof scope.roomId === "string" &&
+      scope.roomId.length > 0,
     "Invalid scope",
   );
   return hashStableJson({ agentId: scope.agentId, roomId: scope.roomId });
