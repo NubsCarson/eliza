@@ -91,7 +91,7 @@ function taskByKey(
   );
 }
 
-/** Cron minute+hour a `cronAtLocal(hhmm, tz)` trigger encodes, or null. */
+/** Cron minute+hour an `ownerLocalDaily(hhmm)` trigger encodes, or null. */
 function cronHourMinute(
   task: ScheduledTask | undefined,
 ): { minute: number; hour: number } | null {

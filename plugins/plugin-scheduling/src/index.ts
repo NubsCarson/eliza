@@ -230,6 +230,7 @@ export {
 export {
   configuredDefaultTimeZone,
   OWNER_LOCAL_TZ,
+  ownerLocalDaily,
   resolveTriggerTz,
 } from "./scheduled-task/trigger-tz.ts";
 export {

@@ -3,10 +3,27 @@
  * the core scheduler.
  */
 import { isValidTimeZone } from "@elizaos/contracts";
-import type { OwnerFactsView } from "./types.js";
+import type { OwnerFactsView, ScheduledTaskTrigger } from "./types.js";
 
 /** Sentinel cron timezone that resolves to the owner's current timezone. */
 export const OWNER_LOCAL_TZ = "owner_local";
+
+/**
+ * A daily cron at `HH:MM` owner-local wall time, resolved when it fires rather
+ * than in a zone fixed when the task is created.
+ */
+export function ownerLocalDaily(
+  hhmm: string,
+): Extract<ScheduledTaskTrigger, { kind: "cron" }> {
+  const [hour, minute] = hhmm
+    .split(":")
+    .map((part) => Number.parseInt(part, 10));
+  return {
+    kind: "cron",
+    expression: `${minute} ${hour} * * *`,
+    tz: OWNER_LOCAL_TZ,
+  };
+}
 
 /**
  * Resolve a cron trigger's `tz` to a concrete IANA zone before it reaches

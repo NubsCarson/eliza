@@ -17,7 +17,7 @@
  */
 
 import type { DefaultTaskPack } from "./seed-registry.js";
-import { OWNER_LOCAL_TZ } from "./trigger-tz.js";
+import { ownerLocalDaily } from "./trigger-tz.js";
 import type { ScheduledTaskInput, ScheduledTaskTrigger } from "./types.js";
 
 /** Stable pack id; also the value that opts a runtime into this pack. */
@@ -35,15 +35,11 @@ export const ALPHA_ROUTINES_IDEMPOTENCY_KEYS = {
 
 type CronTrigger = Extract<ScheduledTaskTrigger, { kind: "cron" }>;
 
-function ownerLocalDaily(hour: number): CronTrigger {
-  return { kind: "cron", expression: `0 ${hour} * * *`, tz: OWNER_LOCAL_TZ };
-}
-
 /** The schedule each routine adopts when the owner enables it. */
 export const ALPHA_ROUTINES_ENABLE_TRIGGERS = {
-  morningBrief: ownerLocalDaily(8),
-  reminders: ownerLocalDaily(12),
-  nudge: ownerLocalDaily(18),
+  morningBrief: ownerLocalDaily("08:00"),
+  reminders: ownerLocalDaily("12:00"),
+  nudge: ownerLocalDaily("18:00"),
 } as const satisfies Record<
   keyof typeof ALPHA_ROUTINES_IDEMPOTENCY_KEYS,
   CronTrigger
