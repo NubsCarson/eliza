@@ -18,8 +18,9 @@ import {
 import { ACKNOWLEDGMENT_RULE } from "../../prompts/acknowledgment.ts";
 import { providerOriginals } from "../../runtime/provider-originals.ts";
 import {
+  priorDialogueBody,
+  priorDialogueContent,
   priorDialogueOriginalText,
-  priorDialogueSegmentContent,
 } from "./dialogue-context";
 import type { HistoryDiscovery } from "./history-discovery";
 import {
@@ -327,9 +328,9 @@ export function createSourceReplySnapshot(
     const speaker =
       typeof meta?.speakerName === "string" ? meta.speakerName : undefined;
     if (
-      priorDialogueSegmentContent(memory, raw, speaker) !==
+      priorDialogueContent(priorDialogueBody(memory, raw), speaker) !==
         event.segment.content &&
-      priorDialogueSegmentContent(memory, raw.trim(), speaker) !==
+      priorDialogueContent(priorDialogueBody(memory, raw.trim()), speaker) !==
         event.segment.content
     )
       continue;

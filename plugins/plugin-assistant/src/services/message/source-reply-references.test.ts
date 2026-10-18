@@ -296,6 +296,39 @@ describe("stored source-backed reply references", () => {
       ).loadedSourceIds,
     ]).toEqual([replyId]);
   });
+  it("follows a reply's stored quote link when the reply carries an attachment", () => {
+    const f = fixture();
+    f.reply.content.attachments = [
+      {
+        id: "bag-photo",
+        url: "https://example.com/bag.png",
+        title: "bag.png",
+        contentType: "image/png",
+        description: "An orange bag on a table.",
+      },
+    ] as Memory["content"]["attachments"];
+    const context = f.contextFor([f.original, f.reply]);
+    const sources = completionContextSources(context);
+    const reply = must(
+      sources.sources.find((s) => s.event.id === "history:reply"),
+    );
+    const original = must(
+      sources.sources.find((s) => s.event.id === "history:original"),
+    );
+    expect(reply.event.segment.content).toContain("[attachment bag-photo");
+    const projection: HistoryDiscovery = {
+      sourceSetId: sources.sourceSetId,
+      scope: { agentId: "agent", roomId: "room" },
+      visibleEventIds: new Set(),
+      loadedSourceIds: new Set(),
+    };
+    expect([
+      ...must(
+        loadHistoryReferences(context, projection, [`history:${reply.id}`])
+          .projection,
+      ).loadedSourceIds,
+    ]).toEqual([reply.id, original.id]);
+  });
   it("follows an earlier quote chain once without relabeling its speakers", () => {
     const f = fixture();
     // A quote copies the reply's text, never the web-read note shown after it.

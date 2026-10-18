@@ -142,22 +142,9 @@ export function attachmentSummary(memory: Memory): string {
     .join(" ");
 }
 
-/** A prior message's dialogue segment: its text, attachments and speaker. */
-export function priorDialogueSegmentContent(
-  memory: Memory,
-  text: string,
-  speaker?: string,
-): string {
-  return priorDialogueContent(
-    [text, attachmentSummary(memory)].filter(Boolean).join(" "),
-    speaker,
-  );
-}
-
-export function verifiedCrossRoomContent(memory: Memory): string {
-  return [getUserMessageText(memory), attachmentSummary(memory)]
-    .filter(Boolean)
-    .join(" ");
+/** A prior message's displayed body: its text followed by its attachments. */
+export function priorDialogueBody(memory: Memory, text: string): string {
+  return [text, attachmentSummary(memory)].filter(Boolean).join(" ");
 }
 
 /** The unaugmented original behind a rendered dialogue segment. */
@@ -376,10 +363,11 @@ export function appendPriorDialogueEvents(
             originalText,
           )
         : undefined;
+    const body = priorDialogueBody(memory, text);
     // Context presentation trims the boundary; validate the stored exact text
     // first, then bind the read hint to this displayed representation.
     const sourceReplyReferences = storedReferences
-      ? { ...storedReferences, replySha256: sourceReplyTextHash(text) }
+      ? { ...storedReferences, replySha256: sourceReplyTextHash(body) }
       : undefined;
     events.push({
       id: `history:${memory.id}`,
@@ -389,9 +377,8 @@ export function appendPriorDialogueEvents(
       segment: {
         id: `history:${memory.id}`,
         label: isOwnReply ? "prior_message:agent" : "prior_message:user",
-        content: priorDialogueSegmentContent(
-          memory,
-          text,
+        content: priorDialogueContent(
+          body,
           speakerName ?? (isOwnReply ? "assistant" : "user"),
         ),
         stable: false,
@@ -445,7 +432,7 @@ export function appendPriorDialogueEvents(
     if (memory.entityId === runtime.agentId && !includeOwnReplies) {
       continue;
     }
-    const content = verifiedCrossRoomContent(memory);
+    const content = priorDialogueBody(memory, getUserMessageText(memory));
     if (!content || looksLikePriorDialogueArtifact(content)) continue;
     const isOwnReply = memory.entityId === runtime.agentId;
     const speakerName = isOwnReply
