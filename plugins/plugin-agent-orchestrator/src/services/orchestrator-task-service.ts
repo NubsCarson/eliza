@@ -6847,7 +6847,7 @@ export class OrchestratorTaskService extends Service {
     });
     await this.store.updateSession(sessionId, { lastInputSentAt: Date.now() });
     try {
-      await acp.sendToSession(sessionId, followUp, opts);
+      await acp.sendPrompt(sessionId, followUp, opts);
     } catch (err) {
       // error-policy:J2 mark the session send_failed for observability, then
       // rethrow the original failure so the caller sees it.

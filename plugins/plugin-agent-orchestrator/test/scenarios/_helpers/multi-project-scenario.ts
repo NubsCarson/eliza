@@ -163,6 +163,10 @@ export class MultiProjectAcp {
     };
   }
 
+  async sendPrompt(id: string, text: string) {
+    return this.sendToSession(id, text);
+  }
+
   onSessionEvent(
     cb: (sessionId: string, event: string, data: unknown) => void,
   ): () => void {

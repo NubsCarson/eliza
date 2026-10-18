@@ -95,7 +95,7 @@ async function runWatchdogStall(): Promise<WatchdogScenarioResult> {
 
   const acp = {
     listSessions: async () => sessions,
-    sendToSession: async (sessionId: string, text: string) => {
+    sendPrompt: async (sessionId: string, text: string) => {
       grills.push({ sessionId, text });
       return {};
     },

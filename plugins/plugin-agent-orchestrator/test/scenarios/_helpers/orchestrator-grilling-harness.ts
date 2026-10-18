@@ -42,7 +42,7 @@ export function makeScriptedAcp() {
         handler = undefined;
       };
     },
-    sendToSession: async (sessionId: string, text: string) => {
+    sendPrompt: async (sessionId: string, text: string) => {
       sent.push({ sessionId, text });
       return { stopReason: "end_turn", finalText: "ok" };
     },

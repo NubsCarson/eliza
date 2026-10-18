@@ -248,6 +248,10 @@ class ScenarioAcpService {
     };
   }
 
+  async sendPrompt(sessionId: string, text: string) {
+    return this.sendToSession(sessionId, text);
+  }
+
   async stopSession(sessionId: string): Promise<void> {
     const session = this.sessions.get(sessionId);
     if (session) session.status = "stopped";

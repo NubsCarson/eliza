@@ -3265,12 +3265,8 @@ export class AcpService extends Service {
     return String(this.defaultAgent);
   }
 
-  async sendToSession(
-    sessionId: string,
-    input: string,
-    opts?: SendOptions,
-  ): Promise<PromptResult> {
-    return this.sendPrompt(sessionId, input, opts);
+  async sendToSession(sessionId: string, input: string): Promise<PromptResult> {
+    return this.sendPrompt(sessionId, input);
   }
 
   async sendKeysToSession(sessionId: string): Promise<void> {

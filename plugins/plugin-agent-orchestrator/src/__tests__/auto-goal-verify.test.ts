@@ -98,7 +98,7 @@ function makeFakeAcp() {
         handler = undefined;
       };
     },
-    sendToSession: vi.fn(async (sessionId: string, text: string) => {
+    sendPrompt: vi.fn(async (sessionId: string, text: string) => {
       sent.push({ sessionId, text });
       return { stopReason: "end_turn", finalText: "ok" };
     }),
@@ -357,7 +357,7 @@ describe("auto goal verification on task_complete", () => {
 
     fake.emit(sessionId, "task_complete", { response: "I think it works" });
     await vi.waitFor(() => {
-      expect(fake.service.sendToSession).toHaveBeenCalled();
+      expect(fake.service.sendPrompt).toHaveBeenCalled();
     });
     const lastSent = fake.sent.at(-1);
     expect(lastSent?.text).toContain("tests pass");
@@ -367,7 +367,7 @@ describe("auto goal verification on task_complete", () => {
     expect(lastSent?.text).not.toMatch(/FINAL ATTEMPT/);
     // Not an internal send: the corrected result replaces the one the user
     // was given, so the router relays it.
-    expect(fake.service.sendToSession).toHaveBeenLastCalledWith(
+    expect(fake.service.sendPrompt).toHaveBeenLastCalledWith(
       sessionId,
       lastSent?.text,
       undefined,
@@ -399,7 +399,7 @@ describe("auto goal verification on task_complete", () => {
 
     fake.emit(sessionId, "task_complete", { response: "trust me it works" });
     await vi.waitFor(() => {
-      expect(fake.service.sendToSession).toHaveBeenCalled();
+      expect(fake.service.sendPrompt).toHaveBeenCalled();
     });
     const lastSent = fake.sent.at(-1);
     // Pointed/socratic attempt-2 wording, not the attempt-1 collegial message.
@@ -436,7 +436,7 @@ describe("auto goal verification on task_complete", () => {
       const doc = await store.getTask(taskId);
       expect(doc?.task.status).toBe("waiting_on_user");
     });
-    expect(fake.service.sendToSession).not.toHaveBeenCalled();
+    expect(fake.service.sendPrompt).not.toHaveBeenCalled();
   });
 
   it("completes a criteria-free task after deterministic gates pass", async () => {
@@ -471,7 +471,7 @@ describe("auto goal verification on task_complete", () => {
       ),
     ).toBe(true);
     expect(useModel).not.toHaveBeenCalled();
-    expect(fake.service.sendToSession).not.toHaveBeenCalled();
+    expect(fake.service.sendPrompt).not.toHaveBeenCalled();
   });
 
   it("does not auto-verify when the flag is disabled", async () => {
@@ -634,7 +634,7 @@ describe("completion envelope gate (#8895)", () => {
     fake.emit(sessionId, "task_complete", {
       response: fence(MALFORMED_ENVELOPE),
     });
-    await until(() => fake.service.sendToSession.mock.calls.length > 0);
+    await until(() => fake.service.sendPrompt.mock.calls.length > 0);
 
     // The model judge was never consulted — the structural gate ran first.
     expect(useModel).not.toHaveBeenCalled();
@@ -699,7 +699,7 @@ describe("completion envelope gate (#8895)", () => {
         (await store.getTask(taskId))?.task.status === "waiting_on_user",
     );
 
-    expect(fake.service.sendToSession).not.toHaveBeenCalled();
+    expect(fake.service.sendPrompt).not.toHaveBeenCalled();
     expect(useModel).not.toHaveBeenCalled();
   });
 });
@@ -871,7 +871,7 @@ function makeVerifierAcp(verifierResponse: () => string) {
         handlers.delete(cb);
       };
     },
-    sendToSession: vi.fn(async (sessionId: string, text: string) => {
+    sendPrompt: vi.fn(async (sessionId: string, text: string) => {
       sent.push({ sessionId, text });
       return { stopReason: "end_turn", finalText: "ok" };
     }),
@@ -989,7 +989,7 @@ describe("independent read-only verifier (#8898)", () => {
 
     // Worker falsely claims green via a valid envelope.
     fake.emit(sessionId, "task_complete", { response: fence(VALID_ENVELOPE) });
-    await until(() => fake.service.sendToSession.mock.calls.length > 0);
+    await until(() => fake.service.sendPrompt.mock.calls.length > 0);
 
     // AC1: the verifier was spawned read-only, ephemeral, and torn down.
     expect(fake.spawned).toHaveLength(1);
@@ -1053,7 +1053,7 @@ describe("independent read-only verifier (#8898)", () => {
     // #20794: the worker is an `opencode` session, which never emits a
     // CompletionEnvelope — the correction must demand producible evidence,
     // not the envelope contract.
-    const correction = fake.service.sendToSession.mock.calls.at(-1)?.[1] ?? "";
+    const correction = fake.service.sendPrompt.mock.calls.at(-1)?.[1] ?? "";
     expect(correction).toContain("concrete evidence");
     expect(correction).not.toContain("CompletionEnvelope");
   });
@@ -1318,7 +1318,7 @@ describe("deterministic completion-residuals gate", () => {
     await service.start();
 
     fake.emit(sessionId, "task_complete", { response: "all done, promise" });
-    await until(() => fake.service.sendToSession.mock.calls.length > 0);
+    await until(() => fake.service.sendPrompt.mock.calls.length > 0);
 
     // The judge was never consulted — the deterministic gate ran first.
     expect(useModel).not.toHaveBeenCalled();
@@ -1358,7 +1358,7 @@ describe("deterministic completion-residuals gate", () => {
     await service.start();
 
     fake.emit(sessionId, "task_complete", { response: "done and pushed" });
-    await until(() => fake.service.sendToSession.mock.calls.length > 0);
+    await until(() => fake.service.sendPrompt.mock.calls.length > 0);
 
     expect(useModel).not.toHaveBeenCalled();
     expect(fake.sent.at(-1)?.text).toContain("not pushed");
@@ -1382,7 +1382,7 @@ describe("deterministic completion-residuals gate", () => {
     await service.start();
 
     fake.emit(sessionId, "task_complete", { response: "trivially done" });
-    await until(() => fake.service.sendToSession.mock.calls.length > 0);
+    await until(() => fake.service.sendPrompt.mock.calls.length > 0);
 
     expect(useModel).not.toHaveBeenCalled();
     const doc = await store.getTask(taskId);
@@ -1408,7 +1408,7 @@ describe("deterministic completion-residuals gate", () => {
     const doc = await store.getTask(taskId);
     expect(doc?.task.status).toBe("done");
     expect(useModel).not.toHaveBeenCalled();
-    expect(fake.service.sendToSession).not.toHaveBeenCalled();
+    expect(fake.service.sendPrompt).not.toHaveBeenCalled();
     const snapshot = doc?.task.metadata.completionResiduals as
       | { status: string }
       | undefined;
@@ -1496,7 +1496,7 @@ describe("deterministic completion-residuals gate", () => {
       ),
     ).toBe(false);
     expect(useModel).toHaveBeenCalledTimes(1);
-    expect(fake.service.sendToSession).not.toHaveBeenCalled();
+    expect(fake.service.sendPrompt).not.toHaveBeenCalled();
     expect(doc?.task.metadata.autoVerifyAttempts).toBeUndefined();
   });
 
@@ -1576,7 +1576,7 @@ describe("deterministic completion-residuals gate", () => {
 
     // An inspection failure reopens verification without judging the worker.
     expect(useModel).not.toHaveBeenCalled();
-    expect(fake.service.sendToSession).toHaveBeenCalledTimes(1);
+    expect(fake.service.sendPrompt).toHaveBeenCalledTimes(1);
     expect(reportError).toHaveBeenCalled();
     const doc = await store.getTask(taskId);
     expect(doc?.task.status).toBe("active");
@@ -1609,7 +1609,7 @@ describe("deterministic completion-residuals gate", () => {
       // cannot inspect it until the temporarily damaged index is restored.
       writeFileSync(indexPath, "unavailable index");
       if (deliveryFails) {
-        fake.service.sendToSession.mockRejectedValueOnce(
+        fake.service.sendPrompt.mockRejectedValueOnce(
           new Error("Worker transport unavailable"),
         );
       }
@@ -1639,7 +1639,7 @@ describe("deterministic completion-residuals gate", () => {
       expect(
         doc?.events.some((event) => event.eventType === "validation_passed"),
       ).toBe(false);
-      expect(fake.service.sendToSession).toHaveBeenCalledTimes(1);
+      expect(fake.service.sendPrompt).toHaveBeenCalledTimes(1);
       expect(useModel).not.toHaveBeenCalled();
       writeFileSync(indexPath, index);
       if (!deliveryFails) {
@@ -1720,7 +1720,7 @@ describe("deterministic completion-residuals gate", () => {
     await service.start();
 
     fake.emit(sessionId, "task_complete", { response: fence(envelope) });
-    await until(() => fake.service.sendToSession.mock.calls.length > 0);
+    await until(() => fake.service.sendPrompt.mock.calls.length > 0);
 
     expect(useModel).not.toHaveBeenCalled();
     expect(fake.sent.at(-1)?.text).toContain("bun test (exit 1)");
@@ -1747,7 +1747,7 @@ describe("deterministic completion-residuals gate", () => {
       async () =>
         (await store.getTask(taskId))?.task.status === "waiting_on_user",
     );
-    expect(fake.service.sendToSession).not.toHaveBeenCalled();
+    expect(fake.service.sendPrompt).not.toHaveBeenCalled();
   });
 
   it("an UNBOUND task in a non-git scratch dir skips the git legs and can promote (scenario regression)", async () => {
@@ -2110,9 +2110,7 @@ describe("persisted verification recovery", () => {
       });
       const fake = makeFakeAcp();
       if (scenario === "retry delivery failure")
-        fake.service.sendToSession.mockRejectedValue(
-          new Error("worker stopped"),
-        );
+        fake.service.sendPrompt.mockRejectedValue(new Error("worker stopped"));
       const runtime = makeRuntime(fake.service, () => {
         throw new Error("verifier unavailable");
       });

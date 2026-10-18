@@ -170,7 +170,7 @@ class ScratchCapAcp {
     return this.sessions.get(id) ?? null;
   }
 
-  async sendToSession(id: string, _text: string) {
+  async sendPrompt(id: string, _text: string) {
     const s = this.sessions.get(id);
     if (s) s.lastActivityAt = new Date();
     return {
@@ -393,7 +393,7 @@ describe("real-engine concurrency lifecycle integration (#13778)", () => {
     // ── Watchdog fires on a wedged session. ─────────────────────────────────
     // Age one live session past the stall threshold, leave the rest fresh, and
     // drive the REAL watchdog once: it must detect exactly that session and
-    // prod it (a real acp.sendToSession call), and never prod a fresh one.
+    // prod it (a real acp.sendPrompt call), and never prod a fresh one.
     const watchdog = new TaskWatchdogService(
       makeRuntime(acp, {
         settings: { ELIZA_ORCHESTRATOR_STALL_MS: "60000" },
@@ -418,7 +418,7 @@ describe("real-engine concurrency lifecycle integration (#13778)", () => {
     );
     expect(detected.map((d) => d.id)).toEqual([wedged.id]);
 
-    const sendSpy = vi.spyOn(acp, "sendToSession");
+    const sendSpy = vi.spyOn(acp, "sendPrompt");
     const stalled = await watchdog.runOnce();
     expect(stalled.map((s) => s.id)).toEqual([wedged.id]);
     expect(watchdog.getStalledSessionIds()).toContain(wedged.id);
