@@ -58,12 +58,17 @@ import {
 	type EngineVoiceBridgeOptions,
 	VoiceStartupError,
 } from "./voice/engine-bridge";
+import type {
+	CompositeEotClassifier,
+	VoiceTurnSignal,
+} from "./voice/eot-classifier";
 import type { AsrWordTiming } from "./voice/ffi-bindings";
 import { resolveKokoroEngineConfig } from "./voice/kokoro/kokoro-engine-discovery";
 import {
 	readVoiceBackendModeFromEnv,
 	selectVoiceBackend,
 } from "./voice/kokoro/runtime-selection";
+import { VoiceLifecycleError } from "./voice/lifecycle";
 import type { VoicePipelineEvents } from "./voice/pipeline";
 import { type MtpTextRunner, mtpTextRunner } from "./voice/pipeline-impls";
 import {
@@ -178,6 +183,48 @@ export function resolveMaxConcurrentSpeculativeResponses(
 // Re-export of backend.ts's canonical GenerateArgs shape, including the
 // optional `cacheKey` for prefix reuse via the session pool.
 export type GenerateArgs = BackendGenerateArgs;
+
+/**
+ * Result of `LocalInferenceEngine.evaluateEndOfTurn`. `available: false`
+ * means no semantic score was computed; callers must not treat it as a
+ * completed turn.
+ */
+export type EndOfTurnEvaluation =
+	| {
+			available: true;
+			/** P(user turn complete | partial transcript), in [0, 1]. */
+			endOfTurnProbability: number;
+			/** `endOfTurnProbability >= commitThreshold`. */
+			complete: boolean;
+			commitThreshold: number;
+			nextSpeaker: VoiceTurnSignal["nextSpeaker"];
+			source: VoiceTurnSignal["source"];
+			model: string | null;
+			latencyMs: number;
+	  }
+	| {
+			available: false;
+			/**
+			 * - `voice-not-started`: no voice bridge (local ASR has not armed voice).
+			 * - `ffi-context-unloaded`: the bridge exists but has no loaded fused
+			 *   `libelizainference` text context (Kokoro-only voice, or the text
+			 *   model was unloaded); the scorer needs that context.
+			 * - `scorer-unsupported`: the fused build lacks the v11 EOT symbols.
+			 * - `ram-pressure`: the voice budget cannot hold the scorer context.
+			 * - `unscored`: the model pass produced no finite probability.
+			 * - `timeout`: scoring did not finish within the bound.
+			 */
+			reason:
+				| "voice-not-started"
+				| "ffi-context-unloaded"
+				| "scorer-unsupported"
+				| "ram-pressure"
+				| "unscored"
+				| "timeout";
+	  };
+
+/** Upper bound on one end-of-turn evaluation, classifier build included. */
+export const END_OF_TURN_TIMEOUT_MS = 1_000;
 
 /**
  * Resolve the active Eliza-1 bundle (root dir + tier id) from an
@@ -329,6 +376,19 @@ export class LocalInferenceEngine {
 	private voiceBridge: EngineVoiceBridge | null = null;
 	private voiceReadyPromise: Promise<EngineVoiceBridge> | null = null;
 	private asrReadyPromise: Promise<EngineVoiceBridge> | null = null;
+	/**
+	 * One fused EOT classifier per voice bridge, built on first use and held
+	 * with its voice-budget reservation until the bridge is torn down.
+	 */
+	private endOfTurnClassifier: {
+		bridge: EngineVoiceBridge;
+		classifier: Promise<CompositeEotClassifier | null>;
+	} | null = null;
+	/** The live voice session's fused EOT classifier, reused by the route. */
+	private liveEndOfTurnClassifier: {
+		bridge: EngineVoiceBridge;
+		classifier: CompositeEotClassifier;
+	} | null = null;
 
 	/**
 	 * The general onload/offload coordinator (W10 / J5). One registry per
@@ -577,6 +637,13 @@ export class LocalInferenceEngine {
 			await bridge.disarm();
 			await bridge.settle();
 		} finally {
+			if (this.endOfTurnClassifier?.bridge === bridge) {
+				this.releaseEndOfTurnClassifier();
+			}
+			if (this.liveEndOfTurnClassifier?.bridge === bridge) {
+				this.liveEndOfTurnClassifier.classifier.dispose();
+				this.liveEndOfTurnClassifier = null;
+			}
 			bridge.dispose();
 			if (this.voiceBridge === bridge) this.voiceBridge = null;
 		}
@@ -1424,6 +1491,16 @@ export class LocalInferenceEngine {
 						},
 					});
 		const semanticEotActive = fusedEot !== null;
+		if (fusedEot) {
+			this.liveEndOfTurnClassifier = { bridge, classifier: fusedEot };
+			// The route's own classifier would hold a second reservation.
+			this.releaseEndOfTurnClassifier();
+		}
+		const clearLiveEndOfTurn = () => {
+			if (this.liveEndOfTurnClassifier?.classifier === fusedEot) {
+				this.liveEndOfTurnClassifier = null;
+			}
+		};
 
 		// The fused-EOT reservation (8 MB voice-budget) is only released via the
 		// `controller.stop` teardown wired at the end of this method. Any await
@@ -1662,6 +1739,7 @@ export class LocalInferenceEngine {
 				void micSource.stop();
 				transcriber.dispose();
 				// Release the fused EOT scorer's voice-budget reservation.
+				clearLiveEndOfTurn();
 				fusedEot?.dispose();
 				wakeWord?.reset();
 				// G5.d: tear down only the per-room barge-in binding. The bridge
@@ -1675,6 +1753,7 @@ export class LocalInferenceEngine {
 			// error-policy:J6 best-effort teardown — release the fused-EOT
 			// reservation before rethrowing so a failed arm does not leak its 8 MB
 			// voice-budget slot (#12895). The original error propagates unchanged.
+			clearLiveEndOfTurn();
 			fusedEot?.dispose();
 			throw err;
 		}
@@ -1706,6 +1785,13 @@ export class LocalInferenceEngine {
 			await bridge.disarm();
 			await bridge.settle();
 		} finally {
+			if (this.endOfTurnClassifier?.bridge === bridge) {
+				this.releaseEndOfTurnClassifier();
+			}
+			if (this.liveEndOfTurnClassifier?.bridge === bridge) {
+				this.liveEndOfTurnClassifier.classifier.dispose();
+				this.liveEndOfTurnClassifier = null;
+			}
 			bridge.dispose();
 			if (this.voiceBridge === bridge) this.voiceBridge = null;
 		}
@@ -1861,6 +1947,127 @@ export class LocalInferenceEngine {
 	 */
 	voice(): EngineVoiceBridge | null {
 		return this.voiceBridge;
+	}
+
+	/**
+	 * Score semantic end-of-turn for a partial transcript with the fused EOT
+	 * scorer bound to the active voice bridge. It reuses the live voice
+	 * session's classifier when one is running, else holds one of its own per
+	 * bridge. This never starts voice or loads a model: when no score can be
+	 * computed the result is an explicit `available: false` with a reason,
+	 * never a synthetic probability. The scorer's forward pass is a synchronous
+	 * native call, so `END_OF_TURN_TIMEOUT_MS` bounds the wait but cannot
+	 * interrupt a pass already running.
+	 */
+	async evaluateEndOfTurn(transcript: string): Promise<EndOfTurnEvaluation> {
+		const bridge = this.voiceBridge;
+		if (!bridge) return { available: false, reason: "voice-not-started" };
+		if (!bridge.ffi || bridge.ffiCtx === null) {
+			return { available: false, reason: "ffi-context-unloaded" };
+		}
+		const started = performance.now();
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const timeout = new Promise<EndOfTurnEvaluation>((resolve) => {
+			timer = setTimeout(
+				() => resolve({ available: false, reason: "timeout" }),
+				END_OF_TURN_TIMEOUT_MS,
+			);
+		});
+		try {
+			return await Promise.race([
+				this.scoreEndOfTurn(bridge, transcript, started),
+				timeout,
+			]);
+		} finally {
+			clearTimeout(timer);
+		}
+	}
+
+	private async scoreEndOfTurn(
+		bridge: EngineVoiceBridge,
+		transcript: string,
+		started: number,
+	): Promise<EndOfTurnEvaluation> {
+		let classifier: CompositeEotClassifier | null;
+		if (this.liveEndOfTurnClassifier?.bridge === bridge) {
+			classifier = this.liveEndOfTurnClassifier.classifier;
+		} else {
+			try {
+				classifier = await this.endOfTurnClassifierFor(bridge);
+			} catch (err) {
+				if (err instanceof VoiceLifecycleError && err.code === "ram-pressure") {
+					return { available: false, reason: "ram-pressure" };
+				}
+				throw err;
+			}
+		}
+		if (!classifier) return { available: false, reason: "scorer-unsupported" };
+		const result = await classifier.evaluate(transcript);
+		if (!result.scored) return { available: false, reason: "unscored" };
+		const { turnSignalFromProbability } = await import(
+			"./voice/eot-classifier"
+		);
+		const signal = turnSignalFromProbability({
+			probability: result.probability,
+			transcript,
+			source: result.usedModel ? "eliza-1-drafter" : "heuristic",
+		});
+		return {
+			available: true,
+			endOfTurnProbability: signal.endOfTurnProbability,
+			complete: signal.endOfTurnProbability >= classifier.commitThreshold,
+			commitThreshold: classifier.commitThreshold,
+			nextSpeaker: signal.nextSpeaker,
+			source: signal.source,
+			model: result.usedModel
+				? `${classifier.modelLabel}+heuristic`
+				: "heuristic-v1",
+			latencyMs: performance.now() - started,
+		};
+	}
+
+	private endOfTurnClassifierFor(
+		bridge: EngineVoiceBridge,
+	): Promise<CompositeEotClassifier | null> {
+		if (this.endOfTurnClassifier?.bridge === bridge) {
+			return this.endOfTurnClassifier.classifier;
+		}
+		this.releaseEndOfTurnClassifier();
+		const ffi = bridge.ffi;
+		const classifier = import("./voice/eot-classifier").then((eotMod) =>
+			ffi
+				? eotMod.tryBuildFusedEotClassifier({
+						ffi,
+						getContext: () => {
+							const ctx = bridge.ffiCtx;
+							if (ctx === null) {
+								throw new VoiceStartupError(
+									"missing-ffi",
+									"[voice] Cannot score end of turn: FFI context is not loaded.",
+								);
+							}
+							return ctx;
+						},
+					})
+				: null,
+		);
+		const entry = { bridge, classifier };
+		this.endOfTurnClassifier = entry;
+		// A failed build (for example RAM pressure) must not be memoized.
+		classifier.catch(() => {
+			if (this.endOfTurnClassifier === entry) this.endOfTurnClassifier = null;
+		});
+		return classifier;
+	}
+
+	private releaseEndOfTurnClassifier(): void {
+		const entry = this.endOfTurnClassifier;
+		if (!entry) return;
+		this.endOfTurnClassifier = null;
+		void entry.classifier.then(
+			(classifier) => classifier?.dispose(),
+			() => undefined,
+		);
 	}
 
 	private requireVoiceBridge(action: string): EngineVoiceBridge {

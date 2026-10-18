@@ -26,7 +26,7 @@ import { createHouseholdOperationsAction } from "../../../../plugin-personal-ass
 import { createResourceCapacityAction } from "../../../../plugin-personal-assistant/src/lifeops/resource-capacity/action.ts";
 import { createContactActions } from "../../actions/contact.ts";
 import { memoryAction } from "../../actions/memories.ts";
-import { messageAction } from "../../features/advanced-capabilities/actions/message.ts";
+import { promoteMessageActions } from "../../features/advanced-capabilities/actions/message.ts";
 import { postAction } from "../../features/advanced-capabilities/actions/post.ts";
 import { DEFAULT_CONTEXT_DEFINITIONS } from "../../runtime/default-contexts.ts";
 import { runPlannerLoop } from "../../runtime/planner-loop.ts";
@@ -53,6 +53,80 @@ const sharedCalendarActions = [
 ];
 
 describe("contextual native discovery", () => {
+  it("exposes the reviewed draft's recipient/body contract instead of direct-message target fields", () => {
+    const action = promoteMessageActions().find(
+      (action) => action.name === "MESSAGE_SEND_DRAFT",
+    );
+    if (!action) throw Error("Draft operation missing");
+    const tool = buildPlannerToolsFromActions([action])[0];
+    expect(tool.parameters?.properties?.to).toMatchObject({
+      type: "array",
+      items: { type: "string" },
+    });
+    expect(tool.parameters?.properties?.body).toMatchObject({ type: "string" });
+    expect(tool.parameters?.properties).not.toHaveProperty("target");
+    expect(tool.parameters?.properties).not.toHaveProperty("channel");
+    expect(tool.parameters?.properties).not.toHaveProperty("platform");
+  });
+
+  it("discovers the reviewed Gmail draft operation when no direct-send connector is registered", async () => {
+    const currentRuntime = new AgentRuntime({
+      character: { name: "Draft routing", bio: [] },
+      logLevel: "fatal",
+    });
+    const currentMessage = { content: { text: "Yes" } } as Memory;
+    const admitted = await collectV5PlannerCandidateActions({
+      runtime: currentRuntime,
+      message: currentMessage,
+      state: { values: {}, data: {}, text: "" },
+      actions: promoteMessageActions(),
+      selectedContexts: ["messaging"],
+      userRoles: ["OWNER"],
+    });
+    expect(admitted.some((action) => action.name === "MESSAGE_SEND")).toBe(
+      false,
+    );
+    const selected = retrieveContextualPlannerActions({
+      actions: admitted,
+      query: "send Gmail email message",
+      contexts: ["messaging"],
+    });
+    expect(selected.actions.map((action) => action.name)).toEqual([
+      "MESSAGE_SEND_DRAFT",
+    ]);
+    expect(selected.actions.map((action) => action.name)).not.toContain(
+      "MESSAGE_SEND",
+    );
+  });
+
+  it("keeps direct sends available when a connector actually supports them", async () => {
+    const connected = new AgentRuntime({
+      character: { name: "Connector routing", bio: [] },
+      logLevel: "fatal",
+    });
+    connected.registerMessageConnector({
+      source: "discord",
+      label: "Discord",
+      capabilities: ["send_message"],
+      supportedTargetKinds: [],
+      contexts: ["messaging"],
+      sendHandler: async () => {
+        throw Error("Discovery must not send");
+      },
+    });
+    const admitted = await collectV5PlannerCandidateActions({
+      runtime: connected,
+      message: { content: { text: "Send a message" } } as Memory,
+      state: { values: {}, data: {}, text: "" },
+      actions: promoteMessageActions(),
+      selectedContexts: ["messaging"],
+      userRoles: ["OWNER"],
+    });
+    expect(admitted.some((action) => action.name === "MESSAGE_SEND")).toBe(
+      true,
+    );
+  });
+
   it("keeps every lifecycle hook out of the catalog and planner while retaining default and explicit PLANNER actions", async () => {
     const currentRuntime = new AgentRuntime({
       character: { name: "Hook visibility", bio: "Test" },
@@ -215,6 +289,12 @@ describe("contextual native discovery", () => {
     ["help with my messages", ["MESSAGE"]],
     ["Help with my messages.", ["MESSAGE"]],
     ["send a message", ["MESSAGE_SEND"]],
+    ["send email", ["MESSAGE_SEND_DRAFT"]],
+    ["send gmail", ["MESSAGE_SEND_DRAFT"]],
+    ["send an email", ["MESSAGE_SEND_DRAFT"]],
+    ["send that email", ["MESSAGE_SEND_DRAFT"]],
+    ["email Alice the notes", ["MESSAGE"]],
+    ["compose email", ["MESSAGE"]],
     ["search messages", ["MESSAGE_SEARCH"]],
     ["search my inbox", ["MESSAGE_SEARCH_INBOX"]],
     ["list inbox", ["MESSAGE_LIST_INBOX"]],
@@ -229,7 +309,7 @@ describe("contextual native discovery", () => {
   ])(
     "retrieves the requested messaging operation for %s",
     (query, expected) => {
-      const actions = promoteSubactionsToActions(messageAction);
+      const actions = promoteMessageActions();
       const result = retrieveContextualPlannerActions({
         actions,
         query,
@@ -253,7 +333,7 @@ describe("contextual native discovery", () => {
     ["search messages", "send a message"],
     ["send a message", "send draft"],
   ])("retains independent outcomes %s and %s", (first, second) => {
-    const actions = promoteSubactionsToActions(messageAction);
+    const actions = promoteMessageActions();
     const result = retrieveContextualPlannerActions({
       actions,
       query: `${first} and ${second}`,
@@ -274,7 +354,7 @@ describe("contextual native discovery", () => {
     ["social_posting", "send a public post", "POST_SEND"],
   ])("keeps %s operation ownership for %s", (context, query, expected) => {
     const actions = [
-      ...promoteSubactionsToActions(messageAction),
+      ...promoteMessageActions(),
       ...promoteSubactionsToActions(postAction),
     ];
     const result = retrieveContextualPlannerActions({
@@ -286,7 +366,7 @@ describe("contextual native discovery", () => {
   });
 
   it("does not substitute a metadata-only umbrella for executable children", () => {
-    const actions = promoteSubactionsToActions(messageAction).map((action) =>
+    const actions = promoteMessageActions().map((action) =>
       action.name === "MESSAGE" ? { ...action, handler: undefined } : action,
     );
     const result = retrieveContextualPlannerActions({
@@ -304,7 +384,7 @@ describe("contextual native discovery", () => {
   });
 
   it("never reconstructs a missing family parent and preserves exact child hints", () => {
-    const actions = promoteSubactionsToActions(messageAction);
+    const actions = promoteMessageActions();
     const child = actions.find(
       (action) => action.name === "MESSAGE_SEND_DRAFT",
     );

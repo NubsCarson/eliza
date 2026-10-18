@@ -3329,13 +3329,13 @@ function appendPendingToolQueueFeedbackEvent(
   });
 }
 
-const RESTORE_CONTEXT_TOOL: ToolDefinition = {
+const RESTORE_CONTEXT_TOOL = {
   name: "RESTORE_CONTEXT",
   // An unflagged tool disables request-wide strictness on Cerebras, including
   // required turn-scope arguments on the surrounding action tools.
   strict: true,
   description:
-    "Read missing context: scope=history restores original dialogue and retrieval diagnostics, scope=providers reads deferred provider bodies, scope=full (default) restores both. Use history for missing corrections or referents; a note-read tool already supplies note bodies. This reads the complete in-memory turn context once, performs no domain action and emits no user reply. Call it alone before planning effects; other calls in the same response will not execute.",
+    "Read deferred original dialogue, retrieval diagnostics or provider bodies using only the available scopes in this schema. scope=full (default) restores all remaining deferred context. A note-read tool already supplies note bodies. This performs no domain action and emits no user reply. Call it alone before planning effects; other calls in the same response will not execute.",
   parameters: {
     type: "object",
     additionalProperties: false,
@@ -3345,7 +3345,7 @@ const RESTORE_CONTEXT_TOOL: ToolDefinition = {
     },
     required: ["reason"],
   },
-};
+} satisfies ToolDefinition;
 
 /**
  * Scopes that a restoration request can still read from this context. The
@@ -3402,6 +3402,7 @@ function renderPlannerModelInput(params: {
   promptSegments: PromptSegment[];
   cacheKeySegments: PromptSegment[];
   sourceSelectionApplied: boolean;
+  restoreContextTool?: ToolDefinition;
   actionSourceSelectionSchema?: JSONSchema & ActionParameterSchema;
 } {
   const original = params.trajectory.modelBaseContext ?? params.context;
@@ -3614,16 +3615,20 @@ function renderPlannerModelInput(params: {
       stepMessages: completeStepMessages,
     }),
   );
+  const sourceSelectionApplied =
+    selected.applied ||
+    background.applied ||
+    diagnosticProjection.applied ||
+    deferred.available.length > 0;
   return {
     messages,
     promptSegments,
     cacheKeySegments,
     actionSourceSelectionSchema,
-    sourceSelectionApplied:
-      selected.applied ||
-      background.applied ||
-      diagnosticProjection.applied ||
-      deferred.available.length > 0,
+    restoreContextTool: sourceSelectionApplied
+      ? restoreContextToolFor(original)
+      : undefined,
+    sourceSelectionApplied,
   };
 }
 
@@ -3667,8 +3672,8 @@ export function buildInitialPlannerModelInputBudget(params: {
   return buildModelInputBudget({
     messages: renderedInput.messages,
     promptSegments: renderedInput.promptSegments,
-    tools: renderedInput.sourceSelectionApplied
-      ? [...(params.tools ?? []), restoreContextToolFor(context)]
+    tools: renderedInput.restoreContextTool
+      ? [...(params.tools ?? []), renderedInput.restoreContextTool]
       : params.tools,
     modelName: config.contextWindowModelName,
     ...(config.contextWindowTokens
@@ -4482,13 +4487,8 @@ async function dispatchPlannerModelCall(params: {
     // envelope has no `completed` field (#17034); `parsePlannerOutput`
     // strips it before dispatch.
     modelParams.tools = withTurnScopeToolArg(
-      renderedInput.sourceSelectionApplied
-        ? [
-            ...(params.tools ?? []),
-            restoreContextToolFor(
-              params.trajectory.modelBaseContext ?? params.context,
-            ),
-          ]
+      renderedInput.restoreContextTool
+        ? [...(params.tools ?? []), renderedInput.restoreContextTool]
         : params.tools,
       renderedInput.messages[0]?.role === "system" &&
         typeof renderedInput.messages[0].content === "string"

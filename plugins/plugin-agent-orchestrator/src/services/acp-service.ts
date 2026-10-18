@@ -2543,6 +2543,22 @@ export class AcpService extends Service {
   /** Close a task session after its turn. Only an idle session closes, so a
    *  follow-up turn that already claimed the session keeps it. */
   private async closeTaskSessionAfterTurn(sessionId: string): Promise<void> {
+    const session = await this.store.get(sessionId);
+    if (!session) return;
+    if (
+      ["stopped", "errored", "completed", "cancelled"].includes(session.status)
+    ) {
+      // A cancelled or failed native task keeps its status, but nothing else
+      // closes its agent subprocess.
+      await this.stopNativeClient(sessionId).catch((err: unknown) => {
+        // error-policy:J6 best-effort teardown, as for the idle close below.
+        this.log("warn", "task agent close after turn failed", {
+          sessionId,
+          error: errorMessage(err),
+        });
+      });
+      return;
+    }
     await this.stopPromptableSession(sessionId).catch((err: unknown) => {
       // error-policy:J6 best-effort teardown after a finished turn; a close
       // failure must not turn the completed prompt into an error.
