@@ -2545,9 +2545,7 @@ export class AcpService extends Service {
   private async closeTaskSessionAfterTurn(sessionId: string): Promise<void> {
     const session = await this.store.get(sessionId);
     if (!session) return;
-    if (
-      ["stopped", "errored", "completed", "cancelled"].includes(session.status)
-    ) {
+    if (TERMINAL_SESSION_STATUSES.has(session.status)) {
       // A cancelled or failed native task keeps its status, but nothing else
       // closes its agent subprocess.
       await this.stopNativeClient(sessionId).catch((err: unknown) => {
