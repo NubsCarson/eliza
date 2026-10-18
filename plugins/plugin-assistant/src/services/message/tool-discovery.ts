@@ -203,9 +203,7 @@ export function createPlannerToolDiscoveryAction(
       ) {
         if (names.length === 0) names = undefined;
         else if (
-          names.every(
-            (name) => typeof name === "string" && name.trim().length > 0,
-          )
+          names.every((name) => typeof name === "string" && name.length > 0)
         ) {
           query = undefined;
           contexts = undefined;
