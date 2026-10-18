@@ -31,7 +31,14 @@ import type {
   InteractionProfileGrantVerifier,
   InteractionSession,
 } from "@elizaos/contracts/node";
-import { ElizaError, type IAgentRuntime, logger, Service } from "@elizaos/core";
+import {
+  ElizaError,
+  type IAgentRuntime,
+  logger,
+  type Memory,
+  Service,
+} from "@elizaos/core";
+import { asObjectRecord } from "@elizaos/core/protocol";
 import {
   authorizeBrowserUpload,
   type BrowserAuthorizedUploadExecution,
@@ -68,6 +75,13 @@ import type {
 } from "./workspace/browser-workspace-types.js";
 
 export const BROWSER_SERVICE_TYPE = "browser";
+
+/** Whether the message came from a client's own native Browser page. */
+export function isNativeBrowserRequest(message: Memory): boolean {
+  return (
+    asObjectRecord(message.content.metadata)?.uiBrowserSurface === "native"
+  );
+}
 
 export type BrowserTargetKind = "app" | "stagehand" | "external";
 

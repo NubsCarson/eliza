@@ -16,12 +16,12 @@ import LinkifyIt from "linkify-it";
 import {
   BROWSER_SERVICE_TYPE,
   type BrowserService,
+  isNativeBrowserRequest,
 } from "../browser-service.js";
 import {
   type BrowserDispatchFailure,
   isBrowserDispatchFailure,
 } from "../dispatch-types.js";
-import { isNativeBrowserRequest } from "../providers/workspace.js";
 import {
   type BrowserWorkspaceCommand,
   type BrowserWorkspaceCommandResult,
