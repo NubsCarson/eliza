@@ -6,7 +6,7 @@
  * the exact UTC instant, local clock, timezone and source without conflating them.
  */
 import type { IAgentRuntime, Memory, Provider, State } from "@elizaos/core";
-import { getConfiguredOwnerEntityIds } from "@elizaos/core";
+import { getConfiguredOwnerEntityIds, timeZoneOffsetAt } from "@elizaos/core";
 
 function validTimeZone(value: unknown): string | null {
   if (typeof value !== "string" || value.trim().length === 0) return null;
@@ -66,16 +66,7 @@ function formatInZone(now: Date, timeZone: string) {
     timeZone,
     hourCycle: "h23",
   });
-  // longOffset renders "GMT" for UTC and "GMT±HH:MM" otherwise. Any other
-  // form, or none, falls back to the UTC instant rather than a guessed offset.
-  const offset = /^GMT([+-]\d{2}:\d{2})?$/.exec(
-    new Intl.DateTimeFormat("en-US", {
-      timeZone,
-      timeZoneName: "longOffset",
-    })
-      .formatToParts(now)
-      .find((part) => part.type === "timeZoneName")?.value ?? "",
-  );
+  const offset = timeZoneOffsetAt(now, timeZone);
   return {
     humanReadable: new Intl.DateTimeFormat("en-US", {
       timeZone,
@@ -84,9 +75,7 @@ function formatInZone(now: Date, timeZone: string) {
     }).format(now),
     dateOnly,
     timeOnly,
-    localIso: offset
-      ? `${dateOnly}T${timeOnly}${offset[1] ?? "+00:00"}`
-      : now.toISOString(),
+    localIso: offset ? `${dateOnly}T${timeOnly}${offset}` : now.toISOString(),
     dayOfWeek: new Intl.DateTimeFormat("en-US", {
       weekday: "long",
       timeZone,

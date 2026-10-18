@@ -557,6 +557,7 @@ export {
 	isSyntheticConversationArtifactText,
 } from "./utils/synthetic-conversation-artifact";
 export { extractFirstSentence, hasFirstSentence } from "./utils/text-splitting";
+export { timeZoneOffsetAt } from "./utils/time-zone.ts";
 export {
 	isTtsDebugEnabled,
 	ttsDebug,

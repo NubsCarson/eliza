@@ -6,7 +6,7 @@
  */
 
 import { isValidTimeZone } from "@elizaos/contracts";
-import { ElizaError } from "@elizaos/core";
+import { ElizaError, timeZoneOffsetAt } from "@elizaos/core";
 
 export const HOUSEHOLD_SCHEDULE_PROPOSAL_APPROVAL_WORKFLOW_ID =
   "household.schedule.proposal.approval" as const;
@@ -430,26 +430,6 @@ export function normalizeGrantScopes(
 const RFC3339_INSTANT_PATTERN =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
 
-function timezoneOffsetAt(instant: Date, timezone: string): string {
-  const value = new Intl.DateTimeFormat("en-US", {
-    timeZone: timezone,
-    timeZoneName: "longOffset",
-    hour: "2-digit",
-  })
-    .formatToParts(instant)
-    .find((part) => part.type === "timeZoneName")?.value;
-  if (value === "GMT") return "+00:00";
-  const match = /^GMT([+-]\d{2}:\d{2})$/.exec(value ?? "");
-  if (!match?.[1]) {
-    throw new HouseholdCoordinationError(
-      "Could not resolve the IANA time-zone offset at the supplied instant",
-      "HOUSEHOLD_INVALID_CONTRACT",
-      { timezone, instant: instant.toISOString() },
-    );
-  }
-  return match[1];
-}
-
 function localDateTimeAt(
   instant: Date,
   timezone: string,
@@ -517,7 +497,7 @@ function requireZonedInstant(
   const resolvedLocal = localDateTimeAt(instant, timezone);
   if (
     suppliedOffset !== undefined &&
-    (timezoneOffsetAt(instant, timezone) !== suppliedOffset ||
+    (timeZoneOffsetAt(instant, timezone) !== suppliedOffset ||
       !suppliedLocal ||
       resolvedLocal.year !== suppliedLocal[1] ||
       resolvedLocal.month !== suppliedLocal[2] ||
