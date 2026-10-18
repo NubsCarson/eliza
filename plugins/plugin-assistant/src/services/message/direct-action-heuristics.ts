@@ -860,82 +860,24 @@ const MEDIA_GENERATION_ACTION_NAMES = [
   "CREATE_IMAGE",
 ] as const;
 
-// Generation verbs and their re- forms ("remake", "re-render", "redo").
-const MEDIA_GENERATION_VERB = String.raw`\b(?:generate|make|draw|create|render|paint|produce|design|re-?(?:generate|make|draw|create|render|do))\b`;
-
-// GENERATE_MEDIA's validate() nouns plus chat shorthand ("img", "pic", "pfp") and "banner".
-const MEDIA_ARTIFACT_NOUN =
-  "(?:image|img|pic|pfp|picture|photo|art(?:work)?|illustration|logo|sticker|wallpaper|banner|drawing|painting|meme|gif" +
-  "|video|animation|clip" +
-  String.raw`|music|song|audio|sound(?:\s?effect)?|sfx|voice(?:over)?|speech)s?\b`;
-
-// The container/disk sense of "image" ("docker image", "base image").
-const NON_MEDIA_IMAGE_MODIFIER = String.raw`(?<!\b(?:docker|container|base|disk|vm|os)\s)`;
-
-// The noun heads its phrase: punctuation, the end of the text, or a
-// preposition/conjunction follows, so "image upload" or "photo cache" do not.
-const NOUN_PHRASE_END = String.raw`(?=\s*(?:$|[^\w\s'’-]|(?:without|with|in|on|at|as|of|from|for|into|to|like|about|that|which|where|showing|depicting|featuring|but|and|or|so|again|instead|pls|please|lol|rn|now)\b))`;
-
-// A request begins a clause, optionally after a leading mention (@name,
-// <@id>, (@id)), lead-ins such as "ok" or "lol", and "can/could/would/will you".
-const REQUEST_OPENER =
-  String.raw`(?:^|[.!?,;:]\s*|^@[\w.-]+(?:\s[\w.-]+)?\s|<@!?\d+>\s*|\(@\d+\)\s*)` +
-  String.raw`(?:(?:ok(?:ay)?|yeah|yes|yep|sure|alright|lol|so|then|now|pls|please|just)[,.!]?\s)*` +
-  String.raw`(?:(?:can|could|would|will)\s(?:you|u)\s(?:(?:pls|please|just)\s)?)?`;
-
-// "try", "use", "run", "do it", "give it a shot".
-const ATTEMPT_VERB = String.raw`(?:try|use|run|do\s(?:it|that|this)|give\sit\sa\s(?:shot|go|try))\b`;
-
-// "image gen", "img-gen", "video generator", "art generation", ...
-const GENERATOR_NOUN = String.raw`(?:image|img|picture|pic|photo|video|art)[- ]?gen(?:eration|erator)?s?\b`;
-
-// The generator ends its phrase, so "image gen settings" or "image generator
-// benchmark" do not read as an ask.
-const GENERATOR_PHRASE_END = String.raw`(?=\s*(?:$|[^\w\s'’-]|(?:for|on|to|with|instead|again|now|rn|pls|please|too)\b))`;
-
-// A generation verb and, within 60 characters of the same sentence, a media
-// noun heading its phrase.
-const MEDIA_ARTIFACT_REQUEST_RE = new RegExp(
-  String.raw`${MEDIA_GENERATION_VERB}[^.!?]{0,60}\b${NON_MEDIA_IMAGE_MODIFIER}${MEDIA_ARTIFACT_NOUN}${NOUN_PHRASE_END}`,
-  "iu",
-);
-
-// An attempt verb in request shape and, within four words, a generator name.
-const MEDIA_GENERATOR_REQUEST_RE = new RegExp(
-  String.raw`${REQUEST_OPENER}${ATTEMPT_VERB}(?:\s[\w'’-]+){0,4}?\s${GENERATOR_NOUN}${GENERATOR_PHRASE_END}`,
-  "iu",
-);
-
 /**
  * Detects an explicit media-generation ask ("make me a pixel-art castle
- * image", "remake the image without the watermark", "try it with image gen").
- * Capability self-belief follows tool exposure: a styled image ask routed
- * without candidates leaves the planner with no generator and the model
- * denies having one, so the deterministic candidate keeps the answer
- * consistent.
- *
- * A generation verb must pair with a media noun that heads its phrase, which
- * keeps "create a todo", "regenerate the api key", "redo the image upload"
- * and "recreate the docker image" out. Naming the generator counts only in
- * request shape, so capability questions ("do you have image gen?"),
- * negations, conditionals ("try image gen if you're bored") and generator
- * settings stay in chat. Quoted lines ("> ...") are someone else's words and
- * are ignored.
+ * image", "generate a picture of a lighthouse"). Live regression (matrix
+ * F35, tj-fcf8c1c21be91f): Stage-1 classified a styled image ask as
+ * ["simple"] with no candidates, the planner ran with HANDLE_RESPONSE only,
+ * and the model declared "I don't have an image generator" — an hour after
+ * the same runtime generated and delivered one. Capability self-belief
+ * follows tool exposure, so the deterministic candidate is what keeps the
+ * answer consistent. Generation verbs must pair with a visual-artifact noun:
+ * "create a todo" and "draw up a plan" never match.
  */
-export function looksLikeMediaGenerationRequest(text: string): boolean {
-  const normalized = text
-    .split("\n")
-    .filter((line) => !/^\s*>/u.test(line))
-    .join(" ")
-    .toLowerCase()
-    .replace(/\s+/gu, " ")
-    .trim();
+function looksLikeMediaGenerationRequest(text: string): boolean {
+  const normalized = text.toLowerCase().replace(/\s+/gu, " ").trim();
   if (!normalized || looksLikeActionExplanationRequest(normalized)) {
     return false;
   }
-  return (
-    MEDIA_ARTIFACT_REQUEST_RE.test(normalized) ||
-    MEDIA_GENERATOR_REQUEST_RE.test(normalized)
+  return /\b(?:generate|make|draw|create|render|paint|produce)\b[^.!?]{0,60}\b(?:image|picture|photo|art(?:work)?|illustration|logo|sticker|wallpaper|drawing|painting|meme|gif)s?\b/iu.test(
+    normalized,
   );
 }
 
