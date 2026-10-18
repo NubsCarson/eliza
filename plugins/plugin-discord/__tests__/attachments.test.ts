@@ -10,8 +10,11 @@ import {
 	ContentType,
 	canonicalAttachmentText,
 	type IAgentRuntime,
+	IMAGE_DESCRIPTION_FAILED_DESCRIPTION,
+	IMAGE_RECOGNITION_UNAVAILABLE_DESCRIPTION,
 	type Media,
 	ModelType,
+	VIDEO_PROCESSING_UNAVAILABLE_DESCRIPTION,
 } from "@elizaos/core";
 import type { Attachment as DiscordAttachment } from "discord.js";
 import { describe, expect, it, vi } from "vitest";
@@ -60,11 +63,6 @@ function discordAttachment(
 	} as unknown as DiscordAttachment;
 }
 
-const IMAGE_UNAVAILABLE =
-	"An image the agent cannot see: image recognition is not available on this deployment";
-const VIDEO_UNAVAILABLE =
-	"A video the agent cannot watch: video processing is not available on this deployment";
-
 describe("AttachmentManager", () => {
 	it("marks an image as unseen by the agent when no IMAGE_DESCRIPTION handler is registered", async () => {
 		const { runtime } = makeRuntime();
@@ -72,7 +70,7 @@ describe("AttachmentManager", () => {
 			discordAttachment("img-1", "photo.png", "image/png"),
 		);
 
-		expect(media?.description).toBe(IMAGE_UNAVAILABLE);
+		expect(media?.description).toBe(IMAGE_RECOGNITION_UNAVAILABLE_DESCRIPTION);
 		expect(canonicalAttachmentText(media as Media)).toBe("");
 	});
 
@@ -88,9 +86,7 @@ describe("AttachmentManager", () => {
 			discordAttachment("img-2", "photo.png", "image/png"),
 		);
 
-		expect(media?.description).toBe(
-			"An image the agent could not see: image description failed on the agent side",
-		);
+		expect(media?.description).toBe(IMAGE_DESCRIPTION_FAILED_DESCRIPTION);
 		expect(canonicalAttachmentText(media as Media)).toBe("");
 	});
 
@@ -109,7 +105,7 @@ describe("AttachmentManager", () => {
 		);
 
 		expect(useModel).not.toHaveBeenCalled();
-		expect(media?.description).toBe(IMAGE_UNAVAILABLE);
+		expect(media?.description).toBe(IMAGE_RECOGNITION_UNAVAILABLE_DESCRIPTION);
 	});
 
 	it("marks a .mov as unwatchable when no TRANSCRIPTION handler or video service exists", async () => {
@@ -122,7 +118,7 @@ describe("AttachmentManager", () => {
 		expect(media).toMatchObject({
 			title: "Video Attachment",
 			contentType: ContentType.VIDEO,
-			description: VIDEO_UNAVAILABLE,
+			description: VIDEO_PROCESSING_UNAVAILABLE_DESCRIPTION,
 		});
 		expect(canonicalAttachmentText(media as Media)).toBe("");
 	});
