@@ -10,6 +10,7 @@
 import {
   hardenIncomingUserMessage,
   type IAgentRuntime,
+  IMAGE_RECOGNITION_UNAVAILABLE_DESCRIPTION,
   type Memory,
   ModelType,
   type UUID,
@@ -258,8 +259,7 @@ describe("attachmentsProvider", () => {
             title: "photo.png",
             source: "Image",
             contentType: "image",
-            description:
-              "An image the agent cannot see: image recognition is not available on this deployment",
+            description: IMAGE_RECOGNITION_UNAVAILABLE_DESCRIPTION,
             text: "",
           },
         ],
@@ -283,8 +283,7 @@ describe("attachmentsProvider", () => {
             title: "photo.png",
             source: "Image",
             contentType: "image",
-            description:
-              "An image the agent cannot see: image recognition is not available on this deployment",
+            description: IMAGE_RECOGNITION_UNAVAILABLE_DESCRIPTION,
             text: "",
           },
         ],
@@ -309,8 +308,7 @@ describe("attachmentsProvider", () => {
             title: "photo.png",
             source: "Image",
             contentType: "image",
-            description:
-              "An image the agent cannot see: image recognition is not available on this deployment",
+            description: IMAGE_RECOGNITION_UNAVAILABLE_DESCRIPTION,
             text: "",
           },
         ],
