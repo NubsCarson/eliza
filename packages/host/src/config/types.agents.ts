@@ -83,10 +83,7 @@ export type AgentConfig = {
   /** Example social media posts in Chinese (zh-CN) demonstrating the agent's voice. */
   postExamples_zhCN?: string[];
   messageExamples?: Array<Array<{ user: string; content: { text: string } }>>;
-  /**
-   * In-character failure replies; each key overrides the style preset's.
-   * Emitted verbatim, so `{{name}}` placeholders must not be used.
-   */
+  /** In-character failure replies; each key overrides the style preset's. */
   templates?: CharacterFailureTemplates;
   /** Per-character runtime settings passed through to @elizaos/core Character. */
   settings?: CharacterSettings;
