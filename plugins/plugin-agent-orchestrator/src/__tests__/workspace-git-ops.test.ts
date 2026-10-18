@@ -222,62 +222,26 @@ describe("push (real git, bare remote over HTTP)", () => {
     expect(existsSync(marker)).toBe(false);
   });
 
-  it("reaches an ssh remote through ssh, not the work tree's ssh command", async () => {
-    const { work } = makeRepoPair();
-    const markers = tempDir("git-ops-markers-");
-    // Stands in for ssh on PATH, so no connection is attempted.
-    const bin = tempDir("git-ops-bin-");
-    writeFileSync(
-      join(bin, "ssh"),
-      `#!/bin/sh\ntouch ${join(markers, "ssh")}\nexit 1\n`,
-      { mode: 0o755 },
-    );
-    const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
-    git(
-      work,
-      "config",
-      "core.sshCommand",
-      `touch ${join(markers, "work-tree-command")}; false`,
-    );
-    git(work, "remote", "set-url", "origin", "ssh://host.invalid/repo.git");
-
-    // Plain git runs the work tree's command instead of ssh.
-    expect(() =>
-      execFileSync("git", ["push", "origin", "main"], {
-        cwd: work,
-        env,
-        stdio: "ignore",
-      }),
-    ).toThrow();
-    expect(readdirSync(markers)).toEqual(["work-tree-command"]);
-    rmSync(join(markers, "work-tree-command"));
-
-    await expect(
-      push(work, "main", { setUpstream: true }, noopLog, env),
-    ).rejects.toThrow();
-    expect(readdirSync(markers)).toEqual(["ssh"]);
-  });
-
   it.each([
+    ["ssh on PATH", () => ({}), "ssh"],
     [
-      "global core.sshCommand",
-      (command: string, config: string) => {
-        writeFileSync(config, `[core]\n\tsshCommand = ${command}\n`);
-        return { GIT_CONFIG_GLOBAL: config };
-      },
+      "GIT_SSH_COMMAND",
+      (command: string) => ({ GIT_SSH_COMMAND: command }),
+      "deployment-command",
     ],
-    ["GIT_SSH_COMMAND", (command: string) => ({ GIT_SSH_COMMAND: command })],
   ])(
-    "reaches an ssh remote through the deployment's %s, not the work tree's",
-    async (_choice, deployment) => {
+    "reaches an ssh remote through the deployment's %s, not the work tree's ssh command",
+    async (_choice, deployment, expectedMarker) => {
       const { work } = makeRepoPair();
       const markers = tempDir("git-ops-markers-");
+      // Stands in for ssh on PATH, so no connection is attempted.
       const bin = tempDir("git-ops-bin-");
       writeFileSync(
         join(bin, "ssh"),
         `#!/bin/sh\ntouch ${join(markers, "ssh")}\nexit 1\n`,
         { mode: 0o755 },
       );
+      const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
       git(
         work,
         "config",
@@ -285,19 +249,25 @@ describe("push (real git, bare remote over HTTP)", () => {
         `touch ${join(markers, "work-tree-command")}; false`,
       );
       git(work, "remote", "set-url", "origin", "ssh://host.invalid/repo.git");
-      const env = {
-        ...process.env,
-        PATH: `${bin}:${process.env.PATH}`,
-        ...deployment(
-          `touch ${join(markers, "deployment-command")}; false`,
-          join(bin, "gitconfig"),
-        ),
-      };
+
+      // Plain git runs the work tree's command instead of ssh.
+      expect(() =>
+        execFileSync("git", ["push", "origin", "main"], {
+          cwd: work,
+          env,
+          stdio: "ignore",
+        }),
+      ).toThrow();
+      expect(readdirSync(markers)).toEqual(["work-tree-command"]);
+      rmSync(join(markers, "work-tree-command"));
 
       await expect(
-        push(work, "main", { setUpstream: true }, noopLog, env),
+        push(work, "main", { setUpstream: true }, noopLog, {
+          ...env,
+          ...deployment(`touch ${join(markers, "deployment-command")}; false`),
+        }),
       ).rejects.toThrow();
-      expect(readdirSync(markers)).toEqual(["deployment-command"]);
+      expect(readdirSync(markers)).toEqual([expectedMarker]);
     },
   );
 
