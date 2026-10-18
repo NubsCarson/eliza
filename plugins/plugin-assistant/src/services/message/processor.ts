@@ -656,6 +656,7 @@ export class MessageProcessor {
     let terminalDecision: "IGNORE" | "STOP" | null = null;
     let routedDecision: ContextRoutingDecision | null = null;
     let strategyResult: StrategyResult | null = null;
+    let terminalFailure: RuntimeFailure | undefined;
     let _usedV5Runtime = false;
     let stage1DecidedRespond = false;
     let stage1RiskGateApplied = false;
@@ -997,6 +998,10 @@ export class MessageProcessor {
           isAutonomous,
           hasDeliveredEarlyReply: earlyReplyMessages.length > 0,
         });
+        // Distinguish WHY the runtime died so the failure reply names
+        // the real condition: a capability that was never invocable is
+        // not a transient blip and must not read like one (#17027 AC6).
+        const failureCause = classifyStructuredFailureCause(error);
         // Stage 1 already made the per-message RESPOND decision for this
         // turn before the runtime died — that is the model evaluation the
         // deterministic gate defers to, so the anti-spam suppression
@@ -1004,10 +1009,6 @@ export class MessageProcessor {
         if (failureGate.addressed || stage1DecidedRespond) {
           shouldRespondToMessage = true;
           terminalDecision = null;
-          // Distinguish WHY the runtime died so the failure reply names
-          // the real condition: a capability that was never invocable is
-          // not a transient blip and must not read like one (#17027 AC6).
-          const failureCause = classifyStructuredFailureCause(error);
           runtime.logger.info(
             {
               src: "service:message",
@@ -1040,6 +1041,13 @@ export class MessageProcessor {
           );
           shouldRespondToMessage = false;
           terminalDecision = "IGNORE";
+          // Silence is the delivery policy, not the outcome: the turn failed.
+          terminalFailure = {
+            kind:
+              failureCause === "transient" ? "transient_failure" : failureCause,
+            transient: failureCause === "transient",
+            message: errMsg,
+          };
         }
       }
     } else if (!hasTextGenerationHandler(runtime)) {
@@ -1160,7 +1168,6 @@ export class MessageProcessor {
     let actionResults: ActionResult[] | undefined;
     let requestFulfilled: boolean | undefined;
     let replyRecovery: MessageReplyRecoveryContext | undefined;
-    let terminalFailure: RuntimeFailure | undefined;
     let mode: StrategyMode = "none";
 
     if (shouldRespondToMessage) {
