@@ -168,10 +168,8 @@ export function actionRoleAllowed(
 	const policyRole = resolveActionRolePolicyRole(action);
 	if (policyRole) return satisfiesRoleGate(userRoles, { minRole: policyRole });
 	return (
-		satisfiesRoleGate(
-			userRoles,
-			action.contextGate?.roleGate ?? action.roleGate,
-		) && satisfiesRoleGate(userRoles, action.roleGate)
+		satisfiesRoleGate(userRoles, action.contextGate?.roleGate) &&
+		satisfiesRoleGate(userRoles, action.roleGate)
 	);
 }
 
