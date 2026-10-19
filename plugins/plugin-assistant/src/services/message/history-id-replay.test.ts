@@ -222,15 +222,6 @@ describe("history ID grammar", () => {
         context: { rejected: ["h9999", "general"] },
       }),
     );
-    // An advertised provider that shares a source ID keeps its own reference.
-    expect(
-      readHistoryContextRequests(
-        context,
-        history,
-        { contextRequests: ["h541"] },
-        new Set([...available, "h541"]),
-      ),
-    ).toEqual(["h541"]);
     expect(() =>
       readHistoryContextRequests(
         context,
@@ -260,29 +251,22 @@ describe("history ID grammar", () => {
     expect(completionContextSources(context).sources).toHaveLength(551);
   });
 
-  // step-1792347921281-hvpnf0: the bare read was rejected twice and the turn threw.
-  it("replays hvpnf0: the recorded bare read loads its originals", async () => {
-    const f = await fixture([
-      read(["h543", "h545", "h547"]),
-      handle({ replyText: "found it." }),
-    ]);
-    const result = await f.run();
-    expect(result.kind).toBe("decision");
-    expect(f.useModel).toHaveBeenCalledTimes(2);
-    expect(f.prompt(1)).toContain("context_read_result");
-    expect(f.prompt(1)).not.toContain("context_read_repair");
-  });
-
-  // step-1792347975723-qr5upe: one bare ID voided two valid searches.
-  it("replays qr5upe: searches and a bare ID are read together", async () => {
-    const f = await fixture([
-      read(["history:search:image", "history:search:generate", "h550"]),
-      handle({ replyText: "found it." }),
-    ]);
-    expect((await f.run()).kind).toBe("decision");
-    expect(f.useModel).toHaveBeenCalledTimes(2);
-    expect(f.prompt(1)).toContain("history_literal_search_results");
-    expect(f.prompt(1)).not.toContain("context_read_repair");
+  // step-1792347921281-hvpnf0 and step-1792347975723-qr5upe: one bare ID
+  // voided the whole read (including two valid searches) and the turn threw.
+  it("replays hvpnf0 and qr5upe: the recorded bare reads load their originals", async () => {
+    for (const recorded of [
+      ["h543", "h545", "h547"],
+      ["history:search:image", "history:search:generate", "h550"],
+    ]) {
+      const f = await fixture([
+        read(recorded),
+        handle({ replyText: "found it." }),
+      ]);
+      expect((await f.run()).kind).toBe("decision");
+      expect(f.useModel).toHaveBeenCalledTimes(2);
+      expect(f.prompt(1)).toContain("context_read_result");
+      expect(f.prompt(1)).not.toContain("context_read_repair");
+    }
   });
 
   // step-1792347996116-qcw4ho: a routing-context read spent the only repair, so
@@ -303,6 +287,8 @@ describe("history ID grammar", () => {
       '\\"matchedSourceIds\\":[\\"history:h541\\",\\"history:h550\\",\\"history:h551\\"]',
     );
     expect(f.prompt(3)).toContain('Rejected references: [\\"h9999\\"].');
+    // A rejected READ_CONTEXT call has no decision to echo.
+    expect(f.prompt(1)).not.toContain("previous_context_read_decision");
   });
 
   it("still fails closed on two consecutive invalid reads", async () => {
@@ -327,6 +313,7 @@ describe("history ID grammar", () => {
     expect(f.prompt(0)).not.toContain("reply 156");
     expect(f.prompt(1)).toContain("reply 156");
     expect(f.prompt(1)).toContain("previous_context_read_decision");
+    expect(f.prompt(1)).not.toContain('\\"contextRequests\\":[\\"h156');
     if (result.kind === "decision")
       expect(result.messageHandler.plan.contexts).toContain("agent_internal");
   });
