@@ -106,6 +106,16 @@ describe("handleReaction", () => {
 		},
 	);
 
+	it("quotes the reacted-to message without escape characters", async () => {
+		const { runtime, service } = makeService();
+
+		await handleReaction(service, reactionOn(BOT_ID), member, "add");
+
+		expect(runtime.emitEvent.mock.calls[0][1].message.content.text).toBe(
+			'*Added <⏳> to: "ship it"*',
+		);
+	});
+
 	it("names a reactor without a global name by its own account", async () => {
 		const { runtime, service } = makeService();
 

@@ -144,7 +144,7 @@ export async function handleReaction(
 
 		// Process message content
 		const messageContent = reaction.message.content || "";
-		const reactionMessage = `*${actionText} <${emoji}> ${preposition}: \\"${messageContent}\\"*`;
+		const reactionMessage = `*${actionText} <${emoji}> ${preposition}: "${messageContent}"*`;
 
 		// Get channel type once and reuse
 		const channelType = await service.getChannelType(
