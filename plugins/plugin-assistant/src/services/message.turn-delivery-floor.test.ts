@@ -317,9 +317,7 @@ describe("silent failure on an unaddressed group turn", () => {
     vi.unstubAllEnvs();
   });
 
-  // step-1792347975723-qr5upe: Stage 1 threw on an unmentioned group message;
-  // the anti-spam gate kept the room silent but the run was recorded completed.
-  it("stays silent and records the turn as failed", async () => {
+  it("stays silent and records why the turn was ignored", async () => {
     const h = createHarness(async () => {
       throw new ElizaError(
         "Request only context providers listed as available for this turn.",
@@ -351,42 +349,8 @@ describe("silent failure on an unaddressed group turn", () => {
     expect(visibleTexts(deliveries)).toEqual([]);
     expect(result.didRespond).toBe(false);
     expect(result.outcome).toMatchObject({
-      status: "failed",
-      error: { kind: "transient_failure", transient: true },
-    });
-  });
-
-  it("records a silent Stage-1 429 with its typed rate-limit detail", async () => {
-    const rateLimit = { kind: "rate_limited", retryAfterMs: 3000 };
-    const h = createHarness(async () => {
-      throw Object.assign(new Error("Too Many Requests"), {
-        status: 429,
-        rateLimit,
-      });
-    });
-    vi.mocked(h.runtime.getRoom).mockResolvedValue({
-      id: h.roomId,
-      source: "discord",
-      type: ChannelType.GROUP,
-    } as Room);
-    const message = h.makeMessage("anyone around?");
-    message.content.channelType = ChannelType.GROUP;
-    const deliveries: Content[] = [];
-
-    const result = await h.service.handleMessage(
-      h.runtime,
-      message,
-      async (content) => {
-        deliveries.push(content);
-        return [];
-      },
-    );
-    await drainPostDeliveryTasks(h.runtime);
-
-    expect(visibleTexts(deliveries)).toEqual([]);
-    expect(result.outcome).toMatchObject({
-      status: "failed",
-      error: { kind: "rate_limited", transient: true, rateLimit },
+      status: "completed",
+      reason: "failure_suppressed",
     });
   });
 });

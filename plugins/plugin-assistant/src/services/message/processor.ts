@@ -84,11 +84,7 @@ import {
   enforceTrustedDeliveryAudienceOnResult,
   evaluatePlannedReplyEgress,
 } from "./egress-policy.js";
-import {
-  type MessageFailures,
-  terminalProviderFailure,
-  terminalRuntimeFailure,
-} from "./failures.js";
+import type { MessageFailures } from "./failures.js";
 import { resolveEffectiveMuteState } from "./mute-state";
 import { runV5MessageRuntimeStage1 } from "./pipeline.js";
 import {
@@ -124,6 +120,7 @@ export interface MessageProcessorResult
     | "bot_group_address_gate"
     | "bot_noise_triage"
     | "bot_loop_gate"
+    | "failure_suppressed"
     | "replaced"
     | "noMessageId";
 }
@@ -660,7 +657,7 @@ export class MessageProcessor {
     let terminalDecision: "IGNORE" | "STOP" | null = null;
     let routedDecision: ContextRoutingDecision | null = null;
     let strategyResult: StrategyResult | null = null;
-    let terminalFailure: RuntimeFailure | undefined;
+    let failureSuppressed = false;
     let _usedV5Runtime = false;
     let stage1DecidedRespond = false;
     let stage1RiskGateApplied = false;
@@ -1002,10 +999,6 @@ export class MessageProcessor {
           isAutonomous,
           hasDeliveredEarlyReply: earlyReplyMessages.length > 0,
         });
-        // Distinguish WHY the runtime died so the failure reply names
-        // the real condition: a capability that was never invocable is
-        // not a transient blip and must not read like one (#17027 AC6).
-        const failureCause = classifyStructuredFailureCause(error);
         // Stage 1 already made the per-message RESPOND decision for this
         // turn before the runtime died — that is the model evaluation the
         // deterministic gate defers to, so the anti-spam suppression
@@ -1013,6 +1006,10 @@ export class MessageProcessor {
         if (failureGate.addressed || stage1DecidedRespond) {
           shouldRespondToMessage = true;
           terminalDecision = null;
+          // Distinguish WHY the runtime died so the failure reply names
+          // the real condition: a capability that was never invocable is
+          // not a transient blip and must not read like one (#17027 AC6).
+          const failureCause = classifyStructuredFailureCause(error);
           runtime.logger.info(
             {
               src: "service:message",
@@ -1045,16 +1042,10 @@ export class MessageProcessor {
           );
           shouldRespondToMessage = false;
           terminalDecision = "IGNORE";
-          // Silence is the delivery policy, not the outcome: the turn failed.
-          // A provider rejection or 429 keeps its typed kind and detail, as
-          // it would on an addressed turn.
-          terminalFailure = terminalRuntimeFailure(
-            failureCause,
-            failureCause === "transient"
-              ? terminalProviderFailure(error)
-              : undefined,
-            errMsg,
-          );
+          // The room stays silent, so the outcome stays completed: consumers
+          // treat a failed outcome as a reply to deliver. The reason shows
+          // that this IGNORE came from a runtime failure.
+          failureSuppressed = true;
         }
       }
     } else if (!hasTextGenerationHandler(runtime)) {
@@ -1175,6 +1166,7 @@ export class MessageProcessor {
     let actionResults: ActionResult[] | undefined;
     let requestFulfilled: boolean | undefined;
     let replyRecovery: MessageReplyRecoveryContext | undefined;
+    let terminalFailure: RuntimeFailure | undefined;
     let mode: StrategyMode = "none";
 
     if (shouldRespondToMessage) {
@@ -1641,7 +1633,11 @@ export class MessageProcessor {
       responseMessages.length > 0 && !isStopResponse(responseContent);
 
     return {
-      terminalStatus: terminalFailure ? "error" : "completed",
+      terminalStatus: terminalFailure
+        ? "error"
+        : failureSuppressed
+          ? "failure_suppressed"
+          : "completed",
       didRespond,
       responseContent,
       responseMessages,
