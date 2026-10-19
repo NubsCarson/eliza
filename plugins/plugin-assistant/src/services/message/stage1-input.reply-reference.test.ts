@@ -1,19 +1,13 @@
 /** A Discord reply's referenced message is part of the current turn, so Stage 1
  * renders it with the current message instead of ahead of the task, where it
  * read as stale context (2026-10-18 trajectory 6y5tfm). */
-import {
-  type ContextEvent,
-  type IAgentRuntime,
-  type Memory,
-  OWNER_PRIVATE_DESTINATION_DISCLOSURE_BASIS,
-  type State,
-} from "@elizaos/core";
+import type { ContextEvent, IAgentRuntime, Memory, State } from "@elizaos/core";
 import { describe, expect, it } from "vitest";
 import {
   appendPriorDialogueEvents,
   currentMessageContentForContext,
   replyReferenceEventForContext,
-} from "./dialogue-context.ts";
+} from "./dialogue-context";
 import { renderMessageHandlerModelInput } from "./stage1-input";
 
 const runtime = {
@@ -52,14 +46,7 @@ function render(): ContextEvent[] {
     {
       data: {
         providers: {
-          RECENT_MESSAGES: {
-            data: {
-              recentMessages: [prior],
-              recentInteractions: [],
-              recentInteractionsDisclosure:
-                OWNER_PRIVATE_DESTINATION_DISCLOSURE_BASIS,
-            },
-          },
+          RECENT_MESSAGES: { data: { recentMessages: [prior] } },
         },
       },
     } as unknown as State,
