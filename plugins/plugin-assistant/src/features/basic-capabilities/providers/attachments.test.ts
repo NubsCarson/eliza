@@ -1,14 +1,14 @@
 /**
- * Unit coverage for the ATTACHMENTS provider (`attachmentsProvider`): stale
- * room attachments stay out of unrelated prompt text and out of sub-agent
- * result turns, relevance is judged from the current/reply message text, and
- * an `ATTACHMENT action=read` is advertised only when readable text is stored —
+ * Unit coverage for the ATTACHMENTS provider (`attachmentsProvider`): room
+ * attachments render whenever the provider's contextGate admits it, whatever
+ * the wording or language of the request; they stay out of sub-agent result
+ * turns; the room scan reads the complete retained window; and an
+ * `ATTACHMENT action=read` is advertised only when readable text is stored —
  * with images the exception when a vision (`IMAGE_DESCRIPTION`) model is
  * registered and `DISABLE_IMAGE_DESCRIPTION` is unset. Deterministic harness: a hand-stubbed runtime, no live model or DB.
  */
 
 import {
-  hardenIncomingUserMessage,
   type IAgentRuntime,
   IMAGE_RECOGNITION_UNAVAILABLE_DESCRIPTION,
   type Memory,
@@ -49,14 +49,14 @@ function makeRuntime(
   options: {
     hasImageDescriptionModel?: boolean;
     imageDescriptionDisabled?: boolean;
-    onHistoryFetch?: () => void;
+    onHistoryFetch?: (params: Record<string, unknown>) => void;
   } = {},
 ): IAgentRuntime {
   return {
     agentId,
     getConversationLength: () => 20,
-    getMemories: async () => {
-      options.onHistoryFetch?.();
+    getMemories: async (params: Record<string, unknown>) => {
+      options.onHistoryFetch?.(params);
       return recentMessages;
     },
     getRoom: async () => null,
@@ -122,56 +122,35 @@ function ownerPrivateAttachmentMemory(granted = false): Memory {
 }
 
 describe("attachmentsProvider", () => {
-  it("keeps stale room attachments out of unrelated prompt text without fetching history", async () => {
-    // The render gate is decidable from the message alone here, so the
-    // provider must not pay the conversation-history scan at all — that scan
-    // was the largest composeState provider wall on text-only turns.
-    let historyFetches = 0;
-    const runtime = makeRuntime([attachmentMemory()], {
-      onHistoryFetch: () => {
-        historyFetches += 1;
-      },
-    });
-    // A connector message's security envelope names documents and content;
-    // only the user's own words decide relevance.
-    const connectorMessage = makeMessage({
-      text: "can you try this?",
-      source: "discord",
-    });
-    hardenIncomingUserMessage(connectorMessage);
-    for (const message of [
-      makeMessage({ text: "can you try this?" }),
-      connectorMessage,
+  it("renders room attachments for a request that names no attachment, in any language", async () => {
+    for (const text of [
+      "can u try to gen that image again pls",
+      "¿puedes volver a generar esa imagen?",
+      "その画像をもう一度作って",
     ]) {
-      const result = await attachmentsProvider.get(runtime, message);
+      const result = await attachmentsProvider.get(
+        makeRuntime([attachmentMemory()]),
+        makeMessage({ text }),
+      );
 
-      expect(result.text).toBe("");
-      expect(result.data?.visibleAttachments).toHaveLength(0);
+      expect(result.text).toContain("# Attachments");
+      expect(result.text).toContain("webpage-old");
     }
-    expect(historyFetches).toBe(0);
   });
 
-  it("renders attachment prompt text when the current message asks about a link", async () => {
-    const result = await attachmentsProvider.get(
-      makeRuntime([attachmentMemory()]),
-      makeMessage({ text: "can you read the link?" }),
-    );
-
-    expect(result.text).toContain("# Attachments");
-    expect(result.text).toContain("webpage-old");
-  });
-
-  it("uses reply target text when deciding attachment relevance", async () => {
-    const result = await attachmentsProvider.get(
-      makeRuntime([attachmentMemory()]),
-      makeMessage({
-        text: "find anything?",
-        replyToMessageText: "can you read this link?",
+  it("scans the room's complete retained window, the same shape RECENT_MESSAGES reads", async () => {
+    // An unbounded newest-first room scan coalesces with the RECENT_MESSAGES
+    // fetch (runtime roomMessagesMemo), and every attachment the transcript
+    // shows stays addressable by id.
+    const fetches: Record<string, unknown>[] = [];
+    await attachmentsProvider.get(
+      makeRuntime([attachmentMemory()], {
+        onHistoryFetch: (params) => fetches.push(params),
       }),
+      makeMessage({ text: "hi" }),
     );
 
-    expect(result.text).toContain("# Attachments");
-    expect(result.text).toContain("webpage-old");
+    expect(fetches).toEqual([{ roomId, unique: false, tableName: "messages" }]);
   });
 
   it("does not inject stale room attachments into sub-agent result turns", async () => {
