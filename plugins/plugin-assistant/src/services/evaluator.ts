@@ -20,12 +20,15 @@ import {
   type EvaluatorRunResult,
   EventType,
   hashStableJson,
+  hashString,
   type IAgentRuntime,
+  isModelOutputLimitFinishReason,
   isObjectRecord as isRecord,
   type JSONSchema,
   type JsonValue,
   type Memory,
   ModelType,
+  modelOutputIncompleteEvidence,
   type PromptSegment,
   projectCompleteToolValueForModel,
   providerRateLimitRetryAt,
@@ -104,6 +107,8 @@ const EMPTY_STATE: State = {
   text: "",
 };
 const BACKGROUND_JOB_INTERVAL_MS = 1000;
+/** Output-limit stops one identical evaluator input may cost before it is final. */
+const EVALUATOR_OUTPUT_LIMIT_ATTEMPTS = 2;
 /** Spacing between evidence pages after a page that called the model, so
  * background work does not consume the foreground budget. */
 export const EVIDENCE_PAGE_INTERVAL_MS = 15_000;
@@ -1170,6 +1175,22 @@ export class EvaluatorService extends BaseService {
               },
               true,
             );
+            // Retrying input that cannot succeed only re-buys the same failure.
+            // The evidence stays pending; a later job retries it once it changes.
+            if (
+              result.errors.length &&
+              result.errors.every((entry) => entry.retryable === false)
+            ) {
+              this.runtime.logger.warn(
+                {
+                  src: "service:evaluator",
+                  taskId: task.id,
+                  errors: result.errors,
+                },
+                "Background memory job stopped: its input cannot succeed on retry",
+              );
+              return this.finishBackgroundTask(task);
+            }
             if (result.errors.length)
               throw new ElizaError("Background memory remains pending", {
                 code: "EVALUATOR_JOB_PENDING",
@@ -1461,12 +1482,38 @@ export class EvaluatorService extends BaseService {
     evaluatorId: string;
     rendered: RenderedEvaluatorPrompt;
     schema: JSONSchema;
+    /** Set on the background path, the only one rescheduled on failure. */
+    backgroundRoomId?: UUID;
   }): Promise<{
     output: Record<string, unknown> | null;
     error?: string;
     retryAt?: number;
+    retryable?: boolean;
   }> {
-    const { evaluatorId, rendered, schema } = params;
+    const { evaluatorId, rendered, schema, backgroundRoomId } = params;
+    // A model that exhausts its output on an input is likely to exhaust it on
+    // the identical input again. Allow one retry per input, then stop: a
+    // background job would otherwise re-buy the same truncated output forever.
+    // One record per room holds the room's pending input; a new input replaces it.
+    const outputLimitKey =
+      backgroundRoomId &&
+      `evaluator-output-limit:${this.runtime.agentId}:${backgroundRoomId}`;
+    const promptHash = outputLimitKey && hashString(rendered.text.prompt);
+    const outputLimitRecord =
+      outputLimitKey &&
+      (await this.runtime.getCache<{ hash: string; hits: number }>(
+        outputLimitKey,
+      ));
+    const outputLimitHits =
+      outputLimitRecord && outputLimitRecord.hash === promptHash
+        ? outputLimitRecord.hits
+        : 0;
+    if (outputLimitHits >= EVALUATOR_OUTPUT_LIMIT_ATTEMPTS) {
+      const error =
+        "Evaluator input already exhausted the model output limit; not retried";
+      await this.emitEvaluatorCompleted(evaluatorId, false, new Error(error));
+      return { output: null, error, retryable: false };
+    }
     try {
       const raw = await generateEvaluationOutput({
         runtime: this.runtime,
@@ -1487,6 +1534,18 @@ export class EvaluatorService extends BaseService {
       const retryAt = providerRateLimitRetryAt(error);
       const messageText =
         error instanceof Error ? error.message : String(error);
+      const outputLimited = isModelOutputLimitFinishReason(
+        modelOutputIncompleteEvidence(error)?.finishReason ??
+          (error instanceof ElizaError &&
+          error.code === "EVALUATOR_INCOMPLETE_OUTPUT"
+            ? error.context?.finishReason
+            : undefined),
+      );
+      if (outputLimitKey && outputLimited)
+        await this.runtime.setCache(outputLimitKey, {
+          hash: promptHash,
+          hits: outputLimitHits + 1,
+        });
       await this.emitEvaluatorCompleted(
         evaluatorId,
         false,
@@ -1498,7 +1557,16 @@ export class EvaluatorService extends BaseService {
         // owner recovery work after the chat/action already completed.
         diagnosticOnly: true,
       });
-      return { output: null, error: messageText, retryAt };
+      return {
+        output: null,
+        error: messageText,
+        retryAt,
+        ...(outputLimitKey &&
+        outputLimited &&
+        outputLimitHits + 1 >= EVALUATOR_OUTPUT_LIMIT_ATTEMPTS
+          ? { retryable: false }
+          : {}),
+      };
     }
   }
   private async processPreparedEntries(params: {
@@ -1731,6 +1799,7 @@ export class EvaluatorService extends BaseService {
     errors: EvaluatorRunResult["errors"];
     error: string;
     retryAt?: number;
+    retryable?: boolean;
   }): EvaluatorRunResult {
     return {
       skipped: false,
@@ -1745,6 +1814,7 @@ export class EvaluatorService extends BaseService {
           evaluatorName: "post_turn",
           error: params.error,
           retryAt: params.retryAt,
+          retryable: params.retryable,
         },
       ],
     };
@@ -2153,13 +2223,19 @@ ${JSON.stringify(references.map(evaluatorEvidenceRecord))}`
           evaluatorId,
         }),
       );
-    let { output, error, retryAt } = rendered
+    let { output, error, retryAt, retryable } = rendered
       ? await this.readEvaluatorOutput({
           evaluatorId,
           rendered,
           schema,
+          backgroundRoomId: background ? message.roomId : undefined,
         })
-      : { output: {}, error: undefined, retryAt: undefined };
+      : {
+          output: {},
+          error: undefined,
+          retryAt: undefined,
+          retryable: undefined,
+        };
     while (
       background &&
       output &&
@@ -2258,10 +2334,11 @@ ${JSON.stringify(references.map(evaluatorEvidenceRecord))}`
         options,
         schema,
       });
-      ({ output, error, retryAt } = await this.readEvaluatorOutput({
+      ({ output, error, retryAt, retryable } = await this.readEvaluatorOutput({
         evaluatorId,
         rendered,
         schema,
+        backgroundRoomId: message.roomId,
       }));
     }
     if (
@@ -2277,6 +2354,7 @@ ${JSON.stringify(references.map(evaluatorEvidenceRecord))}`
         errors,
         error: error ?? "Evaluator model returned no output",
         retryAt,
+        retryable,
       });
     }
     if (!output)
@@ -2284,6 +2362,7 @@ ${JSON.stringify(references.map(evaluatorEvidenceRecord))}`
         evaluatorName: "post_turn",
         error: error ?? "Evaluator model returned no output",
         retryAt,
+        retryable,
       });
     const { processedEvaluators, results } = await this.inRoom(
       message,
