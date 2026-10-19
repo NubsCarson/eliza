@@ -29,7 +29,7 @@ function formatAttachmentUrlForPrompt(url: string | undefined): string {
 }
 export const attachmentsProvider: Provider = {
   name: "ATTACHMENTS",
-  description: "Media attachments in the current message",
+  description: "Media attachments in the current conversation",
   dynamic: true,
   contexts: ["media", "messaging"],
   contextGate: { anyOf: ["media", "messaging"] },
