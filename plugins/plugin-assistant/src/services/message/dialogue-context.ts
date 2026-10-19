@@ -123,28 +123,21 @@ function replyWebReads(memory: Memory) {
   });
 }
 
-/** Attachment metadata shown beside a message's text, without URLs. */
-export function attachmentSummary(memory: Memory): string {
+/** Attachment metadata shown beside a message's text, without URLs or the
+ * full attachment text. */
+function attachmentSummary(memory: Memory): string {
   return (memory.content.attachments ?? [])
     .map((attachment) => {
       const title = attachment.filename ?? attachment.title;
       const mediaType = attachment.mimeType ?? attachment.contentType;
       // Vision descriptions run to ~900 chars; one capped line per attachment.
       const readable = truncateToCompleteSentence(
-        (attachment.description ?? attachment.text ?? "")
-          .trim()
-          .split(/\s+/)
-          .join(" "),
+        (attachment.description ?? "").trim().split(/\s+/).join(" "),
         160,
       );
       return `[attachment ${attachment.id}${title ? `: ${title}` : ""}${mediaType ? `; ${mediaType}` : ""}${readable ? `; ${readable}` : ""}]`;
     })
     .join(" ");
-}
-
-/** A prior message's displayed body: its text followed by its attachments. */
-export function priorDialogueBody(memory: Memory, text: string): string {
-  return [text, attachmentSummary(memory)].filter(Boolean).join(" ");
 }
 
 /** The unaugmented original behind a rendered dialogue segment. */
@@ -363,12 +356,13 @@ export function appendPriorDialogueEvents(
             originalText,
           )
         : undefined;
-    const body = priorDialogueBody(memory, text);
     // Context presentation trims the boundary; validate the stored exact text
     // first, then bind the read hint to this displayed representation.
     const sourceReplyReferences = storedReferences
-      ? { ...storedReferences, replySha256: sourceReplyTextHash(body) }
+      ? { ...storedReferences, replySha256: sourceReplyTextHash(text) }
       : undefined;
+    // History discovery strips this exact suffix to recover the quotable text.
+    const summary = attachmentSummary(memory);
     events.push({
       id: `history:${memory.id}`,
       type: "segment",
@@ -378,7 +372,7 @@ export function appendPriorDialogueEvents(
         id: `history:${memory.id}`,
         label: isOwnReply ? "prior_message:agent" : "prior_message:user",
         content: priorDialogueContent(
-          body,
+          summary ? `${text} ${summary}` : text,
           speakerName ?? (isOwnReply ? "assistant" : "user"),
         ),
         stable: false,
@@ -387,6 +381,7 @@ export function appendPriorDialogueEvents(
           entityId: memory.entityId,
           speakerName: speakerName ?? (isOwnReply ? "assistant" : "user"),
           ...(sourceReplyReferences ? { sourceReplyReferences } : {}),
+          ...(summary ? { attachmentSummary: summary } : {}),
           ...(originalText !== undefined
             ? { originalTextSha256: sourceReplyTextHash(originalText) }
             : {}),
@@ -432,7 +427,9 @@ export function appendPriorDialogueEvents(
     if (memory.entityId === runtime.agentId && !includeOwnReplies) {
       continue;
     }
-    const content = priorDialogueBody(memory, getUserMessageText(memory));
+    const content = [getUserMessageText(memory), attachmentSummary(memory)]
+      .filter(Boolean)
+      .join(" ");
     if (!content || looksLikePriorDialogueArtifact(content)) continue;
     const isOwnReply = memory.entityId === runtime.agentId;
     const speakerName = isOwnReply

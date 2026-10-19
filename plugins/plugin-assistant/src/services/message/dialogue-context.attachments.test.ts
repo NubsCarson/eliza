@@ -159,12 +159,29 @@ describe("attachments in prior dialogue", () => {
     ).toEqual(["h1", "h2", "h3"]);
   });
 
-  it("uses the same attachment line for verified cross-room messages", () => {
-    const elsewhere = { ...generated, id: "elsewhere", roomId: "dm" } as Memory;
-    const events = render([], [elsewhere]);
-    expect(content(events, "verified-cross-room:elsewhere")).toBe(
-      content(render([generated]), "history:generated"),
+  it("shows the description, not the full attachment text, in both rooms", () => {
+    const withText = {
+      ...generated,
+      content: {
+        ...generated.content,
+        attachments: [
+          {
+            ...generated.content.attachments?.[0],
+            description: undefined,
+            text: "FULL TRANSCRIPT",
+          },
+        ],
+      },
+    } as Memory;
+    const elsewhere = { ...withText, id: "elsewhere", roomId: "dm" } as Memory;
+    const sameRoom = content(render([withText]), "history:generated");
+    expect(sameRoom).toBe(
+      "remilio nubilio: here's your image. [attachment 55996081-1122-416e-badd-add56c361caf: Generated_Image_2026-10-18T18-24-25.jpg; image/png]",
     );
+    expect(sameRoom).not.toContain("FULL TRANSCRIPT");
+    expect(
+      content(render([], [elsewhere]), "verified-cross-room:elsewhere"),
+    ).toBe(sameRoom);
   });
 
   it("finds a prior message by its attachment title", () => {

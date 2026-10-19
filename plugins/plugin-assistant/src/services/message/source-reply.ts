@@ -18,7 +18,6 @@ import {
 import { ACKNOWLEDGMENT_RULE } from "../../prompts/acknowledgment.ts";
 import { providerOriginals } from "../../runtime/provider-originals.ts";
 import {
-  priorDialogueBody,
   priorDialogueContent,
   priorDialogueOriginalText,
 } from "./dialogue-context";
@@ -327,10 +326,14 @@ export function createSourceReplySnapshot(
       continue;
     const speaker =
       typeof meta?.speakerName === "string" ? meta.speakerName : undefined;
+    const attachments =
+      typeof meta?.attachmentSummary === "string"
+        ? ` ${meta.attachmentSummary}`
+        : "";
     if (
-      priorDialogueContent(priorDialogueBody(memory, raw), speaker) !==
+      priorDialogueContent(`${raw}${attachments}`, speaker) !==
         event.segment.content &&
-      priorDialogueContent(priorDialogueBody(memory, raw.trim()), speaker) !==
+      priorDialogueContent(`${raw.trim()}${attachments}`, speaker) !==
         event.segment.content
     )
       continue;
