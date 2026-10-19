@@ -528,7 +528,7 @@ describe("durable background memory", () => {
   });
 
   it.each(["provider error", "native result"])(
-    "stops a memory job after its unchanged input twice exhausts the model output limit (%s)",
+    "stops a memory job whose input exhausts the model output limit (%s)",
     async (shape) => {
       const { runtime, service, message } = await setup();
       const process = vi.fn(async () => undefined);
@@ -564,22 +564,11 @@ describe("durable background memory", () => {
       });
       await service.enqueue(message, state, { phase: "post_turn" });
       const initial = await job(runtime);
-      await expect(scheduler.executeTaskById(initial.id)).rejects.toThrow();
-      expect((await job(runtime)).metadata).toMatchObject({
-        failureCount: 1,
-        lastError: "Background memory remains pending",
-      });
-      // The single retry truncates again on the identical input: the job is
-      // recorded as final instead of re-buying the same output on every tick.
+      // At temperature 0 the identical input truncates again: the job is
+      // finished instead of re-buying the same output on later ticks.
       await scheduler.executeTaskById(initial.id);
-      expect(attempts).toBe(2);
+      expect(attempts).toBe(1);
       expect(await runtime.getTask(initial.id)).toBeNull();
-
-      // Another job over the same input stops without a model call.
-      await service.enqueue(message, state, { phase: "post_turn" });
-      await scheduler.executeTaskById((await job(runtime)).id);
-      expect(attempts).toBe(2);
-      expect(await runtime.getTasksByName("POST_TURN_MEMORY")).toEqual([]);
       expect(process).not.toHaveBeenCalled();
 
       // The evidence stayed pending: once the input changes it is extracted.
@@ -593,7 +582,7 @@ describe("durable background memory", () => {
       await runtime.upsertMemory(later, "messages");
       await service.enqueue(later, state, { phase: "post_turn" });
       await scheduler.executeTaskById((await job(runtime)).id);
-      expect(attempts).toBe(3);
+      expect(attempts).toBe(2);
       expect(process).toHaveBeenCalledTimes(1);
       const [[processed]] = process.mock.calls as unknown as [
         [EvaluatorProcessorContext],
