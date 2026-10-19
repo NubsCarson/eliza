@@ -2019,7 +2019,7 @@ describe("planner-loop death after a completed tool", () => {
     },
   );
 
-  it("answers a failed turn from the request, not the room log", async () => {
+  it("answers a failed turn with the recent conversation", async () => {
     const h = await createHarness({ actionResult: { success: true } });
     h.runtime.composeState = vi.fn(async () => ({
       values: { availableContexts: "general", recentMessages: "RENDERED_ROOM" },
@@ -2051,8 +2051,8 @@ describe("planner-loop death after a completed tool", () => {
     );
     expect(result.responseContent?.text).toBe("I couldn't finish that one.");
     const failurePrompt = prompts.find((prompt) => prompt.includes("Request:"));
-    expect(failurePrompt).toContain("Request:\nlook up the eliza-test entry\n");
-    expect(failurePrompt).not.toContain("RENDERED_ROOM");
+    expect(failurePrompt).toContain("Request:\nRENDERED_ROOM\n");
+    expect(failurePrompt).not.toContain("look up the eliza-test entry");
     expect(failurePrompt).not.toContain("COMPOSED_PROVIDERS");
   });
 

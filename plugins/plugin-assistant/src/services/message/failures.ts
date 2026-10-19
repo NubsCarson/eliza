@@ -1,4 +1,4 @@
-/** Builds user-visible failure responses from the failed request and keeps explicit missing-provider failures. */
+/** Builds user-visible failure responses while preserving complete dialogue context and explicit missing-provider failures. */
 
 import type {
   Content,
@@ -9,8 +9,11 @@ import type {
   UUID,
 } from "@elizaos/core";
 import {
+  addHeader,
   buildCharacterStyleDirections,
   buildFailureReplyPrompt,
+  conversationMessagesHeader,
+  getRecentMessagesData,
   INSUFFICIENT_CREDITS_REPLY,
   isAuthError,
   isInsufficientCreditsError,
@@ -24,6 +27,7 @@ import {
   stripReasoningBlocks,
 } from "@elizaos/core";
 import type { FailureReplyAttempt, StrategyResult } from "./contracts.js";
+import { labelHistorySources } from "./history-wire.ts";
 import { reportRejectedUserVisibleModelOutput } from "./stage1-output.ts";
 import { hasTextGenerationHandler } from "./trajectory-stages.ts";
 
@@ -153,6 +157,54 @@ export function terminalRuntimeFailure(
 }
 
 export class MessageFailures {
+  resolveRecentMessagesForFailureReply(state: State, message: Memory): string {
+    if (
+      typeof state.values?.recentMessages === "string" &&
+      state.values.recentMessages.trim().length > 0
+    ) {
+      const recentMessages = state.values.recentMessages;
+      const entries =
+        state.data?.providers?.RECENT_MESSAGES?.data?.formattedMessageSegments;
+      if (
+        Array.isArray(entries) &&
+        entries.every((entry) => typeof entry === "string")
+      ) {
+        const header = conversationMessagesHeader(
+          getRecentMessagesData(state).length,
+        );
+        // Only the exact provider rendering may use entry references. Custom,
+        // stale or incomplete formatting retains the full legacy string.
+        if (addHeader(header, entries.join("\n")) === recentMessages) {
+          const segments = entries.map((content, index) => ({
+            id: `failure-history:${index}`,
+            content,
+            stable: false,
+          }));
+          const encoded = labelHistorySources(
+            segments,
+            new Map(
+              segments.map((segment, index) => [segment.id, `h${index + 1}`]),
+            ),
+            "referenced",
+          );
+          const referenced = addHeader(
+            header,
+            encoded.map((segment) => segment.content).join("\n"),
+          );
+          if (referenced.length < recentMessages.length) return referenced;
+        }
+      }
+      return recentMessages;
+    }
+    if (typeof state.text === "string" && state.text.trim().length > 0) {
+      return state.text;
+    }
+    if (typeof message.content.text === "string") {
+      return message.content.text;
+    }
+    return "(unavailable)";
+  }
+
   async generateFailureReplyText(
     runtime: IAgentRuntime,
     prompt: string,
@@ -310,9 +362,7 @@ export class MessageFailures {
         [
           buildCharacterStyleDirections({ character: runtime.character }),
           buildFailureReplyPrompt(
-            typeof message.content.text === "string"
-              ? message.content.text
-              : "",
+            this.resolveRecentMessagesForFailureReply(state, message),
             cause,
           ),
         ]
