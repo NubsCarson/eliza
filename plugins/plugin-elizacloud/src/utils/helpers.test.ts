@@ -7,6 +7,7 @@ describe("parseImageDescriptionResponse", () => {
     ["**Title:** Red jacket at the zoo\n\n**Description:** A man stands by an enclosure."],
     ["**Title**: Red jacket at the zoo\nA man stands by an enclosure."],
     ["  **Title: Red jacket at the zoo**\nA man stands by an enclosure."],
+    ["**Title:** **Red jacket at the zoo**\nA man stands by an enclosure."],
   ])("reads the leading title label from %j", (response) => {
     expect(parseImageDescriptionResponse(response)).toEqual({
       title: "Red jacket at the zoo",
