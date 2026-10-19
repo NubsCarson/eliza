@@ -545,13 +545,15 @@ export function shouldEmitDiscordReactionNotification(params: {
 	botId?: string;
 	messageAuthorId?: string;
 	userId: string;
+	userIsBot: boolean;
 	userName?: string;
 	userTag?: string;
 	allowlist?: Array<string | number>;
 }): boolean {
 	const mode = params.mode ?? "own";
 
-	if (mode === "off") {
+	// Bot reactions are status markers, not dialogue, in every mode.
+	if (mode === "off" || params.userIsBot) {
 		return false;
 	}
 

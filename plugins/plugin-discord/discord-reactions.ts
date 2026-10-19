@@ -107,6 +107,7 @@ export async function handleReaction(
 				botId: reaction.client.user.id,
 				messageAuthorId: reaction.message.author?.id,
 				userId: user.id,
+				userIsBot: user.bot,
 				userName,
 				userTag: user.tag ?? undefined,
 				allowlist: guildEntry?.users,

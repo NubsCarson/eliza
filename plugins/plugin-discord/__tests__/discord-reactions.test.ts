@@ -9,8 +9,11 @@ import {
 const BOT_ID = "990000000000000001";
 const MEMBER_ID = "990000000000000002";
 const STATUS_BOT_ID = "990000000000000003";
+const GUILD_ID = "870000000000000001";
 
-function makeService() {
+function makeService(
+	reactionNotifications?: "off" | "own" | "all" | "allowlist",
+) {
 	const runtime = {
 		agentId: "00000000-0000-0000-0000-000000000001" as UUID,
 		getSetting: () => undefined,
@@ -24,6 +27,9 @@ function makeService() {
 			createUniqueUuid(runtime as never, userId),
 		isOwnerAliasedDiscordUser: () => false,
 		getChannelType: async () => ChannelType.GROUP,
+		guildEntries: reactionNotifications
+			? { [GUILD_ID]: { reactionNotifications, users: [STATUS_BOT_ID] } }
+			: undefined,
 	};
 	return { runtime, service };
 }
@@ -38,7 +44,7 @@ function reactionOn(authorId: string) {
 			content: "ship it",
 			author: { id: authorId, username: "author", displayName: "Author" },
 			channel: { id: "880000000000000001", name: "general" },
-			guild: { id: "870000000000000001", name: "Guild", ownerId: MEMBER_ID },
+			guild: { id: GUILD_ID, name: "Guild", ownerId: MEMBER_ID },
 		},
 	} as unknown as MessageReaction;
 }
@@ -51,6 +57,16 @@ const statusBot = {
 	globalName: null,
 	displayName: "statusbot",
 	tag: "statusbot",
+} as unknown as User;
+
+const member = {
+	id: MEMBER_ID,
+	partial: false,
+	bot: false,
+	username: "member",
+	globalName: null,
+	displayName: "member",
+	tag: "member",
 } as unknown as User;
 
 describe("handleReaction", () => {
@@ -72,25 +88,37 @@ describe("handleReaction", () => {
 		async ({ authorId, calls }) => {
 			const { runtime, service } = makeService();
 
-			await handleReaction(service, reactionOn(authorId), statusBot, "add");
+			await handleReaction(service, reactionOn(authorId), member, "add");
 
 			expect(runtime.emitEvent).toHaveBeenCalledTimes(calls);
+		},
+	);
+
+	it.each(["own", "all", "allowlist"] as const)(
+		"drops a bot's reaction in %s mode",
+		async (mode) => {
+			const { runtime, service } = makeService(mode);
+
+			await handleReaction(service, reactionOn(BOT_ID), statusBot, "add");
+
+			expect(runtime.ensureConnection).not.toHaveBeenCalled();
+			expect(runtime.emitEvent).not.toHaveBeenCalled();
 		},
 	);
 
 	it("names a reactor without a global name by its own account", async () => {
 		const { runtime, service } = makeService();
 
-		await handleReaction(service, reactionOn(BOT_ID), statusBot, "add");
+		await handleReaction(service, reactionOn(BOT_ID), member, "add");
 
 		expect(runtime.ensureConnection.mock.calls[0][0]).toMatchObject({
-			userId: STATUS_BOT_ID,
-			userName: "statusbot",
-			name: "statusbot",
+			userId: MEMBER_ID,
+			userName: "member",
+			name: "member",
 		});
 		expect(runtime.emitEvent.mock.calls[0][1].message.metadata).toMatchObject({
-			entityName: "statusbot",
-			entityUserName: "statusbot",
+			entityName: "member",
+			entityUserName: "member",
 		});
 	});
 });
