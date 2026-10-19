@@ -44,8 +44,9 @@ export const attachmentsProvider: Provider = {
     // contract as RECENT_MESSAGES. ATTACHMENTS is a core response-state
     // provider, so it runs on every planner turn regardless of context; the
     // contextGate only places it in the Stage-1 catalog. The one skip is
-    // structural: a sub-agent result turn is the orchestrator relaying a task
-    // outcome, so it sees only the attachments it carries.
+    // structural: a sub-agent result turn that carries no attachments is the
+    // orchestrator relaying a task outcome, not a request about the room's
+    // media, so it renders nothing.
     if (
       message.content.source === MESSAGE_SOURCE_SUB_AGENT &&
       (message.content.attachments ?? []).length === 0

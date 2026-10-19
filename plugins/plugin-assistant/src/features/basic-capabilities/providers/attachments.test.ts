@@ -122,7 +122,7 @@ function ownerPrivateAttachmentMemory(granted = false): Memory {
 }
 
 describe("attachmentsProvider", () => {
-  it("renders room attachments for a request that names no attachment, in any language", async () => {
+  it("renders room attachments whatever the wording or language of the request", async () => {
     for (const text of [
       "can u try to gen that image again pls",
       "¿puedes volver a generar esa imagen?",
