@@ -52,7 +52,7 @@ export function initdbSnapshotPath(
 /** Reads the snapshot as the `loadDataDir` blob PGlite expects, or null when absent or unusable. */
 export function readInitdbSnapshot(
   path: string | null,
-  read: (path: string) => Uint8Array = (file) => readFileSync(file),
+  read: (path: string) => Uint8Array<ArrayBuffer> = (file) => readFileSync(file),
   size: (path: string) => number | null = (file) => {
     try {
       const stat = statSync(file);
