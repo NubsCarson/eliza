@@ -2,11 +2,17 @@
  * Discord message edits. Drives the real `MessageManager` (inbound guards,
  * memory build, durable turn records, response callback) against an in-memory
  * store. The stub message service persists the inbound memory the way core
- * does: an existing row must hold the same content, or the turn fails.
+ * does: it wraps the text first, as core's incoming-message security does,
+ * then stores the host-bound copy if there is one, else the wrapped message;
+ * an existing row must hold the same content, or the turn fails.
  */
 import { isDeepStrictEqual } from "node:util";
 import type { Content, Memory, UUID } from "@elizaos/core";
-import { ChannelType, createUniqueUuid } from "@elizaos/core";
+import {
+	ChannelType,
+	createUniqueUuid,
+	incomingMessagePersistenceSnapshot,
+} from "@elizaos/core";
 import type { Message as DiscordMessage } from "discord.js";
 import { ChannelType as DiscordChannelType } from "discord.js";
 import { describe, expect, it } from "vitest";
@@ -77,13 +83,16 @@ function makeHarness(replies: Array<string | null>) {
 				message: Memory,
 				callback: (content: Content) => Promise<unknown>,
 			) => {
+				message.content.text = `<external>${message.content.text}</external>`;
+				const persistable =
+					incomingMessagePersistenceSnapshot(message) ?? message;
 				const stored = rows.get(message.id as string)?.memory;
-				if (stored && !isDeepStrictEqual(stored.content, message.content)) {
+				if (stored && !isDeepStrictEqual(stored.content, persistable.content)) {
 					throw new Error("MESSAGE_CONTENT_PUBLICATION_CONFLICT");
 				}
 				if (!stored) {
 					rows.set(message.id as string, {
-						memory: structuredClone(message),
+						memory: structuredClone(persistable),
 						table: "messages",
 					});
 				}
