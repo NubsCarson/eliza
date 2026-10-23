@@ -184,13 +184,18 @@ describe("explicit OpenRouter fallback", () => {
   it.each([false, true])("recovers before streaming output, structured=%s", async (structured) => {
     const { runtime: agent, records } = runtime();
     const chunks: string[] = [];
-    const response = (await handleTextSmall(agent, {
-      ...(structured ? params : { prompt: "Go home" }),
-      stream: true,
-      streamStructured: structured,
-      onStreamChunk: (chunk) => chunks.push(chunk),
-    })) as TextStreamResult;
-    const text = await drainText(response);
+    const { response, text } = await runWithTrajectoryContext(
+      { trajectoryId: "fallback-trajectory", trajectoryStepId: "fallback-step" },
+      async () => {
+        const result = (await handleTextSmall(agent, {
+          ...(structured ? params : { prompt: "Go home" }),
+          stream: true,
+          streamStructured: structured,
+          onStreamChunk: (chunk) => chunks.push(chunk),
+        })) as TextStreamResult;
+        return { response: result, text: await drainText(result) };
+      }
+    );
     expect(text).toBe(structured ? VIEWS_TOOL_ARGUMENTS : "Back home.");
     expect(chunks.join("")).toBe(text);
     expect(response.providerMetadata?.provider).toBe("openrouter");

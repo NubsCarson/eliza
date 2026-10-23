@@ -429,7 +429,10 @@ export function appendPriorDialogueEvents(
     if (memory.entityId === runtime.agentId && !includeOwnReplies) {
       continue;
     }
-    const content = [getUserMessageText(memory), attachmentSummary(memory, true)]
+    const content = [
+      getUserMessageText(memory),
+      attachmentSummary(memory, true),
+    ]
       .filter(Boolean)
       .join(" ");
     if (!content || looksLikePriorDialogueArtifact(content)) continue;
