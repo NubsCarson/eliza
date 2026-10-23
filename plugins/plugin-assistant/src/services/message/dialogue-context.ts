@@ -123,18 +123,20 @@ function replyWebReads(memory: Memory) {
   });
 }
 
-/** Attachment metadata shown beside a message's text, without URLs or the
- * full attachment text. */
-function attachmentSummary(memory: Memory): string {
+/** Attachment metadata shown beside a message's text, without URLs. Only
+ * authorized cross-room history keeps the complete attachment text. */
+function attachmentSummary(memory: Memory, includeText = false): string {
   return (memory.content.attachments ?? [])
     .map((attachment) => {
       const title = attachment.filename ?? attachment.title;
       const mediaType = attachment.mimeType ?? attachment.contentType;
       // Vision descriptions run to ~900 chars; one capped line per attachment.
-      const readable = truncateToCompleteSentence(
-        (attachment.description ?? "").trim().split(/\s+/).join(" "),
-        160,
-      );
+      const readable = includeText
+        ? (attachment.text ?? attachment.description)
+        : truncateToCompleteSentence(
+            (attachment.description ?? "").trim().split(/\s+/).join(" "),
+            160,
+          );
       return `[attachment ${attachment.id}${title ? `: ${title}` : ""}${mediaType ? `; ${mediaType}` : ""}${readable ? `; ${readable}` : ""}]`;
     })
     .join(" ");
@@ -427,7 +429,7 @@ export function appendPriorDialogueEvents(
     if (memory.entityId === runtime.agentId && !includeOwnReplies) {
       continue;
     }
-    const content = [getUserMessageText(memory), attachmentSummary(memory)]
+    const content = [getUserMessageText(memory), attachmentSummary(memory, true)]
       .filter(Boolean)
       .join(" ");
     if (!content || looksLikePriorDialogueArtifact(content)) continue;

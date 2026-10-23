@@ -54,6 +54,7 @@ const connection = new NativeConnection({
         "snapshot",
         "click",
         "fill",
+        "select",
         "scroll",
         "back",
         "forward",
@@ -67,7 +68,9 @@ const connection = new NativeConnection({
         "task-manual-activity",
         "task-protected-fill",
         "task-expected-target",
+        "task-commit-grant",
         "task-guide-keep-clear",
+        "task-origins",
       ],
     };
   },

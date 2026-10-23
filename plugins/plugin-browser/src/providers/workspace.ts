@@ -11,8 +11,8 @@ import type { Provider } from "@elizaos/core";
 import {
   BROWSER_SERVICE_TYPE,
   type BrowserService,
-  isNativeBrowserRequest,
 } from "../browser-service.js";
+import { isNativeBrowserRequest } from "../native-browser-request.js";
 import {
   getBrowserWorkspaceMode,
   listBrowserWorkspaceTabs,

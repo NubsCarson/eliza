@@ -1,6 +1,6 @@
 /** A Discord reply's referenced message is part of the current turn, so Stage 1
  * renders it with the current message instead of ahead of the task, where it
- * read as stale context (2026-10-18 trajectory 6y5tfm). */
+ * read as stale context. */
 import type { ContextEvent, IAgentRuntime, Memory, State } from "@elizaos/core";
 import { describe, expect, it } from "vitest";
 import {
@@ -12,7 +12,7 @@ import { renderMessageHandlerModelInput } from "./stage1-input";
 
 const runtime = {
   agentId: "agent",
-  character: { name: "remilio nubilio" },
+  character: { name: "Eliza" },
 } as IAgentRuntime;
 const prior = {
   id: "prior",
@@ -20,7 +20,7 @@ const prior = {
   agentId: "agent",
   entityId: "user",
   createdAt: 1,
-  content: { text: "anyone around?", senderName: "nubs", source: "discord" },
+  content: { text: "anyone around?", senderName: "Sam", source: "discord" },
 } as Memory;
 const message = {
   id: "current",
@@ -30,10 +30,10 @@ const message = {
   createdAt: 2,
   content: {
     text: "what did you mean by this",
-    senderName: "nubs",
+    senderName: "Sam",
     source: "discord",
     replyToMessageText: "the build is green on develop",
-    replyToSenderName: "remilio nubilio",
+    replyToSenderName: "Eliza",
     replyToExternalMessageId: "1428000000000000001",
   },
 } as Memory;
@@ -71,7 +71,7 @@ function render(): ContextEvent[] {
 describe("Stage 1 reply reference", () => {
   it("renders the referenced message directly before the current message", () => {
     const input = renderMessageHandlerModelInput(
-      { character: { name: "remilio nubilio" } },
+      { character: { name: "Eliza" } },
       { id: "turn", events: render() },
       [],
       { groupTriage: true },
@@ -80,7 +80,7 @@ describe("Stage 1 reply reference", () => {
     const task = wire.indexOf("# Task");
     const conversation = wire.indexOf("# Conversation");
     const reference = wire.indexOf(
-      "reply_reference:\nremilio nubilio: the build is green on develop\n(platform message id: 1428000000000000001)",
+      "reply_reference:\nEliza: the build is green on develop\n(platform message id: 1428000000000000001)",
     );
     const current = wire.indexOf("# Current message");
     expect(task).toBeGreaterThanOrEqual(0);

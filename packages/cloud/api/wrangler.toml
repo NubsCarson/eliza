@@ -135,6 +135,26 @@ namespace_id = "1615304"
 simple = { limit = 120, period = 60 }
 
 [[durable_objects.bindings]]
+name = "A2A_TASK_STATE"
+class_name = "A2ATaskState"
+
+[[durable_objects.bindings]]
+name = "RATE_LIMIT_STATE"
+class_name = "RateLimitState"
+
+[[durable_objects.bindings]]
+name = "VOICE_USAGE_STATE"
+class_name = "VoiceUsageState"
+
+[[durable_objects.bindings]]
+name = "HF_EGRESS_STATE"
+class_name = "HfEgressState"
+
+[[durable_objects.bindings]]
+name = "AUTHENTICATION_STATE"
+class_name = "AuthenticationState"
+
+[[durable_objects.bindings]]
 name = "SHARED_RUNTIME_CONVERSATIONS"
 class_name = "SharedRuntimeConversation"
 
@@ -168,6 +188,26 @@ class_name = "PersonalTelegramDelivery"
 
 # Declarative exports preserve the existing namespaces without replaying the
 # Worker's historical migration tags. Do not mix this with `[[migrations]]`.
+[exports.AuthenticationState]
+type = "durable-object"
+storage = "sqlite"
+
+[exports.HfEgressState]
+type = "durable-object"
+storage = "sqlite"
+
+[exports.VoiceUsageState]
+type = "durable-object"
+storage = "sqlite"
+
+[exports.RateLimitState]
+type = "durable-object"
+storage = "sqlite"
+
+[exports.A2ATaskState]
+type = "durable-object"
+storage = "sqlite"
+
 [exports.SharedRuntimeConversation]
 type = "durable-object"
 storage = "sqlite"
@@ -236,6 +276,12 @@ storage = "sqlite"
 # transition the database control durable -> paused, then remove/false this
 # secondary switch; keep the durable binary deployed so recovery can converge.
 [vars]
+CLOUD_A2A_STATE_BACKEND = "redis"
+CLOUD_RATE_STATE_BACKEND = "redis"
+CLOUD_VOICE_USAGE_BACKEND = "redis"
+CLOUD_HF_EGRESS_BACKEND = "redis"
+# Switch only after quiescing and transferring live auth state.
+CLOUD_AUTH_STATE_BACKEND = "redis"
 NODE_ENV = "production"
 # Compact Shared-runtime receipts contain timings and routing decisions only,
 # never prompt/response text. Keep a bounded production sample so first-turn,
@@ -610,7 +656,13 @@ binding = "AI"
 binding = "BROWSER"
 
 [env.staging.vars]
-ALPHA_OAUTH_RETURN_URLS = "https://alphacompute.ai/alphaphone/gmail/staging/callback"
+CLOUD_A2A_STATE_BACKEND = "redis"
+CLOUD_RATE_STATE_BACKEND = "redis"
+CLOUD_VOICE_USAGE_BACKEND = "redis"
+CLOUD_HF_EGRESS_BACKEND = "redis"
+# Switch only after quiescing and transferring live auth state.
+CLOUD_AUTH_STATE_BACKEND = "redis"
+APP_OAUTH_RETURN_URLS = "https://alphacompute.ai/alphaphone/gmail/staging/callback"
 NODE_ENV = "production"
 LOGIN_API_URL = "https://steward-api-staging.up.railway.app"
 # Signed Twilio callbacks and media-stream URLs must use the externally routed
@@ -636,16 +688,13 @@ PERSONAL_TELEGRAM_DELIVERY_EPOCH1_COMPAT_ENABLED = "true"
 # Emit per-turn inference spans at info for the staging latency matrix without
 # changing production log volume or recording prompt content.
 ELIZA_INFERENCE_TIMING = "info"
-# Self-hosted TEI embeddings sidecar (packages/cloud/services/embeddings,
-# bge-small-en-v1.5, 384 dims). The sidecar requires a bearer credential —
-# LOCAL_EMBEDDINGS_API_KEY is published as a Worker secret by cloud-cf-release
-# and must never appear in a [vars] block.
-LOCAL_EMBEDDINGS_BASE_URL = "https://embeddings-staging-staging.up.railway.app"
-# Parity wave 2 (staging-only prove-out): durable tenant memory rows for every
-# Shared turn, plus flag-gated semantic recall over them via the sidecar.
-# Reversible: delete both lines to return to byte-identical pre-parity turns.
+# Shared semantic recall uses the native Workers AI binding with the same
+# canonical BGE representation as the embedding API.
 SHARED_MEMORY_TABLES_ENABLED = "true"
 SHARED_RECALL_ENABLED = "true"
+# POST /api/v1/decisions answers through Workers AI Clef (clef-flash) on the
+# existing AI binding. Mirrored in [env.production.vars].
+CLEF_DECISIONS_ENABLED = "true"
 # Apps (Product 2): wire the real deploy trigger so POST /api/v1/apps/:id/deploy
 # enqueues an APP_DEPLOY job the provisioning-worker daemon runs (instead of the
 # legacy status-only stub). Staging only — the apps data plane (tenant DB +
@@ -847,6 +896,26 @@ binding = "CACHE_KV"
 id = "f7e24faaff734e7c8cd8e12b093c3571"
 
 [[env.staging.durable_objects.bindings]]
+name = "A2A_TASK_STATE"
+class_name = "A2ATaskState"
+
+[[env.staging.durable_objects.bindings]]
+name = "RATE_LIMIT_STATE"
+class_name = "RateLimitState"
+
+[[env.staging.durable_objects.bindings]]
+name = "VOICE_USAGE_STATE"
+class_name = "VoiceUsageState"
+
+[[env.staging.durable_objects.bindings]]
+name = "HF_EGRESS_STATE"
+class_name = "HfEgressState"
+
+[[env.staging.durable_objects.bindings]]
+name = "AUTHENTICATION_STATE"
+class_name = "AuthenticationState"
+
+[[env.staging.durable_objects.bindings]]
 name = "SHARED_RUNTIME_CONVERSATIONS"
 class_name = "SharedRuntimeConversation"
 
@@ -945,7 +1014,13 @@ binding = "AI"
 binding = "BROWSER"
 
 [env.production.vars]
-ALPHA_OAUTH_RETURN_URLS = "https://alphacompute.ai/alphaphone/gmail/callback"
+CLOUD_A2A_STATE_BACKEND = "redis"
+CLOUD_RATE_STATE_BACKEND = "redis"
+CLOUD_VOICE_USAGE_BACKEND = "redis"
+CLOUD_HF_EGRESS_BACKEND = "redis"
+# Switch only after quiescing and transferring live auth state.
+CLOUD_AUTH_STATE_BACKEND = "redis"
+APP_OAUTH_RETURN_URLS = "https://alphacompute.ai/alphaphone/gmail/callback"
 LOGIN_API_URL = "https://steward-api-production-115d.up.railway.app"
 NODE_ENV = "production"
 # Signed Twilio callbacks and media-stream URLs must use the externally routed
@@ -965,6 +1040,11 @@ PERSONAL_SHARED_TELEGRAM_EDGE_ENABLED = "false"
 # environment-pinned: the helper honors it only when ENVIRONMENT is production,
 # and it must be exactly true to opt in.
 THIN_INFERENCE_ENTRY_ENABLED = "true"
+# POST /api/v1/decisions answers through Workers AI Clef
+# (@cf/cloudflare/clef-flash) on [env.production.ai]. Mirrors
+# [env.staging.vars]. A Clef suggestion never lowers a client's ask floor, and
+# a failing provider answers 503 "unavailable" so clients keep their own rules.
+CLEF_DECISIONS_ENABLED = "true"
 # Apps deploy (Product 2): arms the Worker-side deploy trigger (configureAppsDeployTrigger,
 # bootstrap-app.ts) so POST /api/v1/apps/:id/deploy enqueues a real APP_DEPLOY job instead of
 # the no-op stub. Mirrors [env.staging.vars]. CUTOVER GATE — only effective once the prod
@@ -1152,6 +1232,26 @@ id = "9f59e4ec65f048f7b87e29e7b9c5d728"
 [[env.production.kv_namespaces]]
 binding = "CACHE_KV"
 id = "1dafabf1293d4b6b97f61c5cc22d6fec"
+
+[[env.production.durable_objects.bindings]]
+name = "A2A_TASK_STATE"
+class_name = "A2ATaskState"
+
+[[env.production.durable_objects.bindings]]
+name = "RATE_LIMIT_STATE"
+class_name = "RateLimitState"
+
+[[env.production.durable_objects.bindings]]
+name = "VOICE_USAGE_STATE"
+class_name = "VoiceUsageState"
+
+[[env.production.durable_objects.bindings]]
+name = "HF_EGRESS_STATE"
+class_name = "HfEgressState"
+
+[[env.production.durable_objects.bindings]]
+name = "AUTHENTICATION_STATE"
+class_name = "AuthenticationState"
 
 [[env.production.durable_objects.bindings]]
 name = "SHARED_RUNTIME_CONVERSATIONS"

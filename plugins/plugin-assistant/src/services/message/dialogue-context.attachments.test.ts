@@ -159,7 +159,7 @@ describe("attachments in prior dialogue", () => {
     ).toEqual(["h1", "h2", "h3"]);
   });
 
-  it("shows the description, not the full attachment text, in both rooms", () => {
+  it("adds same-room descriptions and preserves complete cross-room attachment text", () => {
     const withText = {
       ...generated,
       content: {
@@ -179,9 +179,12 @@ describe("attachments in prior dialogue", () => {
       "remilio nubilio: here's your image. [attachment 55996081-1122-416e-badd-add56c361caf: Generated_Image_2026-10-18T18-24-25.jpg; image/png]",
     );
     expect(sameRoom).not.toContain("FULL TRANSCRIPT");
-    expect(
-      content(render([], [elsewhere]), "verified-cross-room:elsewhere"),
-    ).toBe(sameRoom);
+    const crossRoom = content(
+      render([], [elsewhere]),
+      "verified-cross-room:elsewhere",
+    );
+    expect(crossRoom).toContain("FULL TRANSCRIPT");
+    expect(crossRoom).toContain("here's your image.");
   });
 
   it("finds a prior message by its attachment title", () => {

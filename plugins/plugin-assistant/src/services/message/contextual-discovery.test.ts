@@ -559,6 +559,31 @@ describe("contextual native discovery", () => {
     },
   );
 
+  it.each([
+    ["change the stretch reminder to 5pm", "OWNER_REMINDERS_UPDATE"],
+    ["cancel my reminders", "OWNER_REMINDERS_CANCEL"],
+    ["change my alarm to 7am", "OWNER_ALARMS_UPDATE"],
+    ["delete my alarms", "OWNER_ALARMS_DELETE"],
+  ])(
+    "bootstraps general-routed work from the tasks domain its intent names: %s",
+    (intent, tool) => {
+      const registry = new ContextRegistry([...DEFAULT_CONTEXT_DEFINITIONS]);
+      const selected = retrieveContextualPlannerActions({
+        actions: [
+          ...promoteSubactionsToActions(scheduledTaskAction),
+          ...promoteSubactionsToActions(ownerRemindersAction),
+          ...promoteSubactionsToActions(ownerAlarmsAction),
+        ],
+        query: intent,
+        intents: [intent],
+        contexts: ["general"],
+        contextAliases: (context) => registry.get(context)?.aliases,
+        deferUnscopedBootstrap: true,
+      }).actions;
+      expect(selected.map((action) => action.name)).toContain(tool);
+    },
+  );
+
   it("defers ambiguous initial routing but preserves explicit hints and global discovery", async () => {
     const actions: Action[] = [
       { name: "FILE_READ", contexts: ["files"], description: "Read file" },
