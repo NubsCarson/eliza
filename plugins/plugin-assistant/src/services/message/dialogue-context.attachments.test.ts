@@ -167,7 +167,7 @@ describe("attachments in prior dialogue", () => {
     } as Memory;
     const events = render([request, uncaptioned]);
     expect(content(events, "history:uncaptioned")).toBe(
-      `Eliza: [attachment: Generated_Image_2026-10-18T18-24-25.jpg; image/png; ${GENERATED_PROMPT}]`,
+      `remilio nubilio: [attachment 55996081-1122-416e-badd-add56c361caf: Generated_Image_2026-10-18T18-24-25.jpg; image/png; candid photograph of a young guy wearing a red and gray jacket, standing in front of an elephant enclosure at a zoo, looking straight at the camera,...]`,
     );
     const empty = {
       ...uncaptioned,
