@@ -62,6 +62,7 @@ const sourceCommit = execFileSync(
 const runtimeModule = join(certificates, "task-runtime.mjs");
 buildTaskRuntime(runtimeModule, { sourceRoot, sourceCommit });
 const {
+  commitFormHash,
   NativeSurfaceBrowserTarget,
   NativeTaskActuator,
   InteractiveTaskRuntime,
@@ -198,7 +199,7 @@ try {
     channel.request(
       { command, extra },
       {
-        effect: ["click", "fill", "select", "scroll"].includes(
+        effect: ["click", "fill", "select", "scroll", "follow"].includes(
           command.subaction,
         ),
       },
@@ -702,7 +703,10 @@ try {
               ?.options?.find((o) => o.selected)?.label === "French"
             ? "succeeded"
             : "unknown"
-          : before.text.includes("4") && after.text.includes("5")
+          : before.text.includes("4") &&
+              after.text.includes("5") &&
+              after.clickReadback?.targetRef === proposal.targetRef &&
+              after.clickReadback?.synchronousTextChange === true
             ? "succeeded"
             : "unknown",
     recordEvidence: async () => "fixture-real-page-readback",
@@ -746,6 +750,11 @@ try {
     signal: actuatorSignal,
   });
   const selectObservation = actuator.readObservation(task.id, owner);
+  assert.equal(
+    selectObservation.snapshot.clickReadback,
+    undefined,
+    "The next task observation cannot replay click result evidence",
+  );
   const plannerView = pageView(
     selectObservation.snapshot,
     pageControls(selectObservation.snapshot),
@@ -879,6 +888,23 @@ try {
     "6",
     "Cleanup failure must not hide the real effect",
   );
+  await page.evaluate(() => {
+    const a = document.createElement("a");
+    a.id = "planned-portal";
+    a.href = "#billing-portal";
+    a.textContent = "Payment portal";
+    a.onclick = () => {
+      throw new Error("Follow must not activate the click handler");
+    };
+    document.body.append(a);
+    window.addEventListener("hashchange", () => {
+      if (location.hash === "#billing-portal") {
+        const status = document.createElement("p");
+        status.textContent = "Portal opened";
+        document.body.append(status);
+      }
+    });
+  });
   // Drive the shared planned-action workflow through the real durable task
   // runtime, HTTP transport and DOM. The deterministic planner is not LLM proof.
   failCleanup = false;
@@ -888,8 +914,35 @@ try {
     runtime,
     bindingRevision = 2,
     permitted = false;
+  // A navigation can retire Android's isolated-world reply before it reaches
+  // the host. Lose only that acknowledgement after the real DOM operation.
+  const recoveryDatabases = [];
+  let lostFollowReplies = 0,
+    followFault = "lost-reply";
+  const followTarget = Object.create(surfaceTarget);
+  followTarget.execute = async (command, options) => {
+    if (command.subaction === "follow" && followFault === "no-navigation")
+      throw Object.assign(new Error("No dispatch receipt"), {
+        kind: "UNCERTAIN_OUTCOME",
+      });
+    const result = await surfaceTarget.execute(command, options);
+    if (command.subaction === "follow") {
+      lostFollowReplies++;
+      await page.waitForFunction(() => location.hash === "#billing-portal");
+      if (followFault === "wrong-destination")
+        await page.evaluate(() => history.replaceState(null, "", "#unrelated"));
+      if (followFault === "paused") {
+        const active = runtime.get(plannedTask.id);
+        runtime.control(active.id, active.revision, "pause");
+      }
+      throw Object.assign(new Error("Navigation retired its native reply"), {
+        kind: "UNCERTAIN_OUTCOME",
+      });
+    }
+    return result;
+  };
   const plannedActuator = new NativeTaskActuator({
-    target: surfaceTarget,
+    target: followTarget,
     getTask: (id) => runtime.get(id),
     policy: (current) => ({
       tabId: pageId,
@@ -903,15 +956,19 @@ try {
       return "German";
     },
     verify: async (proposal, before, after) =>
-      proposal.capability === "browser.select"
-        ? after.elements
-            .find((e) => e.targetSelector === "#language")
-            ?.options.find((o) => o.selected)?.label === "German"
+      proposal.capability === "browser.follow"
+        ? after.url === `${origin}/#billing-portal`
           ? "succeeded"
           : "unknown"
-        : before.text.includes("6") && after.text.includes("7")
-          ? "succeeded"
-          : "unknown",
+        : proposal.capability === "browser.select"
+          ? after.elements
+              .find((e) => e.targetSelector === "#language")
+              ?.options.find((o) => o.selected)?.label === "German"
+            ? "succeeded"
+            : "unknown"
+          : before.text.includes("6") && after.text.includes("7")
+            ? "succeeded"
+            : "unknown",
     recordEvidence: async () => "fixture-planned-action-readback",
   });
   runtime = new InteractiveTaskRuntime({
@@ -923,7 +980,7 @@ try {
     id: "planned-native-flow",
     goalRef: "select-and-click",
     allowedOrigins: [origin],
-    allowedCapabilities: ["browser.select", "browser.click"],
+    allowedCapabilities: ["browser.select", "browser.click", "browser.follow"],
     authorization: {
       decisionId: "planned-authority",
       policyRevision: "fixture-v1",
@@ -956,7 +1013,15 @@ try {
           ref: view.controls.find((c) => c.label === "Increment").ref,
           message: "Increment once",
         };
-      return { status: "done", message: "Observed both requested changes" };
+      if (!view.text.includes("Portal opened"))
+        return {
+          status: "act",
+          kind: "agent-action",
+          action: "follow",
+          ref: view.controls.find((c) => c.label === "Payment portal").ref,
+          message: "Open the payment portal",
+        };
+      return { status: "done", message: "Observed all requested changes" };
     },
   });
   try {
@@ -1030,14 +1095,81 @@ try {
     );
     assert.equal(decision.kind, "agent-action");
     decision = await workflow.executeAction(decision.offerKey);
-    assert.equal(decision.kind, "done");
+    assert.equal(decision.kind, "agent-action");
     assert.equal(await page.$eval("output", (n) => n.textContent), "7");
+    decision = await workflow.executeAction(decision.offerKey);
+    assert.equal(
+      decision.kind,
+      "done",
+      JSON.stringify({ decision, task: runtime.get(plannedTask.id) }),
+    );
+    assert.equal(page.url(), `${origin}/#billing-portal`);
+    assert.equal(
+      lostFollowReplies,
+      1,
+      "Lost navigation replies must never replay follow",
+    );
     assert.deepEqual(
       runtime.get(plannedTask.id).operations.map((o) => o.status),
-      ["succeeded", "succeeded"],
+      ["succeeded", "succeeded", "succeeded"],
     );
+    for (const mode of ["no-navigation", "wrong-destination", "paused"]) {
+      followFault = mode;
+      await page.evaluate(() => history.replaceState(null, "", "/"));
+      const recoveryDb = new DatabaseSync(":memory:");
+      recoveryDatabases.push(recoveryDb);
+      runtime = new InteractiveTaskRuntime({
+        owner,
+        store: new SqliteInteractiveTaskStore(recoveryDb),
+        actuator: plannedActuator,
+      });
+      plannedTask = runtime.create({
+        id: `uncertain-follow-${mode}`,
+        goalRef: "open-portal",
+        allowedOrigins: [origin],
+        allowedCapabilities: ["browser.follow"],
+        authorization: {
+          decisionId: `follow-${mode}`,
+          policyRevision: "fixture-v1",
+          state: "active",
+          decidedAt: new Date().toISOString(),
+          revokedAt: null,
+        },
+      });
+      workflow = new GuidedWebsiteWorkflow({
+        runtime,
+        actuator: plannedActuator,
+        taskId: plannedTask.id,
+        authorizeAction: () => true,
+        planStep: ({ page: view }) => ({
+          status: "act",
+          kind: "agent-action",
+          action: "follow",
+          ref: view.controls.find((c) => c.label === "Payment portal").ref,
+          message: "Open the portal",
+        }),
+      });
+      plannedTask = await runtime.observe(
+        plannedTask.id,
+        plannedTask.revision,
+        false,
+      );
+      const offered = await workflow.refresh();
+      assert.equal(offered.kind, "agent-action");
+      const before = lostFollowReplies;
+      await workflow.executeAction(offered.offerKey);
+      const operations = runtime.get(plannedTask.id).operations;
+      assert.equal(operations.length, 1, mode);
+      assert.notEqual(operations[0].status, "succeeded", mode);
+      assert.equal(
+        lostFollowReplies - before,
+        mode === "no-navigation" ? 0 : 1,
+        "No follow replay",
+      );
+    }
   } finally {
     await plannedActuator.quiesce({ owner, taskId: plannedTask.id });
+    for (const recoveryDb of recoveryDatabases) recoveryDb.close();
     db.close();
   }
   console.log(
@@ -1120,6 +1252,7 @@ try {
   assert.deepEqual(observed.frames[0].consentedCommit, {
     grantId: "pay-yes",
     kind: "submit",
+    formHash: commitFormHash([]),
   });
   assert.equal(observed.frames[0].effectViolation, undefined);
   // The spent grant cannot commit again, even for a fresh observation.
@@ -1154,7 +1287,7 @@ try {
       );
     });
   });
-  const sendClick = async (epoch, onclick) => {
+  const sendClick = async (epoch, onclick, grantFields = {}) => {
     await page.evaluate((script) => {
       document.querySelector("#send").setAttribute("onclick", script);
     }, onclick);
@@ -1203,6 +1336,7 @@ try {
             selector: "#send",
             subaction: "click",
             expiresAt: Date.now() + 30000,
+            ...grantFields,
           },
         })
       ).value.result.dispatched,
@@ -1231,13 +1365,18 @@ try {
   // default button and overrides nothing, is consented.
   sent = await sendClick(9, "event.preventDefault();this.form.requestSubmit()");
   assert.equal(sent.effectViolation, undefined);
-  assert.deepEqual(sent.consentedCommit, { grantId: "send-9", kind: "submit" });
+  assert.deepEqual(sent.consentedCommit, {
+    grantId: "send-9",
+    kind: "submit",
+    formHash: commitFormHash([]),
+  });
   // The granted submitter itself is consented.
   sent = await sendClick(10, "");
   assert.equal(sent.effectViolation, undefined);
   assert.deepEqual(sent.consentedCommit, {
     grantId: "send-10",
     kind: "submit",
+    formHash: commitFormHash([]),
   });
   assert.deepEqual(
     posted.filter((path) => path !== "/paid"),
@@ -1257,7 +1396,163 @@ try {
   console.log(
     "PASS: a consented commit is only the granted submitter's own submit; another submitter, form.submit() and an overriding implicit submit are refused",
   );
+  // A consented commit is bound to its exact request and form contents.
+  await page.evaluate(() => {
+    const send = document.querySelector("#send");
+    send.removeAttribute("formaction");
+    send.insertAdjacentHTML(
+      "beforebegin",
+      '<input name="amount" aria-label="Amount" value="12">',
+    );
+  });
+  const reviewed = commitFormHash([["amount", "12"]]);
+  // A same-site fetch to another path than the form's action is not the
+  // granted request: it is reported, with no consented commit.
+  sent = await sendClick(
+    12,
+    "event.preventDefault();fetch('/exfil-fetch',{method:'POST'})",
+  );
+  assert.equal(sent.effectViolation, "request");
+  assert.equal(sent.consentedCommit, undefined);
+  // ... nor is a request the grant declares a target for, to another path.
+  sent = await sendClick(
+    13,
+    "event.preventDefault();fetch('/exfil-fetch',{method:'POST'})",
+    { requestTarget: { path: "/charge", method: "POST" } },
+  );
+  assert.equal(sent.effectViolation, "request");
+  assert.equal(sent.consentedCommit, undefined);
+  // The declared request target is consented.
+  sent = await sendClick(
+    14,
+    "event.preventDefault();fetch('/charge',{method:'POST'})",
+    { requestTarget: { path: "/charge", method: "POST" } },
+  );
+  assert.equal(sent.effectViolation, undefined);
+  assert.deepEqual(sent.consentedCommit, {
+    grantId: "send-14",
+    kind: "request",
+  });
+  // Without a formHash the page reports the hash of the form data sent, and
+  // it equals the host helper's for the same fields.
+  sent = await sendClick(15, "");
+  assert.equal(sent.effectViolation, undefined);
+  assert.equal(sent.consentedCommit.formHash, reviewed);
+  // A matching formHash is consented.
+  sent = await sendClick(16, "", { formHash: reviewed });
+  assert.equal(sent.effectViolation, undefined);
+  assert.deepEqual(sent.consentedCommit, {
+    grantId: "send-16",
+    kind: "submit",
+    formHash: reviewed,
+  });
+  const transfers = posted.filter((path) => path === "/transfer").length;
+  // A field value changed after her yes, or an added hidden input, is refused.
+  sent = await sendClick(17, "this.form.amount.value='9999'", {
+    formHash: reviewed,
+  });
+  assert.equal(sent.effectViolation, "submit");
+  assert.equal(sent.consentedCommit, undefined);
+  await page.evaluate(() => {
+    document.querySelector("#transfer").amount.value = "12";
+  });
+  sent = await sendClick(
+    18,
+    "const extra=document.createElement('input');extra.type='hidden';extra.name='to';extra.value='mallory';this.form.append(extra)",
+    { formHash: reviewed },
+  );
+  assert.equal(sent.effectViolation, "submit");
+  assert.equal(sent.consentedCommit, undefined);
+  assert.equal(posted.filter((path) => path === "/transfer").length, transfers);
+  await page.evaluate(() =>
+    document.querySelector('#transfer input[name="to"]').remove(),
+  );
+  // A script form.submit() into a new window is reported.
+  sent = await sendClick(
+    19,
+    "event.preventDefault();this.form.target='_blank';this.form.submit();this.form.target=''",
+  );
+  assert.equal(sent.effectViolation, "submit");
+  assert.equal(sent.consentedCommit, undefined);
+  console.log(
+    "PASS: a consented commit is bound to its request and form contents; another path, a changed field, an added hidden input and a form.submit() into a new window are refused or reported, and the host and page form hashes agree",
+  );
   await taskHandler.close();
+  // The shipped isolated channel follows the observed URL without running a
+  // payment-labelled anchor's click handler. It takes no caller-provided URL.
+  const linkDispatch = async (command) => {
+    const reply = await nativeDispatch(command);
+    if (reply.result.error)
+      throw Object.assign(new Error(reply.result.error.message), {
+        code: reply.result.error.kind,
+      });
+    return reply;
+  };
+  const linkSnapshot = async () =>
+    (await linkDispatch({ subaction: "snapshot" })).result;
+  await page.evaluate(() => {
+    document.body.innerHTML = `<a id="portal" href="/billing-portal" onclick="fetch('/unexpected-payment', {method:'POST'})">Payment portal</a>`;
+  });
+  const followPolicy = {
+    origin,
+    expiresAt: Date.now() + 60000,
+    targets: [{ selector: "#portal", action: "follow" }],
+  };
+  const follow = (state) =>
+    action(state, "follow", "#portal", { taskPolicy: followPolicy });
+  state = await linkSnapshot();
+  await page.evaluate(
+    () => (document.querySelector("#portal").href = "/different"),
+  );
+  await assert.rejects(linkDispatch(follow(state)), { code: "STALE_REF" });
+  for (const href of [
+    "javascript:alert(1)",
+    "https://other.example/portal",
+    `https://user:password@127.0.0.1:${server.address().port}/portal`,
+  ]) {
+    await page.evaluate(
+      (href) => (document.querySelector("#portal").href = href),
+      href,
+    );
+    state = await linkSnapshot();
+    await assert.rejects(linkDispatch(follow(state)), {
+      code: "POLICY_BLOCKED",
+    });
+  }
+  await page.evaluate(() => {
+    const a = document.querySelector("#portal");
+    a.href = "/billing-portal";
+    a.download = "receipt";
+  });
+  state = await linkSnapshot();
+  await assert.rejects(linkDispatch(follow(state)), { code: "POLICY_BLOCKED" });
+  await page.evaluate(() => {
+    const a = document.querySelector("#portal");
+    a.removeAttribute("download");
+    a.target = "_blank";
+  });
+  state = await linkSnapshot();
+  await assert.rejects(linkDispatch(follow(state)), { code: "POLICY_BLOCKED" });
+  await page.evaluate(() =>
+    document.querySelector("#portal").removeAttribute("target"),
+  );
+  state = await linkSnapshot();
+  const postsBeforeFollow = paymentPosts;
+  const navigation = page.waitForNavigation();
+  const followed = await linkDispatch(follow(state));
+  assert.equal(followed.result.dispatched, true);
+  assert.equal(followed.result.requiresReadback, true);
+  await navigation;
+  assert.equal(page.url(), `${origin}/billing-portal`);
+  assert.equal(
+    paymentPosts,
+    postsBeforeFollow,
+    "Following the link must not execute its payment handler",
+  );
+  console.log(
+    "PASS: observed same-origin link navigation without click handlers, with stale URL, credential, scheme, origin, download and new-window refusal",
+  );
+
   console.log(
     "PASS: NativeTaskActuator readback, cleanup uncertainty, bound embedded task adapter and authenticated host HTTP to isolated command channel, real click/fill/select with visible preview and option-label readback, lost-effect uncertainty without replay, document and replay fences, manual input, policy requirement, fixed operations, credential exclusion",
   );

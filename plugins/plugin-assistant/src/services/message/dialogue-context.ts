@@ -216,7 +216,11 @@ export function appendPriorDialogueEvents(
       const text =
         typeof m.content?.text === "string" ? m.content.text.trim() : "";
       if (looksLikePriorDialogueArtifact(text)) return isInterruptedReply(m);
-      return text.length > 0 || isInterruptedReply(m);
+      return (
+        text.length > 0 ||
+        (m.content?.attachments?.length ?? 0) > 0 ||
+        isInterruptedReply(m)
+      );
     })
     .sort((a, b) => {
       const aTime = Number.isFinite(a.createdAt as unknown as number)
@@ -345,7 +349,11 @@ export function appendPriorDialogueEvents(
     }
     const text =
       priorDialogueOriginalText(memory) ?? getUserMessageText(memory);
-    if (!text || looksLikePriorDialogueArtifact(text)) continue;
+    // History discovery strips this exact suffix to recover the quotable text.
+    const summary = attachmentSummary(memory);
+    // An attachment-only message (e.g. a generated image with no caption) is
+    // still part of the dialogue.
+    if (text ? looksLikePriorDialogueArtifact(text) : !summary) continue;
     const isOwnReply = memory.entityId === runtime.agentId;
     const speakerName = isOwnReply
       ? (runtime.character?.name ?? priorDialogueSpeakerName(memory))
@@ -363,8 +371,6 @@ export function appendPriorDialogueEvents(
     const sourceReplyReferences = storedReferences
       ? { ...storedReferences, replySha256: sourceReplyTextHash(text) }
       : undefined;
-    // History discovery strips this exact suffix to recover the quotable text.
-    const summary = attachmentSummary(memory);
     events.push({
       id: `history:${memory.id}`,
       type: "segment",
@@ -374,7 +380,7 @@ export function appendPriorDialogueEvents(
         id: `history:${memory.id}`,
         label: isOwnReply ? "prior_message:agent" : "prior_message:user",
         content: priorDialogueContent(
-          summary ? `${text} ${summary}` : text,
+          [text, summary].filter(Boolean).join(" "),
           speakerName ?? (isOwnReply ? "assistant" : "user"),
         ),
         stable: false,

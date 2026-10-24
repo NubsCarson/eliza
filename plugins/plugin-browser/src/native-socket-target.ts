@@ -22,6 +22,8 @@ import type {
   BrowserWorkspaceCommandResult,
 } from "./workspace/browser-workspace-types.js";
 
+export { commitFormHash } from "./commit-form-hash.js";
+
 /** Label tone: the person acts, the assistant acts, an offer, or a host-confirmed success. */
 export type NativeTaskGuideTone =
   | "instruction"
@@ -83,6 +85,7 @@ const capabilities = new Set([
   "fill",
   "select",
   "scroll",
+  "follow",
   "back",
   "forward",
   "reload",
@@ -112,7 +115,7 @@ export interface NativeTaskBinding extends NativeTaskContext {
   assistantName?: string;
   targets: Array<{
     selector: string;
-    action: "click" | "fill" | "fill-code" | "select" | "scroll";
+    action: "click" | "fill" | "fill-code" | "select" | "scroll" | "follow";
   }>;
 }
 /** Longest life of a consented-commit grant, from the person's yes to its use. */
@@ -141,8 +144,77 @@ export interface NativeCommitGrant {
    * Required for fill and select; not allowed on click.
    */
   valueHash?: string;
+  /**
+   * The one request this commit may send that is not the granted form's own
+   * page load: a script ("Pay" posts with fetch), or a form whose page
+   * handler sends it with fetch. `url` is an absolute https URL; `path` is
+   * a path (and optional query) on the page's origin. Without it, the
+   * granted submit button's form action and method are the only request
+   * consented; for any other control no request is, and one is reported as
+   * an effect violation. A page load of the granted form must match it too.
+   * Fetch, XHR and beacon methods are not observable from the page, so the
+   * page enforces the URL (and POST for a beacon); the method is still bound
+   * into the grant the host issued.
+   */
+  requestTarget?: NativeCommitRequestTarget;
+  /**
+   * `commitFormHash` of the form data the host showed the person, in the
+   * order the form sends it. The page consents a submit only when the
+   * actual submission's form data (the submitter's name/value included)
+   * hashes the same, so a field a script changed or added after her yes
+   * stops it. Hosts doing money commits MUST send it. Without it, the
+   * consented commit reports the submitted hash (`consentedCommit.formHash`,
+   * left out for a form with a password, code or card field) to compare
+   * after the fact.
+   */
+  formHash?: string;
   /** Epoch milliseconds, at most COMMIT_GRANT_MAX_MS ahead at use. */
   expiresAt: number;
+}
+/** The request a commit grant expects; exactly one of `url` and `path`. */
+export type NativeCommitRequestTarget =
+  | { url: string; path?: never; method: NativeCommitRequestMethod }
+  | { path: string; url?: never; method: NativeCommitRequestMethod };
+export type NativeCommitRequestMethod =
+  | "GET"
+  | "POST"
+  | "PUT"
+  | "PATCH"
+  | "DELETE";
+/** Shape check for a grant's `requestTarget`; the bridge applies the same. */
+export function validCommitRequestTarget(
+  target: unknown,
+): target is NativeCommitRequestTarget {
+  if (!target || typeof target !== "object" || Array.isArray(target))
+    return false;
+  const value = target as Record<string, unknown>;
+  const keys = Object.keys(value);
+  if (
+    !keys.every((key) => ["url", "path", "method"].includes(key)) ||
+    !["GET", "POST", "PUT", "PATCH", "DELETE"].includes(
+      value.method as string,
+    ) ||
+    "url" in value === "path" in value
+  )
+    return false;
+  if ("path" in value)
+    return (
+      typeof value.path === "string" &&
+      value.path.length <= 2048 &&
+      /^\/(?!\/)[^\s#\\]*$/.test(value.path)
+    );
+  if (typeof value.url !== "string" || value.url.length > 2048) return false;
+  try {
+    const url = new URL(value.url);
+    return (
+      url.protocol === "https:" &&
+      !url.username &&
+      !url.password &&
+      !value.url.includes("#")
+    );
+  } catch {
+    return false;
+  }
 }
 /** Shape and scope checks shared by the trusted transports. */
 export function validCommitGrant(
@@ -170,6 +242,8 @@ export function validCommitGrant(
         "selector",
         "subaction",
         "valueHash",
+        "requestTarget",
+        "formHash",
         "expiresAt",
       ].includes(key),
     ) &&
@@ -191,7 +265,12 @@ export function validCommitGrant(
     (value.subaction === "click"
       ? value.valueHash === undefined
       : typeof value.valueHash === "string" &&
-        /^[0-9a-f]{64}$/.test(value.valueHash))
+        /^[0-9a-f]{64}$/.test(value.valueHash)) &&
+    (value.requestTarget === undefined ||
+      validCommitRequestTarget(value.requestTarget)) &&
+    (value.formHash === undefined ||
+      (typeof value.formHash === "string" &&
+        /^[0-9a-f]{64}$/.test(value.formHash)))
   );
 }
 interface NativeReply {
@@ -364,6 +443,10 @@ export class NativeSocketBrowserTarget implements BrowserTarget {
     capabilities.has(command.subaction) &&
     this.advertised.has(command.subaction) &&
     (!command.id || /^\d+$/.test(command.id));
+  /** Whether the registered profile advertised `capability`. False while no profile is registered. */
+  hasCapability(capability: string): boolean {
+    return this.advertised.has(capability);
+  }
   getProfileId(): string | null {
     return !this.stopped && this.socket && !this.socket.destroyed
       ? this.profileId
@@ -1028,7 +1111,9 @@ export class NativeSocketBrowserTarget implements BrowserTarget {
     if (
       options.expectedSelector !== undefined &&
       (!options.taskContext ||
-        !["click", "fill", "select", "scroll"].includes(command.subaction) ||
+        !["click", "fill", "select", "scroll", "follow"].includes(
+          command.subaction,
+        ) ||
         typeof options.expectedSelector !== "string" ||
         !options.expectedSelector ||
         options.expectedSelector.length > 256 ||
@@ -1042,7 +1127,9 @@ export class NativeSocketBrowserTarget implements BrowserTarget {
     if (
       options.actionText !== undefined &&
       (!options.taskContext ||
-        !["click", "fill", "select", "scroll"].includes(command.subaction) ||
+        !["click", "fill", "select", "scroll", "follow"].includes(
+          command.subaction,
+        ) ||
         !validActionText(options.actionText))
     )
       throw new BrowserDispatchFailure(
@@ -1077,7 +1164,9 @@ export class NativeSocketBrowserTarget implements BrowserTarget {
     command = safeCommand as BrowserWorkspaceCommand;
     if (
       options.taskContext &&
-      ["click", "fill", "select", "scroll"].includes(command.subaction) &&
+      ["click", "fill", "select", "scroll", "follow"].includes(
+        command.subaction,
+      ) &&
       !this.advertised.has("task-action-feedback")
     )
       throw new BrowserDispatchFailure(
