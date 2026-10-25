@@ -1,20 +1,8 @@
 /** Stage-1 "applied" classifies the reply's own completed-change claim. */
-import {
-  type ContextEvent,
-  completionContextSources,
-  createContextObject,
-  type IAgentRuntime,
-  type Memory,
-  type State,
-} from "@elizaos/core";
 import { describe, expect, it } from "vitest";
 import { routeMessageHandlerOutput } from "../../runtime/message-handler";
-import { appendPriorDialogueEvents } from "./dialogue-context";
-import {
-  createSourceReplySnapshot,
-  resolveSourceReply,
-  type SourceReplyRendering,
-} from "./source-reply";
+import { sourceReplyFixture } from "./__tests__/source-reply-fixture";
+import type { SourceReplyRendering } from "./source-reply";
 import { messageHandlerFromFieldResult } from "./stage1-output";
 
 function route(fields: {
@@ -41,75 +29,6 @@ function route(fields: {
       sourceReplyRendering: fields.sourceReplyRendering,
     },
   ).plan;
-}
-
-/** An authentic rendering that quotes one earlier original, as built in source-reply-references.test.ts. */
-function quotedRendering(): SourceReplyRendering {
-  const runtime = {
-    agentId: "agent",
-    character: { name: "Eliza" },
-  } as IAgentRuntime;
-  const original = {
-    id: "original",
-    roomId: "room",
-    agentId: "agent",
-    entityId: "user",
-    createdAt: 1,
-    content: { text: "Shipped the fix.", senderName: "Nubs" },
-  } as Memory;
-  const message = {
-    id: "question",
-    roomId: "room",
-    entityId: "user",
-    content: { text: "Quote my original." },
-  } as Memory;
-  const events: ContextEvent[] = [];
-  appendPriorDialogueEvents(
-    events,
-    runtime,
-    {
-      data: {
-        providers: {
-          RECENT_MESSAGES: { data: { recentMessages: [original] } },
-        },
-      },
-    } as State,
-    message,
-    { includeOwnReplies: true },
-  );
-  const context = createContextObject({
-    id: "turn",
-    metadata: { roomId: "room", messageId: message.id },
-    events,
-  });
-  const snapshot = createSourceReplySnapshot(
-    context,
-    { scope: { agentId: "agent", roomId: "room" } },
-    [original],
-  );
-  if (!snapshot) throw Error("snapshot");
-  let rendering: SourceReplyRendering | undefined;
-  resolveSourceReply(
-    context,
-    snapshot,
-    {
-      replyText: [{ kind: "source", value: "h1" }],
-      completionContext: {
-        mode: "relevant_prior_dialogue",
-        complete: true,
-        sourceSetId: completionContextSources(context).sourceSetId,
-        relevantSourceIds: ["h1"],
-        constraintSourceIds: [],
-        referentSourceIds: [],
-        pendingIntentSourceIds: [],
-      },
-    },
-    (value) => {
-      rendering = value;
-    },
-  );
-  if (!rendering) throw Error("rendering");
-  return rendering;
 }
 
 describe("an empty reply cannot carry applied", () => {
@@ -147,8 +66,10 @@ describe("an empty reply cannot carry applied", () => {
 
   it("keeps applied on a source-backed reply", () => {
     expect(
-      route({ replyText: "", sourceReplyRendering: quotedRendering() })
-        .replyEffectStatus,
+      route({
+        replyText: "",
+        sourceReplyRendering: sourceReplyFixture().rendering,
+      }).replyEffectStatus,
     ).toBe("applied");
   });
 });

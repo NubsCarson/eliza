@@ -1,9 +1,6 @@
 /** Verifies persisted quote links load only unchanged authorized earlier originals. */
 import {
-  type ContextEvent,
   completionContextSources,
-  createContextObject,
-  type IAgentRuntime,
   type Memory,
   type State,
 } from "@elizaos/core";
@@ -12,7 +9,7 @@ import {
   applyHistoryRetentionReview,
   prepareHistoryRetention,
 } from "../../runtime/history-retention.ts";
-import { appendPriorDialogueEvents } from "./dialogue-context";
+import { sourceReplyFixture } from "./__tests__/source-reply-fixture";
 import {
   type HistoryDiscovery,
   loadHistoryReferences,
@@ -20,15 +17,9 @@ import {
   requestedHistory,
 } from "./history-discovery";
 import { createV5ReplyStrategyResult } from "./reply-policy";
-import {
-  createSourceReplySnapshot,
-  resolveLiteralSourceReply,
-  resolveSourceReply,
-  type SourceReplyRendering,
-} from "./source-reply";
+import { resolveLiteralSourceReply, resolveSourceReply } from "./source-reply";
 import {
   readSourceReplyReferences,
-  type SourceReplyReferences,
   sourceReplyEventHash,
   sourceReplyTextHash,
 } from "./source-reply-references";
@@ -39,121 +30,9 @@ function must<T>(value: T | null | undefined): T {
   return value;
 }
 
-function fixture(originalAttachments?: Memory["content"]["attachments"]) {
-  const runtime = {
-    agentId: "agent",
-    character: { name: "Eliza" },
-  } as IAgentRuntime;
-  const original = {
-    id: "original",
-    roomId: "room",
-    agentId: "agent",
-    entityId: "user",
-    createdAt: 1,
-    content: {
-      text: "The bag is orange.\nKeep  two spaces.",
-      senderName: "Nubs",
-      attachments: originalAttachments,
-    },
-  } as Memory;
-  const message = {
-    id: "question",
-    roomId: "room",
-    entityId: "user",
-    content: { text: "Quote my original." },
-  } as Memory;
-  function contextFor(memories: Memory[]) {
-    const events: ContextEvent[] = [];
-    appendPriorDialogueEvents(
-      events,
-      runtime,
-      {
-        data: {
-          providers: {
-            RECENT_MESSAGES: { data: { recentMessages: memories } },
-          },
-        },
-      } as State,
-      message,
-      { includeOwnReplies: true },
-    );
-    return createContextObject({
-      id: "turn",
-      metadata: { roomId: "room", messageId: message.id },
-      events,
-    });
-  }
-  const context = contextFor([original]);
-  const projection: HistoryDiscovery = {
-    sourceSetId: completionContextSources(context).sourceSetId,
-    scope: { agentId: "agent", roomId: "room" },
-    visibleEventIds: new Set(),
-    loadedSourceIds: new Set(["h1"]),
-  };
-  const snapshot = createSourceReplySnapshot(context, projection, [original]);
-  if (!snapshot) throw Error("snapshot");
-  let rendering: SourceReplyRendering | undefined;
-  let references: SourceReplyReferences | undefined;
-  const resolved = resolveSourceReply(
-    context,
-    snapshot,
-    {
-      replyText: [
-        { kind: "text", value: "Your original:\n" },
-        { kind: "source", value: "h1" },
-      ],
-      completionContext: {
-        mode: "relevant_prior_dialogue",
-        complete: true,
-        sourceSetId: projection.sourceSetId,
-        relevantSourceIds: ["h1"],
-        constraintSourceIds: [],
-        referentSourceIds: [],
-        pendingIntentSourceIds: [],
-      },
-    },
-    (value) => {
-      rendering = value;
-      references = value.references
-        ? {
-            replySha256: value.references.replySha256,
-            sources: [...value.references.sources],
-          }
-        : undefined;
-    },
-  );
-  if (typeof resolved?.replyText !== "string" || !references || !rendering)
-    throw Error("reply");
-  const result = createV5ReplyStrategyResult({
-    runtime,
-    message,
-    state: {} as State,
-    responseId: "reply" as Memory["id"] & string,
-    text: resolved.replyText,
-    thought: "",
-    sourceReplyRendering: rendering,
-  });
-  // Roundtrip through the canonical serialized memory shape, not a private map.
-  const reply = JSON.parse(
-    JSON.stringify(result.responseMessages[0]),
-  ) as Memory;
-  reply.createdAt = 2;
-  return {
-    original,
-    reply,
-    message,
-    runtime,
-    references,
-    rendering,
-    contextFor,
-    context,
-    snapshot,
-  };
-}
-
 describe("stored source-backed reply references", () => {
   it("rejects the captured array-as-string at the native parts boundary and preserves typed literal prose", () => {
-    const f = fixture();
+    const f = sourceReplyFixture();
     // Preserved tj-f40b258a422066: HANDLE_RESPONSE advertised an array but stored this malformed string.
     const captured = '[{"kind": "text", "value": "Hey, I\'m here."}';
     const raw = { replyText: captured };
@@ -176,7 +55,7 @@ describe("stored source-backed reply references", () => {
     expect(resolveSourceReply(f.context, f.snapshot, raw)).toBe(raw);
   });
   it("keeps omitted, empty, and ordinary string replyText on the existing path", () => {
-    const f = fixture();
+    const f = sourceReplyFixture();
     for (const raw of [
       { shouldRespond: "IGNORE" },
       { shouldRespond: "STOP", replyText: "" },
@@ -186,7 +65,7 @@ describe("stored source-backed reply references", () => {
       expect(resolveLiteralSourceReply(f.context, f.snapshot, raw)).toBe(raw);
   });
   it("supplies a recent quote's deferred original before the first decision", () => {
-    const f = fixture();
+    const f = sourceReplyFixture();
     f.reply.createdAt = 20;
     const fillers = Array.from({ length: 12 }, (_, i) => ({
       ...f.original,
@@ -220,7 +99,7 @@ describe("stored source-backed reply references", () => {
     expect([...projection.loadedSourceIds]).toEqual(["h1"]);
   });
   it("loads an exact unpunctuated quote's original in the same authorized read", () => {
-    const f = fixture();
+    const f = sourceReplyFixture();
     expect(f.reply.content.text).toContain(f.original.content.text);
     const context = f.contextFor([f.original, f.reply]);
     const projection: HistoryDiscovery = {
@@ -265,7 +144,7 @@ describe("stored source-backed reply references", () => {
     "user-copy",
     "later-original",
   ])("does not follow %s", (mode) => {
-    const f = fixture();
+    const f = sourceReplyFixture();
     if (mode === "edited-original") f.original.content.text += " Correction.";
     if (mode === "changed-owner")
       f.original.entityId = "other" as Memory["entityId"];
@@ -298,7 +177,7 @@ describe("stored source-backed reply references", () => {
     ]).toEqual([replyId]);
   });
   it("follows a reply's stored quote link when the reply carries an attachment", () => {
-    const f = fixture();
+    const f = sourceReplyFixture();
     f.reply.content.attachments = [
       {
         id: "bag-photo",
@@ -331,7 +210,7 @@ describe("stored source-backed reply references", () => {
     ]).toEqual([reply.id, original.id]);
   });
   it("finds a quoted original that carries an attachment", () => {
-    const f = fixture([
+    const f = sourceReplyFixture([
       {
         id: "bag-photo",
         url: "https://example.com/bag.png",
@@ -381,7 +260,7 @@ describe("stored source-backed reply references", () => {
     ).toEqual([`history:${original.id}`]);
   });
   it("follows an earlier quote chain once without relabeling its speakers", () => {
-    const f = fixture();
+    const f = sourceReplyFixture();
     // A quote copies the reply's text, never the web-read note shown after it.
     f.reply.content.webSources = [{ url: "https://wttr.in/Oslo?format=j1" }];
     const first = completionContextSources(f.contextFor([f.original, f.reply]));
@@ -426,7 +305,7 @@ describe("stored source-backed reply references", () => {
     ]);
   });
   it("drops references after final text changes and rejects malformed metadata", () => {
-    const f = fixture();
+    const f = sourceReplyFixture();
     const result = createV5ReplyStrategyResult({
       runtime: f.runtime,
       message: f.message,
