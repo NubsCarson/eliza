@@ -899,147 +899,202 @@ export async function resolvePlannedReplyEgress(args: {
     },
   });
   const abortSignal = getStreamingContext()?.abortSignal;
-  const rewrite = async (selected: boolean) => {
-    abortSignal?.throwIfAborted();
-    const jsonPayload = payload(selected);
-    const text = JSON.stringify(jsonPayload);
-    try {
-      return await renderActionCallbackInCharacter({
-        runtime: args.runtime,
-        message: args.message,
-        response: { text },
-        text,
-        jsonPayload: JSON.parse(text) as JsonValue,
-        allowFullContextRequest: selected && historySelection !== undefined,
-        groundingFailure: reason,
-      });
-    } catch (error) {
-      if (abortSignal?.aborted) throw error;
-      // error-policy:J2 required recovery cannot expose the rejected draft.
-      // Preserve the provider failure at the recovery boundary.
-      const recoveryFailure = new ElizaError(
+  let selected = historySelection !== undefined;
+  // Renders and checks one recovered draft. A degrade attempt rewrites the
+  // previous draft without its unsupported claims; the grounding review still
+  // judges against the original payload.
+  const attempt = async (degrade?: {
+    recoveredDraft: string;
+    unsupportedClaims: readonly {
+      quote: string;
+      actor: string;
+      evidence: string;
+    }[];
+  }) => {
+    const rewrite = async (useSelection: boolean) => {
+      abortSignal?.throwIfAborted();
+      const text = JSON.stringify({ ...payload(useSelection), ...degrade });
+      try {
+        return await renderActionCallbackInCharacter({
+          runtime: args.runtime,
+          message: args.message,
+          response: { text },
+          text,
+          jsonPayload: JSON.parse(text) as JsonValue,
+          allowFullContextRequest:
+            useSelection && historySelection !== undefined,
+          groundingFailure: degrade ? "unsupported_claim" : reason,
+        });
+      } catch (error) {
+        if (abortSignal?.aborted) throw error;
+        // error-policy:J2 required recovery cannot expose the rejected draft.
+        // Preserve the provider failure at the recovery boundary.
+        const recoveryFailure = new ElizaError(
+          "A grounded conversational reply could not be generated",
+          {
+            code: "REPLY_GROUNDING_FAILED",
+            cause: error,
+            context: {
+              roomId: args.message.roomId,
+              messageId: args.message.id,
+            },
+          },
+        );
+        args.runtime.reportError(
+          "MessageService.replyRecovery",
+          recoveryFailure,
+        );
+        throw recoveryFailure;
+      }
+    };
+    let rewritten = await rewrite(selected);
+    // A read cannot deliver its accompanying draft or trigger any action. The
+    // second call receives complete saved originals under the same recovery gate.
+    if (rewritten?.contextRequest === "full") {
+      await args.beforeContextRestore?.();
+      selected = false;
+      rewritten = await rewrite(false);
+    }
+    const reply = rewritten?.text;
+    // The renderer selects proof for its own prose, not an action's canned
+    // wording. Resolve every selected ID against this turn's authoritative
+    // receipts; invented IDs, previews and rolled-back effects stay rejected.
+    const resolveProof = () =>
+      rewritten?.effectReceiptIds.length
+        ? resolveAppliedUserFacingEffectReceipts(
+            {
+              verifiedUserFacing: true,
+              userFacingText: reply,
+              userFacingEffectReceiptIds: rewritten.effectReceiptIds,
+            },
+            mergeEffectReceipts(
+              ...actionResults().map((result) => result.effectReceipts),
+            ),
+          )
+        : null;
+    const proof = resolveProof();
+    const rewrittenDecision = reply
+      ? evaluatePlannedReplyEgress({
+          currentScope: {
+            agentId: args.runtime.agentId,
+            entityId: args.message.entityId,
+            id: args.message.id,
+          },
+          reply,
+          request: getUserMessageText(args.message),
+          providers: args.providers,
+          actionResults: actionResults(),
+          actions: args.runtime.actions,
+        })
+      : undefined;
+    if (
+      !reply ||
+      (rewritten?.effectReceiptIds.length && !proof) ||
+      (rewrittenDecision?.verdict !== "allow" &&
+        !(rewrittenDecision?.kind === "completed_side_effect" && proof))
+    ) {
+      const error = new ElizaError(
         "A grounded conversational reply could not be generated",
         {
           code: "REPLY_GROUNDING_FAILED",
-          cause: error,
           context: { roomId: args.message.roomId, messageId: args.message.id },
         },
       );
-      args.runtime.reportError("MessageService.replyRecovery", recoveryFailure);
-      throw recoveryFailure;
+      args.runtime.reportError("MessageService.replyRecovery", error);
+      throw error;
     }
-  };
-  let selected = historySelection !== undefined;
-  let rewritten = await rewrite(selected);
-  // A read cannot deliver its accompanying draft or trigger any action. The
-  // second call receives complete saved originals under the same recovery gate.
-  if (rewritten?.contextRequest === "full") {
-    await args.beforeContextRestore?.();
-    selected = false;
-    rewritten = await rewrite(false);
-  }
-  const reply = rewritten?.text;
-  // The renderer selects proof for its own prose, not an action's canned
-  // wording. Resolve every selected ID against this turn's authoritative
-  // receipts; invented IDs, previews and rolled-back effects stay rejected.
-  const resolveProof = () =>
-    rewritten?.effectReceiptIds.length
-      ? resolveAppliedUserFacingEffectReceipts(
-          {
-            verifiedUserFacing: true,
-            userFacingText: reply,
-            userFacingEffectReceiptIds: rewritten.effectReceiptIds,
-          },
-          mergeEffectReceipts(
-            ...actionResults().map((result) => result.effectReceipts),
-          ),
-        )
-      : null;
-  const proof = resolveProof();
-  const rewrittenDecision = reply
-    ? evaluatePlannedReplyEgress({
-        currentScope: {
-          agentId: args.runtime.agentId,
-          entityId: args.message.entityId,
-          id: args.message.id,
-        },
+    const review = async (useSelection: boolean) => {
+      const evidenceJson = JSON.stringify(payload(useSelection));
+      const verdict = await reviewRecoveredReply({
+        runtime: args.runtime,
         reply,
-        request: getUserMessageText(args.message),
-        providers: args.providers,
-        actionResults: actionResults(),
-        actions: args.runtime.actions,
-      })
-    : undefined;
-  if (
-    !reply ||
-    (rewritten?.effectReceiptIds.length && !proof) ||
-    (rewrittenDecision?.verdict !== "allow" &&
-      !(rewrittenDecision?.kind === "completed_side_effect" && proof))
-  ) {
-    const error = new ElizaError(
-      "A grounded conversational reply could not be generated",
-      {
-        code: "REPLY_GROUNDING_FAILED",
-        context: { roomId: args.message.roomId, messageId: args.message.id },
-      },
-    );
-    args.runtime.reportError("MessageService.replyRecovery", error);
-    throw error;
-  }
-  const review = async (useSelection: boolean) => {
-    const evidenceJson = JSON.stringify(payload(useSelection));
-    const verdict = await reviewRecoveredReply({
-      runtime: args.runtime,
-      reply,
-      evidenceJson,
-      effectReceiptIds: rewritten?.effectReceiptIds ?? [],
-      allowFullContextRequest: useSelection,
-    });
-    if (evidenceJson !== JSON.stringify(payload(useSelection))) {
-      throw new ElizaError(
-        "Recovery evidence changed during grounding review",
-        {
-          code: "REPLY_GROUNDING_REVIEW_STALE",
-        },
-      );
+        evidenceJson,
+        effectReceiptIds: rewritten?.effectReceiptIds ?? [],
+        allowFullContextRequest: useSelection,
+      });
+      if (evidenceJson !== JSON.stringify(payload(useSelection))) {
+        throw new ElizaError(
+          "Recovery evidence changed during grounding review",
+          {
+            code: "REPLY_GROUNDING_REVIEW_STALE",
+          },
+        );
+      }
+      return verdict;
+    };
+    let grounding = await review(selected);
+    if ("contextRequest" in grounding) {
+      await args.beforeContextRestore?.();
+      // A degrade rewrite and its review keep the restored originals.
+      selected = false;
+      grounding = await review(false);
     }
-    return verdict;
-  };
-  let grounding = await review(selected);
-  if ("contextRequest" in grounding) {
-    await args.beforeContextRestore?.();
-    grounding = await review(false);
-  }
-  // Context restoration and review can revoke receipts; revalidate immediately
-  // before delivery. Invalid supplied IDs fail even for an uncertainty reply.
-  const finalProof = resolveProof();
-  if (
-    "contextRequest" in grounding ||
-    (rewritten?.effectReceiptIds.length && !finalProof) ||
+    // Context restoration and review can revoke receipts; revalidate immediately
+    // before delivery. Invalid supplied IDs fail even for an uncertainty reply.
+    const finalProof = resolveProof();
     // The judge attributes each claim; only the assistant's own changes need
     // this turn's receipt, and that proof stays in code.
-    grounding.claims.some(
-      (claim) =>
-        !claim.supported ||
-        (claim.change && claim.actor === "assistant" && !finalProof),
-    )
-  ) {
-    const error = new ElizaError(
-      "Recovered reply asserts an unsupported outcome",
-      {
-        code: "REPLY_GROUNDING_FAILED",
-        context: { roomId: args.message.roomId, messageId: args.message.id },
-      },
-    );
-    args.runtime.reportError("MessageService.replyRecovery", error);
-    throw error;
-  }
-  return {
-    text: reply,
-    effectReceiptIds:
-      finalProof?.map((receipt) => receipt.receiptId) ??
-      appliedEffectReceiptIdsForReply(reply, actionResults()),
+    const unsupportedClaims =
+      "contextRequest" in grounding
+        ? []
+        : grounding.claims.filter(
+            (claim) =>
+              !claim.supported ||
+              (claim.change && claim.actor === "assistant" && !finalProof),
+          );
+    if (
+      "contextRequest" in grounding ||
+      (rewritten?.effectReceiptIds.length && !finalProof)
+    ) {
+      const error = new ElizaError(
+        "Recovered reply asserts an unsupported outcome",
+        {
+          code: "REPLY_GROUNDING_FAILED",
+          context: { roomId: args.message.roomId, messageId: args.message.id },
+        },
+      );
+      args.runtime.reportError("MessageService.replyRecovery", error);
+      throw error;
+    }
+    return unsupportedClaims.length === 0
+      ? {
+          text: reply,
+          effectReceiptIds:
+            finalProof?.map((receipt) => receipt.receiptId) ??
+            appliedEffectReceiptIdsForReply(reply, actionResults()),
+        }
+      : {
+          recoveredDraft: reply,
+          unsupportedClaims: unsupportedClaims.map(
+            ({ quote, actor, evidence }) => ({ quote, actor, evidence }),
+          ),
+        };
   };
+  const first = await attempt();
+  if (!first.unsupportedClaims) return first;
+  // A recovered draft whose only defect is unsupported claims gets one
+  // rewrite that removes just those claims, then the same checks again.
+  args.runtime.logger.warn(
+    {
+      src: "service:message",
+      messageId: args.message.id,
+      roomId: args.message.roomId,
+      kind: reason,
+      unsupportedClaims: first.unsupportedClaims,
+    },
+    "Recovered reply has unsupported claims; degrading it once",
+  );
+  const degraded = await attempt(first);
+  if (!degraded.unsupportedClaims) return degraded;
+  const error = new ElizaError(
+    "Recovered reply asserts an unsupported outcome",
+    {
+      code: "REPLY_GROUNDING_FAILED",
+      context: { roomId: args.message.roomId, messageId: args.message.id },
+    },
+  );
+  args.runtime.reportError("MessageService.replyRecovery", error);
+  throw error;
 }
 
 export async function enforceEffectGroundedVisibleContent(
