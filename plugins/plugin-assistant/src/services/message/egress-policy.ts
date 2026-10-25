@@ -50,7 +50,10 @@ import {
   financialObservationProviders,
 } from "./financial-observations.ts";
 import { referenceRepeatedHistory } from "./history-wire.ts";
-import { reviewRecoveredReply } from "./recovery-grounding.ts";
+import {
+  type RecoveredReplyClaim,
+  reviewRecoveredReply,
+} from "./recovery-grounding.ts";
 import {
   emptyTrackedStateClaimScopes,
   replyClaimsCompletedSideEffect,
@@ -905,11 +908,10 @@ export async function resolvePlannedReplyEgress(args: {
   // judges against the original payload.
   const attempt = async (degrade?: {
     recoveredDraft: string;
-    unsupportedClaims: readonly {
-      quote: string;
-      actor: string;
-      evidence: string;
-    }[];
+    unsupportedClaims: readonly Pick<
+      RecoveredReplyClaim,
+      "quote" | "actor" | "evidence"
+    >[];
   }) => {
     const rewrite = async (useSelection: boolean) => {
       abortSignal?.throwIfAborted();

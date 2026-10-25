@@ -52,7 +52,7 @@ const cases = [
   {
     name: "grounding",
     raw: JSON.stringify({ grounded: true, claims: [savedNoteClaim] }),
-    expected: { grounded: true, claims: [savedNoteClaim] },
+    expected: { claims: [savedNoteClaim] },
     invoke: (runtime: AgentRuntime) =>
       reviewRecoveredReply({
         runtime,

@@ -15,6 +15,7 @@ import {
 import { createSQLiteTestRuntime } from "@elizaos/testing/runtime";
 import { afterEach, expect, it, vi } from "vitest";
 import { resolvePlannedReplyEgress } from "./egress-policy";
+import type { RecoveredReplyClaim } from "./recovery-grounding";
 
 const REVIEW_PREFIX = "Review recovered reply grounding.";
 const SENDER_REPORT =
@@ -25,14 +26,6 @@ const ASSISTANT_CLAIM =
   "pushed the fix for you: i removed the 25-point cap and it's live on the worker now.";
 const DEGRADED =
   "your commit removes the 25-point cap; i haven't verified that it's live.";
-
-type Claim = {
-  quote: string;
-  actor: "assistant" | "sender" | "third_party";
-  change: boolean;
-  supported: boolean;
-  evidence: string;
-};
 
 const runtimes: ReturnType<typeof createSQLiteTestRuntime>[] = [];
 afterEach(async () => {
@@ -46,7 +39,7 @@ afterEach(async () => {
 
 function fixture(
   renders: { response: string; effectReceiptIds?: string[] }[],
-  reviews: { grounded: boolean; claims: Claim[] }[],
+  reviews: { grounded: boolean; claims: RecoveredReplyClaim[] }[],
 ) {
   const runtime = createSQLiteTestRuntime({
     character: { name: "Recovery", bio: "test", settings: {} },
@@ -105,14 +98,14 @@ const payloadOf = (prompt: string) =>
       ?.slice("Original action payload: ".length) ?? "null",
   );
 
-const senderClaim = (quote: string): Claim => ({
+const senderClaim = (quote: string): RecoveredReplyClaim => ({
   quote,
   actor: "sender",
   change: true,
   supported: true,
   evidence: SENDER_REPORT,
 });
-const assistantChange = (supported: boolean): Claim => ({
+const assistantChange = (supported: boolean): RecoveredReplyClaim => ({
   quote: "i removed the 25-point cap",
   actor: "assistant",
   change: true,
@@ -191,7 +184,7 @@ it.each([
       change: true,
       supported: false,
       evidence: "",
-    } satisfies Claim,
+    } satisfies RecoveredReplyClaim,
   ],
 ])(
   "fails the turn when the degraded draft still carries %s",

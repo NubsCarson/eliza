@@ -18,22 +18,25 @@ import {
 import { parseJSONObjectFromText } from "@elizaos/core/protocol";
 import { z } from "zod";
 import { getV5ModelText } from "./generate-text-result";
+import { normalizeVisibleTextForDuplicateCheck } from "./reply-policy.ts";
+
+const claimSchema = z
+  .object({
+    quote: z.string().trim().min(1),
+    actor: z.enum(["assistant", "sender", "third_party"]),
+    change: z.boolean(),
+    supported: z.boolean(),
+    evidence: z.string(),
+  })
+  .strict();
+
+export type RecoveredReplyClaim = z.infer<typeof claimSchema>;
 
 const verdictSchema = z.union([
   z
     .object({
       grounded: z.boolean(),
-      claims: z.array(
-        z
-          .object({
-            quote: z.string().trim().min(1),
-            actor: z.enum(["assistant", "sender", "third_party"]),
-            change: z.boolean(),
-            supported: z.boolean(),
-            evidence: z.string(),
-          })
-          .strict(),
-      ),
+      claims: z.array(claimSchema),
     })
     .strict()
     .refine((verdict) => verdict.grounded || verdict.claims.length > 0, {
@@ -48,7 +51,7 @@ export async function reviewRecoveredReply(args: {
   evidenceJson: string;
   effectReceiptIds: readonly string[];
   allowFullContextRequest: boolean;
-}): Promise<z.infer<typeof verdictSchema>> {
+}) {
   getStreamingContext()?.abortSignal?.throwIfAborted();
   const prompt = [
     "Review recovered reply grounding. Do not write another reply or execute actions.",
@@ -87,15 +90,14 @@ export async function reviewRecoveredReply(args: {
     }
     // A claim the reply does not contain vouches for nothing in it, and an
     // ungrounded verdict that singles out no claim leaves none supported.
-    const normalize = (text: string) =>
-      text.replace(/\s+/g, " ").trim().toLowerCase();
-    const reply = normalize(args.reply);
+    const reply = normalizeVisibleTextForDuplicateCheck(args.reply);
     const claims = verdict.claims.map((claim) => ({
       ...claim,
-      supported: claim.supported && reply.includes(normalize(claim.quote)),
+      supported:
+        claim.supported &&
+        reply.includes(normalizeVisibleTextForDuplicateCheck(claim.quote)),
     }));
     return {
-      grounded: verdict.grounded,
       claims:
         verdict.grounded || claims.some((claim) => !claim.supported)
           ? claims
