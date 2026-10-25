@@ -22,6 +22,29 @@ describe("financial holding grounding", () => {
     },
   );
 
+  it("does not read repository counts as holdings when a message only mentions a wallet", () => {
+    expect(
+      egress(
+        "saw it. 0 stars, 0 forks, 8 commits. the demo=true flag on a 402 paywall is a nice escape hatch.",
+        "Agents query contract safety without managing API keys, paying $0.02 USDC directly from their Base wallet per call. Looking for feedback!",
+      ),
+    ).toEqual({ verdict: "allow" });
+  });
+
+  it.each([
+    ["5 SOL.", "how much sol do i have?"],
+    ["your wallet holds 5 SOL, 10 USDC", "what's in my wallet?"],
+    ["- 5 SOL\n- 10 USDC", "show my token balance"],
+  ])(
+    "still rejects an unobserved holding stated as %j for a holdings question",
+    (reply, request) => {
+      expect(egress(reply, request)).toEqual({
+        verdict: "reject",
+        kind: "financial_holding",
+      });
+    },
+  );
+
   it("still rejects an unobserved holding", () => {
     expect(egress("You hold 12 SOL.", "what's in my wallet?")).toEqual({
       verdict: "reject",

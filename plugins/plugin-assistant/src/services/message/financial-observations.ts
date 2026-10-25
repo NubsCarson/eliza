@@ -133,8 +133,13 @@ function holdingClaims(
   request: string | undefined,
 ): Array<Holding & { personal: boolean }> {
   const claims: Array<Holding & { personal: boolean }> = [];
+  // A request that only mentions a wallet or asset (a price, a project pitch) is
+  // not a holdings question, so its bare counts ("8 commits") are not holdings.
   const walletRequest =
     /\b(?:wallet|crypto|token|holdings|portfolio|SOL|ETH|BTC|USDC|USDT)\b/i.test(
+      request ?? "",
+    ) &&
+    /\b(?:balances?|holdings?|portfolio|hold|own|have|how\s+(?:much|many)|what(?:'s|\s+is)\s+in)\b/i.test(
       request ?? "",
     );
   const sentences = reply.split(/(?<=[.!?])\s+/u);
