@@ -22,14 +22,21 @@ describe("financial holding grounding", () => {
     },
   );
 
-  it("does not read repository counts as holdings when a message only mentions a wallet", () => {
-    expect(
-      egress(
-        "saw it. 0 stars, 0 forks, 8 commits. the demo=true flag on a 402 paywall is a nice escape hatch.",
-        "Agents query contract safety without managing API keys, paying $0.02 USDC directly from their Base wallet per call. Looking for feedback!",
-      ),
-    ).toEqual({ verdict: "allow" });
-  });
+  it.each([
+    [
+      "saw it. 0 stars, 0 forks, 8 commits. the demo=true flag on a 402 paywall is a nice escape hatch.",
+      "Agents query contract safety without managing API keys, paying $0.02 USDC directly from their Base wallet per call. Looking for feedback!",
+    ],
+    [
+      "saw it. 0 stars, 0 forks, 8 commits.",
+      "Do you have feedback on my USDC wallet SDK?",
+    ],
+  ])(
+    "does not read repository counts in %j as holdings when the request only mentions a wallet",
+    (reply, request) => {
+      expect(egress(reply, request)).toEqual({ verdict: "allow" });
+    },
+  );
 
   it.each([
     ["5 SOL.", "how much sol do i have?"],
