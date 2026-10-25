@@ -252,6 +252,7 @@ export async function finalizePlannerReply(
           },
           providers: finalPlannerState.data.providers,
           request: getUserMessageText(args.message),
+          contexts: messageHandler.plan.contexts,
           reply: effectiveReplyText,
           actionResults,
           actions: args.runtime.actions,
@@ -260,6 +261,7 @@ export async function finalizePlannerReply(
   if (finalReplyEgressDecision.verdict === "reject") {
     recoveredReply = await resolvePlannedReplyEgress({
       providers: finalPlannerState.data.providers,
+      contexts: messageHandler.plan.contexts,
       runtime: args.runtime,
       message: args.message,
       reply: effectiveReplyText,
@@ -451,6 +453,7 @@ export async function finalizePlannerReply(
     );
     recoveredReply = await resolvePlannedReplyEgress({
       providers: finalPlannerState.data.providers,
+      contexts: messageHandler.plan.contexts,
       runtime: args.runtime,
       message: args.message,
       reply: zeroDeliveryRecovery.text,
