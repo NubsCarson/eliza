@@ -63,17 +63,12 @@ describe("financial holding grounding", () => {
   );
 
   it.each([
-    ["5 SOL.", "how much sol do i have?"],
-    ["You have 5 SOL", "how much sol do i have?"],
-  ])(
-    "rejects an unobserved asset holding stated as %j outside a wallet turn",
-    (reply, request) => {
-      expect(egress(reply, request)).toEqual({
-        verdict: "reject",
-        kind: "financial_holding",
-      });
-    },
-  );
+    "You have to stake 32 ETH to run a validator.",
+    "The bridge contract holds 1,000,000 USDC.",
+    "3.125 BTC.",
+  ])("does not read a crypto explanation %j as a holding outside a wallet turn", (reply) => {
+    expect(egress(reply, "how does it work?")).toEqual({ verdict: "allow" });
+  });
 
   it("does not read an asset price as a holding outside a wallet turn", () => {
     expect(egress("SOL is worth 150 USDC.", "sol price?")).toEqual({

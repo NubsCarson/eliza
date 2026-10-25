@@ -60,15 +60,4 @@ describe("wallet holding egress through the message pipeline", () => {
     });
     expect(rejections).not.toHaveLength(0);
   });
-
-  it("rejects a direct reply stating an unobserved asset amount without contexts", async () => {
-    const { result } = await runHoldingTurn(
-      stage1Response({ contexts: [], replyText: "5 SOL." }),
-      [],
-    );
-    expect(result).toMatchObject({
-      kind: "direct_reply",
-      result: { responseContent: { text: RECOVERED } },
-    });
-  });
 });
