@@ -127,6 +127,13 @@ const UNVERIFIED =
   /\b(?:cannot|can't|unable|unavailable|unknown|unverified|not\s+(?:verified|confirmed)|if|unless|whether|could|would)\b/i;
 const NON_ASSET_UNITS =
   /^(?:seconds?|minutes?|hours?|days?|weeks?|times?|attempts?|results?|assets?|items?|tokens?|coins?)$/i;
+// Units that name a wallet asset in any turn: "5 SOL." claims a holding even
+// where Stage 1 routed away from the wallet context.
+const ASSET_SYMBOLS = ["SOL", "ETH", "BTC", "USDC", "USDT"];
+const EXPLICIT_HOLDING = new RegExp(
+  `\\b(?:wallet|holdings|portfolio|(?:token|${ASSET_SYMBOLS.join("|")})\\s+balance)\\b`,
+  "i",
+);
 
 function holdingClaims(
   reply: string,
@@ -154,29 +161,33 @@ function holdingClaims(
       ) {
         personal = false;
       }
-      const holdingContext =
-        /\b(?:wallet|holdings|portfolio|(?:token|SOL|ETH|BTC|USDC|USDT)\s+balance)\b/i.test(
+      // An explicit wallet phrase claims every unit. A "you have" or bare-count
+      // clause claims every unit in a wallet turn, elsewhere only asset units.
+      const explicitHolding = EXPLICIT_HOLDING.test(clause);
+      if (
+        !explicitHolding &&
+        !/\b(?:balance|holds|contains|(?:you|I)\s+(?:(?:currently|now|still)\s+)?(?:have|hold|own))\b/i.test(
           clause,
-        ) ||
-        (walletTurn &&
-          /\b(?:balance|holds|contains|(?:you|I)\s+(?:(?:currently|now|still)\s+)?(?:have|hold|own))\b/i.test(
-            clause,
-          )) ||
-        (walletTurn &&
-          /^\s*(?:[-*]\s+)?\d[\d,.]*\s+[A-Za-z][A-Za-z0-9]*[.!]?\s*$/.test(
-            clause,
-          ));
-      if (!holdingContext) continue;
+        ) &&
+        !/^\s*(?:[-*]\s+)?\d[\d,.]*\s+[A-Za-z][A-Za-z0-9]*[.!]?\s*$/.test(
+          clause,
+        )
+      )
+        continue;
+      const claimsUnit = (symbol: string) =>
+        explicitHolding || walletTurn || ASSET_SYMBOLS.includes(symbol);
       // Ordinary named-asset absence is a zero claim, not a statement of unknown data.
       for (const match of clause.matchAll(
         /\b(?:no|(?:didn't|did not|don't|do not|doesn't|does not)\s+(?:find|have|hold|own)\s+any)\s+([A-Za-z][A-Za-z0-9]*)(?=\s+(?:holdings|tokens|balance)\b|[.!]?\s*$)/gi,
       )) {
+        const symbol = match[1].toUpperCase();
         if (
           NON_ASSET_UNITS.test(match[1]) ||
+          !claimsUnit(symbol) ||
           UNVERIFIED.test(clause.slice(0, match.index))
         )
           continue;
-        claims.push({ symbol: match[1].toUpperCase(), amount: "0", personal });
+        claims.push({ symbol, amount: "0", personal });
       }
       // A currency-symbol amount ("$0.01 usdc") is a price, never a quantity.
       for (const match of clause.matchAll(
@@ -192,7 +203,7 @@ function holdingClaims(
           continue;
         if (NON_ASSET_UNITS.test(match[2])) continue;
         const claim = holding(match[2], match[1].replace(/,/g, ""));
-        if (claim)
+        if (claim && claimsUnit(claim.symbol))
           claims.push({
             ...claim,
             personal,
@@ -214,9 +225,10 @@ export function financialHoldingIsUngrounded(args: {
   // Address lookups can target arbitrary third parties. Only configured wallet
   // providers supply personal-wallet context; a public lookup cannot establish ownership.
   const personalObservations = observedHoldings([], args.providers);
-  // Only a turn routed to a wallet domain or holding wallet observations reads
-  // bare counts and "you have" clauses as holdings; elsewhere "8 commits" is a
+  // A turn routed to a wallet domain or holding wallet observations reads every
+  // bare count and "you have" unit as a holding; elsewhere "8 commits" is a
   // count. "finance" alone is not a wallet domain: cloud credits share it.
+  // Observed symbols need no asset list entry: observations make a wallet turn.
   const walletTurn =
     observations.length > 0 ||
     args.contexts?.some(

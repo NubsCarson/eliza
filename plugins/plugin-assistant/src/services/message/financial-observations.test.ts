@@ -62,6 +62,25 @@ describe("financial holding grounding", () => {
     },
   );
 
+  it.each([
+    ["5 SOL.", "how much sol do i have?"],
+    ["You have 5 SOL", "how much sol do i have?"],
+  ])(
+    "rejects an unobserved asset holding stated as %j outside a wallet turn",
+    (reply, request) => {
+      expect(egress(reply, request)).toEqual({
+        verdict: "reject",
+        kind: "financial_holding",
+      });
+    },
+  );
+
+  it("does not read an asset price as a holding outside a wallet turn", () => {
+    expect(egress("SOL is worth 150 USDC.", "sol price?")).toEqual({
+      verdict: "allow",
+    });
+  });
+
   it("does not read a finance turn's counts as wallet holdings", () => {
     expect(
       egress("You have 120 credits.", "how many credits do I have?", [
