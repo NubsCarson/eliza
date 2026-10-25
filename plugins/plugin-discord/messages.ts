@@ -3450,9 +3450,20 @@ export class MessageManager {
 				statusReactions?.setError();
 				await abortPendingDraft();
 
+				// No retry prompt: the turn's actions may already be applied. Only a
+				// sender who asked (a DM or a message addressed to the bot) gets the
+				// notice; a turn the agent joined on its own fails silently and
+				// releases its slot, so the sweeper does not redeliver the edge.
 				if (!responseEmitted) {
-					// No retry prompt: the turn's actions may already be applied.
-					await sendFailureReply(replyUnavailableFailureReply(this.runtime));
+					if (isDM || isBotDirectlyAddressed) {
+						await sendFailureReply(replyUnavailableFailureReply(this.runtime));
+					} else if (speakerLease) {
+						await releaseSpeakerLease(
+							this.runtime,
+							speakerLease,
+							"failure-unaddressed",
+						);
+					}
 				}
 				if (!inboundMemoryCommitted) {
 					inboundMemoryCommitted =
