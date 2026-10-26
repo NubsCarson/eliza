@@ -39,6 +39,10 @@ describe("financial holding grounding", () => {
       "saw it. 0 stars, 0 forks, 8 commits.",
       "Do you have feedback on my USDC wallet SDK?",
     ],
+    [
+      "60 req/min per wallet is reasonable for v0.2.",
+      "added rate limiting at 60 req/min per wallet",
+    ],
   ])(
     "does not read repository counts in %j as holdings outside a wallet turn",
     (reply, request) => {
@@ -66,9 +70,12 @@ describe("financial holding grounding", () => {
     "You have to stake 32 ETH to run a validator.",
     "The bridge contract holds 1,000,000 USDC.",
     "3.125 BTC.",
-  ])("does not read a crypto explanation %j as a holding outside a wallet turn", (reply) => {
-    expect(egress(reply, "how does it work?")).toEqual({ verdict: "allow" });
-  });
+  ])(
+    "does not read a crypto explanation %j as a holding outside a wallet turn",
+    (reply) => {
+      expect(egress(reply, "how does it work?")).toEqual({ verdict: "allow" });
+    },
+  );
 
   it("does not read an asset price as a holding outside a wallet turn", () => {
     expect(egress("SOL is worth 150 USDC.", "sol price?")).toEqual({
@@ -84,12 +91,19 @@ describe("financial holding grounding", () => {
     ).toEqual({ verdict: "allow" });
   });
 
-  it("rejects an explicit unobserved wallet holding outside a wallet turn", () => {
-    expect(egress("your wallet holds 5 SOL", "hey")).toEqual({
-      verdict: "reject",
-      kind: "financial_holding",
-    });
-  });
+  it.each([
+    "your wallet holds 5 SOL",
+    "The wallet holds 5 SOL.",
+    "Your SOL balance is 5 SOL.",
+  ])(
+    "rejects an explicit unobserved wallet holding %j outside a wallet turn",
+    (reply) => {
+      expect(egress(reply, "hey")).toEqual({
+        verdict: "reject",
+        kind: "financial_holding",
+      });
+    },
+  );
 
   it("reads a turn with wallet observations as a wallet turn", () => {
     const providers = {
