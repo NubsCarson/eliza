@@ -1,3 +1,4 @@
+import { emitNavigationDiagnostic } from "./navigation-diagnostic.ts";
 /** Enforces effect-grounded replies and trusted audience admission at every message egress boundary. */
 
 import { isValidTimeZone } from "@elizaos/contracts";
@@ -458,18 +459,26 @@ function navigationClaimIsUngrounded(args: {
   const evidence = args.providers?.VIEW_NAVIGATION?.data;
   if (!Array.isArray(evidence?.views)) return false;
   const views = evidence.views.filter(
-    (view): view is { id: string; label: string } =>
+    (view): view is { id: string; label: string; aliases?: string[] } =>
       isRecord(view) &&
       typeof view.id === "string" &&
       typeof view.label === "string",
   );
   const claimed = views.find((view) =>
-    [view.id, view.label].some((name) => {
+    [
+      view.id,
+      view.label,
+      ...(Array.isArray(view.aliases)
+        ? view.aliases.filter(
+            (alias: unknown): alias is string => typeof alias === "string",
+          )
+        : []),
+    ].some((name) => {
       if (!name.trim()) return false;
       const escaped = name.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const target = `(?:the\\s+)?${escaped}(?:\\s+(?:view|screen|app))?`;
       return new RegExp(
-        `^(?:Done[.!]?\\s*[-—:]?\\s*)?(?:${target}\\s+(?:(?:is|are)\\s+)?(?:now\\s+)?open|(?:I(?:['’]ve| have)?\\s+)?opened\\s+${target}|you(?:['’]re| are)\\s+(?:now\\s+)?on\\s+${target})(?:[.!]+(?=\\s|$)|$)`,
+        `^(?:Done[.!]?\\s*[-—:]?\\s*)?(?:${target}\\s+(?:(?:is|are)\\s+)?(?:now\\s+)?open|(?:I(?:['’]ve| have)?\\s+)?opened\\s+${target}|you(?:['’]re| are)\\s+(?:now\\s+)?on\\s+${target}|back\\s+on\\s+${target})(?:[.!]+(?=\\s|$)|$)`,
         "iu",
       ).test(args.reply.trim());
     }),
@@ -910,7 +919,7 @@ export async function resolvePlannedReplyEgress(args: {
     },
   });
   const abortSignal = getStreamingContext()?.abortSignal;
-  function fail(message: string, cause?: unknown): never {
+  const fail = (message: string, cause?: unknown): never => {
     const error = new ElizaError(message, {
       code: "REPLY_GROUNDING_FAILED",
       cause,
@@ -918,7 +927,7 @@ export async function resolvePlannedReplyEgress(args: {
     });
     args.runtime.reportError("MessageService.replyRecovery", error);
     throw error;
-  }
+  };
   // Renders and checks one recovered draft. A degrade attempt rewrites the
   // previous draft without its unsupported claims; the grounding review still
   // judges against the original payload.
@@ -946,6 +955,19 @@ export async function resolvePlannedReplyEgress(args: {
         if (abortSignal?.aborted) throw error;
         // error-policy:J2 required recovery cannot expose the rejected draft.
         // Preserve the provider failure at the recovery boundary.
+        emitNavigationDiagnostic(
+          args.runtime,
+          args.message,
+          "recovery",
+          () => ({
+            validation: "other",
+            replyPresent: false,
+            errorCode:
+              error && typeof error === "object" && "code" in error
+                ? error.code
+                : "PROVIDER_ERROR",
+          }),
+        );
         return fail(
           "A grounded conversational reply could not be generated",
           error,
@@ -993,13 +1015,24 @@ export async function resolvePlannedReplyEgress(args: {
           actions: args.runtime.actions,
         })
       : undefined;
+    emitNavigationDiagnostic(args.runtime, args.message, "recovery", () => ({
+      verdict: rewrittenDecision?.verdict,
+      validation: !reply
+        ? "missing_reply"
+        : rewritten?.effectReceiptIds.length && !proof
+          ? "unresolved_proof"
+          : rewrittenDecision?.verdict === "reject"
+            ? rewrittenDecision.kind
+            : undefined,
+      replyPresent: !!reply,
+    }));
     if (
       !reply ||
       (rewritten?.effectReceiptIds.length && !proof) ||
       (rewrittenDecision?.verdict !== "allow" &&
         !(rewrittenDecision?.kind === "completed_side_effect" && proof))
     )
-      fail("A grounded conversational reply could not be generated");
+      return fail("A grounded conversational reply could not be generated");
     const review = async () => {
       const evidenceJson = JSON.stringify(payload());
       const verdict = await reviewRecoveredReply({
@@ -1033,7 +1066,7 @@ export async function resolvePlannedReplyEgress(args: {
       "contextRequest" in grounding ||
       (rewritten?.effectReceiptIds.length && !finalProof)
     )
-      fail("Recovered reply asserts an unsupported outcome");
+      return fail("Recovered reply asserts an unsupported outcome");
     // The judge attributes each claim; only the assistant's own changes need
     // this turn's receipt, and that proof stays in code.
     const unsupportedClaims = grounding.claims.filter(
@@ -1071,7 +1104,7 @@ export async function resolvePlannedReplyEgress(args: {
   );
   const degraded = await attempt(first);
   if (!degraded.unsupportedClaims) return degraded;
-  fail("Recovered reply asserts an unsupported outcome");
+  return fail("Recovered reply asserts an unsupported outcome");
 }
 
 export async function enforceEffectGroundedVisibleContent(

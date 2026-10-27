@@ -1,7 +1,7 @@
 /**
  * Drives the real MessageManager for one inbound Discord message with the
- * Discord network objects and the runtime stubbed. The caller's handleMessage
- * stands in for the message service's turn.
+ * runtime, service, and Discord network objects stubbed. The test's
+ * `handleMessage` plays the message service's turn.
  */
 import { randomUUID } from "node:crypto";
 import {
@@ -37,7 +37,7 @@ export function makeMessageManagerHarness({
 	handleMessage: (
 		message: Memory,
 		callback: (content: Content) => Promise<unknown>,
-		options?: MessageProcessingOptions,
+		options: MessageProcessingOptions | undefined,
 	) => Promise<void>;
 	dm?: boolean;
 	mentionsBot?: boolean;

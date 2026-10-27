@@ -66,7 +66,7 @@ describe("currentTimeProvider", () => {
       timeZoneOrigin: "device",
     });
     expect(result.text).toContain("Tuesday, August 4, 2026 at 7:41:04 PM PDT");
-    expect(result.text).toContain("ISO: 2026-08-04T19:41:04-07:00");
+    expect(result.text).toContain("UTC instant: 2026-08-05T02:41:04.618Z");
     expect(result.text).toContain("America/Los_Angeles");
     expect(result.text).not.toContain("Europe/Paris");
     expect(result.text).not.toMatch(/[\r\n]/);
@@ -87,112 +87,25 @@ describe("currentTimeProvider", () => {
       timeZoneOrigin: "device",
     });
     expect(result.text).toContain("Sunday, November 1, 2026 at 1:30:00 AM PST");
-    expect(result.text).toContain("ISO: 2026-11-01T01:30:00-08:00");
+    expect(result.text).toContain("2026-11-01T09:30:00.000Z");
   });
 
   it.each([
-    ["2026-03-08T09:59:59.000Z", "1:59:59 AM PST", "2026-03-08T01:59:59-08:00"],
-    ["2026-03-08T10:00:00.000Z", "3:00:00 AM PDT", "2026-03-08T03:00:00-07:00"],
-  ])(
-    "retains the instant and DST offset at %s",
-    async (instant, localTime, localIso) => {
-      vi.useFakeTimers();
-      vi.setSystemTime(new Date(instant));
-      const result = await currentTimeProvider.get(
-        runtime(),
-        message("America/Los_Angeles"),
-        {} as never,
-      );
-      expect(result.text).toContain(`ISO: ${localIso}`);
-      expect(result.text).toContain(`Sunday, March 8, 2026 at ${localTime}`);
-      expect(result.text).toContain("America/Los_Angeles");
-      expect(result.text).not.toMatch(/[\r\n]/);
-    },
-  );
-
-  it.each([
-    [
-      "2026-10-14T04:45:20.000Z",
-      "Tuesday, October 13, 2026 at 9:45:20 PM PDT",
-      "2026-10-13T21:45:20-07:00",
-      "2026-10-14",
-    ],
-    [
-      "2026-10-13T16:45:20.000Z",
-      "Tuesday, October 13, 2026 at 9:45:20 AM PDT",
-      "2026-10-13T09:45:20-07:00",
-      "2026-10-14",
-    ],
-  ])(
-    "gives the owner's local date, not the UTC date, at %s",
-    async (instant, humanReadable, localIso, absentDate) => {
-      vi.useFakeTimers();
-      vi.setSystemTime(new Date(instant));
-      const result = await currentTimeProvider.get(
-        runtime("America/Los_Angeles", OWNER_ENTITY_ID),
-        message(),
-        {} as never,
-      );
-      expect(result.text).toBe(
-        `${humanReadable} (America/Los_Angeles), ISO: ${localIso}`,
-      );
-      expect(result.text).not.toContain(absentDate);
-      expect(result.values?.currentTime).toBe(instant);
-    },
-  );
-
-  it("renders the reference clock with its offset when the sender's zone is unknown", async () => {
+    ["2026-03-08T09:59:59.000Z", "1:59:59 AM PST"],
+    ["2026-03-08T10:00:00.000Z", "3:00:00 AM PDT"],
+  ])("retains the instant and DST offset at %s", async (instant, localTime) => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-10-14T04:45:20.000Z"));
-    const result = await currentTimeProvider.get(
-      runtime("America/Los_Angeles", OWNER_ENTITY_ID),
-      message(undefined, GUEST_ENTITY_ID),
-      {} as never,
-    );
-    expect(result.text).toBe(
-      "Agent time: Tuesday, October 13, 2026 at 9:45:20 PM PDT (America/Los_Angeles), ISO: 2026-10-13T21:45:20-07:00; user timezone unknown.",
-    );
-  });
-
-  it("renders midnight as hour 00 and UTC as +00:00", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-10-14T00:00:05.000Z"));
+    vi.setSystemTime(new Date(instant));
     const result = await currentTimeProvider.get(
       runtime(),
-      message("UTC"),
+      message("America/Los_Angeles"),
       {} as never,
     );
-    expect(result.text).toContain("ISO: 2026-10-14T00:00:05+00:00");
+    expect(result.text).toContain(instant);
+    expect(result.text).toContain(`Sunday, March 8, 2026 at ${localTime}`);
+    expect(result.text).toContain("America/Los_Angeles");
+    expect(result.text).not.toMatch(/[\r\n]/);
   });
-
-  it.each([
-    ["no offset part", []],
-    [
-      "an offset with seconds",
-      [{ type: "timeZoneName", value: "GMT+00:19:32" }],
-    ],
-  ] as const)(
-    "falls back to the UTC instant when Intl gives %s",
-    async (_case, parts) => {
-      // Fake timers replace Intl.DateTimeFormat, so this case keeps real time.
-      vi.spyOn(Intl.DateTimeFormat.prototype, "formatToParts").mockReturnValue([
-        ...parts,
-      ]);
-      try {
-        const result = await currentTimeProvider.get(
-          runtime(),
-          message("America/Los_Angeles"),
-          {} as never,
-        );
-        expect(result.text).toMatch(
-          /, ISO: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/,
-        );
-        expect(result.text).not.toContain("undefined");
-      } finally {
-        vi.restoreAllMocks();
-      }
-    },
-  );
 
   it("presents the configured TIMEZONE as the owner's zone when the owner sends without a device zone", async () => {
     // Live 2026-09-05: "user timezone unknown" made the planner emit UTC

@@ -1,3 +1,4 @@
+import { reconcileHistoricalProposalTerminals } from "./message/historical-proposal-terminals.ts";
 /** Incremental original-source retention through the existing post-turn worker.
  * No summaries, source writes, separate scheduler or independent checkpoint write. */
 
@@ -132,6 +133,15 @@ function retentionPromptSegments({
     .join("\n\n");
   return [
     { content: INSTRUCTIONS, stable: true },
+    ...prepared.context.events.flatMap((event) =>
+      event.id.startsWith("historical-proposal-terminal:") &&
+      event.type === "segment" &&
+      "segment" in event &&
+      isPlainObject(event.segment) &&
+      typeof event.segment.content === "string"
+        ? [{ content: event.segment.content, stable: false }]
+        : [],
+    ),
     {
       content: `sourceSetId: ${prepared.review.sourceSetId}\nPrevious reviewed source count: ${prepared.review.previous?.reviewedCount ?? 0}\nReview through h${prepared.review.prefix.length}. Classify all ${prepared.review.candidates.length} candidates:\n${index}`,
       stable: false,
@@ -226,6 +236,13 @@ export const historyRetentionEvaluator: Evaluator<
     const { scope, rows, context } = await historyRetentionRoom(
       runtime,
       message,
+    );
+    context.events = await reconcileHistoricalProposalTerminals(
+      runtime,
+      message,
+      context.events,
+      rows,
+      { background: true },
     );
     const sources = collectCompletionContextSources(context);
     const previous = validateHistoryRetention(

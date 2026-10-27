@@ -6,7 +6,7 @@
  * the exact UTC instant, local clock, timezone and source without conflating them.
  */
 import type { IAgentRuntime, Memory, Provider, State } from "@elizaos/core";
-import { getConfiguredOwnerEntityIds, timeZoneOffsetAt } from "@elizaos/core";
+import { getConfiguredOwnerEntityIds } from "@elizaos/core";
 
 function validTimeZone(value: unknown): string | null {
   if (typeof value !== "string" || value.trim().length === 0) return null;
@@ -61,21 +61,17 @@ function resolveCurrentTimeZone(
   return { timeZone: hostTimeZone(), origin: "host" };
 }
 function formatInZone(now: Date, timeZone: string) {
-  const dateOnly = now.toLocaleDateString("en-CA", { timeZone });
-  const timeOnly = now.toLocaleTimeString("en-GB", {
-    timeZone,
-    hourCycle: "h23",
-  });
-  const offset = timeZoneOffsetAt(now, timeZone);
   return {
     humanReadable: new Intl.DateTimeFormat("en-US", {
       timeZone,
       dateStyle: "full",
       timeStyle: "long",
     }).format(now),
-    dateOnly,
-    timeOnly,
-    localIso: offset ? `${dateOnly}T${timeOnly}${offset}` : now.toISOString(),
+    dateOnly: now.toLocaleDateString("en-CA", { timeZone }),
+    timeOnly: now.toLocaleTimeString("en-GB", {
+      timeZone,
+      hour12: false,
+    }),
     dayOfWeek: new Intl.DateTimeFormat("en-US", {
       weekday: "long",
       timeZone,
@@ -103,11 +99,13 @@ export const currentTimeProvider: Provider = {
         getConfiguredOwnerEntityIds(runtime).includes(message.entityId))
         ? timeZone
         : undefined;
-    const { humanReadable, dateOnly, timeOnly, localIso, dayOfWeek } =
-      formatInZone(now, timeZone);
+    const { humanReadable, dateOnly, timeOnly, dayOfWeek } = formatInZone(
+      now,
+      timeZone,
+    );
     const contextText = userTimeZone
-      ? `${humanReadable} (${timeZone}), ISO: ${localIso}`
-      : `${origin === "agent-setting" ? "Agent" : "Server"} time: ${humanReadable} (${timeZone}), ISO: ${localIso}; user timezone unknown.`;
+      ? `Local date: ${dateOnly} (${timeZone}). ${humanReadable}. Resolve today/tomorrow from this local date, not the UTC date. UTC instant: ${isoTimestamp}`
+      : `${origin === "agent-setting" ? "Agent" : "Server"} time: ${humanReadable} (${timeZone}), ISO (UTC): ${isoTimestamp}; user timezone unknown.`;
 
     return {
       text: contextText,

@@ -518,7 +518,7 @@ describe("planner-loop death after a completed tool", () => {
         async (_runtime, params) => {
           const tools = params.tools?.map((tool) => tool.name) ?? [];
           expect(tools).toContain("CALENDAR_NEXT_EVENT");
-          expect(tools).not.toContain("CALENDAR_FEED");
+          expect(tools).toContain("CALENDAR_FEED");
           return {
             text: "",
             toolCalls: [
@@ -666,11 +666,9 @@ describe("planner-loop death after a completed tool", () => {
           expect(names).toContain("VIEWS_SHOW");
           expect(names).toContain("NOTES_LIST");
           expect(names).toContain(reader);
-          expect(names).not.toContain(
-            operation === "next_event"
-              ? "CALENDAR_FEED"
-              : "CALENDAR_NEXT_EVENT",
-          );
+          if (operation === "next_event")
+            expect(names).not.toContain("CALENDAR_FEED");
+          else expect(names).toContain("CALENDAR_NEXT_EVENT");
           for (const intent of intents)
             expect(JSON.stringify(params.messages)).toContain(intent);
           return {
@@ -1963,7 +1961,7 @@ describe("planner-loop death after a completed tool", () => {
     expect(result.requestFulfilled).toBe(false);
     expect(result.outcome).toMatchObject({
       status: "failed",
-      error: { kind: "handler_error" },
+      error: { kind: "rate_limited" },
     });
     const delivered = visibleTexts(harness.callbacks);
     expect(delivered).toContain(result.responseContent?.text);
@@ -1986,7 +1984,8 @@ describe("planner-loop death after a completed tool", () => {
   } satisfies Partial<CharacterFailureTemplates>;
 
   it.each([
-    { failure: "an unexpected error", error: EVALUATOR_FAILURE },
+    // A rate limit has its own notice; this case is a non-rate-limit crash.
+    { failure: "an unexpected error", error: new Error("evaluator crashed") },
     { failure: "an output-limit stop", error: modelOutputIncomplete() },
   ])(
     "voices $failure after a completed tool without inviting a retry",
@@ -2196,7 +2195,7 @@ describe("planner-loop death after a completed tool", () => {
     expect(delivered.join("\n")).toContain("request remains incomplete");
     expect(result.outcome).toMatchObject({
       status: "failed",
-      error: { kind: "handler_error" },
+      error: { kind: "rate_limited" },
     });
     expect(delivered.join("\n")).not.toContain(DIAGNOSTIC);
     expect(result.responseContent?.text ?? "").not.toContain(DIAGNOSTIC);

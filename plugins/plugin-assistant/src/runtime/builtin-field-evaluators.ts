@@ -59,13 +59,13 @@ export const shouldRespondFieldEvaluator: ResponseHandlerFieldEvaluator<
 > = {
   name: "shouldRespond",
   description:
-    "Respond to addressed conversation and direct follow-ups; apply room policy to ambient/group input. Ignore noise or others' conversation; stop only on explicit disengagement.",
+    "Respond to addressed questions, requests, needed corrections, and conversation that needs a reply. Ignore closing acknowledgments or emoji that need no answer or action. Apply room policy to ambient/group input; stop only on explicit disengagement.",
   priority: 5,
   schema: {
     type: "string",
     enum: ["RESPOND", "IGNORE", "STOP"],
     description:
-      "Respond to addressed conversation and direct follow-ups; apply room policy to ambient/group input. Ignore noise or others' conversation; stop only on explicit disengagement.",
+      "Respond to addressed questions, requests, needed corrections, and conversation that needs a reply. Ignore closing acknowledgments or emoji that need no answer or action. Apply room policy to ambient/group input; stop only on explicit disengagement.",
   },
   parse(value) {
     const normalized =
@@ -128,7 +128,7 @@ export function readCompleteStringHints(raw: unknown): string[] | null {
 }
 
 const INTENTS_DESCRIPTION =
-  "One verb phrase per user-requested runtime outcome; keep explicit reads, navigation and record changes separate. A requested composite report, brief or dossier is one outcome with its source constraints. Let its composer choose supporting reads; do not invent separate domain requests or a connector inventory from possible report contents. Preserve separately requested operations. Omit work awaiting clarification; keep independent executable work. Empty for answers complete without execution.";
+  "One verb phrase per user-requested runtime outcome; keep explicit reads, navigation and record changes separate. A requested composite report, brief or dossier is one outcome with its source constraints. Let its composer choose supporting reads; do not invent separate domain requests or a connector inventory from possible report contents. Preserve separately requested operations. Omit work awaiting clarification; keep independent executable work. Empty for answers complete without execution and non_applied clarification/preview outcomes.";
 
 export const intentsFieldEvaluator: ResponseHandlerFieldEvaluator<string[]> = {
   name: "intents",
@@ -250,13 +250,13 @@ export const replyEffectStatusFieldEvaluator: ResponseHandlerFieldEvaluator<Repl
   {
     name: "replyEffectStatus",
     description:
-      "Classify current-request work: pending=work executable now, including recording approval, rejection or cancellation of an existing pending request; applied=claims a completed state change, never proof; non_applied=failed, unavailable, preview, awaiting input or declining unstarted work with no persisted decision required; none=no current action decision. Historical recall alone is none.",
+      "Classify current-request work: pending=work executable now, including recording approval, rejection or cancellation of an existing pending request; applied=claims a completed state change, never proof; non_applied=failed, unavailable, preview, awaiting input or declining unstarted work with no persisted decision required; none=no current action decision. Historical recall alone is none. non_applied ends this turn and requires intents=[]; keep a clarification or preview waiting for user input free of executable pending intents. Work already specified by the user is pending, not a missing-input preview. A pending proposal or approval-ready claim needs a recorded proposal, not a prior failed attempt.",
     priority: 25,
     schema: {
       type: "string",
       enum: ["none", "applied", "non_applied", "pending"],
       description:
-        "Classify current-request work: pending=work executable now, including recording approval, rejection or cancellation of an existing pending request; applied=claims a completed state change, never proof; non_applied=failed, unavailable, preview, awaiting input or declining unstarted work with no persisted decision required; none=no current action decision. Historical recall alone is none.",
+        "Classify current-request work: pending=work executable now, including recording approval, rejection or cancellation of an existing pending request; applied=claims a completed state change, never proof; non_applied=failed, unavailable, preview, awaiting input or declining unstarted work with no persisted decision required; none=no current action decision. Historical recall alone is none. non_applied ends this turn and requires intents=[]; keep a clarification or preview waiting for user input free of executable pending intents. Work already specified by the user is pending, not a missing-input preview. A pending proposal or approval-ready claim needs a recorded proposal, not a prior failed attempt.",
     },
     parse: normalizeReplyEffectStatus,
   };
