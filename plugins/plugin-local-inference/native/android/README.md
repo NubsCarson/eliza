@@ -7,6 +7,16 @@ lazy native context for text, embeddings, Paradee TTS and Phonon-2 ASR.
 reloads them. `close()` is terminal. Native callers own scheduling and should
 trim on Android memory pressure.
 
+`supportsStreaming()` checks the engine without opening a context or loading
+models. `speechSampleRate()` loads only speech output when needed and returns
+its actual rate. Consumers can use these methods on the shared session instead
+of opening a separate `ParadeeVoice` handle to check output capabilities.
+Use `prepareSpeech()` when readiness requires both speech output and recognition
+models to initialize. It uses the same context and reports initialization or
+cancellation failures. `isSpeechLoaded()` observes the actual output wrapper
+without loading anything, including after a cancelled first load. Trimming or
+closing the session clears that state.
+
 The optional `ElizaInferencePlugin` Capacitor transport provides one process
 queue, idle unloading and Android memory-pressure handling. Enable it with
 `elizaInferenceCapacitor=true` and register `ElizaInferencePlugin` with the host.
@@ -101,8 +111,12 @@ A consumer Gradle library sets `ext.elizaParadeeSourceDir` to this directory
 and applies `consumer.gradle`. Optional properties: `elizaParadeeNativeDir`,
 `elizaParadeeFfiIncludeDir`, `elizaParadeeInferenceLibDir`, and
 `elizaParadeePackageInference=false` when the app already packages
-`libelizainference.so`. The build fails if a generated file differs from
-`native/build-record.json`.
+`libelizainference.so` and its admitted `libc++_shared.so`. In that mode the
+library packages only its JNI bridge; both runtime libraries remain the host's
+responsibility. This also excludes CMake's implicit copies, avoiding duplicate
+runtime selection during APK merging. The default still packages both runtime
+libraries for standalone consumers such as Sense. The build fails if a generated
+file differs from `native/build-record.json`.
 
 Store the model uncompressed in the APK (`androidResources { noCompress 'gguf', 'lex' }`).
 A host made by `scripts/mobile/android/consumer-host.mjs` sets this in its profile:
