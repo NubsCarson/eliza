@@ -3074,13 +3074,14 @@ async function runPlannerLoopIterations(
           : undefined;
         // A final REPLY selects its own receipts for the changes its text
         // claims. Egress resolves that binding against this turn's committed
-        // receipts and rejects anything else.
+        // receipts and rejects anything else; a coding terminal's proof is
+        // verified below instead.
         let terminalEvaluator: EvaluatorOutput = {
           ...terminalToolCallFinish(
             terminalReplyMessage,
             !terminalFollowsFailedTool,
           ),
-          ...(suppliedReplyProof
+          ...(suppliedReplyProof && trajectory.codingMode !== true
             ? {
                 effectReceiptIds: suppliedReplyProof.effectReceiptIds,
                 plannerReply: suppliedReplyProof,
@@ -3584,7 +3585,8 @@ async function runPlannerLoopIterations(
       !isDiscoveryActionName(toolCall.name) &&
       !hasExecutionPrerequisite(latestResult) &&
       (isRetryablePreExecutionRejection(latestResult) ||
-        (hasOnlyRejectedReceipts(latestResult) &&
+        (latestResult.failureProvenance?.retryable !== false &&
+          hasOnlyRejectedReceipts(latestResult) &&
           (Array.isArray(latestResult.data?.parameterErrors) ||
             latestResult.data?.coachingFailure === true)))
     ) {
@@ -9285,21 +9287,19 @@ export function partitionRedundantSucceededCalls(
   const fresh: PlannerToolCall[] = [];
   const redundant: PlannerToolCall[] = [];
   const nonRetryable: PlannerToolCall[] = [];
-  // An identical call repeated inside one batch is the same operation, not a
-  // second request: queue auto-advance would otherwise run the copy without
-  // consulting the trajectory guard above.
-  const batched = new Set<string>();
   for (const call of calls) {
     const identity = toolCallIdentity(call);
-    if (succeeded.has(identity) || batched.has(identity)) redundant.push(call);
+    if (succeeded.has(identity)) redundant.push(call);
     else if (
       invalidDefinitions.has(call.name.toUpperCase()) ||
       failedNonRetryable.has(identity)
     )
       nonRetryable.push(call);
     else {
-      batched.add(identity);
       fresh.push(call);
+      // An identical call repeated inside one batch is the same operation, not
+      // a second request: its results do not exist yet when the batch is written.
+      settle(call, identity);
     }
   }
   return { fresh, redundant, nonRetryable };

@@ -2268,7 +2268,7 @@ describe("planner-loop death after a completed tool", () => {
     expect(failurePrompt).not.toContain("COMPOSED_PROVIDERS");
   });
 
-  it("fails an output-limit stop as planner exhaustion without a replan", async () => {
+  it("fails a repeated output-limit stop as planner exhaustion after one capped retry", async () => {
     let plans = 0;
     const harness = await createHarness({
       actionResult: { success: true },
@@ -2284,7 +2284,7 @@ describe("planner-loop death after a completed tool", () => {
       harness.callback,
     );
 
-    expect(plans).toBe(1);
+    expect(plans).toBe(2);
     expect(result.responseContent).toMatchObject({
       failureKind: "planner_exhaustion",
     });

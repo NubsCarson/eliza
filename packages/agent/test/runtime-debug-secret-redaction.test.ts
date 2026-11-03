@@ -32,6 +32,7 @@ it("redacts sensitive keys in the runtime debug snapshot and keeps normal fields
       plainNote: "visible",
     },
     OPTIONS,
+    (text) => text,
   );
 
   const encoded = JSON.stringify(snapshot);
@@ -58,6 +59,7 @@ it("redacts Map values whose string keys are sensitive", () => {
       ]),
     },
     OPTIONS,
+    (text) => text,
   );
 
   const encoded = JSON.stringify(snapshot);

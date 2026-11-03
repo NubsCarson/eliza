@@ -8,7 +8,11 @@ import {
 } from "@elizaos/core";
 import { describe, expect, it } from "vitest";
 import { runPlannerLoop } from "../planner-loop";
-import { plannerToolCall, stageOneEvent } from "./planner-fixtures";
+import {
+  appliedReceipt,
+  plannerToolCall,
+  stageOneEvent,
+} from "./planner-fixtures";
 
 const DRAFT = "There is nothing to cancel.";
 
@@ -71,6 +75,12 @@ async function runDraftTurn(
         success: true,
         text: "Cancelled reminder: Pay the bill.",
         userFacingText: "Cancelled reminder: Pay the bill.",
+        effectReceipts: [
+          appliedReceipt("lifeops.definition.cancel", {
+            kind: "lifeops.definition",
+            id: "bill",
+          }),
+        ],
       };
     },
     evaluate: async (args) => {
@@ -94,6 +104,9 @@ function acceptDraftWithoutWork({
         decision: "FINISH",
         thought: "The reminder was cancelled.",
         messageToUser: "Cancelled the bill reminder.",
+        // The judge cites the cancel's committed receipt for its reply.
+        effectReceiptIds: ["lifeops.definition.cancel:bill"],
+        raw: { messageToUser: "Cancelled the bill reminder." },
       }
     : {
         success: true,

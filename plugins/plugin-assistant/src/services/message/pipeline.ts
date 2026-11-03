@@ -2648,15 +2648,15 @@ export async function runV5MessageRuntimeStage1(
               : "I hit a rate limit and couldn't finish that, so check what's done before sending it again."
             : unchanged
               ? "I couldn't do that, so nothing was changed."
-              : safePartial
-                ? "I couldn't finish the rest of that."
-                : // Tools already ran, so the character's line must not invite a retry.
-                  characterTemplate(
-                    args.runtime,
-                    plannerState,
-                    "replyUnavailableFailureReply",
-                  )?.trim() ||
-                  "I couldn't finish that, and part of it may already be done.";
+              : // Tools already ran, so the character's line must not invite a retry.
+                characterTemplate(
+                  args.runtime,
+                  plannerState,
+                  "replyUnavailableFailureReply",
+                )?.trim() ||
+                (safePartial
+                  ? "I couldn't finish the rest of that."
+                  : "I couldn't finish that, and part of it may already be done.");
           const text = [safePartial, notice].filter(Boolean).join("\n\n");
           endStatus = "errored";
           args.runtime.reportError("MessageService.plannerLoop", error, {

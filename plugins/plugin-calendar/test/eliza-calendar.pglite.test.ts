@@ -1188,9 +1188,22 @@ describe("built-in Eliza calendar (real PGlite)", { timeout: 30_000 }, () => {
           expect(rows.rows).toEqual([{ description: expected }]);
           expect(runJsonModel).toHaveBeenCalledTimes(1);
         } else {
+          // A refused note reference goes back to the planner to repair.
           expect(result).toMatchObject({
             success: false,
-            data: { requiresInput: true },
+            data: [
+              "unavailable",
+              "stale",
+              "foreign",
+              "missing",
+              "wrong-note",
+              "changed",
+            ].includes(mode)
+              ? {
+                  coachingFailure: true,
+                  invalidParameterNames: ["details.sourceNote"],
+                }
+              : { requiresInput: true },
           });
           expect(rows.rows).toEqual([]);
         }

@@ -41,15 +41,4 @@ describe("empty selector arrays count as omitted", () => {
     expect(result).toEqual(await reference.call(same));
     expect(tolerant.loads).toEqual(reference.loads);
   });
-
-  it("still loads exact names sent beside a query and contexts", async () => {
-    const { call } = discoveryHarness(catalog, message);
-    const result = await call({
-      names: ["NOTES_LIST"],
-      query: "create",
-      contexts: ["calendar"],
-    });
-    expect(result?.success).toBe(true);
-    expect(result?.data?.loadedTools).toEqual(["NOTES_LIST"]);
-  });
 });

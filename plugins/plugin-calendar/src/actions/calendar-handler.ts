@@ -85,7 +85,6 @@ import {
   recentConversationTextsFromState,
   resolveOptimizedPromptForRuntime,
   selectedActionConversationTexts,
-  selectedActionSources,
   unwrapUserMessageText,
   userReferenceLogView,
 } from "@elizaos/core";
@@ -4026,10 +4025,12 @@ export function buildCreateEventRequest(
 export function formatCreateEventRecentConversation(
   state: State | undefined,
 ): string {
-  const texts =
-    selectedActionConversationTexts(state) ??
-    recentConversationTextsFromState(state);
-  return texts.join("\n") || "(none)";
+  const texts = selectedActionConversationTexts(state);
+  if (texts) return texts.join("\n") || "(none)";
+  // A plain-text selection is already the source as written.
+  const selected = state?.values?.selectedActionConversation;
+  if (typeof selected === "string") return selected;
+  return recentConversationTextsFromState(state).join("\n") || "(none)";
 }
 
 /** Reuse only selected same-room originals authored by this requester.
@@ -7529,8 +7530,8 @@ export function createCalendarActionRunner(
           });
         }
         // error-policy:J1 A refused note reference is a planner argument that a
-        // fresh Notes read or its omission repairs. A missing guest email or an
-        // unresolved create authority needs the user's answer instead.
+        // fresh Notes read or its omission repairs; so is an unverified guest
+        // address. An unresolved create authority needs the user's answer.
         if (
           error instanceof ElizaError &&
           (error.code === "CALENDAR_CREATE_AUTHORITY_UNRESOLVED" ||
@@ -7550,15 +7551,8 @@ export function createCalendarActionRunner(
               actionName: "CALENDAR",
               subaction,
               error: error.code,
-              ...(error.code === "CALENDAR_CREATE_AUTHORITY_UNRESOLVED" ||
-              error.code === "CALENDAR_ATTENDEE_IDENTITY_REQUIRED"
-                ? {
-                    ...(error.code === "CALENDAR_ATTENDEE_IDENTITY_REQUIRED"
-                      ? { missing: ["guest email address"] }
-                      : {}),
-                    requiresInput: true,
-                    awaitingUserInput: true,
-                  }
+              ...(error.code === "CALENDAR_CREATE_AUTHORITY_UNRESOLVED"
+                ? { requiresInput: true, awaitingUserInput: true }
                 : {
                     coachingFailure: true,
                     ...rejectedArgumentData(error.code, error.message),

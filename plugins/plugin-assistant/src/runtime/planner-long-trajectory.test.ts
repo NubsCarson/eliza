@@ -1416,7 +1416,8 @@ describe("long progressive planner trajectories", () => {
       effectReceipts: [rejectedCommand],
     });
     expect(executed).toEqual(["invalid multiline", "corrected single line"]);
-    expect(result.finalMessage).toBe("Created and verified");
+    // The evaluator's reply stands; the rejection adds no failure notice.
+    expect(result.finalMessage).toBe("The corrected command completed.");
   });
 
   it("replans after a failed prerequisite without running its dependent queued write", async () => {

@@ -160,8 +160,9 @@ async function execute(
 
 /** The note exactly as a NOTES_GET read shows it to the model. */
 async function readView(runtime: IAgentRuntime, noteId: string) {
-  return (await execute(runtime, { name: "NOTES_GET", params: { noteId } }))
-    .promptData?.notes;
+  return (
+    await execute(runtime, "get", { name: "NOTES_GET", params: { noteId } })
+  ).promptData?.notes;
 }
 
 describe("promoted Notes execution", () => {
@@ -2416,7 +2417,7 @@ describe("literal Notes edits", () => {
         [selector]: selector === "noteId" ? note.id : note.title,
         replacementContent: "Pack lights\nBring a helmet",
       };
-      const rejected = await execute(runtime, {
+      const rejected = await execute(runtime, "update", {
         name: "NOTES_UPDATE",
         params: replacement,
       });
@@ -2427,7 +2428,7 @@ describe("literal Notes edits", () => {
       expect(rejected.promptData?.notes).toEqual(
         await readView(runtime, note.id),
       );
-      const retried = await execute(runtime, {
+      const retried = await execute(runtime, "update", {
         name: "NOTES_UPDATE",
         params: {
           ...replacement,
@@ -2666,13 +2667,17 @@ describe("structured Notes field patches", () => {
       expect(wire.data).toMatchObject({ error: "NOTES_EDIT_CONFLICT" });
       expect(wire.promptData?.notes).toEqual(await readView(runtime, note.id));
       expect(wire.promptData?.notesRevision).toBe(committed.revision);
-      const retried = await execute(runtime, {
-        name: writeName,
-        params: {
-          ...replacement,
-          expectedRevision: wire.promptData?.notesRevision,
+      const retried = await execute(
+        runtime,
+        writeName === "NOTES_PATCH" ? "patch" : "update",
+        {
+          name: writeName,
+          params: {
+            ...replacement,
+            expectedRevision: wire.promptData?.notesRevision,
+          },
         },
-      });
+      );
       expect(retried.success, JSON.stringify(retried)).toBe(true);
       expect(service.getNote(note.id).body).toBe("\nStale replacement");
     },
@@ -2969,11 +2974,11 @@ describe("field patch literal alternative", () => {
       newText: "buy more coffee filters and oat milk",
     };
     const before = service.snapshot();
-    const byNoteId = await execute(runtime, {
+    const byNoteId = await execute(runtime, "patch", {
       name: "NOTES",
       params: { action: "patch", noteId: note.id, textEdit },
     });
-    const untargeted = await execute(runtime, {
+    const untargeted = await execute(runtime, "patch", {
       name: "NOTES",
       params: { action: "patch", textEdit },
     });
@@ -2997,7 +3002,7 @@ describe("field patch literal alternative", () => {
     expect(wire.promptData?.notes).toEqual(await readView(runtime, note.id));
     expect(wire.promptData?.notesRevision).toBe(before.revision);
     const named = (wire.promptData?.notes as StickyNote[] | undefined)?.[0];
-    const retried = await execute(runtime, {
+    const retried = await execute(runtime, "patch", {
       name: "NOTES",
       params: {
         action: "patch",
@@ -3064,7 +3069,12 @@ describe("conflicting update and list arguments", () => {
         content: "buy bike lights saturday",
       });
       const before = service.snapshot();
-      const result = await execute(runtime, call(note.id));
+      const request = call(note.id);
+      const result = await execute(
+        runtime,
+        request.name === "NOTES_LIST" ? "list" : "update",
+        request,
+      );
       expect(result).toMatchObject({
         success: false,
         error: code,
