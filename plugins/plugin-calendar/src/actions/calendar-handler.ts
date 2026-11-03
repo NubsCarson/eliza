@@ -4089,8 +4089,17 @@ async function inferCreateEventDetails(
   hostDeps: CalendarActionDeps = standaloneCalendarDeps,
   nativeConstraints?: string,
 ): Promise<Record<string, unknown>> {
-  const recentConversation = formatCreateEventRecentConversation(state);
   const userSources = calendarCreateUserSources(state, message);
+  const selectedConversation = formatCreateEventRecentConversation(state);
+  // The evidence IDs below cite these originals, so show them when nothing
+  // else carried the conversation.
+  const recentConversation =
+    selectedConversation === "(none)"
+      ? userSources
+          .slice(0, -1)
+          .map(({ text }) => text)
+          .join("\n") || "(none)"
+      : selectedConversation;
   type SourceNote = { id: string; title: string; body: string };
   const notes = runtime.getService("notes") as {
     assertSourceReference?: (
@@ -7530,8 +7539,9 @@ export function createCalendarActionRunner(
           });
         }
         // error-policy:J1 A refused note reference is a planner argument that a
-        // fresh Notes read or its omission repairs; so is an unverified guest
-        // address. An unresolved create authority needs the user's answer.
+        // fresh Notes read or its omission repairs. A requested guest without
+        // an address the user wrote, or an unresolved create authority, needs
+        // the user's answer.
         if (
           error instanceof ElizaError &&
           (error.code === "CALENDAR_CREATE_AUTHORITY_UNRESOLVED" ||
@@ -7551,8 +7561,15 @@ export function createCalendarActionRunner(
               actionName: "CALENDAR",
               subaction,
               error: error.code,
-              ...(error.code === "CALENDAR_CREATE_AUTHORITY_UNRESOLVED"
-                ? { requiresInput: true, awaitingUserInput: true }
+              ...(error.code === "CALENDAR_CREATE_AUTHORITY_UNRESOLVED" ||
+              error.code === "CALENDAR_ATTENDEE_IDENTITY_REQUIRED"
+                ? {
+                    ...(error.code === "CALENDAR_ATTENDEE_IDENTITY_REQUIRED"
+                      ? { missing: ["guest email address"] }
+                      : {}),
+                    requiresInput: true,
+                    awaitingUserInput: true,
+                  }
                 : {
                     coachingFailure: true,
                     ...rejectedArgumentData(error.code, error.message),

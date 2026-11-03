@@ -637,7 +637,7 @@ describe("built-in Eliza calendar (real PGlite)", { timeout: 30_000 }, () => {
     ).toHaveLength(1);
   });
 
-  it("returns a named guest's unverified address to the planner before any calendar write", async () => {
+  it("asks for a named guest's address the user never wrote before any calendar write", async () => {
     const reported = vi.spyOn(runtime, "reportError");
     const action = createCalendarActionRunner({
       runTextModel: vi.fn(async () => null),
@@ -700,15 +700,13 @@ describe("built-in Eliza calendar (real PGlite)", { timeout: 30_000 }, () => {
       expect.any(Error),
       expect.objectContaining({ diagnosticOnly: true }),
     );
+    // A guest the user named without writing an address: ask for it.
     expect(result?.data).toMatchObject({
       error: "CALENDAR_ATTENDEE_IDENTITY_REQUIRED",
-      coachingFailure: true,
-      parameterErrors: [
-        { path: "details.attendees", message: expect.any(String) },
-      ],
-      invalidParameterNames: ["details.attendees"],
+      requiresInput: true,
+      awaitingUserInput: true,
+      missing: ["guest email address"],
     });
-    expect(result?.data?.awaitingUserInput).toBeUndefined();
     expect(result?.effectReceipts?.[0]).toMatchObject({
       outcome: "failed",
       failure: { acceptance: "rejected" },
@@ -932,13 +930,12 @@ describe("built-in Eliza calendar (real PGlite)", { timeout: 30_000 }, () => {
     expect(feed.events[0].attendees).toEqual([
       expect.objectContaining({ email: "dana@acme.com" }),
     ]);
-    // The extractor reads the selected source's text, not its identifiers
-    // and room/entity bindings.
+    // The extractor reads the selected source's text, not its room/entity
+    // bindings.
     expect(prompts).toHaveLength(1);
     expect(prompts[0]).toContain(
       "speaker identities):\nCreate a meeting with dana@acme.com.\n",
     );
-    expect(prompts[0]).not.toContain("history:request");
     expect(prompts[0]).not.toContain("00000000-0000-0000-0000-000000000103");
   });
 

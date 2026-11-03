@@ -560,7 +560,8 @@ describe("Calendar attendee original-source contract", {
         else
           expect(result.data).toMatchObject({
             error: "CALENDAR_ATTENDEE_IDENTITY_REQUIRED",
-            invalidParameterNames: ["details.attendees"],
+            requiresInput: true,
+            missing: ["guest email address"],
           });
         expect(prepare).not.toHaveBeenCalled();
         expect(commit).not.toHaveBeenCalled();
