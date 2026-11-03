@@ -970,6 +970,12 @@ export class VoiceSession implements LiveVoiceSession, VoiceSessionLike {
         }
         this.meteringAdmitted = true;
         this.turnSttMs += Math.round(VOICE_PROVIDER_ADMISSION_MINUTES * 60_000);
+        // The admission charge already pays for the first metering window.
+        // Credit the audio it covers, exactly as the pre-admission constructor
+        // path does, so the same seconds are not billed a second time.
+        this.unmeteredUplinkBytes -= Math.round(
+          VOICE_PROVIDER_ADMISSION_MINUTES * 60 * PCM16_BYTES_PER_SECOND,
+        );
         // Release the buffered frames now that we are admitted.
         const buffered = this.preAdmissionFrames.splice(0);
         for (const frame of buffered) if (!this.forwardSttFrame(frame)) break;
@@ -1973,18 +1979,32 @@ export class VoiceSession implements LiveVoiceSession, VoiceSessionLike {
     this.phrase = phrase;
     let initialReplyBuffer = "";
     let streamingReplyStarted = false;
+    // The bridge stops progress once reply text is authorized, so every cue
+    // spoken this turn precedes the first reply delta.
+    const spokenProgressCues: string[] = [];
 
     let tts: RealtimeTtsStream | null = null;
+    // Speakable phrases sent to the current context since its last audio.
+    let unvoicedPhrases: RealtimeTtsPhraseInput[] = [];
     // Cartesia requires a non-empty terminal request carrying continue:false.
     // Keep one complete phrase pending so the final word is never synthesized
     // as a detached request with different cadence or prosody.
     let pendingPhrase: string | null = null;
+    // Speech can span provider contexts (see onComplete); end it once.
+    const endPlayback = (): void => {
+      ttsPlaybackComplete = true;
+      this.send({ t: "assistant_playing", active: false, traceId });
+      this.send({ t: "speaking_end", traceId });
+    };
     const ensureTts = (): RealtimeTtsStream => {
       if (tts) return tts;
       const callbacks: RealtimeTtsStreamCallbacks = {
         onFirstAudio: () => {
           if (this.currentVoiceTurnId !== traceId) return;
           this.armAssistantPlaybackSuppression();
+          // A reply in a fresh context after a closed cue context continues
+          // the speaking phase the cue started.
+          if (modelAudioStarted) return;
           modelAudioStarted = true;
           const firstAudioAt = this.now();
           logger.info(
@@ -2037,15 +2057,26 @@ export class VoiceSession implements LiveVoiceSession, VoiceSessionLike {
         onAudioFrame: (frame) => {
           // Guard: no post-cancel / stale-turn frames ever reach the client.
           if (this.currentVoiceTurnId !== traceId) return;
+          unvoicedPhrases = [];
           this.noteAudioFrame(traceId, frame.bytes.byteLength);
           this.noteAssistantPlaybackAudio(frame.bytes.byteLength);
           this.config.downlink.sendAudio(frame.bytes);
         },
-        onComplete: () => {
+        onComplete: ({ frameCount }) => {
           if (this.currentVoiceTurnId !== traceId) return;
-          ttsPlaybackComplete = true;
-          this.send({ t: "assistant_playing", active: false, traceId });
-          this.send({ t: "speaking_end", traceId });
+          const replay = frameCount > 0 ? unvoicedPhrases : [];
+          if (!ttsReplyFinalized || replay.length > 0) {
+            // Cartesia closes a continuation context that is idle for a few
+            // seconds, e.g. after a progress cue spoken before a slow action.
+            // The reply is not over: speak it, and any phrase that raced the
+            // close, in a fresh context on the same socket.
+            unvoicedPhrases = [];
+            tts = null;
+            this.ttsStream = null;
+            for (const input of replay) sendTtsPhrase(ensureTts(), input);
+            return;
+          }
+          endPlayback();
           // Long replies and the early reply-ready path can finish playback
           // while the canonical route is still persisting its durable receipt.
           // Keep the turn alive until terminal metadata arrives so a successful
@@ -2070,6 +2101,7 @@ export class VoiceSession implements LiveVoiceSession, VoiceSessionLike {
           abort.abort();
           // Close out the failed turn so the client gets usage + returns to
           // listening, instead of the session being stuck on a dead turn.
+          if (modelAudioStarted && !ttsPlaybackComplete) endPlayback();
           this.finishTurn(traceId, "error");
         },
       };
@@ -2086,6 +2118,8 @@ export class VoiceSession implements LiveVoiceSession, VoiceSessionLike {
       firstTtsPhraseSubmittedAt ??= this.now();
       this.turnTtsChars += input.text.length;
       this.noteSonicRequest(traceId, ttsTransportReadyAt !== null);
+      // Record before sending: a provider can emit audio synchronously.
+      if (SPOKEN_TRANSCRIPT_RE.test(input.text)) unvoicedPhrases.push(input);
       stream.sendPhrase(input);
     };
     const queueStreamingPhrases = (phrases: readonly string[]): void => {
@@ -2108,7 +2142,10 @@ export class VoiceSession implements LiveVoiceSession, VoiceSessionLike {
       ttsReplyFinalized = true;
 
       if (!streamingReplyStarted) {
-        const completeShortReply = initialReplyBuffer.trim();
+        const completeShortReply = withoutRepeatedProgressCue(
+          initialReplyBuffer.trim(),
+          spokenProgressCues,
+        );
         initialReplyBuffer = "";
         if (SPOKEN_TRANSCRIPT_RE.test(completeShortReply)) {
           sendTtsPhrase(ensureTts(), {
@@ -2144,6 +2181,13 @@ export class VoiceSession implements LiveVoiceSession, VoiceSessionLike {
           continueContext: false,
         });
         pendingPhrase = null;
+      } else if (spokenProgressCues.length > 0) {
+        // Only progress was spoken: the reply repeated it or had no speech.
+        // The context already carries the cue text, so an empty continue:false
+        // request just closes it, like the Sonic adapter's finish(). If the
+        // provider already closed that context, the cue's playback is over.
+        if (tts) sendTtsPhrase(tts, { text: "", continueContext: false });
+        else endPlayback();
       }
     };
 
@@ -2229,6 +2273,7 @@ export class VoiceSession implements LiveVoiceSession, VoiceSessionLike {
             pendingPhrase = null;
           }
           sendTtsPhrase(stream, { text, continueContext: true });
+          spokenProgressCues.push(text);
           logger.info(
             {
               traceId,
@@ -2258,11 +2303,23 @@ export class VoiceSession implements LiveVoiceSession, VoiceSessionLike {
         // runtime's later terminal metadata.
         if (!streamingReplyStarted) {
           initialReplyBuffer += delta;
-          if (initialReplyBuffer.length < VOICE_TTS_STREAMING_START_CHARS) {
+          // Hold a cue's length longer so a repeated cue is complete before
+          // its sentence boundary is inspected.
+          if (
+            initialReplyBuffer.length <
+            VOICE_TTS_STREAMING_START_CHARS +
+              spokenProgressCues.reduce(
+                (length, cue) => length + cue.length + 1,
+                0,
+              )
+          ) {
             return;
           }
           streamingReplyStarted = true;
-          const buffered = initialReplyBuffer;
+          const buffered = withoutRepeatedProgressCue(
+            initialReplyBuffer,
+            spokenProgressCues,
+          );
           initialReplyBuffer = "";
           queueStreamingPhrases(phrase.push(buffered));
           return;
@@ -2411,6 +2468,8 @@ export class VoiceSession implements LiveVoiceSession, VoiceSessionLike {
       // stream fails before a terminal TTS phrase is sent. finishTurn has not
       // run yet, so ttsStream still belongs to this turn.
       this.ttsStream?.cancel("llm_error");
+      // A spoken cue opened a speaking phase the reply can no longer close.
+      if (modelAudioStarted && !ttsPlaybackComplete) endPlayback();
       this.finishTurn(traceId, "error");
       const fallbackGreeting = options.fallbackGreeting?.trim();
       if (fallbackGreeting && !modelAudioStarted) {
@@ -2702,6 +2761,47 @@ function normalizeVoiceWords(value: string): string[] {
     .replace(/[^a-z0-9' ]+/g, " ")
     .split(/\s+/)
     .filter(Boolean);
+}
+
+const SENTENCE_END_RE = /[.!?…]+["'”’)\]]*(?=\s|$)/gu;
+
+/** Compare cue and reply wording, ignoring case, punctuation and a "for you"/"now" tail. */
+function normalizeProgressCueWords(value: string): string {
+  return value
+    .toLocaleLowerCase("en-US")
+    .replace(/['’]/gu, "")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim()
+    .replace(/(?: (?:for you|now)){1,2}$/u, "");
+}
+
+/**
+ * Drop the leading reply sentences that only repeat a progress cue already
+ * spoken this turn ("Opening Calendar for you." twice), keeping any new part.
+ */
+function withoutRepeatedProgressCue(
+  reply: string,
+  spokenCues: readonly string[],
+): string {
+  if (spokenCues.length === 0) return reply;
+  const cues = new Set(spokenCues.map(normalizeProgressCueWords));
+  let remaining = reply;
+  while (remaining) {
+    let repeatedEnd = 0;
+    for (const end of [
+      ...Array.from(
+        remaining.matchAll(SENTENCE_END_RE),
+        (m) => m.index + m[0].length,
+      ),
+      remaining.length,
+    ]) {
+      const lead = normalizeProgressCueWords(remaining.slice(0, end));
+      if (lead && cues.has(lead)) repeatedEnd = end;
+    }
+    if (repeatedEnd === 0) break;
+    remaining = remaining.slice(repeatedEnd).trimStart();
+  }
+  return remaining;
 }
 
 /** Conservative residual-echo filter: never reject one- or two-word speech. */

@@ -5,8 +5,15 @@ export { AgentSurfaceProvider } from "./agent-surface/AgentSurfaceContext.js";
 export { AgentButton } from "./agent-surface/components.js";
 export { getViewRegistry } from "./agent-surface/registry.js";
 export { useAgentElement } from "./agent-surface/useAgentElement.js";
-export { completeAndroidCloudSignIn } from "./android-cloud/android-cloud-auth.js";
-export { shouldAcknowledgeAndroidCloudCallback } from "./android-cloud/android-cloud-client.js";
+export {
+  AndroidNativeCloudSignInHost,
+  AndroidNativeCloudSignInView,
+} from "./android-cloud/AndroidNativeCloudSignInView.js";
+export {
+  type AndroidNativeCloudSignInRequest,
+  type ElizaCloudEnvironment,
+  requestAndroidNativeCloudSignIn,
+} from "./android-cloud/native-cloud-sign-in.js";
 export {
   abortableResponse,
   runAbortableRequest,
@@ -77,11 +84,23 @@ export {
   isRateLimitedError,
 } from "./api/client-types-core.js";
 export {
+  admitConversationStopReceipt,
   type ConversationRoom,
+  type ConversationStopReceipt,
   type ConversationStopResult,
+  type ConversationTurnContext,
   ConversationTurnController,
+  type ConversationTurnFailure,
   type ConversationTurnObserver,
+  ConversationTurnRefusal,
+  type ConversationTurnRefusalCode,
+  type ConversationTurnRequestOptions,
   type ConversationTurnTransport,
+  findStoppedUserTurn,
+  isConversationTurnRefusal,
+  STOPPED_TURN_CLOCK_SKEW_MS,
+  type StoppedConversationTurn,
+  type StoppedUserTurn,
 } from "./api/conversation-turn-controller.js";
 export { fetchWithCsrf } from "./api/csrf-client.js";
 export type {
@@ -158,9 +177,13 @@ export { AppBackground } from "./backgrounds/AppBackground.js";
 export { BRAND_PATHS, LOGO_FILES } from "./brand/index.js";
 export { initializeCapacitorBridge } from "./bridge/capacitor-bridge.js";
 export {
+  CLOCK_SAVED_ALARM_OUTCOMES,
   type ClockAlarmStatus,
   type ClockHost,
   type ClockProposal,
+  type ClockSavedAlarmOutcome,
+  type ClockSavedAlarmReview,
+  type ClockSavedAlarms,
   type ClockStatus,
   configureClockHost,
   getClockHost,
@@ -293,6 +316,11 @@ export {
   type ElizaCloudTier,
 } from "./components/cockpit/cockpit-modes.js";
 export { DiffReviewPanel } from "./components/composites/DiffReviewPanel.js";
+export {
+  type DeferredDeletionIdentity,
+  DeferredDeletionNotice,
+  type DeferredDeletionNoticeProps,
+} from "./components/composites/deferred-deletion-notice.js";
 export { PageLoadingState } from "./components/composites/page-panel/content-state.js";
 export { PagePanel } from "./components/composites/page-panel/index.js";
 export { CustomActionEditor } from "./components/custom-actions/CustomActionEditor.js";
@@ -308,13 +336,30 @@ export {
 } from "./components/pages/WalletSectionNav.js";
 export { PermissionPrimingOverlay } from "./components/permissions/PermissionPrimingOverlay.js";
 export { PermissionRecoveryCallout } from "./components/permissions/PermissionRecoveryCallout.js";
+export {
+  PERMISSION_WALKTHROUGH_MEMORY_KEY,
+  PERMISSION_WALKTHROUGH_REOPEN_EVENT,
+  primingWalkthroughMemory,
+} from "./components/permissions/permission-priming.js";
+export * from "./components/permissions/permission-walkthrough.js";
 export { ShellModalityProvider } from "./components/ShellModalityProvider.js";
 export { ShellRoleProvider } from "./components/ShellRoleProvider.js";
+export {
+  CloudSubscriptionSummary,
+  type CloudSubscriptionSummaryOptions,
+  type CloudSubscriptionSummaryProps,
+  type ObservedServiceLimit,
+  useCloudSubscriptionSummary,
+} from "./components/settings/cloud-subscription-summary.js";
 export {
   SettingsGroup,
   SettingsRow,
   SettingsStack,
 } from "./components/settings/settings-layout.js";
+export {
+  excludeSettingsSections,
+  settingsSectionExcluded,
+} from "./components/settings/settings-section-registry.js";
 export { ActionListRow } from "./components/shared/ActionListRow.js";
 export { AppPageSidebar } from "./components/shared/AppPageSidebar.js";
 export { ConfirmDeleteControl } from "./components/shared/confirm-delete-control.js";
@@ -329,6 +374,13 @@ export { ChatSurface } from "./components/shell/ChatSurface.js";
 export { CloudSignInRecoveryView } from "./components/shell/CloudSignInRecoveryView.js";
 export { ConnectionLostOverlay } from "./components/shell/ConnectionLostOverlay.js";
 export { DynamicPluginFallback } from "./components/shell/DynamicPluginFallback.js";
+export {
+  type DockClearance,
+  type DockClearanceOptions,
+  installDockClearance,
+  measureDockClearance,
+  visibleDocks,
+} from "./components/shell/dock-clearance.js";
 export { HomeLauncherSurface } from "./components/shell/HomeLauncherSurface.js";
 export { HomePill } from "./components/shell/HomePill.js";
 export {
@@ -342,6 +394,15 @@ export {
   NotificationsShellBoot,
 } from "./components/shell/notifications-boot.js";
 export { PairingView } from "./components/shell/PairingView.js";
+export {
+  DEFAULT_SURFACE_LAYOUT,
+  keyboardFreeHeight,
+  raisesSoftKeyboard,
+  type SurfaceLayout,
+  type SurfaceLayoutPolicy,
+  sameSurfaceLayout,
+  surfaceLayout,
+} from "./components/shell/responsive-layout.js";
 export { useShellControllerContext } from "./components/shell/ShellControllerContext.hooks.js";
 export { ShellControllerProvider } from "./components/shell/ShellControllerContext.js";
 export { ShellOverlays } from "./components/shell/ShellOverlays.js";
@@ -1125,6 +1186,36 @@ export {
   setDesktopLauncherEntries,
 } from "./state/desktop-tray-launcher.js";
 export {
+  browserDocumentDraftSlot,
+  compareExchangeDraftStore,
+  DURABLE_DRAFT_TEXT_LIMIT,
+  type DurableDraft,
+  DurableDraftConflict,
+  type DurableDraftDocument,
+  DurableDraftInvalid,
+  type DurableDraftOptions,
+  type DurableDraftRawCapture,
+  type DurableDraftRawSlot,
+  type DurableDraftStore,
+  type DurableDraftStoreOptions,
+  DurableDraftTooLarge,
+  type DurableDraftWriteOptions,
+  emptyDurableDraft,
+  isSendingDurableDraft,
+  rawSlotDraftRecovery,
+  readDurableDraft,
+  replaceDurableDraft,
+  transactionalDraftStore,
+} from "./state/durable-draft.js";
+export {
+  DEFAULT_DURABLE_DRAFT_MESSAGES,
+  DurableDraftController,
+  type DurableDraftMessages,
+  type DurableDraftRestore,
+  type DurableDraftSendOutcome,
+  type DurableDraftState,
+} from "./state/durable-draft-controller.js";
+export {
   detectExistingFirstRunConnection,
   type ExistingFirstRunProbeResult,
 } from "./state/first-run-bootstrap.js";
@@ -1451,6 +1542,7 @@ export {
 } from "./voice/voice-activity.js";
 export {
   createVoiceCapture,
+  LocalSpeechUnavailableError,
   type VoiceCaptureFactoryOptions,
   type VoiceCaptureHandle,
 } from "./voice/voice-capture-factory.js";

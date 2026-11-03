@@ -47,6 +47,61 @@ export interface FlashlightStatus {
   enabled: boolean;
 }
 
+/**
+ * System switch, network and power facts Android reported to an ordinary app. A key Android did
+ * not answer is absent, which means unknown, never off. These are read-only: settings surfaces
+ * show them and hand off to the matching Android page.
+ */
+export interface SystemFacts {
+  wifiEnabled?: boolean;
+  bluetoothEnabled?: boolean;
+  airplaneMode?: boolean;
+  locationEnabled?: boolean;
+  mobileDataEnabled?: boolean;
+  interruptionFilter?: "all" | "priority" | "alarms" | "none";
+  adaptiveBrightness?: boolean;
+  /** An active Wi-Fi transport proves Wi-Fi is on; no active transport never proves it is off. */
+  wifiActive?: boolean;
+  cellularActive?: boolean;
+  internetValidated?: boolean;
+  batteryPercent?: number;
+  charging?: boolean;
+  powerSave?: boolean;
+}
+
+/** Allowlisted Android settings pages (`SystemSettingsPages.PAGES`). */
+export type SystemSettingsPage =
+  | "accounts"
+  | "wifi"
+  | "bluetooth"
+  | "mobile"
+  | "airplane"
+  | "location"
+  | "display"
+  | "sound"
+  | "battery"
+  | "about"
+  | "developer"
+  | "notifications"
+  | "privacy"
+  | "default-apps"
+  | "dnd";
+
+/** `specific` is false when only a broader fallback page opened. Nothing was changed. */
+export interface SystemSettingsPageResult {
+  status: "opened";
+  page: SystemSettingsPage;
+  specific: boolean;
+}
+
+/** `opened` means Android accepted the request, not that the shade is on screen. */
+export type NotificationShadeOutcome =
+  | "opened"
+  | "standalone"
+  | "permission-missing"
+  | "unsupported"
+  | "not-in-front";
+
 /** Android profile kind of a launcher entry outside the current user. */
 export type LauncherProfile = "work" | "private" | "clone" | "other";
 
@@ -72,7 +127,9 @@ export type LauncherRefusalCode =
   | "disabled"
   | "no-launcher"
   | "profile-locked"
-  | "profile-unavailable";
+  | "profile-unavailable"
+  /** Android refused the read or the start itself (removed mid-launch, no Activity, security). */
+  | "failed";
 
 /** The list may have changed; re-read it. `packageName` is absent for a profile or batch change. */
 export interface LauncherAppsChange {
@@ -98,6 +155,26 @@ export interface DefaultAppStatus {
   packageName?: string;
   label?: string;
   icon?: string;
+}
+
+/**
+ * How the host was built. `launcher` is true for a build that declares a HOME
+ * activity (the launcher distribution); hosts may override the native hook.
+ */
+export interface SystemBuildInfo {
+  launcher: boolean;
+  version: string;
+}
+
+/** How the current Activity was opened. `assistant` is true only for the assist entry. */
+export interface SystemLaunchInfo {
+  assistant: boolean;
+}
+
+/** Device locale (BCP 47) and Android's 24-hour clock setting. */
+export interface SystemLocaleInfo {
+  locale: string;
+  hour24: boolean;
 }
 
 /**
@@ -196,4 +273,15 @@ export interface SystemPlugin {
   openWriteSettings(): Promise<void>;
   openDisplaySettings(): Promise<void>;
   openSoundSettings(): Promise<void>;
+  getSystemFacts(): Promise<SystemFacts>;
+  openSettingsPage(options: {
+    page: SystemSettingsPage;
+  }): Promise<SystemSettingsPageResult>;
+  openNotificationShade(): Promise<{ status: NotificationShadeOutcome }>;
+  /** Build facts of the host (launcher distribution and version). Reads only. */
+  getBuildInfo(): Promise<SystemBuildInfo>;
+  /** Whether this Activity was opened from the assistant entry (ACTION_ASSIST). Reads only. */
+  getLaunchInfo(): Promise<SystemLaunchInfo>;
+  /** Device locale and 24-hour clock preference. Reads only. */
+  getLocaleInfo(): Promise<SystemLocaleInfo>;
 }

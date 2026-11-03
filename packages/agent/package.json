@@ -1,6 +1,6 @@
 {
   "name": "@elizaos/agent",
-  "version": "2.0.3-beta.7",
+  "version": "2.0.12-beta.0",
   "description": "Standalone elizaOS-based agent and backend server package.",
   "type": "module",
   "license": "MIT",
@@ -237,6 +237,12 @@
       "types": "./dist/services/sqlite-message-interaction-session-store.d.ts",
       "import": "./dist/services/sqlite-message-interaction-session-store.js",
       "default": "./dist/services/sqlite-message-interaction-session-store.js"
+    },
+    "./actions/views": {
+      "eliza-source": "./src/actions/views.ts",
+      "types": "./dist/actions/views.d.ts",
+      "import": "./dist/actions/views.js",
+      "default": "./dist/actions/views.js"
     }
   },
   "publishConfig": {

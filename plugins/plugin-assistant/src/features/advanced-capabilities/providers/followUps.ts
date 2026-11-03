@@ -21,7 +21,9 @@ export const followUpsProvider: Provider = {
   contextGate: { anyOf: ["general"] },
   cacheStable: false,
   cacheScope: "turn",
-  roleGate: { minRole: "USER" },
+  // Every contact follow-up with its reason: the same ADMIN floor as the
+  // `contacts` context and the CONTACT action.
+  roleGate: { minRole: "ADMIN" },
   get: async (
     runtime: IAgentRuntime,
     _message: Memory,
@@ -42,9 +44,10 @@ export const followUpsProvider: Provider = {
         7,
         true,
       );
+      // Nothing scheduled is nothing to report; the count stays in values.
       if (upcomingFollowUps.length === 0) {
         return {
-          text: "No upcoming follow-ups scheduled.",
+          text: "",
           values: { followUpCount: 0 },
           data: {},
         };

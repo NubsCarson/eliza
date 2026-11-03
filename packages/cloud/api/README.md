@@ -17,6 +17,22 @@ Worker and accounting hosts. Enroll an organization through the internal
 All policy writers must use the managed mutation service; the database rejects
 an unfenced change for an enrolled organization.
 
+Migration 0553 also rejects an unfenced policy write in a repeatable-read or
+serializable transaction with SQLSTATE `40001`. Restart that whole transaction
+at `READ COMMITTED`, or obtain a valid managed mutation permit in the same
+transaction for an organization-specific write. User standing and identity
+changes always need `READ COMMITTED`: an older snapshot can hide a newly issued
+key and its organization, even when every visible organization has a permit.
+An older snapshot can also hide first enrollment after an advisory lock;
+locking a missing authority row cannot make that snapshot current. PostgreSQL
+treats `READ UNCOMMITTED` as `READ COMMITTED`, so the guard accepts it too.
+Key association writes take shared user locks; standing and identity writes
+hold the same locks exclusively while discovering affected organizations.
+Canonical helpers acquire user locks before organization locks. Direct SQL
+that takes these locks in another order can be retried after a deadlock; it
+cannot skip the policy fence. Enroll a deployment only after its key and user
+policy writers use the managed mutation helpers.
+
 Bounded, direct Cerebras chat requests use the delegated path. The refill amount
 is a target, not a request limit: a larger request can claim the full available
 balance. Other operations retain primary admission and can reclaim idle funds.
@@ -57,12 +73,12 @@ This does not replace rate limits, gateway queues, or other Redis state.
 
 These additional private stores also default to `redis`:
 
-| State | Protected release variable |
-| --- | --- |
-| Monthly download quotas | `CLOUD_HF_EGRESS_BACKEND` |
-| Daily voice quotas | `CLOUD_VOICE_USAGE_BACKEND` |
-| Fixed and sliding rate limits | `CLOUD_RATE_STATE_BACKEND` |
-| A2A tasks and organization index | `CLOUD_A2A_STATE_BACKEND` |
+| State                            | Protected release variable  |
+| -------------------------------- | --------------------------- |
+| Monthly download quotas          | `CLOUD_HF_EGRESS_BACKEND`   |
+| Daily voice quotas               | `CLOUD_VOICE_USAGE_BACKEND` |
+| Fixed and sliding rate limits    | `CLOUD_RATE_STATE_BACKEND`  |
+| A2A tasks and organization index | `CLOUD_A2A_STATE_BACKEND`   |
 
 Stop source writers and transfer complete state with original expiry before
 selecting `cloudflare`. Imports reject conflicts and close permanently once
@@ -73,6 +89,50 @@ retry them. Missing selected bindings fail closed. Other Redis domains remain
 separate migration work.
 
 ## Development
+
+Speech-only clients can use `/api/v1/voice/speech/consent`, `/session`, `/ws`,
+and `/session/:sessionId/revoke` under that prefix. Enable only after qualifying
+`VOICE_SPEECH_RELAY_ENABLED=true` and the `SPEECH_RELAY_SESSIONS` binding. This
+does not move an agent, its model calls, tools, or history to Cloud. The scoped,
+single-use capability expires 60 seconds after mint. Clients must close/revoke
+it when the account changes and renew it explicitly after expiry. An internal
+WebSocket subscribes to the existing organization revocation authority. API-key,
+account, membership, session, and organization revocations close matching speech
+sessions. Losing that internal socket also stops speech; no polling is required.
+The speech flag enables these existing lifecycle writes without changing the
+general inference authorization or snapshot-admission flags.
+
+One Durable Object owns each session. It admits the server-enforced budget at
+bootstrap: 60 seconds of 16 kHz mono PCM16 input and 4096 TTS characters. Audio
+frames and TTS phrases do not query the database or repeat account/credit
+admission. The canonical inference service uses monthly subscription allowance first for
+subscribers; internal provider-cost reservation does not require prepaid user
+credits. Existing durable inference leases retain uncertain provider costs
+after interruption or a crash. Both STT and TTS reservations are marked dispatched
+at bootstrap before any provider opens. A crash can therefore retain the full
+reservation, including unused TTS. A live close, including barge-in, settles
+TTS against the server-counted submitted characters; STT requires its matching
+provider drain receipt.
+`CARTESIA_STT_USD_PER_CREDIT` supplies the account
+rate; streaming Ink-2 costs three credits per input second and Sonic one credit
+per character. Bootstrap and final accounting can access the primary store.
+Other inference and legacy batch speech routes retain their own admission paths.
+Staging uses an explicit `CARTESIA_STT_USD_PER_CREDIT=0.000065` estimate: the highest
+published self-serve overage rate ($65 per million provider credits) in the
+[pricing page](https://www.cartesia.ai/pricing) and
+[pricing documentation](https://docs.cartesia.ai/pricing), checked 2026-11-01.
+This is an estimate for staging validation, not an assertion about a private
+invoice. Production retains its existing configured account rate.
+
+The speech-only Ink profile uses responsive thresholds and a 1280 ms final-turn
+timeout. `VOICE_SPEECH_END_TIMEOUT_MS` can select an integer clamped to 640–5000
+ms. Eager-end remains a distinct event; it is never promoted to a final transcript.
+The streaming route bypasses the legacy SQL audio cache and does not replay
+cached PCM. Its cache stores positive moderation verdicts, not synthesized
+audio. Positive text moderation receipts use a 60-second, exact-input cache bound to
+the tenant, model, policy revision and moderation credential. Skipped, warned,
+degraded, or failed checks never enter that cache. Change
+`CONTENT_SAFETY_POLICY_REVISION` when deployment policy changes.
 
 Install dependencies with `bun install` at the repository root. Run from that root:
 
@@ -99,22 +159,29 @@ does not register or enable that legacy client.
 Auth has separate configuration boundaries. A Cloud exchange callback is not
 necessarily the browser callback used by Google:
 
-| Channel | Server-owned configuration | Consumer responsibility |
-| --- | --- | --- |
-| Cloud credential exchange | `ELIZA_MOBILE_APP_AUTH_CLIENTS_JSON` and an approved `apps` row | Client ID, environment and exact exchange callback |
-| Google sign-in | Steward tenant/app redirect registration and `STEWARD_OAUTH_APP_ERROR_REDIRECTS` | PKCE, state, optional Steward `authClientId`, browser return handling |
-| Gmail connector consent | `APP_OAUTH_RETURN_URLS` | App nonce and authenticated connection readback |
-| Android verified links | `ELIZA_ANDROID_ASSET_LINKS_JSON` | Package, signing certificate and manifest URL filters |
-| Hosted fallback | Pages `ELIZA_NATIVE_AUTH_CALLBACKS_JSON` | Public callback URL, package and display name |
+| Channel                   | Server-owned configuration                                                       | Consumer responsibility                                               |
+| ------------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| Cloud credential exchange | `ELIZA_MOBILE_APP_AUTH_CLIENTS_JSON` and an approved `apps` row                  | Client ID, environment and exact exchange callback                    |
+| Google sign-in            | Steward tenant/app redirect registration and `STEWARD_OAUTH_APP_ERROR_REDIRECTS` | PKCE, state, optional Steward `authClientId`, browser return handling |
+| Gmail connector consent   | `APP_OAUTH_RETURN_URLS`                                                          | App nonce and authenticated connection readback                       |
+| Android verified links    | `ELIZA_ANDROID_ASSET_LINKS_JSON`                                                 | Package, signing certificate and manifest URL filters                 |
+| Hosted fallback           | Pages `ELIZA_NATIVE_AUTH_CALLBACKS_JSON`                                         | Public callback URL, package and display name                         |
 
 Request parameters can select these registrations; they cannot register a new
 callback. App IDs in Cloud and client IDs in Steward belong to different stores
 and must not be assumed interchangeable. No product repository is imported by
 these shared mechanisms.
 
-Before enabling a client, provision its own active, approved app with an active
-owner/organization, an exact allowed callback, and no live generated application
-API key. Use separate registrations in staging and production. Validate the public
+New platform clients use a dedicated, memberless publisher organization and an
+active, approved app with an exact allowed callback and no live generated app
+API key. The protected registration workflow authorizes provisioning; a login
+user does not own the publisher. Database guards prevent user membership and
+personal-account deletion from disabling or deleting that publisher. Existing
+registration-only apps can be moved with the workflow's reviewed publisher
+isolation operation while preserving their app UUID and customer grants. A
+historical creator is only optional audit metadata. Each customer's consent and
+credential remain bound to that customer's user and organization. Use separate
+registrations in staging and production. Validate the public
 `/api/v1/app-auth/mobile/config` response for that client/environment/return URL
 before shipping. The admin preflight allows an `app_url` homepage path on the
 registered HTTPS origin, while `allowed_origins` must contain the sole exact
@@ -138,7 +205,9 @@ Set `ELIZA_MOBILE_APP_AUTH_TARGET_CLIENT_ID` to select the same client for the
 standalone verifier. With the protected environment variables present, run
 `node packages/scripts/cloud/admin/verify-mobile-app-auth-registration.ts
 --skip-database --verify-live` to check its public metadata without a database read.
-Omitting the selector keeps the primary-client release check.
+Omitting the selector checks the primary client. Release gates use `--all-clients`
+to check the primary client and every enabled additional client, both in the
+database before deployment and through public metadata after deployment.
 
 ### App-owned managed Google returns
 
@@ -222,7 +291,13 @@ in the protected Pages production/preview environment before deploying this chan
 This is a separate Pages binding, not an API Worker secret. It is a JSON array:
 
 ```json
-[{"redirectUri":"https://eliza.app/example/return","androidPackage":"org.example.reader","appName":"Example Reader"}]
+[
+  {
+    "redirectUri": "https://eliza.app/example/return",
+    "androidPackage": "org.example.reader",
+    "appName": "Example Reader"
+  }
+]
 ```
 
 Entries contain only public routing and display data, never app UUIDs or secrets.
@@ -324,6 +399,12 @@ the current and next two monthly periods funded; missed months do not accumulate
   off while unset. The numbers are not selected yet; `placeholder` enables
   unselected test values only. Latency benchmark:
   `bun --conditions=eliza-source packages/cloud/scripts/plan-request-limit-latency.ts`.
+  Against a deployment, `node packages/cloud/scripts/plan-admission-deployed-latency.ts
+  --config <file.json> --confirm-real-requests` reports client and Server-Timing
+  p50/p95 on the existing completion and geocode routes for accounts a person
+  prepares (normal, cache-miss, exhausted, expired, billing outage), minus an
+  unauthenticated baseline. The config names each key's environment variable;
+  normal-condition requests are real and billed or counted.
 
 Scripts (same `DATABASE_URL` and pepper as the target environment; apply
 migrations through `0547_subscription_grant_calendar_terms` first):
@@ -468,19 +549,30 @@ Success bodies name the provider and carry its attribution. Failures are typed:
 | provider_unavailable` (with `Retry-After`), `502 provider_invalid_response`.
 Cloud never returns guessed places or routes. Navigation and GPS stay on the device.
 
-The provider is OpenStreetMap data on a self-hosted Nominatim (search, geocode,
-reverse, details) and GraphHopper (routes, profiles `car`, `foot`, `bike`). Ops
-must provision, for each environment:
+The provider is chosen by settings (`shared/src/lib/services/maps/provider-registry.ts`).
+The default, `ELIZA_MAPS_PROVIDER=osm`, is OpenStreetMap data on an operator
+Nominatim-compatible geocoder (search, geocode, reverse, details) and a
+GraphHopper router (routes, profiles `car`, `foot`, `bike`); set
+`ELIZA_MAPS_ROUTER=valhalla` for a Valhalla router. Ops must provision, for
+each environment:
 
 - `ELIZA_MAPS_GEOCODER_URL`: HTTPS Nominatim 4.3 or later loaded with the region
-  extracts.
-- `ELIZA_MAPS_ROUTER_URL`: HTTPS GraphHopper with the same extracts and the
-  `car`, `foot` and `bike` profiles; optional `ELIZA_MAPS_ROUTER_API_KEY`.
+  extracts; optional `ELIZA_MAPS_GEOCODER_API_KEY`.
+- `ELIZA_MAPS_ROUTER_URL`: HTTPS GraphHopper (or Valhalla) with the same extracts;
+  optional `ELIZA_MAPS_ROUTER_API_KEY` and `ELIZA_MAPS_ROUTER_PROFILES`
+  (`{"drive":"car","walk":"foot","bicycle":"bike"}` by default).
   Set `ELIZA_MAPS_ROUTE_ALTERNATIVES=false` if the deployment cannot compute
   alternative routes.
 - `ELIZA_MAPS_COVERAGE_JSON`: the regions both services cover, as
   `[{"id","name","bounds":[west,south,east,north]}]`.
 - `ELIZA_MAPS_DATASET_REVISION`: the extract date or version that is served.
+- Optional `ELIZA_MAPS_OPERATOR`, `ELIZA_MAPS_ATTRIBUTION` and
+  `ELIZA_MAPS_PROVIDER_ID`.
+
+`capabilities` also reports `sources` and a location `disclosure`: the services
+that receive a request's text and coordinates and their operator. Cloud records
+only the operation and result code. A self-hostable reference stack with TLS,
+an access key and request logging disabled is in `infra/cloud/maps`.
 
 Ops also own the update schedule (dataset freshness), monitoring, capacity and
 ODbL obligations. Transit, traffic and map tiles are not served.

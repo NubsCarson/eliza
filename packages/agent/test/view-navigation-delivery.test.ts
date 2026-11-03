@@ -58,7 +58,11 @@ import { calendarReadBindingEvaluator } from "../../../plugins/plugin-calendar/s
 import { notesPlugin } from "../../../plugins/plugin-notes/src/plugin.ts";
 import { briefAction } from "../../../plugins/plugin-personal-assistant/src/actions/brief.ts";
 import { createTrackedWorkRecapDirectRoutingRule } from "../../../plugins/plugin-personal-assistant/src/lifeops/briefing/direct-routing.ts";
-import { viewsAction } from "../src/actions/views.ts";
+import {
+  createViewsAction,
+  type ViewNavigationDelivery,
+  viewsAction,
+} from "../src/actions/views.ts";
 import { summarizeRuntimeActionResults } from "../src/api/chat-routes.ts";
 import { enrichChatUiViewMetadata } from "../src/api/chat-view-metadata.ts";
 import { registerInProcessApi } from "../src/api/in-process-api.ts";
@@ -266,6 +270,85 @@ async function show(runtime: IAgentRuntime, view: string, input = message) {
   });
 }
 describe("host view navigation", () => {
+  it("uses an injected preparation-only host with the same registry and exact receipt checks", async () => {
+    const host = await fixture();
+    const prepared: ViewNavigationDelivery[] = [];
+    const action = createViewsAction(async (input) => {
+      prepared.push(input);
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          status: "prepared",
+          viewId: input.view.id,
+          completedActionHandoffId: input.handoffId,
+          navigationBinding: {
+            requestId: input.handoffId,
+            clientId: input.clientId,
+            viewId: input.view.id,
+            viewType: "gui",
+            installationId: input.view.installationId,
+          },
+        },
+      };
+    });
+    const source = {
+      ...message,
+      content: {
+        ...message.content,
+        metadata: {
+          viewClientId: "55555555-5555-4555-8555-555555555555",
+          viewDelivery: "completed-action",
+        },
+      },
+    };
+    const result = await action.handler?.(host.runtime, source, undefined, {
+      parameters: { action: "show", view: "Notes" },
+    });
+    expect(result?.success).toBe(true);
+    expect(result?.values).toMatchObject({
+      viewId: "notes",
+      navigationPrepared: true,
+      completedActionDelivered: false,
+    });
+    expect(prepared).toHaveLength(1);
+    expect(prepared[0].view).toBe(getView(host.runtime, "notes"));
+    expect(prepared[0].isAuthorized()).toBe(true);
+    expect(host.requests()).toBe(0);
+    expect(host.frames).toEqual([]);
+    const invalid = createViewsAction(async (input) => ({
+      status: 200,
+      body: {
+        ok: true,
+        status: "prepared",
+        viewId: input.view.id,
+        completedActionHandoffId: input.handoffId,
+        navigationBinding: {
+          ...(result?.values?.navigationBinding as Record<string, unknown>),
+          clientId: "foreign",
+        },
+      },
+    }));
+    expect(
+      (
+        await invalid.handler?.(host.runtime, source, undefined, {
+          parameters: { action: "show", view: "notes" },
+        })
+      )?.success,
+    ).toBe(false);
+    await action.handler?.(
+      host.runtime,
+      { ...source, content: { text: "Open Notes" } },
+      undefined,
+      {
+        parameters: { action: "show", view: "notes" },
+      },
+    );
+    await action.handler?.(host.runtime, source, undefined, {
+      parameters: { action: "show", view: "missing" },
+    });
+    expect(prepared).toHaveLength(1);
+  });
   it("keeps evaluator target-selection instructions within the registered navigation contract", async () => {
     expect(
       viewsAction.parameters?.find((parameter) => parameter.name === "action")
@@ -1711,6 +1794,158 @@ describe("model-selected host navigation", () => {
     },
   );
   it.each([
+    // Recorded Stage 1 frames, live direct stage 2026-10-31: each chose direct
+    // navigation, and each spoken one still ran the planner and evaluator
+    // because the route added no VIEWS candidate. A lone "simple" label with
+    // pending work is planned as "general" before the evaluators run.
+    {
+      id: "tj-41061eccc66d0e",
+      text: "Can you open the calendar?",
+      contexts: ["general"],
+      intent: "open the Calendar view",
+      viewId: "calendar",
+      reply: "Opening the calendar for you now.",
+    },
+    {
+      id: "tj-41f9d4af5a0266",
+      text: "Okay, go home.",
+      contexts: ["simple"],
+      intent: "go to Home view",
+      viewId: "chat",
+      reply: "Headed home for you now.",
+    },
+    {
+      id: "tj-6efbf84c684459",
+      text: "It's okay. Can you go home?",
+      contexts: ["simple"],
+      intent: "navigate to Home",
+      viewId: "chat",
+      reply: "Yeah, heading home.",
+    },
+    {
+      id: "synthetic show-me",
+      text: "show me notes",
+      contexts: ["simple"],
+      intent: "Open the Notes view",
+      viewId: "notes",
+      reply: "Notes.",
+    },
+    {
+      id: "tj-6f340dcc920aad",
+      text: "Can you open notes without saying it?",
+      contexts: ["general"],
+      intent: "open Notes",
+      viewId: "notes",
+      reply: "Yeah.",
+      planned: true,
+    },
+  ])(
+    "replays the spoken $id frame through the canonical pipeline",
+    async ({ text, contexts, intent, viewId, reply, planned = false }) => {
+      const f = await fixture();
+      const input = clientMessage();
+      input.content.channelType = "VOICE_DM";
+      input.content.text = text;
+      input.content.metadata = {
+        viewClientId: "origin-client",
+        uiView: viewId === "chat" ? "notes" : "chat",
+      };
+      const fields = new ResponseHandlerFieldRegistry();
+      for (const field of [
+        ...BUILTIN_RESPONSE_HANDLER_FIELD_EVALUATORS,
+        viewNavigationField,
+      ])
+        fields.register(field);
+      const state = { values: {}, data: { providers: {} }, text: "" };
+      const modelTypes: string[] = [];
+      const useModel = vi.fn(async (type: string) => {
+        modelTypes.push(type);
+        if (type !== ModelType.RESPONSE_HANDLER)
+          throw new Error(`Unexpected ${type} call`);
+        return {
+          text: "",
+          toolCalls: [
+            {
+              name: "HANDLE_RESPONSE",
+              arguments: {
+                shouldRespond: "RESPOND",
+                contexts,
+                contextRequests: [],
+                intents: [intent],
+                replyText: reply,
+                replyEffectStatus: "pending",
+                facts: [],
+                relationships: [],
+                topics: [],
+                addressedTo: [],
+                emotion: "none",
+                visualContinuation: {
+                  disposition: "direct",
+                  viewId,
+                  reason: "Recorded live frame",
+                },
+              },
+            },
+          ],
+          finishReason: "tool-calls",
+        };
+      });
+      Object.assign(
+        f.runtime,
+        createMockRuntime({
+          ...f.runtime,
+          character: { name: "Agent", bio: [] },
+          contexts: new ContextRegistry([
+            { id: "general", description: "General tasks" },
+            { id: "simple", description: "Simple replies" },
+          ]),
+          responseHandlerFieldRegistry: fields,
+          responseHandlerFieldEvaluators: [...fields.list()],
+          responseHandlerEvaluators: [viewNavigationEvaluator],
+          providers: [],
+          evaluators: [],
+          runActionsByMode: async () => [],
+          getModelRegistrations: () => [],
+          useModel: useModel as unknown as IAgentRuntime["useModel"],
+          composeState: async () => state,
+        }),
+      );
+      f.runtime.actions = [...promoteSubactionsToActions(viewsAction)];
+      registerViewNavigationRoutingRule(f.runtime);
+      const run = runWithStreamingContext(
+        { messageId: String(input.id), onStreamChunk: () => {} },
+        () =>
+          runV5MessageRuntimeStage1({
+            runtime: f.runtime,
+            state,
+            message: input,
+            responseId: "55555555-5555-4555-8555-555555555555" as UUID,
+          }),
+      );
+      if (planned) {
+        await expect(run).rejects.toThrow(
+          `Unexpected ${ModelType.ACTION_PLANNER} call`,
+        );
+        expect(f.frames).toEqual([]);
+        return;
+      }
+      expect(await run).toMatchObject({
+        kind: "planned_reply",
+        result: { responseContent: { text: reply } },
+      });
+      expect(modelTypes).toEqual([ModelType.RESPONSE_HANDLER]);
+      expect(f.frames).toEqual([
+        {
+          client: "origin-client",
+          frame: expect.objectContaining({
+            type: "shell:navigate:view",
+            viewId,
+          }),
+        },
+      ]);
+    },
+  );
+  it.each([
     {
       name: "forbidden navigation with an unsupported confirmation",
       disposition: "forbidden",
@@ -2107,12 +2342,19 @@ describe("inferred visual scope invalidation", () => {
     await post("/api/views/notes/navigate", { source: "user" });
     await post("/api/views/notes/elements", {
       installationId: getView(runtime, "notes")?.installationId,
+      // A source is deferred only when its body is longer than the notice.
       elements: [
         {
           id: "lifetime-control",
           role: "textbox",
           label: "Source control",
           value: "HTTP-published Ω value",
+        },
+        {
+          id: "agenda-summary",
+          role: "status",
+          label: "Agenda summary for the selected day",
+          value: "No events",
         },
       ],
     });
@@ -2156,12 +2398,19 @@ describe("inferred visual scope invalidation", () => {
       const installationId = getView(x.f.runtime, "notes")?.installationId;
       await post("elements", {
         installationId,
+        // A source is deferred only when its body is longer than the notice.
         elements: [
           {
             id: "literal-control",
             role: "textbox",
             label: "Exact Ω label",
             value: "  original  value  ",
+          },
+          {
+            id: "agenda-summary",
+            role: "status",
+            label: "Agenda summary for the selected day",
+            value: "No events",
           },
         ],
       });

@@ -1,5 +1,11 @@
-import type { CalendarFields } from "@elizaos/plugin-assistant/device-calendar-contract";
+import { parseClientTurnObservation } from "@elizaos/contracts/client-turn-observation";
 import {
+  type CalendarFields,
+  type CalendarWindow,
+  calendarWindow,
+} from "@elizaos/plugin-assistant/device-calendar-contract";
+import {
+  DEFAULT_TIMED_CALENDAR_EVENT_DURATION_MINUTES,
   normalizeCalendarDateTimeInTimeZone,
   resolveCalendarEventRange,
 } from "../internal/calendar-normalize.js";
@@ -12,6 +18,12 @@ import {
   STATED_CLOCK_MENTION_SOURCE,
   WEEKDAY_NAME_PATTERN,
 } from "../internal/request-time.js";
+import {
+  calendarCreateAuthorityProperties,
+  calendarCreateUserSources,
+  validateCalendarCreateAuthority,
+} from "./create-event-authority.js";
+import { timeCalendarUpdate } from "./update-timing.js";
 
 export type {
   StatedClockTime,
@@ -40,6 +52,7 @@ import { isManagedCalendarGrant } from "../mutations/managed-gate.js";
 
 import { createHash } from "node:crypto";
 import type {
+  CalendarNoteSourceReference,
   CreateLifeOpsCalendarEventAttendee,
   CreateLifeOpsCalendarEventRequest,
   GetLifeOpsCalendarFeedRequest,
@@ -49,7 +62,10 @@ import type {
   LifeOpsCalendarSummary,
   LifeOpsNextCalendarEventContext,
 } from "@elizaos/contracts";
-import { resolveCalendarTimeZone as resolveOwnerCalendarTimeZone } from "@elizaos/contracts";
+import {
+  readClientTurnObservation,
+  resolveCalendarTimeZone as resolveOwnerCalendarTimeZone,
+} from "@elizaos/contracts";
 import type {
   Action,
   ActionExample,
@@ -64,6 +80,7 @@ import type {
 import {
   describeUserReference,
   ElizaError,
+  extractUserText,
   normalizeEffectReceipt,
   recentConversationTextsFromState,
   resolveOptimizedPromptForRuntime,
@@ -1936,15 +1953,10 @@ export function resolveCalendarMutationCandidates(args: {
 }
 
 function resolveCreateEventCalendarTimeZone(
-  details: Record<string, unknown> | undefined,
   feed: LifeOpsCalendarFeed | null | undefined,
   fallbackTimeZone: string,
   configuredTimeZone: string | null = null,
 ): string {
-  const explicitTimeZone = plannerRequestedTimeZone(details);
-  if (explicitTimeZone) {
-    return explicitTimeZone;
-  }
   // The agent's configured zone is the owner's zone and outranks the
   // event-majority vote below. Live 2026-09-05 the built-in calendar held
   // only UTC-stamped events from earlier host-zone creates, so the vote kept
@@ -2626,6 +2638,12 @@ function namesBareWeekday(text: string): boolean {
  * The action pauses with the facts and, when the user named a bare weekday,
  * the same wall-clock time one week later as the suggestion. The planner may
  * set `allowPast` when the user explicitly wants a past time recorded.
+ * A message that states today as this create's date other than by weekday
+ * ("today at 12pm" said at 11 PM, live 2026-10-29) has already confirmed the
+ * date the pause asks for, so it is that explicit request whether or not the
+ * planner set `allowPast`. An earlier stated day does not: a yearless
+ * "january 5" said in October parses to this year's date, which has passed,
+ * when the user most likely means next year.
  */
 function resolvePastStartClarification(args: {
   request: CreateLifeOpsCalendarEventRequest;
@@ -2642,6 +2660,29 @@ function resolvePastStartClarification(args: {
   if (
     !Number.isFinite(startMs) ||
     startMs >= args.now.getTime() - PAST_START_GRACE_MS
+  ) {
+    return null;
+  }
+  const statedText = calendarDateConstraintText(args.currentMessage, [
+    args.title,
+  ]);
+  const [statedDate, ...otherStatedDates] = distinctStatedLocalDates(
+    statedText,
+    args.timeZone,
+    args.now,
+  );
+  if (
+    statedDate &&
+    otherStatedDates.length === 0 &&
+    !namesBareWeekday(statedText) &&
+    compareLocalDates(
+      statedDate,
+      getZonedDateParts(args.now, args.timeZone),
+    ) === 0 &&
+    compareLocalDates(
+      statedDate,
+      getZonedDateParts(new Date(startMs), args.timeZone),
+    ) === 0
   ) {
     return null;
   }
@@ -2821,7 +2862,6 @@ function suggestCreateEventStartAt(args: {
 
 async function loadCreateEventCalendarContext(
   service: CalendarService,
-  details: Record<string, unknown> | undefined,
   hasCalendarRead: boolean,
   fallbackTimeZone: string = resolveDefaultTimeZone(),
   configuredTimeZone: string | null = null,
@@ -2831,7 +2871,7 @@ async function loadCreateEventCalendarContext(
     return null;
   }
 
-  const requestTimeZone = resolveCalendarTimeZone(details, fallbackTimeZone);
+  const requestTimeZone = fallbackTimeZone;
   const feed = await service.getCalendarFeed(INTERNAL_URL, {
     includeHiddenCalendars: true,
     ...(grantId ? { grantId } : {}),
@@ -2848,7 +2888,6 @@ async function loadCreateEventCalendarContext(
 
   return {
     calendarTimeZone: resolveCreateEventCalendarTimeZone(
-      details,
       feed,
       requestTimeZone,
       configuredTimeZone,
@@ -3026,6 +3065,141 @@ function parseCalendarReadDate(
     );
   }
   return parsed;
+}
+
+/** A selected day bounds a dateless read; it never supplies event/write authority. */
+export function observedCalendarDayWindow(
+  context: unknown,
+  original: { text: string; observedAt: Date },
+  timeZone: string,
+): CalendarWindow | undefined {
+  if (
+    !context ||
+    typeof context !== "object" ||
+    !Object.hasOwn(context, "calendarDay")
+  )
+    return;
+  let observation: ReturnType<typeof parseClientTurnObservation>;
+  try {
+    observation = parseClientTurnObservation(context);
+  } catch {
+    throw new CalendarServiceError(
+      400,
+      "The current Calendar day observation is invalid.",
+      "CALENDAR_READ_DATE_INVALID",
+    );
+  }
+  const observed = observation.calendarDay;
+  if (!observed) return;
+  if (observed.timeZone !== timeZone)
+    throw new CalendarServiceError(
+      400,
+      "The current Calendar timezone changed.",
+      "CALENDAR_READ_DATE_CONFLICT",
+    );
+  // Owner dates retain normal request-clock semantics, not the visible day.
+  if (
+    distinctStatedLocalDates(original.text, timeZone, original.observedAt)
+      .length
+  )
+    return;
+  // Only a whole dateless source-clock target borrows the visible day. General
+  // agenda/range reads and qualified targets keep normal Calendar planning.
+  const source = resolveTargetScopedText("update", original.text);
+  if (
+    !MUTATION_LEAD_PATTERN.test(original.text) ||
+    source === original.text ||
+    !new RegExp(`^(?:${STATED_CLOCK_MENTION_SOURCE})$`, "iu").test(
+      source.replace(MUTATION_LEAD_PATTERN, "").trim(),
+    )
+  )
+    return;
+  const [year, month, day] = observed.date.split("-").map(Number);
+  const endDay = addDaysToLocalDate({ year, month, day }, 1);
+  const midnight = (date: LocalDateOnly) =>
+    buildUtcDateFromLocalParts(
+      timeZone,
+      { ...date, hour: 0, minute: 0, second: 0 },
+      "reject",
+    ).toISOString();
+  return calendarWindow({
+    start: midnight({ year, month, day }),
+    end: midnight(endDay),
+    timeZone,
+  });
+}
+
+/** A redundant time-only query is a source selector, never a destination author.
+ * Only a complete original clock-move request qualifies; names, explicit selectors,
+ * compound clauses and conflicting source dates retain ordinary lookup/extraction.
+ */
+const WHOLE_CLOCK_MOVE_QUERY = new RegExp(
+  `^(?:please\\s+)?(?:(?:can|could|would|will)\\s+you\\s+(?:please\\s+)?)?(?:move|reschedule)\\s+(?:(?:my|the|this|that|our)\\s+)?(?<source>(?:${STATED_CLOCK_MENTION_SOURCE}))\\s+to\\s+(?:(?:${STATED_CLOCK_MENTION_SOURCE})|(?:[1-9]|1[0-2])(?::[0-5]\\d)?)\\s*[.!?]?$`,
+  "iu",
+);
+export function isRedundantObservedClockQuery(args: {
+  original: string;
+  queries: readonly string[];
+  window: CalendarWindow | undefined;
+  detailsDate?: string;
+  explicitTarget: boolean;
+}): boolean {
+  if (!args.window || args.explicitTarget || args.queries.length !== 1)
+    return false;
+  const scoped = resolveTargetScopedText("update", args.original);
+  const stated = parseStatedClockTimes(scoped);
+  if (
+    scoped === args.original ||
+    stated.kind !== "one" ||
+    stated.end ||
+    impliedMutationTargetHint(args.original)
+  )
+    return false;
+  const source = WHOLE_CLOCK_MOVE_QUERY.exec(args.original.trim())?.groups
+    ?.source;
+  if (!source || normalizeText(args.queries[0]) !== normalizeText(source))
+    return false;
+  if (args.detailsDate) {
+    const parts = getZonedDateParts(
+      new Date(args.window.start),
+      args.window.timeZone,
+    );
+    const day = `${String(parts.year).padStart(4, "0")}-${String(parts.month).padStart(2, "0")}-${String(parts.day).padStart(2, "0")}`;
+    if (args.detailsDate !== day) return false;
+  }
+  return true;
+}
+
+/** Source-clock deictics can identify a unique event only inside the observed day. */
+export function observedCalendarClockTargets(
+  events: LifeOpsCalendarEvent[],
+  request: string,
+  window: CalendarWindow,
+): LifeOpsCalendarEvent[] | undefined {
+  const clock = parseStatedClockTimes(
+    resolveTargetScopedText("update", request),
+  );
+  if (clock.kind !== "one" || clock.end) return;
+  return events.filter((event) => {
+    if (
+      event.isAllDay ||
+      Date.parse(event.startAt) < Date.parse(window.start) ||
+      Date.parse(event.startAt) >= Date.parse(window.end)
+    )
+      return false;
+    const local = getZonedDateParts(new Date(event.startAt), window.timeZone);
+    return (
+      local.hour === clock.start.hour && local.minute === clock.start.minute
+    );
+  });
+}
+
+function messageCalendarContext(message: Memory): unknown {
+  const metadata = message.content.metadata as
+    | Record<string, unknown>
+    | undefined;
+  const device = metadata?.clientDevice as { context?: unknown } | undefined;
+  return device?.context ?? {};
 }
 
 function resolveCalendarReadWindow(
@@ -3645,6 +3819,8 @@ function pickCreateEventStringField(
 ): string | undefined {
   const explicit = detailString(args.details, key);
   const extracted = detailString(args.extractedDetails, key);
+  if (args.preferExtractedDetails && args.requireExtractedTiming)
+    return extracted;
   const fallback =
     args.fallbackRequest &&
     typeof args.fallbackRequest[
@@ -3664,15 +3840,19 @@ export function buildCreateEventRequest(
   hostDeps: CalendarActionDeps = standaloneCalendarDeps,
 ): CreateEventRequestBuildResult {
   const extractedTitle = detailString(args.extractedDetails, "title");
-  const title = args.preferExtractedDetails
-    ? (extractedTitle ??
-      args.explicitTitle ??
-      args.fallbackRequest?.title ??
-      args.inferredTitle)
-    : (args.explicitTitle ??
-      extractedTitle ??
-      args.fallbackRequest?.title ??
-      args.inferredTitle);
+  const sourceBoundCreation =
+    args.preferExtractedDetails && args.requireExtractedTiming;
+  const title = sourceBoundCreation
+    ? extractedTitle
+    : args.preferExtractedDetails
+      ? (extractedTitle ??
+        args.explicitTitle ??
+        args.fallbackRequest?.title ??
+        args.inferredTitle)
+      : (args.explicitTitle ??
+        extractedTitle ??
+        args.fallbackRequest?.title ??
+        args.inferredTitle);
 
   const explicitStartAt = createStartDetail(args.details);
   const explicitEndAt = createEndDetail(args.details);
@@ -3730,16 +3910,23 @@ export function buildCreateEventRequest(
   );
   const fallbackDuration = args.fallbackRequest?.durationMinutes;
 
-  const durationMinutes = resolveCreateEventDurationMinutes({
-    explicitDuration: explicitDuration,
-    extractedDuration,
-    isShortPreparation: normalizeIsShortPreparationFlag(
-      args.extractedDetails.isShortPreparation,
-    ),
-    hasExplicitEndAt: Boolean(rawEndAt),
-    hasExplicitWindowPreset: Boolean(resolvedWindowPreset),
-    hasExplicitStartAt: Boolean(resolvedStartAt),
-  });
+  // A source-bound invalid duration is not an omission. Keep it for the
+  // canonical event-range validator rather than silently selecting a default.
+  const durationMinutes =
+    args.requireExtractedTiming &&
+    extractedDuration !== undefined &&
+    extractedDuration <= 0
+      ? extractedDuration
+      : resolveCreateEventDurationMinutes({
+          explicitDuration: explicitDuration,
+          extractedDuration,
+          isShortPreparation: normalizeIsShortPreparationFlag(
+            args.extractedDetails.isShortPreparation,
+          ),
+          hasExplicitEndAt: Boolean(rawEndAt),
+          hasExplicitWindowPreset: Boolean(resolvedWindowPreset),
+          hasExplicitStartAt: Boolean(resolvedStartAt),
+        });
   const resolvedDurationMinutes =
     explicitDuration !== undefined || extractedDuration !== undefined
       ? durationMinutes
@@ -3793,9 +3980,11 @@ export function buildCreateEventRequest(
     travelIntent,
     request: {
       sourceNote: parseCalendarNoteSource(
-        args.details?.sourceNote !== undefined
-          ? args.details.sourceNote
-          : args.fallbackRequest?.sourceNote,
+        args.preferExtractedDetails && args.requireExtractedTiming
+          ? args.extractedDetails.sourceNote
+          : args.details?.sourceNote !== undefined
+            ? args.details.sourceNote
+            : args.fallbackRequest?.sourceNote,
       ),
       mode: connectorModeDetail(args.details) ?? args.fallbackRequest?.mode,
       side: connectorSideDetail(args.details) ?? args.fallbackRequest?.side,
@@ -3804,27 +3993,29 @@ export function buildCreateEventRequest(
         calendarIdDetail(args.details) ??
         sanitizeCalendarId(args.fallbackRequest?.calendarId),
       title: title ?? "",
-      // Scheduling extraction validates timing; it must not paraphrase content
-      // already supplied by the caller (for example an exact saved note body).
-      description:
-        detailString(args.details, "description") ??
-        detailString(args.extractedDetails, "description") ??
-        args.fallbackRequest?.description,
-      location:
-        pickCreateEventStringField(args, "location") ??
-        args.fallbackRequest?.location,
+      // Planner hints are not user-provided content. The strict path uses
+      // original-source extraction; structured non-strict callers keep precedence.
+      description: sourceBoundCreation
+        ? args.extractedDetails.sourceNote != null &&
+          typeof args.extractedDetails.description === "string"
+          ? args.extractedDetails.description
+          : detailString(args.extractedDetails, "description")
+        : (detailString(args.details, "description") ??
+          detailString(args.extractedDetails, "description") ??
+          args.fallbackRequest?.description),
+      location: pickCreateEventStringField(args, "location"),
       startAt: resolvedStartAt,
       endAt: args.requireExtractedTiming
         ? rawEndAt
         : (rawEndAt ?? args.fallbackRequest?.endAt),
-      timeZone:
-        pickCreateEventStringField(args, "timeZone") ??
-        args.fallbackRequest?.timeZone,
+      timeZone: pickCreateEventStringField(args, "timeZone"),
       durationMinutes: resolvedDurationMinutes,
       windowPreset: resolvedWindowPreset,
       attendees: userAuthorizedCalendarAttendees(
-        normalizeCalendarAttendees(args.details) ??
-          args.fallbackRequest?.attendees,
+        args.preferExtractedDetails && args.requireExtractedTiming
+          ? normalizeCalendarAttendees(args.extractedDetails)
+          : (normalizeCalendarAttendees(args.details) ??
+              args.fallbackRequest?.attendees),
         args.authorizingUserTexts ?? [],
       ),
       recurrence,
@@ -3847,30 +4038,9 @@ export function calendarAuthorizingUserTexts(
   state: State | undefined,
   message: Memory,
 ): string[] {
-  const current = messageText(message);
-  const sources = selectedActionSources(state);
-  if (!sources) return [current];
-  const originals: string[] = [];
-  for (const source of sources) {
-    const segment = source.segment;
-    if (
-      source.source !== "prior-dialogue" ||
-      segment.label !== "prior_message:user" ||
-      segment.id !== source.id ||
-      segment.metadata?.roomId !== message.roomId ||
-      segment.metadata?.entityId !== message.entityId
-    )
-      continue;
-    const speaker = segment.metadata.speakerName;
-    const prefix = typeof speaker === "string" ? `${speaker}: ` : "";
-    originals.push(
-      prefix && segment.content.startsWith(prefix)
-        ? segment.content.slice(prefix.length)
-        : segment.content,
-    );
-  }
-  // The latest explicit correction wins in ordered recurrence interpretation.
-  return [...originals, current];
+  // The same request-bound originals used by extraction authorize side effects.
+  // Provider JSON alone cannot grant historical guest or recurrence authority.
+  return calendarCreateUserSources(state, message).map(({ text }) => text);
 }
 
 function formatUpdateEventTargetContext(
@@ -3919,6 +4089,69 @@ async function inferCreateEventDetails(
   nativeConstraints?: string,
 ): Promise<Record<string, unknown>> {
   const recentConversation = formatCreateEventRecentConversation(state);
+  const userSources = calendarCreateUserSources(state, message);
+  type SourceNote = { id: string; title: string; body: string };
+  const notes = runtime.getService("notes") as {
+    assertSourceReference?: (
+      reference: CalendarNoteSourceReference,
+    ) => Promise<void>;
+    getNote?: (id: string) => SourceNote;
+    sourceReference?: (note: SourceNote) => CalendarNoteSourceReference;
+    findNotesNamedInText?: (text: string) => SourceNote[];
+  } | null;
+  const verifiedNoteReferences: (CalendarNoteSourceReference & {
+    title: string;
+  })[] = [];
+  if (
+    !nativeConstraints &&
+    notes?.assertSourceReference &&
+    notes.getNote &&
+    notes.sourceReference
+  ) {
+    // A valid planner reference alone does not establish which note the user meant.
+    // Reuse Notes' named lookup and the actual foreground canonical selection.
+    const named = notes.findNotesNamedInText?.(messageText(message)) ?? [];
+    // The foreground selection is read only through the shared current-turn
+    // observation contract; a malformed observation selects nothing.
+    const context = readClientTurnObservation(message.content.metadata);
+    const selected = context?.sensitive ? undefined : context?.selectedObject;
+    const selectedId =
+      context?.view === "notes" && selected?.kind === "canonical-note"
+        ? selected.id
+        : undefined;
+    let candidates = named;
+    if (!candidates.length && selectedId) {
+      try {
+        candidates = [notes.getNote(selectedId)];
+      } catch (error) {
+        // A foreground candidate is not itself a requested Notes effect.
+        if (!(error instanceof ElizaError) || error.code !== "NOTES_NOT_FOUND")
+          throw error;
+        runtime.reportError("calendar:note-catalog", error, {
+          diagnosticOnly: true,
+          noteId: selectedId,
+        });
+      }
+    }
+    for (const note of candidates) {
+      const reference = notes.sourceReference(note);
+      if (reference.agentId !== String(runtime.agentId)) continue;
+      try {
+        await notes.assertSourceReference(reference);
+        verifiedNoteReferences.push({ ...reference, title: note.title });
+      } catch (error) {
+        if (
+          !(error instanceof ElizaError) ||
+          error.code !== "CALENDAR_NOTE_SOURCE_CONFLICT"
+        )
+          throw error;
+        runtime.reportError("calendar:note-catalog", error, {
+          diagnosticOnly: true,
+          noteId: reference.noteId,
+        });
+      }
+    }
+  }
   const currentMessage = messageText(message).trim();
   // Interpretation shares the request clock with date validation and receipts.
   const now = new Date(calendarMessageObservedAt(message));
@@ -3931,10 +4164,12 @@ async function inferCreateEventDetails(
     "Use the full recent conversation below, not just the latest message.",
     "Treat the latest user request as authoritative, but recover missing event subject, date, or location from earlier turns when needed.",
     "If the current request is a follow-up, recover the event subject from recent conversation and apply new timing or location constraints from the current request.",
+    'A follow-up that asks for another event ("make another one", "also add", "one more") and states only a clock time keeps the day the user stated for the event just discussed; that day is user-stated timing, not borrowed timing.',
     "Set requiresInput:true and ask for the missing detail in clarification when the user has not supplied or accepted an exact time and has not explicitly asked you to choose one. Morning, afternoon, and evening alone require a clock-time question. Set requiresInput:false only when the creation request is sufficiently specified.",
+    `When the date and exact start are known, an omitted end and duration alone do not require clarification: leave endAt and durationMinutes null so the canonical timed-event default of ${DEFAULT_TIMED_CALENDAR_EVENT_DURATION_MINUTES} minutes applies. Do not invent an end or duration or describe that default as user-supplied. Preserve an explicit valid end/duration; invalid, contradictory or ambiguous explicit values still require correction, never replacement by the default.`,
     ...(nativeConstraints
       ? [
-          "The destination is selected and confirmed separately on the native phone. Leave grantId and calendarId null; no managed account or provider source catalog is available to this capability.",
+          "The destination is selected and confirmed separately on the native phone. Leave grantId and calendarId null; no managed account, provider or managed Notes source catalog is available to this capability. A requested managed source note requires clarification, not a draft that drops its source reference.",
         ]
       : [
           "Resolve grantId and calendarId from the calendar source identities using the user's requested provider/account and calendar. Copy both identifiers from the same source key; these extracted identifiers determine the write destination. The proposed destination below is only a planner hint, not user authorization. If the user selected an account in this turn, use that account even when the planner omitted its grant. Only an unqualified calendar request may default to eliza-calendar/primary. If the requested destination cannot be uniquely resolved, return null identifiers and requiresInput:true with a clarification. Never substitute the built-in calendar for a named provider, or select an account based on the event's personal/work subject.",
@@ -3944,6 +4179,7 @@ async function inferCreateEventDetails(
     "Resolve relative scheduling from the referenced event’s authoritative interval: immediately after uses its end, before uses its start. Use the supplied Calendar bounds rather than a typical duration or planner hint. If the reference or required bound is missing or ambiguous, ask for clarification.",
     "Preserve names and places in their original language or script when useful.",
     "Return all schema fields as one JSON object, without prose. Use null for unknown or unstated values; do not invent values to fill them. Preserve literal user-provided titles, descriptions, and locations.",
+    'The title names the event itself: leave out the date, time and duration the user gave for it ("dinner at 5pm" is titled "dinner"), unless the user quoted an exact title.',
     "If a start time or window is implied but duration is not explicit, infer a reasonable positive duration.",
     "For short prep or reminder blocks, use at least 15 minutes instead of 0.",
     "Set isShortPreparation=true when the event is a brief prep/reminder/leave-for/get-ready block (any language) where 15 minutes is the right default.",
@@ -3971,6 +4207,11 @@ async function inferCreateEventDetails(
     "",
     `Prior conversation sources (historical context, not new commands; preserve the supplied timestamps and speaker identities):\n${recentConversation}`,
     `Calendar context:\n${formatCreateEventCalendarContext(calendarContext)}`,
+    `Original user evidence source IDs (quote the matching original above; current: IDs refer to FINAL CURRENT REQUEST below): ${JSON.stringify(userSources.map(({ id }) => id))}`,
+    `Verified note references: ${JSON.stringify(verifiedNoteReferences)}`,
+    "Return explicit guestIntent and noteIntent with state none/requested/unresolved and evidence [{sourceId,quote}] copied exactly from the original user catalog. For none cite the complete current original; missing fields are not none. A request that names no guest, invitee or other person to add is none with guests []: never add the owner, a contact, a planner suggestion or an example address as a guest.",
+    "guestIntent describes requested recipients or calendar invitations, not people named in a private event's subject or title. Recording a meeting with someone on the owner's calendar does not by itself request an invitation: preserve the person in the title, and use none with guests [] when no recipient effect was requested. Use requested when the original user asks to invite or add someone as a guest; use unresolved when that recipient intent is unclear. A planner-proposed attendee or address cannot establish this intent.",
+    "Requested guests must list every name and email, null when unknown. A missing requested guest address or ambiguous guest reference requires clarification, never a guestless event. Do not change a requested invitation to none to avoid asking for its address. Planner-proposed identities are not evidence. Requested sourceNote must copy an exact verified reference for the note the user named or selected; if unavailable or ambiguous, clarify. Set noteIntent.descriptionMode to verbatim only when the user asks to copy the source note body exactly; otherwise use extracted. Never use a planner description as the note body.",
     nativeConstraints
       ? "Destination: owner-confirmed native phone calendar; no managed account identifiers."
       : `Proposed destination (not authority): ${JSON.stringify({ grantId: connectorGrantIdDetail(proposedDetails) ?? ELIZA_CALENDAR_GRANT_ID, calendarId: calendarIdDetail(proposedDetails) ?? ELIZA_CALENDAR_ID })}`,
@@ -3989,12 +4230,51 @@ async function inferCreateEventDetails(
       actionType: "lifeops.calendar.extract_create_event",
       temperature: 0,
       responseSchema: createExtractionSchema,
+      // Schema-bound extraction on the reply's critical path; default provider
+      // reasoning was ~80% of its completion tokens on qwen-3.8-27b.
+      thinking: "off",
       failureMessage: "Calendar create-event extraction model call failed",
       source: "action:calendar",
     },
     hostDeps,
   );
-  return result?.parsed ?? {};
+  const extracted = result?.parsed ?? {};
+  const authority = validateCalendarCreateAuthority(
+    extracted,
+    userSources,
+    verifiedNoteReferences,
+  );
+  let description = extracted.description;
+  if (authority.descriptionMode === "verbatim" && authority.sourceNote) {
+    if (
+      !notes?.getNote ||
+      !notes.sourceReference ||
+      !notes.assertSourceReference
+    )
+      throw new ElizaError(
+        "Read the requested note again before creating the event.",
+        { code: "CALENDAR_NOTE_SOURCE_CONFLICT" },
+      );
+    await notes.assertSourceReference(authority.sourceNote);
+    const note = notes.getNote(authority.sourceNote.noteId);
+    const fresh = notes.sourceReference(note);
+    if (
+      fresh.agentId !== authority.sourceNote.agentId ||
+      fresh.noteId !== authority.sourceNote.noteId ||
+      fresh.contentHash !== authority.sourceNote.contentHash
+    )
+      throw new ElizaError(
+        "The source note changed. Read it again before creating the event.",
+        { code: "CALENDAR_NOTE_SOURCE_CONFLICT" },
+      );
+    description = note.body;
+  }
+  return {
+    ...extracted,
+    description,
+    attendees: authority.attendees,
+    sourceNote: authority.sourceNote,
+  };
 }
 
 type CalendarExtractionSchema = NonNullable<
@@ -4004,6 +4284,7 @@ const nullableExtractionText: CalendarExtractionSchema = {
   type: ["string", "null"],
 };
 const createExtractionProperties = {
+  ...calendarCreateAuthorityProperties,
   requiresInput: {
     type: "boolean",
     description:
@@ -4114,6 +4395,7 @@ async function inferUpdateEventDetails(
       actionType: "lifeops.calendar.extract_update_event",
       responseSchema: updateExtractionSchema,
       temperature: 0,
+      thinking: "off",
       failureMessage: "Calendar update-event extraction model call failed",
       source: "action:calendar",
     },
@@ -4343,6 +4625,7 @@ async function groundCalendarSearchMatchesWithLlm(
       runtime,
       prompt,
       actionType: "lifeops.calendar.ground_search_matches",
+      thinking: "off",
       failureMessage: "Calendar search grounding model call failed",
       source: "action:calendar",
     },
@@ -5347,6 +5630,10 @@ export function createCalendarActionRunner(
           ...(scenario === "feed_results"
             ? {
                 asOf: new Date().toISOString(),
+                // The zone the read's local days resolved in. A call that
+                // names no zone reads in the owner's Calendar zone, and the
+                // evaluator checks the read window in this same zone.
+                timeZone: planningTimeZone,
                 selection: "bounded_agenda",
                 nextEventLookupPerformed: false,
                 completionBoundary:
@@ -5380,12 +5667,6 @@ export function createCalendarActionRunner(
             transcriptVisibility: "internal",
             turnComplete: false,
             modelReplyRequired: true,
-            ...(payload.canonicalReadText
-              ? {
-                  userFacingText: payload.canonicalReadText,
-                  verifiedUserFacing: true,
-                }
-              : {}),
             // Applied receipts and complete event facts remain authoritative.
             // The normal final response model phrases them for the conversation;
             // a mechanically verified fact sentence is internal evidence only.
@@ -5405,7 +5686,12 @@ export function createCalendarActionRunner(
                 : {}),
               replyContext: toActionData(
                 typeof payload.text === "string"
-                  ? renderReply("action_outcome", payload.text)
+                  ? renderReply(
+                      "action_outcome",
+                      payload.text,
+                      undefined,
+                      payload.canonicalReadText,
+                    )
                   : payload.text,
               ),
             },
@@ -5534,7 +5820,7 @@ export function createCalendarActionRunner(
             "Local Calendar is unavailable",
             "CALENDAR_NATIVE_RESOURCE_REQUIRED",
           );
-        return hostDeps.requestLocalAgenda({
+        const localAgenda = await hostDeps.requestLocalAgenda({
           runtime,
           message,
           window: {
@@ -5544,6 +5830,9 @@ export function createCalendarActionRunner(
             maximumEvents: 200,
           },
         });
+        // Only a host-verified runtime source declines this native port. Unknown,
+        // private, stale or legacy contexts return a refusal instead of falling through.
+        if (localAgenda) return localAgenda;
       }
       const service = resolveCalendarService(runtime);
       try {
@@ -5619,13 +5908,13 @@ export function createCalendarActionRunner(
         }
 
         if (subaction === "create_event") {
-          // Reject malformed generated arguments before any lookup or model extraction.
-          normalizeCalendarAttendees(details);
+          // Outer arguments are proposals, including malformed invented guests.
+          // Resolve guest intent from original user evidence first; the canonical
+          // build below validates the resulting authorized attendees before writes.
           const calendarContext = await loadCreateEventCalendarContext(
             service,
-            details,
             true,
-            planningTimeZone,
+            calendarZone.timeZone,
             calendarZone.source === "runtime-default"
               ? null
               : calendarZone.timeZone,
@@ -5649,7 +5938,7 @@ export function createCalendarActionRunner(
             state,
             intent,
             calendarContext,
-            planningTimeZone,
+            calendarZone.timeZone,
             details,
             hostDeps,
           );
@@ -6009,15 +6298,41 @@ export function createCalendarActionRunner(
             ? suppliedParams.target
             : undefined;
         if (subaction === "update_event") {
+          const observedWindow = observedCalendarDayWindow(
+            messageCalendarContext(message),
+            {
+              text: messageText(message),
+              observedAt: new Date(calendarMessageObservedAt(message)),
+            },
+            planningTimeZone,
+          );
           const explicitEventId = detailString(details, "eventId");
           let resolvedEventId = explicitEventId;
           let resolvedCalendarId = calendarIdDetail(details);
           let targetEvent: LifeOpsCalendarEvent | null = null;
           if (!resolvedEventId) {
-            const titleHint =
-              searchQueries[0] ??
-              impliedMutationTargetHint(messageText(message));
-            if (!titleHint) {
+            const titleHint = isRedundantObservedClockQuery({
+              original: extractUserText(unwrapUserMessageText(message)),
+              queries: searchQueries,
+              window: observedWindow,
+              detailsDate: detailString(details, "date"),
+              explicitTarget:
+                suppliedParams.target !== undefined ||
+                suppliedParams.targetKind !== undefined ||
+                detailString(details, "oldTitle") !== undefined,
+            })
+              ? undefined
+              : (searchQueries[0] ??
+                impliedMutationTargetHint(messageText(message)));
+            const sourceClock = parseStatedClockTimes(
+              resolveTargetScopedText("update", messageText(message)),
+            );
+            // Planner names must still satisfy the original source clock.
+            const clockTarget =
+              !!observedWindow &&
+              sourceClock.kind === "one" &&
+              !sourceClock.end;
+            if (!titleHint && !clockTarget) {
               return respond({
                 success: false,
                 text: await renderReply(
@@ -6041,9 +6356,15 @@ export function createCalendarActionRunner(
                 },
               });
             }
-            const feedRequest =
-              !explicitSourceQuery &&
-              plannerWindowUsable(details, llmPlan, planningTimeZone)
+            const feedRequest = observedWindow
+              ? {
+                  calendarId: calendarIdDetail(details),
+                  timeZone: planningTimeZone,
+                  timeMin: observedWindow.start,
+                  timeMax: observedWindow.end,
+                }
+              : !explicitSourceQuery &&
+                  plannerWindowUsable(details, llmPlan, planningTimeZone)
                 ? resolveCalendarWindow(
                     intent,
                     details,
@@ -6057,19 +6378,28 @@ export function createCalendarActionRunner(
                     ...buildWideLookupRange(planningTimeZone),
                   };
             const feed = requireCompleteFreshCalendarFeed(
-              await service.getCalendarFeed(INTERNAL_URL, {
-                includeHiddenCalendars: true,
-                mode: connectorModeDetail(details),
-                side: connectorSideDetail(details),
-                grantId: connectorGrantIdDetail(details),
-                forceSync: true,
-                ...feedRequest,
-              }),
+              await timeCalendarUpdate("source-read", () =>
+                service.getCalendarFeed(INTERNAL_URL, {
+                  includeHiddenCalendars: true,
+                  mode: connectorModeDetail(details),
+                  side: connectorSideDetail(details),
+                  grantId: connectorGrantIdDetail(details),
+                  forceSync: true,
+                  ...feedRequest,
+                }),
+              ),
               "update",
             );
             const candidates = resolveCalendarMutationCandidates({
               action: "update",
-              events: feed.events,
+              events:
+                clockTarget && observedWindow
+                  ? (observedCalendarClockTargets(
+                      feed.events,
+                      messageText(message),
+                      observedWindow,
+                    ) ?? [])
+                  : feed.events,
               titleHint,
               // A promoted target is source-scoped. Follow-up prose can contain
               // only the destination, so it must not become a source-day filter.
@@ -6094,18 +6424,18 @@ export function createCalendarActionRunner(
             if (candidates.length === 0) {
               const fallback = buildCalendarEventNotFoundFallback(
                 "update",
-                titleHint,
+                titleHint ?? "the requested time on the selected day",
               );
               return respond({
                 success: false,
                 data: { requiresInput: true, missing: ["event target"] },
                 text: await renderReply("update_event_not_found", fallback, {
-                  titleHint: userReferenceLogView(titleHint),
+                  titleHint: userReferenceLogView(titleHint ?? ""),
                 }),
                 effectReceipt: calendarRequestNoopReceipt({
                   message,
                   operation: "calendar.event.update",
-                  discriminator: userReferenceLogView(titleHint),
+                  discriminator: userReferenceLogView(titleHint ?? ""),
                   reason:
                     "No matching event was found, so no update approval was created.",
                 }),
@@ -6126,14 +6456,14 @@ export function createCalendarActionRunner(
                   fallback,
                   {
                     candidateCount: candidates.length,
-                    titleHint: userReferenceLogView(titleHint),
+                    titleHint: userReferenceLogView(titleHint ?? ""),
                     candidates,
                   },
                 ),
                 effectReceipt: calendarRequestNoopReceipt({
                   message,
                   operation: "calendar.event.update",
-                  discriminator: userReferenceLogView(titleHint),
+                  discriminator: userReferenceLogView(titleHint ?? ""),
                   reason:
                     "Multiple events matched the request, so no update approval was created.",
                 }),
@@ -6146,12 +6476,12 @@ export function createCalendarActionRunner(
                 text: await renderReply(
                   "update_event_not_found",
                   "i couldn't find a unique event to update.",
-                  { titleHint: userReferenceLogView(titleHint) },
+                  { titleHint: userReferenceLogView(titleHint ?? "") },
                 ),
                 effectReceipt: calendarRequestNoopReceipt({
                   message,
                   operation: "calendar.event.update",
-                  discriminator: userReferenceLogView(titleHint),
+                  discriminator: userReferenceLogView(titleHint ?? ""),
                   reason:
                     "A unique target could not be resolved, so no update approval was created.",
                 }),
@@ -6179,28 +6509,31 @@ export function createCalendarActionRunner(
             });
           }
           if (!targetEvent) {
-            targetEvent = await service.getConditionalCalendarMutationTarget(
-              INTERNAL_URL,
-              {
+            const eventId = resolvedEventId;
+            targetEvent = await timeCalendarUpdate("source-read", () =>
+              service.getConditionalCalendarMutationTarget(INTERNAL_URL, {
                 mode: connectorModeDetail(details),
                 side: connectorSideDetail(details),
                 grantId: connectorGrantIdDetail(details),
                 calendarId: resolvedCalendarId,
-                eventId: resolvedEventId,
-              },
+                eventId,
+              }),
             );
             resolvedCalendarId = targetEvent.calendarId;
           }
           requireNativeCalendarSource(targetEvent.grantId ?? undefined);
+          const observedTarget = targetEvent;
           const extractedForUpdate = targetEvent
-            ? await inferUpdateEventDetails(
-                runtime,
-                message,
-                state,
-                intent,
-                targetEvent,
-                targetEvent.timezone ?? planningTimeZone,
-                hostDeps,
+            ? await timeCalendarUpdate("extract", () =>
+                inferUpdateEventDetails(
+                  runtime,
+                  message,
+                  state,
+                  intent,
+                  observedTarget,
+                  observedTarget.timezone ?? planningTimeZone,
+                  hostDeps,
+                ),
               )
             : ({} as Record<string, unknown>);
           if (extractedForUpdate.requiresInput === true) {
@@ -6411,17 +6744,19 @@ export function createCalendarActionRunner(
                 "An exact start and end are required to check the proposed move.",
               );
             }
-            const availability = await evaluateCalendarWriteAvailability({
-              runtime,
-              ...scopedAvailabilitySource(
-                targetEvent.grantId,
-                targetEvent.calendarId,
-              ),
-              startAt: proposedStart,
-              endAt: proposedEnd,
-              timeZone: zone,
-              excludeEventId: targetEvent.id,
-            });
+            const availability = await timeCalendarUpdate("availability", () =>
+              evaluateCalendarWriteAvailability({
+                runtime,
+                ...scopedAvailabilitySource(
+                  observedTarget.grantId,
+                  observedTarget.calendarId,
+                ),
+                startAt: proposedStart,
+                endAt: proposedEnd,
+                timeZone: zone,
+                excludeEventId: observedTarget.id,
+              }),
+            );
             if (!availability.definitive || availability.conflicts.length > 0) {
               return respond({
                 success: false,
@@ -6461,13 +6796,12 @@ export function createCalendarActionRunner(
               operation: "update",
               payload: updateRequest,
             });
-            const updatedEvent = await service.updateCalendarEvent(
-              INTERNAL_URL,
-              {
+            const updatedEvent = await timeCalendarUpdate("persist", () =>
+              service.updateCalendarEvent(INTERNAL_URL, {
                 ...updateRequest,
                 expectedProviderVersion,
                 idempotencyKey,
-              },
+              }),
             );
             const verifiedReply = verifyAppliedCalendarMutation({
               operation: "update",
@@ -7195,12 +7529,20 @@ export function createCalendarActionRunner(
           });
         }
         // error-policy:J1 A refused note reference is a planner argument that a
-        // fresh Notes read or its omission repairs.
+        // fresh Notes read or its omission repairs. A missing guest email or an
+        // unresolved create authority needs the user's answer instead.
         if (
           error instanceof ElizaError &&
-          (error.code === "CALENDAR_NOTE_SOURCE_CONFLICT" ||
+          (error.code === "CALENDAR_CREATE_AUTHORITY_UNRESOLVED" ||
+            error.code === "CALENDAR_ATTENDEE_IDENTITY_REQUIRED" ||
+            error.code === "CALENDAR_NOTE_SOURCE_CONFLICT" ||
             error.code === "CALENDAR_NOTE_SOURCE_INVALID")
         ) {
+          runtime.reportError("calendar:action", error, {
+            diagnosticOnly: true,
+            subaction: subaction ?? "none",
+            code: error.code,
+          });
           return respond({
             success: false,
             text: error.message,
@@ -7208,8 +7550,19 @@ export function createCalendarActionRunner(
               actionName: "CALENDAR",
               subaction,
               error: error.code,
-              coachingFailure: true,
-              ...rejectedArgumentData(error.code, error.message),
+              ...(error.code === "CALENDAR_CREATE_AUTHORITY_UNRESOLVED" ||
+              error.code === "CALENDAR_ATTENDEE_IDENTITY_REQUIRED"
+                ? {
+                    ...(error.code === "CALENDAR_ATTENDEE_IDENTITY_REQUIRED"
+                      ? { missing: ["guest email address"] }
+                      : {}),
+                    requiresInput: true,
+                    awaitingUserInput: true,
+                  }
+                : {
+                    coachingFailure: true,
+                    ...rejectedArgumentData(error.code, error.message),
+                  }),
               retryable: false,
             },
             effectReceipt: calendarFailedReceipt({
@@ -7240,33 +7593,52 @@ export function createCalendarActionRunner(
           // validation or provider call rejected the turn (live 2026-08-09: a
           // swallowed "mode must be one of ..." surfaced only as
           // CALENDAR_SERVICE_400).
-          runtime.reportError("calendar:action", error, {
-            // The planner repairs a rejected attendee argument on its next
-            // pass; keep diagnostics without escalating it into a second reply.
-            diagnosticOnly:
-              error.code === "CALENDAR_ATTENDEE_IDENTITY_REQUIRED" ||
-              error.code === "CALENDAR_ATTENDEE_ARGUMENT_INVALID",
-            subaction: subaction ?? "none",
-            status: error.status,
-            code: error.code ?? `CALENDAR_SERVICE_${error.status}`,
-            detail: error.message,
-            // Raw, deliberately: this diagnostic exists to show the operator what
-            // the planner actually authored. Reporting the sanitized values would
-            // render a placeholder id or a reversed window as "unset" and delete
-            // the evidence for the exact input class the sanitizers absorb, so
-            // both are reported — raw for diagnosis, effective for what ran.
-            calendarId: detailString(details, "calendarId") ?? "unset",
-            effectiveCalendarId: calendarIdDetail(details) ?? "unset",
-            timeMin: detailString(details, "timeMin") ?? "unset",
-            timeMax: detailString(details, "timeMax") ?? "unset",
-            effectiveWindow: plannerWindowDetail(details, planningTimeZone)
-              ? `${plannerWindowDetail(details, planningTimeZone)?.timeMin}..${plannerWindowDetail(details, planningTimeZone)?.timeMax}`
-              : "unset",
-            timeZone: detailString(details, "timeZone") ?? "unset",
-            mode: detailString(details, "mode") ?? "unset",
-            side: detailString(details, "side") ?? "unset",
-            grantId: detailString(details, "grantId") ?? "unset",
-          });
+          const coachingFailure =
+            error.code === "CALENDAR_TARGET_SELECTOR_INVALID" ||
+            error.code === "CALENDAR_ATTENDEE_ARGUMENT_INVALID" ||
+            error.code === "CALENDAR_TRIP_LOCATION_REQUIRED" ||
+            (error.code === "CALENDAR_SEARCH_QUERY_REQUIRED" &&
+              explicitSubaction === "search_events" &&
+              searchQueries.length === 0) ||
+            ((subaction === "feed" || subaction === "search_events") &&
+              (error.code === "CALENDAR_READ_DATE_INVALID" ||
+                error.code === "CALENDAR_READ_DATE_CONFLICT"));
+          runtime.reportError(
+            "calendar:action",
+            new ElizaError(error.message, {
+              code: error.code ?? `CALENDAR_SERVICE_${error.status}`,
+              cause: error,
+            }),
+            {
+              // The action owns this clarification; keep diagnostics without
+              // escalating repeated missing guest details into a second reply.
+              diagnosticOnly:
+                error.code === "CALENDAR_ATTENDEE_IDENTITY_REQUIRED" ||
+                error.code === "CALENDAR_ATTENDEE_ARGUMENT_INVALID" ||
+                error.code === "CALENDAR_CREATE_EVIDENCE_INVALID" ||
+                (error.status === 400 && coachingFailure),
+              subaction: subaction ?? "none",
+              status: error.status,
+              code: error.code ?? `CALENDAR_SERVICE_${error.status}`,
+              detail: error.message,
+              // Raw, deliberately: this diagnostic exists to show the operator what
+              // the planner actually authored. Reporting the sanitized values would
+              // render a placeholder id or a reversed window as "unset" and delete
+              // the evidence for the exact input class the sanitizers absorb, so
+              // both are reported — raw for diagnosis, effective for what ran.
+              calendarId: detailString(details, "calendarId") ?? "unset",
+              effectiveCalendarId: calendarIdDetail(details) ?? "unset",
+              timeMin: detailString(details, "timeMin") ?? "unset",
+              timeMax: detailString(details, "timeMax") ?? "unset",
+              effectiveWindow: plannerWindowDetail(details, planningTimeZone)
+                ? `${plannerWindowDetail(details, planningTimeZone)?.timeMin}..${plannerWindowDetail(details, planningTimeZone)?.timeMax}`
+                : "unset",
+              timeZone: detailString(details, "timeZone") ?? "unset",
+              mode: detailString(details, "mode") ?? "unset",
+              side: detailString(details, "side") ?? "unset",
+              grantId: detailString(details, "grantId") ?? "unset",
+            },
+          );
           const fallback = buildCalendarServiceErrorFallback(error, intent);
           return respond({
             success: false,
@@ -7277,18 +7649,7 @@ export function createCalendarActionRunner(
             data: {
               // This typed preflight rejection performed no read or effect. Keep
               // its receipt and evaluation while allowing a corrected plan to finish.
-              ...(error.code === "CALENDAR_TARGET_SELECTOR_INVALID" ||
-              error.code === "CALENDAR_ATTENDEE_ARGUMENT_INVALID" ||
-              error.code === "CALENDAR_ATTENDEE_IDENTITY_REQUIRED" ||
-              error.code === "CALENDAR_TRIP_LOCATION_REQUIRED" ||
-              (error.code === "CALENDAR_SEARCH_QUERY_REQUIRED" &&
-                explicitSubaction === "search_events" &&
-                searchQueries.length === 0) ||
-              ((subaction === "feed" || subaction === "search_events") &&
-                (error.code === "CALENDAR_READ_DATE_INVALID" ||
-                  error.code === "CALENDAR_READ_DATE_CONFLICT"))
-                ? { coachingFailure: true }
-                : {}),
+              ...(coachingFailure ? { coachingFailure: true } : {}),
               actionName: "CALENDAR",
               subaction,
               error: error.code ?? `CALENDAR_SERVICE_${error.status}`,
@@ -7303,6 +7664,7 @@ export function createCalendarActionRunner(
                 error.code !== "CALENDAR_TARGET_SELECTOR_INVALID" &&
                 error.code !== "CALENDAR_ATTENDEE_ARGUMENT_INVALID" &&
                 error.code !== "CALENDAR_ATTENDEE_IDENTITY_REQUIRED" &&
+                error.code !== "CALENDAR_CREATE_EVIDENCE_INVALID" &&
                 (subaction === "create_event" ||
                   subaction === "update_event" ||
                   subaction === "delete_event")
@@ -7612,17 +7974,50 @@ export async function inferNativeCalendarCreate(args: {
       ...standaloneCalendarDeps,
       ...calendarHosts.get(args.runtime),
     };
-  const extracted = await inferCreateEventDetails(
-    args.runtime,
-    args.message,
-    undefined,
-    text,
-    null,
-    args.timeZone,
-    undefined,
-    deps,
-    "NATIVE PHONE CAPABILITY CONSTRAINTS: This request prepares only one timed event on the phone calendar whose source is chosen and confirmed separately by its owner. No calendar contents or provider account catalog was read. For this port leave grantId/calendarId null; do not invent or substitute managed accounts. If the original request requires a named provider/account/calendar that this context cannot verify, all-day time, recurrence, attendees/invitations, travel buffers, availability-dependent time selection, multiple events or any other unsupported field, requiresInput=true and ask a concise clarification. A review is not a saved event.",
-  );
+  let extracted: Record<string, unknown>;
+  try {
+    extracted = await inferCreateEventDetails(
+      args.runtime,
+      args.message,
+      undefined,
+      text,
+      null,
+      args.timeZone,
+      undefined,
+      deps,
+      "NATIVE PHONE CAPABILITY CONSTRAINTS: This request prepares only one timed event on the phone calendar whose source is chosen and confirmed separately by its owner. No calendar contents or provider account catalog was read. For this port leave grantId/calendarId null; do not invent or substitute managed accounts. If the original request requires a named provider/account/calendar that this context cannot verify, all-day time, recurrence, attendees/invitations, travel buffers, availability-dependent time selection, multiple events or any other unsupported field, requiresInput=true and ask a concise clarification. A review is not a saved event.",
+    );
+  } catch (error) {
+    args.signal.throwIfAborted();
+    // Use the canonical create clarification without changing authority or retrying.
+    if (
+      error instanceof ElizaError &&
+      [
+        "CALENDAR_CREATE_AUTHORITY_UNRESOLVED",
+        "CALENDAR_ATTENDEE_IDENTITY_REQUIRED",
+        "CALENDAR_NOTE_SOURCE_CONFLICT",
+        "CALENDAR_NOTE_SOURCE_INVALID",
+      ].includes(error.code)
+    )
+      return { text: error.message };
+    // The native create runs before the action's service-error handling. Evidence
+    // that does not match the original request (for example invented guests) is a
+    // refusal of this extraction, not a failed turn: nothing was created, and the
+    // owner is asked again instead of the planner repeating the same request.
+    if (
+      error instanceof CalendarServiceError &&
+      error.code === "CALENDAR_CREATE_EVIDENCE_INVALID"
+    ) {
+      args.runtime.reportError("calendar:native-create", error, {
+        diagnosticOnly: true,
+        code: error.code,
+      });
+      return {
+        text: "The event details could not be confirmed from your request. No event was created. Say the title, date and time again.",
+      };
+    }
+    throw error;
+  }
   args.signal.throwIfAborted();
   if (
     extracted.requiresInput !== false ||

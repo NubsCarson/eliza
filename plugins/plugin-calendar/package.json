@@ -1,6 +1,6 @@
 {
   "name": "@elizaos/plugin-calendar",
-  "version": "2.0.3-beta.7",
+  "version": "2.0.12-beta.0",
   "type": "module",
   "description": "First-class calendar plugin for elizaOS agents: Google, Microsoft, Apple, and ICS feeds; scheduling; event management; and owner-facing calendar views.",
   "sideEffects": false,
@@ -24,6 +24,18 @@
       "types": "./dist/api/client-calendar.d.ts",
       "import": "./dist/api/client-calendar.js",
       "default": "./dist/api/client-calendar.js"
+    },
+    "./linked-sync": {
+      "eliza-source": "./src/linked-sync/index.ts",
+      "types": "./dist/linked-sync/index.d.ts",
+      "import": "./dist/linked-sync/index.js",
+      "default": "./dist/linked-sync/index.js"
+    },
+    "./client/availability-review": {
+      "eliza-source": "./src/client/availability-review.ts",
+      "types": "./dist/client/availability-review.d.ts",
+      "import": "./dist/client/availability-review.js",
+      "default": "./dist/client/availability-review.js"
     },
     "./format": {
       "eliza-source": "./src/internal/format.ts",
@@ -66,6 +78,12 @@
       "types": "./dist/mutations/managed.d.ts",
       "import": "./dist/mutations/managed.js",
       "default": "./dist/mutations/managed.js"
+    },
+    "./client/day-observation": {
+      "eliza-source": "./src/client/day-observation.ts",
+      "types": "./dist/client/day-observation.d.ts",
+      "import": "./dist/client/day-observation.js",
+      "default": "./dist/client/day-observation.js"
     }
   },
   "scripts": {

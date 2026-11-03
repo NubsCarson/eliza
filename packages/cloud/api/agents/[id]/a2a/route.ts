@@ -51,6 +51,7 @@ import { InsufficientCreditsError } from "@elizaos/cloud-shared/lib/services/cre
 import { deferredCredentialAdmissionGuard } from "@elizaos/cloud-shared/lib/services/deferred-credential-admission-guard";
 import type { InferenceAdmissionSnapshot } from "@elizaos/cloud-shared/lib/services/inference-auth-cache";
 import type { InferenceCredentialCheck } from "@elizaos/cloud-shared/lib/services/inference-credential-revocation";
+import { isKnownUnacceptedProviderError } from "@elizaos/cloud-shared/lib/services/inference-provider-outcome";
 import { admitOrganizationInference } from "@elizaos/cloud-shared/lib/services/organization-inference-admission";
 import { logger } from "@elizaos/cloud-shared/lib/utils/logger";
 import type {
@@ -150,16 +151,19 @@ function a2aAuthError(c: AppContext, error: unknown, id: JsonRpcId | null) {
     );
   }
   if (boundaryError.status === 503) {
+    const authWarming = boundaryError.code === "auth_cache_warming";
     return c.json(
       {
         jsonrpc: "2.0",
         error: {
           code: -32004,
           message: "Authorization cache unavailable; retry shortly",
+          ...(authWarming ? { data: { code: "auth_cache_warming" } } : {}),
         },
         id,
       },
       503,
+      authWarming ? { "Retry-After": "1" } : undefined,
     );
   }
   if (boundaryError.status !== 401 && boundaryError.status !== 403) {
@@ -484,11 +488,17 @@ async function handleChat(
   }
 
   let providerDispatchStarted = false;
+  // The provider error of a failed stream; the thrown error is a generic
+  // "No output generated" that does not carry the provider status.
+  let streamError: unknown;
   try {
     await admission.markProviderDispatched?.();
     providerDispatchStarted = true;
     const result = await streamText({
       model: getLanguageModel(model),
+      onError: ({ error }) => {
+        streamError = error;
+      },
       messages: fullMessages,
       ...mergeAnthropicCotProviderOptions(
         model,
@@ -561,9 +571,12 @@ async function handleChat(
     // error-policy:J1 the JSON-RPC boundary conservatively settles dispatches
     // with unknown usage, while failures before provider dispatch are safe to
     // refund in full.
-    const terminal = providerDispatchStarted
-      ? admission.settleUnknown()
-      : admission.settle(0);
+    // A clear provider rejection means no inference was accepted.
+    const terminal =
+      providerDispatchStarted &&
+      !isKnownUnacceptedProviderError(streamError ?? error)
+        ? admission.settleUnknown()
+        : admission.settle(0);
     if (authUser.executionCtx) authUser.executionCtx.waitUntil(terminal);
     else await terminal;
     if (error instanceof InsufficientCreditsError) {

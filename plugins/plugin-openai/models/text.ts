@@ -27,6 +27,7 @@ import {
   getInferenceTimer,
   getModelAttemptLease,
   getTrajectoryContext,
+  isModelOutputLimitFinishReason,
   isPermanentQuotaError,
   logActiveTrajectoryLlmCall,
   logger,
@@ -47,6 +48,7 @@ import {
   jsonSchema,
   type LanguageModelUsage,
   type ModelMessage,
+  NoObjectGeneratedError,
   Output,
   RetryError,
   type StreamTextTransform,
@@ -466,7 +468,7 @@ function resolveReasoningEffort(
   runtime: IAgentRuntime,
   modelName?: string
 ): ReasoningEffort | "none" | undefined {
-  const raw = runtime.getSetting("OPENAI_REASONING_EFFORT");
+  const raw = getSetting(runtime, "OPENAI_REASONING_EFFORT");
   const normalized = typeof raw === "string" ? raw.trim().toLowerCase() : "";
   if (normalized === "none") {
     if (
@@ -515,7 +517,7 @@ function resolveProviderOptions(
     | { thinking?: unknown; preferToolReasoning?: unknown }
     | undefined;
   const elizaThinking = eliza?.thinking;
-  const configuredEffort = runtime.getSetting("OPENAI_REASONING_EFFORT");
+  const configuredEffort = getSetting(runtime, "OPENAI_REASONING_EFFORT");
   const preferToolReasoning =
     eliza?.preferToolReasoning === true &&
     !(typeof configuredEffort === "string" && configuredEffort.trim().toLowerCase() === "none");
@@ -1533,9 +1535,14 @@ function restoreRecordArgInput(input: unknown, transforms: RecordArgTransform[])
 
 function restoreRecordArgToolCalls(
   toolCalls: unknown,
-  transformsByTool: Record<string, RecordArgTransform[]>
+  transformsByTool: Record<string, RecordArgTransform[]>,
+  finishReason: unknown
 ): ToolCall[] | undefined {
-  if (toolCalls === undefined) return undefined;
+  // Output cut off at its token cap can end inside a tool call's JSON. Do not
+  // parse it: the completeness check then reports MODEL_OUTPUT_INCOMPLETE with
+  // its billed usage, which the planner retries, instead of "invalid tool
+  // arguments" (live 2026-10-30: a capped calendar create failed the turn).
+  if (toolCalls === undefined || isModelOutputLimitFinishReason(finishReason)) return undefined;
   if (!Array.isArray(toolCalls)) throw new TypeError("Invalid provider tool-call list");
 
   return toolCalls.map((toolCall) => {
@@ -3635,7 +3642,10 @@ async function generateTextAtEndpoint(
     maxRetries: 0,
     ...(progressTransform ? { experimental_transform: progressTransform } : {}),
     ...(requestSignal ? { abortSignal: requestSignal } : {}),
-    // An omitted caller cap delegates the output boundary to the provider/model.
+    // Callers own the output cap. Stage 1 and reply text omit it, which
+    // delegates the boundary to the provider/model; the non-coding planner
+    // sends 8192 by default so a runaway tool call (live: 40,960 tokens in
+    // 29s) stops early.
     ...(params.omitMaxTokens || params.maxTokens === undefined
       ? {}
       : { maxOutputTokens: params.maxTokens }),
@@ -3827,7 +3837,8 @@ async function generateTextAtEndpoint(
         const text = restoreResponseText(result.text);
         const toolCalls = restoreRecordArgToolCalls(
           toolArgumentEnvelope.decodeCalls(result.toolCalls),
-          normalizedToolResult.recordArgTransformsByTool
+          normalizedToolResult.recordArgTransformsByTool,
+          result.finishReason
         );
         details.response = text;
         details.toolCalls = toolCalls;
@@ -4077,11 +4088,14 @@ async function generateTextAtEndpoint(
     const rawUsagePromise = streamCompanions.usage;
     const rawFinishReasonPromise = streamCompanions.finishReason;
     const rawToolCallsPromise = streamCompanions.toolCalls;
-    const restoredToolCallsPromise = handledMappedPromise(rawToolCallsPromise, (toolCalls) =>
-      restoreRecordArgToolCalls(
-        toolArgumentEnvelope.decodeCalls(toolCalls),
-        normalizedToolResult.recordArgTransformsByTool
-      )
+    const restoredToolCallsPromise = handledMappedPromise(
+      Promise.all([rawToolCallsPromise, rawFinishReasonPromise]),
+      ([toolCalls, finishReason]) =>
+        restoreRecordArgToolCalls(
+          toolArgumentEnvelope.decodeCalls(toolCalls),
+          normalizedToolResult.recordArgTransformsByTool,
+          finishReason
+        )
     );
     const usagePromise = handledMappedPromise(rawUsagePromise, convertUsage);
     const finishReasonPromise = handledMappedPromise(
@@ -4272,6 +4286,30 @@ async function generateTextAtEndpoint(
       beforeAttempt: () => assertPreparedAttempt(details),
     }).catch((error: unknown) => {
       noteRateLimitCooldown(modelCooldowns, modelName, error);
+      if (NoObjectGeneratedError.isInstance(error)) {
+        // generateText parses `output` itself and throws before this lane sees
+        // the result. The provider billed the answer anyway: report its usage,
+        // and reject a cut-off answer like the plain-text lane below does.
+        applyUsageToDetails(details, error.usage);
+        if (error.usage) {
+          emitModelUsageEvent(
+            runtime,
+            modelType,
+            params.prompt ?? "",
+            error.usage,
+            modelName,
+            retryState,
+            usageProvider
+          );
+        }
+        assertModelOutputComplete({
+          finishReason: error.finishReason,
+          provider: usageProvider,
+          model: modelName,
+          maxTokens: outputCap,
+          usage: convertUsage(error.usage),
+        });
+      }
       throw error;
     });
     observeStreamTiming(runtime, () => {
@@ -4291,7 +4329,8 @@ async function generateTextAtEndpoint(
       : [];
     const restoredToolCalls = restoreRecordArgToolCalls(
       toolArgumentEnvelope.decodeCalls(result.toolCalls),
-      normalizedToolResult.recordArgTransformsByTool
+      normalizedToolResult.recordArgTransformsByTool,
+      result.finishReason
     );
     details.response = restoredText;
     if (reasoningContent.length)

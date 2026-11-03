@@ -1408,7 +1408,7 @@ function sendSmokeViewAsset(req, res, url, view, subResource) {
         componentExport: view.componentExport,
         provenance: provenance.mode,
         expectedBundlePath: `plugins/${view._smokePluginDirName}/dist/views/bundle.js`,
-        hint: "Build the plugin view bundle (bun run build-views) before running the audit; audit mode refuses to fabricate a placeholder.",
+        hint: "Build the plugin view bundle (bun run build:views) before running the audit; audit mode refuses to fabricate a placeholder.",
       });
       return;
     }
@@ -3708,11 +3708,6 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === "GET" && url.pathname === "/api/inbox/chats") {
     sendJson(req, res, 200, { chats: [], unreadCount: 0 });
-    return;
-  }
-
-  if (req.method === "GET" && url.pathname === "/api/registry/status") {
-    sendJson(req, res, 200, { connected: false, online: false });
     return;
   }
 

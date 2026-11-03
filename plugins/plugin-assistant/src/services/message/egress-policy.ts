@@ -51,6 +51,7 @@ import {
   financialHoldingIsUngrounded,
   financialObservationProviders,
 } from "./financial-observations.ts";
+import { projectBackgroundHistory } from "./history-discovery.ts";
 import { referenceRepeatedHistory } from "./history-wire.ts";
 import {
   type RecoveredReplyClaim,
@@ -66,6 +67,7 @@ import {
   sourceReplyAssertionText,
 } from "./source-reply.ts";
 import {
+  calendarMutationTimeIsUngrounded,
   groundedCurrentTimeReply,
   requestAsksCurrentTime,
   statedTimeIsUngrounded,
@@ -76,6 +78,7 @@ export type PlannedReplyClaimKind =
   | "financial_completion"
   | "financial_holding"
   | "stated_time"
+  | "calendar_time"
   | "view_navigation"
   | "empty_tracked_state";
 
@@ -153,7 +156,7 @@ export function capturePlannerReplyRecovery(
   const fullContext = render(context);
   // Source hashes were formed before redaction. A planner restoration clears
   // the model-base selector even if the original trajectory still retains it.
-  const selected = selectCompletionContext({
+  const original: ContextObject = {
     ...trajectory.context,
     metadata: {
       ...trajectory.context.metadata,
@@ -162,7 +165,19 @@ export function capturePlannerReplyRecovery(
         : (trajectory.modelBaseContext ?? trajectory.context).metadata
             ?.completionContext,
     },
-  });
+  };
+  const foreground = selectCompletionContext(original);
+  // Match the planner's validated history view. Reply-only recovery retains
+  // all originals below and can explicitly request them; it must not silently
+  // expand a background selection just because no foreground review ran.
+  const selected =
+    !trajectory.codingMode &&
+    original.metadata?.plannerQueryTokensRestored !== true &&
+    (trajectory.modelBaseContext ?? trajectory.context).metadata
+      ?.plannerQueryTokensRestored !== true &&
+    !foreground.applied
+      ? projectBackgroundHistory(original)
+      : foreground;
   const selectedContext = selected.applied
     ? render(
         projectCompleteToolValueForModel(
@@ -677,6 +692,40 @@ function withoutObservedTimestampLabels(
  * this boundary; it never starts a second planner trajectory, which would lose
  * the first trajectory's results and could replay a partially-applied effect.
  */
+/** Same completed-effect barrier for visible delivery and planner FINISH.
+ * Pure receipt validation; it never executes, retries or repairs an action.
+ */
+export function completedSideEffectClaimIsUngrounded(args: {
+  reply: string;
+  pendingWork?: boolean;
+  actionResults: readonly ActionResult[];
+  evaluator?: EvaluatorOutput;
+}): boolean {
+  const reply = args.reply.trim();
+  const assertionText =
+    !args.pendingWork &&
+    (!args.evaluator ||
+      (args.evaluator.success === true && args.evaluator.decision === "FINISH"))
+      ? withoutObservedTimestampLabels(reply, args.actionResults)
+      : reply;
+  return (
+    replyClaimsCompletedSideEffect(assertionText, {
+      pendingWork:
+        args.pendingWork === true ||
+        args.evaluator?.replyEffectStatus === "non_applied",
+    }) &&
+    !plannedReplyHasClaimGroundingReceipt({
+      kind: "completed_side_effect",
+      reply,
+      results: args.actionResults,
+      // This claim kind uses exact text and active committed receipts, not
+      // action-name/tag hints. Other egress kinds retain their action surface.
+      actions: [],
+      evaluator: args.evaluator,
+    })
+  );
+}
+
 export function evaluatePlannedReplyEgress(args: {
   reply: string;
   /** Early progress for a turn whose work has not settled. */
@@ -706,6 +755,15 @@ export function evaluatePlannedReplyEgress(args: {
     return { verdict: "reject", kind: "financial_holding" };
   }
   if (
+    !requestAsksCurrentTime(args.request) &&
+    calendarMutationTimeIsUngrounded({
+      reply,
+      actionResults: args.actionResults,
+      agentId: args.currentScope?.agentId,
+    })
+  )
+    return { verdict: "reject", kind: "calendar_time" };
+  if (
     statedTimeIsUngrounded({
       reply,
       request: args.request,
@@ -714,34 +772,8 @@ export function evaluatePlannedReplyEgress(args: {
   ) {
     return { verdict: "reject", kind: "stated_time" };
   }
-  const assertionText =
-    !args.pendingWork &&
-    (!args.evaluator ||
-      (args.evaluator.success === true && args.evaluator.decision === "FINISH"))
-      ? withoutObservedTimestampLabels(reply, args.actionResults)
-      : reply;
-  if (
-    replyClaimsCompletedSideEffect(assertionText, {
-      pendingWork:
-        args.pendingWork === true ||
-        args.evaluator?.replyEffectStatus === "non_applied",
-    })
-  ) {
-    if (
-      plannedReplyHasClaimGroundingReceipt({
-        kind: "completed_side_effect",
-        reply,
-        results: args.actionResults,
-        actions: args.actions,
-        evaluator: args.evaluator,
-      })
-    ) {
-      return { verdict: "allow" };
-    }
-    return {
-      verdict: "reject",
-      kind: "completed_side_effect",
-    };
+  if (completedSideEffectClaimIsUngrounded(args)) {
+    return { verdict: "reject", kind: "completed_side_effect" };
   }
   if (replyClaimsEmptyTrackedWorkState(reply)) {
     if (

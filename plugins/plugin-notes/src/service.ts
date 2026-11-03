@@ -1,5 +1,6 @@
 import { authoredNoteText } from "./note-authored.js";
 import { applyNotePatch } from "./note-patch.js";
+import { assertNotesServiceMutation } from "./request-effect-gate.js";
 import { reconstructNoteContent } from "./types.js";
 /**
  * Server-owned Notes domain service. It is the only layer allowed to mutate
@@ -145,14 +146,16 @@ function noteContentKey(note: StickyNote): string {
   );
 }
 
+/** Show one note per content key: the copy edited last, so a note the owner
+ * just edited to match another note stays visible in its editor. */
 function distinctNotes(notes: readonly StickyNote[]): StickyNote[] {
-  const seen = new Set<string>();
-  return notes.filter((note) => {
+  const shown = new Map<string, StickyNote>();
+  for (const note of notes) {
     const key = noteContentKey(note);
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+    const current = shown.get(key);
+    if (!current || note.updatedAt > current.updatedAt) shown.set(key, note);
+  }
+  return notes.filter((note) => shown.get(noteContentKey(note)) === note);
 }
 
 function resolveNoteIndex(
@@ -394,6 +397,7 @@ export class NotesService extends Service {
     snapshot: NotesSnapshot;
     replayed: boolean;
   }> {
+    assertNotesServiceMutation(this.runtime, "create");
     const input = parseCreateNoteInput(inputValue);
     const now = this.now().toISOString();
     const id = parseEntityId(this.createId());
@@ -407,11 +411,16 @@ export class NotesService extends Service {
         createdAt: now,
         updatedAt: now,
       });
-      const existing = input.format
-        ? undefined
-        : draft.notes.find(
-            (note) => !note.format && noteContentKey(note) === requestedKey,
-          );
+      // Agent creates without forceNew still treat identical content as one
+      // logical note (replay). The Notes editor sets forceNew on each new
+      // draft so the first keystroke that matches another note does not bind
+      // that draft to the other note's id.
+      const existing =
+        input.forceNew || input.format
+          ? undefined
+          : draft.notes.find(
+              (note) => !note.format && noteContentKey(note) === requestedKey,
+            );
       if (existing) return { note: existing, replayed: true };
       if (draft.notes.some((note) => note.id === id)) {
         throw new ElizaError(`Notes generated duplicate note id "${id}".`, {
@@ -458,10 +467,14 @@ export class NotesService extends Service {
     snapshot: NotesSnapshot;
     consolidatedIds: string[];
   }> {
+    assertNotesServiceMutation(this.runtime, "update");
     const id = parseEntityId(idValue);
     const patch = parseUpdateNoteInput(patchValue);
     const updatedAt = this.now().toISOString();
-    let consolidatedIds: string[] = [];
+    // An edit by id changes only that note. The editor saves on each keystroke,
+    // so the text passes through other notes' content on the way; matching
+    // content is not the same note here. Lookup updates consolidate copies.
+    const consolidatedIds: string[] = [];
     const transaction = await this.store.transact((draft) => {
       const index = draft.notes.findIndex((note) => note.id === id);
       const existing = draft.notes[index];
@@ -473,20 +486,7 @@ export class NotesService extends Service {
         existing.id,
       );
       const updated = applyNotePatch(existing, patch, updatedAt);
-      const oldKey = noteContentKey(existing);
-      const updatedKey = noteContentKey(updated);
-      consolidatedIds = draft.notes
-        .filter(
-          (note, candidateIndex) =>
-            candidateIndex !== index &&
-            (noteContentKey(note) === oldKey ||
-              noteContentKey(note) === updatedKey),
-        )
-        .map((note) => note.id);
-      draft.notes = draft.notes.flatMap((note, candidateIndex) => {
-        if (candidateIndex === index) return [updated];
-        return consolidatedIds.includes(note.id) ? [] : [note];
-      });
+      draft.notes[index] = updated;
       return updated;
     });
     await this.emitStateUpdated(transaction.snapshot, "note:updated");
@@ -521,6 +521,7 @@ export class NotesService extends Service {
     consolidatedCount: number;
     consolidatedIds: string[];
   }> {
+    assertNotesServiceMutation(this.runtime, "update");
     const patch = parseUpdateNoteInput(patchValue);
     const updatedAt = this.now().toISOString();
     const consolidatedIds: string[] = [];
@@ -581,6 +582,7 @@ export class NotesService extends Service {
     snapshot: NotesSnapshot;
     removedIds: string[];
   }> {
+    assertNotesServiceMutation(this.runtime, "delete");
     const id = parseEntityId(idValue);
     let removedIds: string[] = [];
     const transaction = await this.store.transact((draft) => {
@@ -620,6 +622,7 @@ export class NotesService extends Service {
     idValue: unknown,
     expectedRevision: unknown,
   ): Promise<{ value: StickyNote; snapshot: NotesSnapshot }> {
+    assertNotesServiceMutation(this.runtime, "update");
     const id = parseEntityId(idValue);
     const transaction = await this.store.transact((draft) => {
       const trash = draft.trash ?? [];
@@ -651,6 +654,7 @@ export class NotesService extends Service {
     removedIds: string[];
   }> {
     let removedIds: string[] = [];
+    assertNotesServiceMutation(this.runtime, "delete");
     const transaction = await this.store.transact((draft) => {
       const index = resolveNoteIndex(draft.notes, selector, value);
       const existing = draft.notes[index];
@@ -714,6 +718,7 @@ export class NotesService extends Service {
     value: number;
     snapshot: NotesSnapshot;
   }> {
+    assertNotesServiceMutation(this.runtime, "delete");
     const transaction = await this.store.transact((draft) => {
       if (
         expectedRevision !== undefined &&

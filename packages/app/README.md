@@ -23,39 +23,45 @@ text-only startup. Android Cloud embeds the host's local `branding.logoUrl`
 Missing or remote logos use the app name instead. The canonical Eliza host
 sets its own marks explicitly.
 
+Native product presentation uses an admitted host module before agent startup.
+An unavailable optional module or invalid product presentation leaves the
+canonical agent identity in place and reports a typed warning. Required Cloud
+routing is admitted independently and still prevents startup when its native
+resources cannot be admitted.
+
 ## Eliza alarms
 
-`/clock` lists this owner's alarms from native Android storage. It provides local
-creation, editing, enable/disable and deletion after a native review gesture.
-The view also prepares chat requests for the agent. Server reminders and FCM
+Android's Clock app owns alarms. This host advertises only the shared handoff
+capabilities, `clock.handoff.v1` and `clock.handoff.v2` (`SlotClockPlugin.CLOCK_PROFILE`
+is `ClockProfile.HANDOFF_ONLY`). Agent `clock_handoff` proposals open Clock with a
+reviewed request; a launched Activity is never reported as a changed alarm. `/clock`
+shows no Eliza alarm store and has no create or edit form. Server reminders and FCM
 notifications remain separate. Timers and stopwatch are outside this surface.
 
-Android hosts advertise `clock.alarms.v1`. The existing assistant device-action
-service accepts exact `clock_alarm` proposals for set, update, enable, delete,
-dismiss, snooze and show. Agent reads use the complete authenticated current
-alarm snapshot; proposals bind its native store revision. Native consent checks
-the current profile, owner, exact operation, execution claim and revision before
-any effect. The durable journal retains the actual native result. An unknown
-result never permits automatic replay. Older clients retain the legacy
-`clock.handoff.v1/v2` protocol; this Android host does not dispatch those requests.
+Alarms saved by earlier builds under `clock.alarms.v1` follow
+`ClockProfile.SavedAlarms.HAND_OFF_TO_CLOCK` (`ElizaAlarmMigration`). On boot or
+app replacement, `ElizaBootReceiver` writes a one-time journal marker
+(`ElizaAlarmHandoff`, stored with the alarms) and re-arms every alarm still waiting
+to move. `/clock` shows how many saved alarms still ring from Eliza; **Move to Clock**
+opens a native review of one alarm. The owner can continue to Clock (the shared
+`ClockHandoff` set intent with its time, label and repeat days), remove it from
+Eliza, or leave it for later. Opening Clock is not a receipt: the alarm keeps
+ringing from Eliza until the owner confirms it is saved in Clock. A cancelled,
+failed or declined handoff keeps the alarm, so nothing is lost on upgrade, reboot
+or a cancelled handoff. Confirmation and removal delete the definition, its
+occurrences and its journal entry in one commit, then cancel its platform alarms.
+Only counts cross the bridge; alarm content stays in the native dialogs.
 
-`ElizaAlarms` persists definitions and occurrence tokens in device-protected
-storage and schedules exact `AlarmManager.setAlarmClock` events. The system
-receiver restores confirmed schedules after boot, app replacement, clock/timezone
-changes or restored exact-alarm access. Weekly schedules follow the phone's local
-wall clock and preserve selected Calendar days (Sunday=1 through Saturday=7).
-Ringing uses a native foreground service and lock-screen controls with scoped Stop
-and Snooze. Delivery requires no WebView, model, Mac connection or network request.
-Overlapping occurrences remain queued; stale controls cannot affect a successor.
-The app preserves the user's alarm volume and DND settings.
-
-Exact-alarm access and notification access are required to schedule a new wake-up
-alarm. Full-screen access controls the lock-screen presentation; an alarm
-notification remains available when Android does not allow a full-screen intent.
-The Clock view reads these permissions and opens the platform's permission UI.
-After initial authenticated enrollment, cached native ownership permits local
-Clock reads and controls offline. A known rejected session retires that cache;
-existing scheduled alarms remain intact. Credentials never cross the bridge.
+`ElizaAlarms` persists the saved definitions and occurrence tokens in
+device-protected storage and schedules exact `AlarmManager.setAlarmClock` events.
+The system receiver restores confirmed schedules after boot, app replacement,
+clock/timezone changes or restored exact-alarm access. Weekly schedules follow the
+phone's local wall clock (Sunday=1 through Saturday=7). Ringing uses a native
+foreground service and lock-screen controls with scoped Stop and Snooze. Delivery
+requires no WebView, model, Mac connection or network request. Overlapping
+occurrences remain queued; stale controls cannot affect a successor. The app
+preserves the user's alarm volume and DND settings. Credentials never cross the
+bridge.
 
 Bound chat requests retain their established device executor and selected context;
 Clock enrollment does not replace existing binding headers or caller credentials.
@@ -80,6 +86,12 @@ For a system APK targeting Pixel/Cuttlefish ARM64 and x86_64, set
 `ELIZA_ANDROID_TARGET_ABIS=x86_64,arm64-v8a` when running
 `bun run --cwd packages/app build:android:system`. Omitting the variable retains
 all runtime targets, including the separately pinned RISC-V artifact requirement.
+
+After building the mobile agent bundle, run
+`node packages/app/scripts/qualify-android-runtime-restaging.ts` from the root
+with the Android SDK and Java configured to check repeated ABI selection with
+real pinned runtimes and Gradle asset merging. Evidence goes to
+`test-results/android-runtime-restaging/`; this does not build or run an APK.
 
 Turbo builds the host `dist/` before the renderer `web-dist/`. For a renderer-only
 rebuild after dependencies are built, use `bun run --cwd packages/app build`.
@@ -269,7 +281,7 @@ They hash every pinned asset before loading native code, do not download
 assets, and have no cloud fallback.
 
 - Speech output: `ELIZA_PARADEE_ENABLED=1` and an absolute
-  `ELIZA_PARADEE_MODEL_DIR` with the pinned `paradee-8m-v1_1.gguf` and
+  `ELIZA_PARADEE_MODEL_DIR` with the pinned `paradee-8m-v1_2.gguf` and
   `misaki-en-us.lex`. Text is phonemized by the native misaki G2P.
   `GET /api/tts/paradee/status` reports readiness. `POST /api/tts/paradee`
   accepts only `{ "text": "..." }` (1–500 characters) and returns mono PCM16
@@ -333,10 +345,90 @@ upstream or dependency roots; selected native files can be copied without admitt
 whole plugin source directories. Existing unmarked projects, identity changes,
 unowned-file collisions and symlink escapes are rejected. Generated ownership
 permits regeneration and removal of formerly selected generated files while
-preserving other build outputs. Hosts keep authored manifests/resources outside
+preserving other build outputs. Ownership is recorded with the output's place in
+the consumer, so a moved or renamed checkout still owns its generated host, while
+the marker copied to another place owns nothing there. Hosts keep authored manifests/resources outside
 the generated project and supply already-verified optional runtime payloads. The
-generator owns the non-translatable `app_name` brand string; host resources must
-not redefine it. Other UI strings can use the host's localized resource directories.
+generator owns the non-translatable `app_name` brand string (written under the
+generated `eliza-consumer-host/res`); host resources must not redefine it. Other UI
+strings can use the host's localized resource directories. A manifest already at its
+source-set location in an in-place host is used where it is; other manifests are
+copied into the generated app module, where lint resolves the classes they name.
+
+`inPlace: true` writes the generated build files into the consumer's own authored
+Android directory, beside its standard `app/src` layout: an existing unmarked
+directory is admitted, but no authored file is ever replaced. The profile can also
+declare, as data:
+
+- `signing`: the four environment variable *names* for the release key store,
+  password, alias and key password. Gradle signs releases only when all four are
+  set, fails on a partial set by name, and never prints a value. `versionOverride`
+  names the release version code/name variables, validated like the identity.
+- `buildTypes`: debug/release ABI filters and BuildConfig fields, release resource
+  shrinking and Proguard files (both require `releaseMinify`); `kotlin: false`
+  leaves a Java-only app without the Kotlin plugin (its sources then need package
+  directories, which lint uses to resolve manifest classes); `preserveRuntimeBytes` keeps
+  packaged runtime libraries unstripped; `runtimeDirectory` implies it and
+  rejects an explicit `false`.
+- `testMocks`: debug-only Java, resource and manifest sources plus androidTest
+  sources attached only when the named switch (Gradle property or environment,
+  for example `ELIZA_DEV_ALLOW_TEST_MOCKS`) is exactly `1`; the named BuildConfig
+  field is `true` only in those debug variants.
+- `admission`: argv commands (no shell) run as tasks before every `preBuild`, and
+  `settingsAdmission` commands run before any module is configured.
+  `generatedSources` adds build directories those tasks produce; `assetFiles` stages
+  named files into the APK assets; `appScripts` applies consumer-owned Gradle files
+  for product configuration after the generated policy.
+- `generationInputs`: files whose digests the host records; a changed input makes
+  the generated host refuse to configure until it is regenerated.
+- dependencies may name a `module` with a `toolchainVersion` key to take the
+  reviewed toolchain version. A `path` of `.` names a declared root itself.
+
+Modules from the upstream and dependency roots, and consumer modules marked
+`relocateBuild` (for example an authenticated staged copy), keep their build outputs
+under the generated host's `build/modules/<name>`, so shared checkouts, dependency
+trees and staged sources stay unchanged.
+
+`scripts/mobile/android/build-consumer.mjs` builds the selected distributions of a
+generated host and retains only verified artifacts. Hosts choose the Gradle project
+and output directories, `-Pname=value`/`--offline` arguments, where instrumentation
+APKs and R8 mappings are kept, a sequential low-disk mode, and the signing
+environment names: a signed release keeps `<variant>-release.apk`, an unsigned one
+is `-release-unsigned.apk`, and an unsigned release fails when every named signing
+variable is set. Stale release outputs and an earlier `apk-manifest.json` are removed
+before Gradle runs, so a failed or partly copied build never keeps old verification
+beside its artifacts. A host build `record` (a named JSON file, for example the build
+options its verifier checks) is written only after every artifact of the build is in
+place and before verification, so it always describes the artifacts beside it; a
+failed build keeps the previous record with the previous artifacts. The archive is
+optional. Run
+`node --test packages/app/scripts/mobile/android/build-consumer.test.mjs`.
+
+`scripts/mobile/android/resident-host-sources.mjs` stages the resident runtime's
+Android classes (`RESIDENT_HOST_CLASSES`) into a host's own application package so
+`R`, `BuildConfig` and installed component names keep that host's identity. The
+host supplies data: abstract socket names for the agent, inference and secure-store
+routes, the notification small icon, an optional `0xAARRGGBB` accent and string
+resources for the runtime notifications, an optional static environment hook, and
+the shared helpers it compiles beside them: main Java sources of native plugins
+(`plugins/plugin-native-*/android/src/main/java/...`), which keep their packages. A
+helper reviewed in `RESIDENT_HOST_HELPERS` as reading the host's `BuildConfig` gains
+that import; every other helper is staged verbatim (`residentHelperKind`), so a host
+adopts a new shared helper without an edit here. The rewrite anchors live here and
+fail closed when the upstream source changes; each staged file reports source and
+generated digests for the host's provenance receipt. Run
+`node --test packages/app/scripts/mobile/android/resident-host-sources.test.mjs`.
+
+`scripts/mobile/artifact-inspection/apk-distribution.mjs` is the shared distribution
+check of a built consumer APK. `readApk` collects aapt badging/xmltree, zip entries and
+dex markers; `apkDistributionProblems` judges them against a host policy given as data:
+the exported-component allowlist (each with its guarding permission or `null`),
+development class names, manifest text and entries tolerated only in a test-mocks debug
+build, forbidden permissions, entries and dex prefixes, and required entries. Backup,
+cleartext, release network security config, test-only names, source maps and version
+fields are checked for every host. `parseApkSignerDigest` reads `apksigner --print-certs`
+and requires an explicit API level for rotated signers. Product-specific checks stay with
+the host. Run `node --test packages/app/scripts/mobile/artifact-inspection/apk-distribution.test.mjs`.
 
 The reviewed consumer toolchain remains Gradle 8.13 / AGP 8.13 / Kotlin 2.2.20 /
 JDK 21, independently of the full app's newer default wrapper. The distribution
@@ -557,3 +649,11 @@ The host gateway callback receives `{targetAbi}` as its third argument so it can
 stage ABI-specific dependencies. Hosts must also select that ABI for runtime
 inventory, native document assets and APK packaging. This is bundle integrity
 support; installed execution, live services and image boot remain separate tests.
+
+### Packaged Android native speech assets
+
+Native sideload and AOSP builds package the hash-pinned Paradee, Phonon-2, Silero VAD, lexicon and notice files through `:voice-assets`. Generate inputs with `packages/app/scripts/paradee-voice/build-native.ts`; its default output is `plugins/plugin-local-inference/native/android/native`. To use another generated directory, pass `ELIZA_VOICE_NATIVE_DIR=/absolute/path/to/native` to the Android build. A missing or changed bundle fails the native build. Cloud and host-E2E packages omit these assets.
+
+Select `ELIZA_ANDROID_TARGET_ABIS=arm64-v8a` for Pixel APKs or `ELIZA_ANDROID_TARGET_ABIS=x86_64` for Cuttlefish. The selection covers both staged runtime assets and packaged native libraries, including when another architecture remains in the build directory. Without a selection the existing multi-architecture behavior is retained. Separate device APKs keep the complete model bundle within the existing size budget.
+
+The app installs this bundle into its existing `filesDir/eliza-1/bundle` on the service's startup worker before starting the bionic inference server, including when it adopts a surviving agent. That server remains the model owner; the asset module adds no native library or second inference session. The legacy downstream `VoiceAssets` API uses the same installer and keeps its existing private directory unless the host declares the storage metadata. APK integrity and presence do not establish physical speech quality or device acceptance.

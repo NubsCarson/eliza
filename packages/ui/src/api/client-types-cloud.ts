@@ -12,28 +12,10 @@ import type {
 } from "@elizaos/core";
 
 // Cloud
-export interface CloudStatus {
-  /** Older servers omit this field; omission must remain visibly unavailable. */
-  applicationBilling?: import("@elizaos/cloud-sdk/app-billing").NativeApplicationBillingSelection;
-  connected: boolean;
-  enabled?: boolean;
-  cloudVoiceProxyAvailable?: boolean;
-  hasApiKey?: boolean;
-  userId?: string;
-  organizationId?: string;
-  topUpUrl?: string;
-  reason?: string;
-}
-export interface CloudCredits {
-  connected: boolean;
-  balance: number | null;
-  /** True when the cloud API rejected the stored API key (same as chat 401). */
-  authRejected?: boolean;
-  error?: string;
-  low?: boolean;
-  critical?: boolean;
-  topUpUrl?: string;
-}
+export type {
+  CloudCredits,
+  CloudStatus,
+} from "./client-types-cloud-session.js";
 export interface CloudApiKeySummary {
   id: string;
   name: string;
@@ -631,30 +613,7 @@ export interface TrajectoryConfig {
 export type TrajectoryExportOptions = CoreTrajectoryExportOptions & {
   format: TrajectoryExportFormat | "jsonl";
 };
-// ERC-8004 Registry & Drop types
-export interface RegistryStatus {
-  registered: boolean;
-  tokenId: number;
-  agentName: string;
-  agentEndpoint: string;
-  capabilitiesHash: string;
-  isActive: boolean;
-  tokenURI: string;
-  walletAddress: string;
-  totalAgents: number;
-  configured: boolean;
-}
-export interface RegistrationResult {
-  tokenId: number;
-  txHash: string;
-}
-export interface RegistryConfig {
-  configured: boolean;
-  chainId: number | null;
-  registryAddress: string | null;
-  collectionAddress: string | null;
-  explorerUrl: string | null;
-}
+// Drop / whitelist types
 export interface WhitelistStatus {
   eligible: boolean;
   twitterVerified: boolean;

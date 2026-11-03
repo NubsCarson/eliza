@@ -118,6 +118,7 @@ import {
   expandIcsCalendarEvents,
   icsCalendarSummary,
   lifeOpsCalendarEventFromIcs,
+  newestIcsEventPerIdentity,
   publicIcsCalendarSource,
 } from "../ics/source.js";
 import {
@@ -204,6 +205,7 @@ import {
   MicrosoftGraphDeltaExpiredError,
   type MicrosoftGraphEvent,
 } from "../microsoft/index.js";
+import { managedCalendarDeleteEnabled } from "../mutations/managed-gate.js";
 import type { CalendarAvailabilitySource } from "./availability.js";
 import {
   CalendarRepository,
@@ -236,9 +238,11 @@ import {
   type LinkedCalendarSemanticEvent,
 } from "./linked-calendar-sync.js";
 import {
+  attachManagedCalendarReadDiagnostic,
   createManagedCalendarRead,
   managedCalendarPlaceholder,
 } from "./managed-calendar-read.js";
+import { ManagedLinkedCalendarProviderPort } from "./managed-linked-calendar.js";
 
 type AggregatedCalendarFeedSource = {
   calendar: Pick<
@@ -432,6 +436,47 @@ export function allDayEventIntersectsLocalWindow(
   );
 }
 
+/**
+ * EventKit reads an all-day date as the local day of the instant it is given
+ * and stores all-day events as local midnight to 23:59:59 on the last day.
+ * UTC midnight is the previous local day west of UTC, so Apple gets the
+ * owner-zone instants of the requested dates.
+ */
+function appleCalendarRange(range: {
+  startAt: string;
+  endAt: string;
+  timeZone: string;
+  isAllDay: boolean;
+  startDate?: string;
+  endDateExclusive?: string;
+}): { startAt: string; endAt: string; timeZone: string } {
+  if (!range.isAllDay || !range.startDate || !range.endDateExclusive) {
+    return {
+      startAt: range.startAt,
+      endAt: range.endAt,
+      timeZone: range.timeZone,
+    };
+  }
+  const localMidnight = (date: string) => {
+    const [year, month, day] = date.split("-").map(Number);
+    return buildUtcDateFromLocalParts(range.timeZone, {
+      year,
+      month,
+      day,
+      hour: 0,
+      minute: 0,
+      second: 0,
+    });
+  };
+  return {
+    startAt: localMidnight(range.startDate).toISOString(),
+    endAt: new Date(
+      localMidnight(range.endDateExclusive).getTime() - 1_000,
+    ).toISOString(),
+    timeZone: range.timeZone,
+  };
+}
+
 function isGoogleCalendarDisconnected(error: unknown): boolean {
   return (
     error instanceof Error &&
@@ -519,11 +564,14 @@ function calendarSourceError(error: unknown): LifeOpsCalendarSourceError {
     };
   }
   if (error instanceof ElizaError) {
-    return {
-      code: error.code,
-      message: error.message,
-      retryable: error.severity === "ephemeral",
-    };
+    return attachManagedCalendarReadDiagnostic(
+      {
+        code: error.code,
+        message: error.message,
+        retryable: error.severity === "ephemeral",
+      },
+      error,
+    );
   }
   return {
     code: "CALENDAR_SOURCE_ERROR",
@@ -1516,8 +1564,20 @@ export class CalendarService extends Service {
   }
 
   private linkedReconciler(
+    connectorAccountId: string,
     onProviderMutation?: () => void,
   ): LinkedCalendarReconciler {
+    if (this.managedCalendar?.acceptsGrantId(connectorAccountId)) {
+      return new LinkedCalendarReconciler(
+        this.linkedRepo,
+        this.linkedLocalPort(),
+        new ManagedLinkedCalendarProviderPort(
+          this.managedCalendar,
+          managedCalendarDeleteEnabled(process.env),
+        ),
+        onProviderMutation,
+      );
+    }
     const google = this.runtime.getService("google");
     if (!google || typeof google !== "object") {
       throw new CalendarServiceError(
@@ -1540,6 +1600,17 @@ export class CalendarService extends Service {
   } | null> {
     const control = await this.linkedControl.read();
     if (control.paused || !control.destination) return null;
+    if (
+      this.managedCalendar?.acceptsGrantId(
+        control.destination.connectorAccountId,
+      )
+    ) {
+      await this.verifyLinkedDestination(
+        new URL("http://localhost/api/lifeops/calendar/linked/automatic-sync"),
+        control.destination,
+      );
+      return control.destination;
+    }
     const accounts = await this.gate.getGoogleConnectorAccounts(
       new URL("http://localhost/api/lifeops/calendar/linked/automatic-sync"),
       "owner",
@@ -1571,7 +1642,7 @@ export class CalendarService extends Service {
     if (control.paused || control.dispatch) return "paused" as const;
     if (!(await this.activeLinkedCalendarTarget())) return "paused" as const;
     let providerMutationAttempted = false;
-    const reconciler = this.linkedReconciler(() => {
+    const reconciler = this.linkedReconciler(record.connectorAccountId, () => {
       providerMutationAttempted = true;
     });
     const token = await this.linkedControl.acquireDispatch(
@@ -1774,6 +1845,40 @@ export class CalendarService extends Service {
     requestUrl: URL,
     destination: NonNullable<LifeOpsLinkedCalendarControl["destination"]>,
   ): Promise<void> {
+    if (this.managedCalendar?.acceptsGrantId(destination.connectorAccountId)) {
+      const sources = await this.managedCalendar.sources();
+      if (
+        !sources.some(
+          (calendar) =>
+            calendar.provider === "google" &&
+            calendar.side === "owner" &&
+            calendar.grantId === destination.connectorAccountId &&
+            calendar.connectorAccountId === destination.connectorAccountId &&
+            calendar.calendarId === destination.providerCalendarId &&
+            ["owner", "writer"].includes(calendar.accessRole ?? ""),
+        )
+      ) {
+        throw new CalendarServiceError(
+          409,
+          "The selected managed Calendar is unavailable or not writable.",
+          "LINKED_CALENDAR_DESTINATION_UNAVAILABLE",
+        );
+      }
+      try {
+        await this.managedCalendar.writeCapabilities(
+          destination.connectorAccountId,
+          destination.providerCalendarId,
+        );
+      } catch (cause) {
+        throw new CalendarServiceError(
+          409,
+          "The selected managed Calendar needs verified read and write access.",
+          "LINKED_CALENDAR_DESTINATION_UNAVAILABLE",
+          { cause },
+        );
+      }
+      return;
+    }
     const accounts = await this.gate.getGoogleConnectorAccounts(
       requestUrl,
       "owner",
@@ -1974,7 +2079,11 @@ export class CalendarService extends Service {
               "LINKED_CALENDAR_RECOVERY_IDENTITY_MISMATCH",
             );
           }
-          if (!(await this.linkedReconciler().recoverDispatch(record))) {
+          if (
+            !(await this.linkedReconciler(
+              record.connectorAccountId,
+            ).recoverDispatch(record))
+          ) {
             throw new CalendarServiceError(
               409,
               "The provider outcome is still uncertain or the events differ. Sync remains paused; no provider write was retried.",
@@ -3421,7 +3530,7 @@ export class CalendarService extends Service {
           "ICS_FEED_PARSE_ERROR",
         );
       }
-      const events = parsed.events.map((event) =>
+      const events = newestIcsEventPerIdentity(parsed.events).map((event) =>
         lifeOpsCalendarEventFromIcs({
           event,
           source: lease.source,
@@ -3648,7 +3757,8 @@ export class CalendarService extends Service {
     }
   }
 
-  private async discoverCalendars(
+  /** Authorized catalog and preference observation; no event feeds are read or synchronized. */
+  async discoverCalendars(
     requestUrl: URL,
     request?: ListLifeOpsCalendarsRequest,
   ): Promise<CalendarSourceDiscovery> {
@@ -3867,8 +3977,24 @@ export class CalendarService extends Service {
       } catch (error) {
         const calendar = managedCalendarPlaceholder(request?.grantId);
         const sourceError = calendarSourceError(error);
+        let diagnosticOnly = false;
+        try {
+          if (
+            error instanceof ElizaError &&
+            sourceError.code === "MANAGED_CALENDAR_READ_UNAVAILABLE"
+          ) {
+            const severity = Object.getOwnPropertyDescriptor(error, "severity");
+            diagnosticOnly =
+              !!severity &&
+              Object.hasOwn(severity, "value") &&
+              (severity.value === undefined || severity.value === "ephemeral");
+          }
+        } catch {
+          // Unreadable classification stays on the normal reporting path.
+        }
         this.runtime.reportError("calendar:list-managed-source", error, {
           source: calendarSourceKey(calendar),
+          ...(diagnosticOnly ? { diagnosticOnly: true } : {}),
         });
         failures.push(
           calendarSourceHealth({
@@ -3882,19 +4008,27 @@ export class CalendarService extends Service {
     }
     const preferences = await ensureCalendarFeedIncludes(
       this.runtime,
-      summaries.map((summary) => ({
-        provider: summary.provider,
-        side: summary.side,
-        grantId: summary.grantId,
-        connectorAccountId: summary.connectorAccountId,
-        calendarId: summary.calendarId,
-        // The built-in calendar is the zero-config product surface. External
-        // accounts remain discoverable but enter the aggregate feed only after
-        // the owner explicitly enables them in Calendar Sources.
-        initialIncluded:
-          summary.provider === ELIZA_CALENDAR_PROVIDER ||
-          (summary.provider === "ics" && summary.includeInFeed),
-      })),
+      summaries.map((summary) => {
+        // A managed host lists the owner's own calendars and declares which
+        // ones its product shows by default; that default holds until the
+        // owner chooses otherwise for the source.
+        const managed = this.managedCalendar?.owns(summary) === true;
+        return {
+          provider: summary.provider,
+          side: summary.side,
+          grantId: summary.grantId,
+          connectorAccountId: summary.connectorAccountId,
+          calendarId: summary.calendarId,
+          // The built-in calendar is the zero-config product surface. Other
+          // external accounts remain discoverable but enter the aggregate feed
+          // only after the owner explicitly enables them in Calendar Sources.
+          initialIncluded:
+            summary.provider === ELIZA_CALENDAR_PROVIDER ||
+            ((summary.provider === "ics" || managed) &&
+              summary.includeInFeed === true),
+          ...(managed ? { followInitialUntilChosen: true } : {}),
+        };
+      }),
     );
     return {
       calendars: summaries.map((summary) => {
@@ -5417,6 +5551,20 @@ export class CalendarService extends Service {
     request: GetLifeOpsCalendarFeedRequest = {},
     now = new Date(),
   ): Promise<LifeOpsCalendarFeed> {
+    return (await this.getCalendarFeedSnapshot(requestUrl, request, now)).feed;
+  }
+
+  /** One authorized discovery observation for feed health and its full versioned catalog.
+   * The snapshot is request-local: no catalog or owner authority is cached between reads.
+   */
+  async getCalendarFeedSnapshot(
+    requestUrl: URL,
+    request: GetLifeOpsCalendarFeedRequest = {},
+    now = new Date(),
+  ): Promise<{
+    feed: LifeOpsCalendarFeed;
+    calendars: LifeOpsCalendarSummary[];
+  }> {
     const mode = normalizeOptionalConnectorMode(request.mode, "mode");
     const side = normalizeOptionalConnectorSide(request.side, "side");
     const explicitCalendarId = normalizeOptionalString(request.calendarId);
@@ -5468,14 +5616,17 @@ export class CalendarService extends Service {
     if (calendars.length === 0) {
       if (discoveryFailures.length > 0) {
         return {
-          calendarId: explicitCalendarId ?? "all",
-          events: [],
-          source: "cache",
-          state: "unavailable",
-          sources: discoveryFailures,
-          timeMin,
-          timeMax,
-          syncedAt: null,
+          calendars: listedCalendars,
+          feed: {
+            calendarId: explicitCalendarId ?? "all",
+            events: [],
+            source: "cache",
+            state: "unavailable",
+            sources: discoveryFailures,
+            timeMin,
+            timeMax,
+            syncedAt: null,
+          },
         };
       }
       if (
@@ -5545,38 +5696,44 @@ export class CalendarService extends Service {
           selectionVersion: 0,
         };
         return {
-          calendarId: disconnected.calendarId,
-          events: [],
-          source: "cache",
-          state: "unavailable",
-          sources: [
-            calendarSourceHealth({
-              calendar: disconnected,
-              status: "disconnected",
-              syncedAt: null,
-              error: {
-                code: "CALENDAR_SOURCE_DISCONNECTED",
-                message: "No authorized calendar source is connected.",
-                retryable: true,
-              },
-            }),
-          ],
-          timeMin,
-          timeMax,
-          syncedAt: null,
+          calendars: listedCalendars,
+          feed: {
+            calendarId: disconnected.calendarId,
+            events: [],
+            source: "cache",
+            state: "unavailable",
+            sources: [
+              calendarSourceHealth({
+                calendar: disconnected,
+                status: "disconnected",
+                syncedAt: null,
+                error: {
+                  code: "CALENDAR_SOURCE_DISCONNECTED",
+                  message: "No authorized calendar source is connected.",
+                  retryable: true,
+                },
+              }),
+            ],
+            timeMin,
+            timeMax,
+            syncedAt: null,
+          },
         };
       }
     }
-    return this.aggregateCalendarFeedsAcrossCalendars(
-      requestUrl,
-      calendars,
-      timeMin,
-      timeMax,
-      timeZone,
-      forceSync,
-      now,
-      discoveryFailures,
-    );
+    return {
+      calendars: listedCalendars,
+      feed: await this.aggregateCalendarFeedsAcrossCalendars(
+        requestUrl,
+        calendars,
+        timeMin,
+        timeMax,
+        timeZone,
+        forceSync,
+        now,
+        discoveryFailures,
+      ),
+    };
   }
 
   private async aggregateCalendarFeedsAcrossCalendars(
@@ -5761,8 +5918,14 @@ export class CalendarService extends Service {
     }
     // Provider synchronization can update or delete the linked local event.
     // Read local snapshots afterwards so this response reflects that change.
+    const maySyncLinkedLocalRecords = calendars.some(
+      (calendar) => calendar.provider !== ELIZA_CALENDAR_PROVIDER,
+    );
     for (const source of sources) {
-      if (source.calendar.provider === ELIZA_CALENDAR_PROVIDER) {
+      if (
+        maySyncLinkedLocalRecords &&
+        source.calendar.provider === ELIZA_CALENDAR_PROVIDER
+      ) {
         source.feed = await this.readElizaCalendarFeed({
           calendar: source.calendar,
           timeMin,
@@ -6473,11 +6636,11 @@ export class CalendarService extends Service {
         failAppleRecurrenceUnsupported("create");
       }
       await this.requireReceiptAwareAppleCreate(options);
-      return this.createAppleCalendarEvent(request, calendarId, {
-        startAt,
-        endAt,
-        timeZone,
-      });
+      return this.createAppleCalendarEvent(
+        request,
+        calendarId,
+        appleCalendarRange(range),
+      );
     }
 
     let grant: LifeOpsConnectorGrant;
@@ -6498,11 +6661,11 @@ export class CalendarService extends Service {
         failAppleRecurrenceUnsupported("create");
       }
       await this.requireReceiptAwareAppleCreate(options);
-      return this.createAppleCalendarEvent(request, calendarId, {
-        startAt,
-        endAt,
-        timeZone,
-      });
+      return this.createAppleCalendarEvent(
+        request,
+        calendarId,
+        appleCalendarRange(range),
+      );
     }
     const createEvent = requireGoogleServiceMethod(this.runtime, "createEvent");
     let googleEvent: GoogleCalendarEvent;
@@ -6934,7 +7097,12 @@ export class CalendarService extends Service {
       if (recurrence || recurrenceScope) {
         failAppleRecurrenceUnsupported("update");
       }
-      return this.updateAppleCalendarEvent(request.eventId, nativePatch);
+      return this.updateAppleCalendarEvent(
+        request.eventId,
+        allDayRange
+          ? { ...nativePatch, ...appleCalendarRange(allDayRange) }
+          : nativePatch,
+      );
     }
 
     let grant: LifeOpsConnectorGrant;
@@ -6957,7 +7125,12 @@ export class CalendarService extends Service {
       if (recurrence || recurrenceScope) {
         failAppleRecurrenceUnsupported("update");
       }
-      return this.updateAppleCalendarEvent(request.eventId, nativePatch);
+      return this.updateAppleCalendarEvent(
+        request.eventId,
+        allDayRange
+          ? { ...nativePatch, ...appleCalendarRange(allDayRange) }
+          : nativePatch,
+      );
     }
     if (recurrenceScope === "this_and_following") {
       return this.updateGoogleThisAndFollowing({
@@ -7940,6 +8113,14 @@ export class CalendarService extends Service {
       { externalId: event.externalId },
       "calendar_event_updated",
     );
+    if (request.responseStatus === "declined") {
+      // A decline must stop auto-join at once, not at the next feed sync.
+      await reconcileMeetingAutoJoin({
+        runtime: this.runtime,
+        agentId: this.agentId(),
+        events: [event],
+      });
+    }
     return event;
   }
 

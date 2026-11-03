@@ -8,7 +8,14 @@ import type {
   DeviceSettingsStatus,
   FlashlightStatus,
   LauncherApp,
+  NotificationShadeOutcome,
+  SystemBuildInfo,
+  SystemFacts,
+  SystemLaunchInfo,
+  SystemLocaleInfo,
   SystemPlugin,
+  SystemSettingsPage,
+  SystemSettingsPageResult,
   SystemStatus,
   SystemVolumeStatus,
   SystemVolumeStream,
@@ -54,6 +61,24 @@ function validateDefaultRole(role: unknown): DefaultAppRole {
   return role;
 }
 
+/** The browser's locale and whether its default time format uses a 24-hour cycle. */
+export function webLocaleInfo(
+  format: () => Intl.ResolvedDateTimeFormatOptions = () =>
+    new Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions(),
+): SystemLocaleInfo {
+  const options = format();
+  const cycle = options.hourCycle;
+  return {
+    locale: options.locale,
+    hour24:
+      cycle === "h23" || cycle === "h24"
+        ? true
+        : cycle === "h11" || cycle === "h12"
+          ? false
+          : options.hour12 === false,
+  };
+}
+
 export class SystemWeb extends WebPlugin implements SystemPlugin {
   async listLauncherApps(): Promise<{ apps: LauncherApp[] }> {
     // A browser exposes no installed apps; an empty list is the honest answer.
@@ -82,6 +107,19 @@ export class SystemWeb extends WebPlugin implements SystemPlugin {
     throw new Error(`The default ${role} app is only available on Android.`);
   }
 
+  async getBuildInfo(): Promise<SystemBuildInfo> {
+    // A browser is never the launcher distribution and carries no native version.
+    return { launcher: false, version: "web" };
+  }
+
+  async getLaunchInfo(): Promise<SystemLaunchInfo> {
+    return { assistant: false };
+  }
+
+  async getLocaleInfo(): Promise<SystemLocaleInfo> {
+    return webLocaleInfo();
+  }
+
   async getStatus(): Promise<SystemStatus> {
     return {
       packageName: "web",
@@ -107,6 +145,21 @@ export class SystemWeb extends WebPlugin implements SystemPlugin {
 
   async openSoundSettings(): Promise<void> {
     throw new Error("Sound settings are only available on Android.");
+  }
+
+  async getSystemFacts(): Promise<SystemFacts> {
+    // A browser reports no Android switch: every fact is unknown, never off.
+    return {};
+  }
+
+  async openSettingsPage(_options: {
+    page: SystemSettingsPage;
+  }): Promise<SystemSettingsPageResult> {
+    throw new Error("Android settings pages are only available on Android.");
+  }
+
+  async openNotificationShade(): Promise<{ status: NotificationShadeOutcome }> {
+    return { status: "unsupported" };
   }
 
   async requestRole(options: {

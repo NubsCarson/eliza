@@ -161,6 +161,82 @@ open class SystemPlugin : Plugin() {
         call.resolve(deviceSettingsToJs(reader.readDeviceSettings()))
     }
 
+    /**
+     * Host policy: only a host acting as the launcher may ask Android to expand its shade. By
+     * default that means this package holds Android's HOME role right now, so an ordinary app
+     * answers `standalone` and never asks. A host whose launcher identity is fixed at build time
+     * (a launcher-only flavor) overrides this.
+     */
+    protected open fun canExpandNotificationShade(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        return try {
+            val roles = context.getSystemService(RoleManager::class.java) ?: return false
+            roles.isRoleAvailable(RoleManager.ROLE_HOME) && roles.isRoleHeld(RoleManager.ROLE_HOME)
+        } catch (unavailable: RuntimeException) {
+            false
+        }
+    }
+
+    /** System switch, transport and power facts; a key Android did not answer is absent (unknown). */
+    @PluginMethod
+    fun getSystemFacts(call: PluginCall) {
+        val facts = JSObject()
+        for ((key, value) in SystemFacts.read(context)) facts.put(key, value)
+        call.resolve(facts)
+    }
+
+    /**
+     * Opens one allowlisted Android settings page ([SystemSettingsPages]). Resolves with
+     * `specific: false` when only the broader fallback page opened; nothing is changed here.
+     */
+    @PluginMethod
+    fun openSettingsPage(call: PluginCall) {
+        val page = call.getString("page")
+        if (SystemSettingsPages.actions(page) == null) {
+            call.reject("Unsupported settings page")
+            return
+        }
+        val host = activity
+        if (host == null) {
+            call.reject("This Android settings page is unavailable")
+            return
+        }
+        host.runOnUiThread {
+            val opened = SystemSettingsPages.open(page, context.packageName) { intent -> host.startActivity(intent) }
+            if (opened < 0) {
+                call.reject("This Android settings page is unavailable")
+            } else {
+                call.resolve(JSObject().apply {
+                    put("status", "opened")
+                    put("page", page)
+                    put("specific", opened == 0)
+                })
+            }
+        }
+    }
+
+    /**
+     * Asks Android to open its notification shade ([SystemShade]). Only while the host window has
+     * focus, so a pull or button on visible Home is the only way to reach it. Resolves with
+     * `{status}`; anything but `opened` leaves the caller's fallback to show.
+     */
+    @PluginMethod
+    fun openNotificationShade(call: PluginCall) {
+        val host = activity
+        if (host == null) {
+            call.resolve(JSObject().apply { put("status", SystemShade.NOT_IN_FRONT) })
+            return
+        }
+        host.runOnUiThread {
+            val status = if (host.isFinishing || host.isDestroyed || !host.hasWindowFocus()) {
+                SystemShade.NOT_IN_FRONT
+            } else {
+                SystemShade.expand(context, canExpandNotificationShade())
+            }
+            call.resolve(JSObject().apply { put("status", status) })
+        }
+    }
+
     @PluginMethod
     fun setScreenBrightness(call: PluginCall) {
         val brightness = call.getDouble("brightness")
@@ -308,7 +384,14 @@ open class SystemPlugin : Plugin() {
     fun listLauncherApps(call: PluginCall) {
         val icons = call.getBoolean("icons", false) == true
         val apps = JSArray()
-        for (app in SystemLauncherApps.list(context)) {
+        val listed = try {
+            SystemLauncherApps.list(context)
+        } catch (error: RuntimeException) {
+            // An unreadable inventory is reported, never a partial list and never a crash of Home.
+            call.reject("Installed apps could not be read", SystemLauncherApps.FAILED, error)
+            return
+        }
+        for (app in listed) {
             val item = JSObject()
             item.put("packageName", app.packageName)
             item.put("activityName", app.activityName)
@@ -329,6 +412,12 @@ open class SystemPlugin : Plugin() {
      * now; a stale entry is refused with a stable code instead of opening something else. */
     @PluginMethod
     fun launchApp(call: PluginCall) {
+        if (SystemLauncherApps.malformedText(call.data, "activityName") ||
+            SystemLauncherApps.malformedText(call.data, "user")
+        ) {
+            call.reject("Choose an installed app")
+            return
+        }
         val activityName = call.getString("activityName")
         if (activityName == null) {
             if (call.getString("user") != null) {
@@ -342,10 +431,12 @@ open class SystemPlugin : Plugin() {
                 return
             }
             if (intent == null) {
-                call.reject("App is unavailable", SystemLauncherApps.NOT_INSTALLED)
+                // Worded as the component refusals: removed, disabled, or no openable screen.
+                val refusal = SystemLauncherApps.explain(context.packageManager, call.getString("packageName"))
+                call.reject(refusal.message, refusal.code)
                 return
             }
-            startHandoff(call, intent)
+            startHandoff(call, intent, SystemLauncherApps.FAILED)
             return
         }
         val target = try {
@@ -356,10 +447,13 @@ open class SystemPlugin : Plugin() {
         } catch (refusal: SystemLauncherApps.Refusal) {
             call.reject(refusal.message, refusal.code)
             return
+        } catch (error: RuntimeException) {
+            call.reject("App could not be opened", SystemLauncherApps.FAILED, error)
+            return
         }
         val user = target.user
         if (user == null) {
-            startHandoff(call, SystemLauncherApps.launchIntent(target.component))
+            startHandoff(call, SystemLauncherApps.launchIntent(target.component), SystemLauncherApps.FAILED)
             return
         }
         try {
@@ -368,7 +462,7 @@ open class SystemPlugin : Plugin() {
             call.resolve()
         } catch (error: RuntimeException) {
             // Removed between resolve and start, or refused by Android.
-            call.reject("App could not be opened", error)
+            call.reject("App could not be opened", SystemLauncherApps.FAILED, error)
         }
     }
 
@@ -418,16 +512,66 @@ open class SystemPlugin : Plugin() {
         startHandoff(call, intent)
     }
 
-    private fun startHandoff(call: PluginCall, intent: Intent) {
+    private fun startHandoff(call: PluginCall, intent: Intent, code: String? = null) {
         try {
             // Launchers start other apps in their own tasks, like the settings hand-offs above.
             context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             call.resolve()
-        } catch (error: android.content.ActivityNotFoundException) {
-            call.reject("App could not be opened", error)
-        } catch (error: SecurityException) {
-            call.reject("App could not be opened", error)
+        } catch (error: RuntimeException) {
+            // ActivityNotFoundException, SecurityException, or a component gone since resolve.
+            if (code == null) call.reject("App could not be opened", error)
+            else call.reject("App could not be opened", code, error)
         }
+    }
+
+    /** True when the host is the launcher distribution. Default: it declares a HOME activity. */
+    protected open fun isLauncherBuild(): Boolean {
+        val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setPackage(context.packageName)
+        return context.packageManager.queryIntentActivities(home, 0).isNotEmpty()
+    }
+
+    /** The host's version name; empty when the package declares none. */
+    protected open fun buildVersion(): String =
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: ""
+
+    /** True only for the assistant entry. Hosts that forward ACTION_ASSIST through their own
+     * Activity add their marker extra by overriding this. */
+    protected open fun isAssistantLaunch(intent: Intent?): Boolean =
+        intent != null && Intent.ACTION_ASSIST == intent.action
+
+    /** Device locale as a BCP 47 tag. */
+    protected open fun localeTag(): String = java.util.Locale.getDefault().toLanguageTag()
+
+    /** Android's 24-hour clock setting for this user. */
+    protected open fun is24HourClock(): Boolean = android.text.format.DateFormat.is24HourFormat(context)
+
+    @PluginMethod
+    fun getBuildInfo(call: PluginCall) {
+        val result = JSObject()
+        try {
+            result.put("launcher", isLauncherBuild())
+            result.put("version", buildVersion())
+        } catch (error: Exception) {
+            // Reported, never read as "not the launcher" or an empty version.
+            call.reject("Build info could not be read", error)
+            return
+        }
+        call.resolve(result)
+    }
+
+    @PluginMethod
+    fun getLaunchInfo(call: PluginCall) {
+        val result = JSObject()
+        result.put("assistant", isAssistantLaunch(activity?.intent))
+        call.resolve(result)
+    }
+
+    @PluginMethod
+    fun getLocaleInfo(call: PluginCall) {
+        val result = JSObject()
+        result.put("locale", localeTag())
+        result.put("hour24", is24HourClock())
+        call.resolve(result)
     }
 
     private fun iconDataUrl(packageName: String): String? =

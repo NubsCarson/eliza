@@ -1,20 +1,30 @@
 /** Owns normalized maps operations, provider selection, and saved-place access. */
 
 import type { IAgentRuntime } from "@elizaos/core";
-import { Service } from "@elizaos/core";
+import { logger, Service } from "@elizaos/core";
 import type { MapsProviderAdapter } from "./adapter.js";
 import { ElizaCloudMapsAdapter } from "./cloud-adapter.js";
 import { MapsError } from "./errors.js";
 import type { MapsDeviceNavigation } from "./navigation.js";
+import {
+  assertSavedPlacesNamespace,
+  type MapsSavedPlacesHost,
+  parseHostSavedPlaces,
+  reconcileSavedPlaces,
+  type SavedPlacesListing,
+} from "./saved-places-host.js";
 import { RuntimeSavedPlaceStore, type SavedPlaceStore } from "./store.js";
 import {
+  type Coordinates,
   coordinatesSchema,
   MAX_MAPS_PROVIDER_GENERATION,
+  type MapsCoverage,
   type MapsPlacePageResult,
   type MapsPlaceResult,
   type MapsProviderDescription,
   type MapsRouteResult,
   mapsAttributionSchema,
+  mapsCoverageSchema,
   mapsProviderIdSchema,
   mapsProviderIdsSchema,
   type PlacePage,
@@ -154,6 +164,61 @@ export class MapsService extends Service {
   }
 
   private deviceNavigation: MapsDeviceNavigation | null = null;
+  private savedPlacesHost: MapsSavedPlacesHost | null = null;
+
+  /**
+   * The device host registers its own Maps list (for example a phone's
+   * installed-data namespace) so listings reconcile both; null removes it.
+   */
+  registerSavedPlacesHost(host: MapsSavedPlacesHost | null): void {
+    if (host) assertSavedPlacesNamespace(host.namespace);
+    this.savedPlacesHost = host;
+  }
+
+  /**
+   * The entity's saved places, reconciled with the registered host's list only
+   * when the caller passes `includeDevice` after an owner-access check. A host
+   * that fails or answers malformed data is reported as unavailable; the agent's
+   * own places are still listed and nothing is written to either store.
+   */
+  async listReconciledSavedPlaces(
+    ownerEntityId: string,
+    options: { includeDevice: boolean; signal?: AbortSignal },
+  ): Promise<SavedPlacesListing> {
+    const { includeDevice, signal } = options;
+    const agent = await this.listSavedPlaces(ownerEntityId);
+    // The device list belongs to the phone's owner; a caller that has not
+    // established owner access never reads it.
+    const host = includeDevice ? this.savedPlacesHost : null;
+    if (!host)
+      return { places: reconcileSavedPlaces(agent, []), device: "none" };
+    try {
+      const device = parseHostSavedPlaces(
+        await host.list(ownerEntityId, signal),
+      );
+      if (this.savedPlacesHost !== host) throw new Error("host changed");
+      return {
+        places: reconcileSavedPlaces(agent, device),
+        device: "listed",
+        namespace: host.namespace,
+      };
+    } catch (error) {
+      signal?.throwIfAborted();
+      logger.warn(
+        {
+          src: "plugin:maps",
+          namespace: host.namespace,
+          error: error instanceof Error ? error.message : String(error),
+        },
+        "Device saved-places list could not be read",
+      );
+      return {
+        places: reconcileSavedPlaces(agent, []),
+        device: "unavailable",
+        namespace: host.namespace,
+      };
+    }
+  }
 
   /**
    * Registers the Eliza Cloud Maps adapter when the runtime has an Eliza Cloud
@@ -168,6 +233,9 @@ export class MapsService extends Service {
         new ElizaCloudMapsAdapter({
           apiKey,
           baseUrl: typeof baseUrl === "string" ? baseUrl : undefined,
+          // Cloud's operator chooses its data provider; results carry its credit.
+          onDescriptionChange: (adapter) =>
+            service.refreshAdapterDescription(adapter),
         }),
       );
     }
@@ -175,6 +243,7 @@ export class MapsService extends Service {
   }
 
   override async stop(): Promise<void> {
+    this.savedPlacesHost = null;
     this.providers.clear();
     this.defaultAdapterId = null;
     this.deviceNavigation = null;
@@ -235,6 +304,29 @@ export class MapsService extends Service {
       this.defaultAdapterId = providerId.data;
   }
 
+  /**
+   * Re-reads a registered adapter's attribution after the provider reported a
+   * change. The new generation makes results from the old provider stale.
+   */
+  refreshAdapterDescription(adapter: MapsProviderAdapter): void {
+    const registration = this.providers.get(adapter.id);
+    if (registration?.adapter !== adapter) return;
+    const attribution =
+      adapter.attribution === undefined
+        ? null
+        : mapsAttributionSchema.safeParse(adapter.attribution);
+    if (this.providerGeneration >= MAX_MAPS_PROVIDER_GENERATION) return;
+    this.providerGeneration += 1;
+    this.providers.set(adapter.id, {
+      adapter,
+      description: {
+        id: registration.description.id,
+        attribution: attribution?.success ? attribution.data : null,
+        generation: this.providerGeneration,
+      },
+    });
+  }
+
   unregisterAdapter(adapterId: string): void {
     this.providers.delete(adapterId);
     if (this.defaultAdapterId === adapterId) {
@@ -289,7 +381,7 @@ export class MapsService extends Service {
     };
     return {
       page: normalizedPage,
-      provider: this.copyDescription(registration.description),
+      provider: this.currentDescription(registration),
     };
   }
 
@@ -319,7 +411,68 @@ export class MapsService extends Service {
     const place = await adapter.getPlace(providerPlaceId.trim());
     return {
       place: place ? assertProviderPlace(place, adapter, "place detail") : null,
-      provider: this.copyDescription(registration.description),
+      provider: this.currentDescription(registration),
+    };
+  }
+
+  /** The place at a coordinate from a provider that reverse geocodes. */
+  async reverseGeocodeResult(
+    coordinates: Coordinates,
+    provider?: string,
+    expectedGeneration?: number,
+  ): Promise<MapsPlaceResult> {
+    const registration = this.provider(provider, expectedGeneration);
+    const { adapter } = registration;
+    const point = validated(
+      coordinatesSchema,
+      coordinates,
+      "Coordinates are outside the valid latitude/longitude range.",
+    );
+    if (!adapter.reverseGeocode) {
+      throw new MapsError("This maps provider does not reverse geocode.", {
+        code: "MAPS_PROVIDER_UNAVAILABLE",
+        context: { providerId: adapter.id },
+      });
+    }
+    const place = await adapter.reverseGeocode(point);
+    return {
+      place: place
+        ? assertProviderPlace(place, adapter, "reverse geocode")
+        : null,
+      provider: this.currentDescription(registration),
+    };
+  }
+
+  /**
+   * What the provider reports it serves (regions, modes, location recipients),
+   * or null when it publishes no coverage. Nothing is inferred for it.
+   */
+  async coverageResult(
+    provider?: string,
+    expectedGeneration?: number,
+  ): Promise<{
+    coverage: MapsCoverage | null;
+    provider: MapsProviderDescription;
+  }> {
+    const registration = this.provider(provider, expectedGeneration);
+    const { adapter } = registration;
+    if (!adapter.coverage) {
+      return {
+        coverage: null,
+        provider: this.currentDescription(registration),
+      };
+    }
+    const parsed = mapsCoverageSchema.safeParse(await adapter.coverage());
+    if (!parsed.success || parsed.data.provider !== adapter.id) {
+      throw new MapsError("Maps provider returned invalid coverage.", {
+        code: "MAPS_MALFORMED_RESPONSE",
+        context: { adapterId: adapter.id, surface: "coverage" },
+        ...(parsed.success ? {} : { cause: parsed.error }),
+      });
+    }
+    return {
+      coverage: parsed.data,
+      provider: this.currentDescription(registration),
     };
   }
 
@@ -343,7 +496,7 @@ export class MapsService extends Service {
         normalized,
         registration.adapter,
       ),
-      provider: this.copyDescription(registration.description),
+      provider: this.currentDescription(registration),
     };
   }
 
@@ -371,7 +524,7 @@ export class MapsService extends Service {
       routes: routes.map((route) =>
         this.boundRoute(route, normalized, adapter),
       ),
-      provider: this.copyDescription(registration.description),
+      provider: this.currentDescription(registration),
     };
   }
 
@@ -614,6 +767,18 @@ export class MapsService extends Service {
     description: MapsProviderDescription,
   ): MapsProviderDescription {
     return { ...description };
+  }
+
+  /** The description now registered for this adapter, which a request may have refreshed. */
+  private currentDescription(
+    registration: RegisteredMapsProvider,
+  ): MapsProviderDescription {
+    const current = this.providers.get(registration.description.id);
+    return this.copyDescription(
+      current?.adapter === registration.adapter
+        ? current.description
+        : registration.description,
+    );
   }
 }
 

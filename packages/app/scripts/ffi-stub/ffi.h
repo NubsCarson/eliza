@@ -1,5 +1,5 @@
 /*
- * libelizainference FFI ABI v19.
+ * libelizainference FFI ABI v21.
  *
  * (Banner tracks ELIZA_INFERENCE_ABI_VERSION below; the per-version history is
  * at the end of this header preamble, newest first.)
@@ -134,6 +134,41 @@ extern "C" {
  * load and refuses to bind if they disagree.
  *
  * Changelog:
+ *   v21: a caller-set speed range per Paradee voice slot.
+ *         - `eliza_inference_paradee_set_voice_speed_range(ctx, voice_id,
+ *           min_speed, max_speed, &err)` replaces the range a slot's
+ *           synthesis clamps `speed` to (by default the model's
+ *           paradee.validated_speed; see v20) with [min_speed, max_speed],
+ *           within the architecture's [0.25, 4] and spanning 1.0; 0, 0
+ *           restores the validated range. It is a runtime policy of the
+ *           slot, not of the model: the GGUF, its validated_speed and its
+ *           hash are unchanged. Kept across `mmap_evict("tts")` -> reload
+ *           and across a new `load_voice` into the slot; `unload_voice`
+ *           drops it. Slot "" is the v17 voice.
+ *         - `paradee_voice_info` adds `speed_range` [lo, hi]: the range
+ *           synthesis clamps to now (validated_speed keeps the model's).
+ *       One new symbol; no existing signature changes. A v20 library lacks
+ *       it, so loaders must treat the override as unsupported there.
+ *   v20: Paradee voice slots: several Paradee-family voices on one ctx.
+ *         - `eliza_inference_paradee_voices_supported/load_voice/
+ *           unload_voice/voice_info/phonemize_voice/synthesize_voice_alloc/
+ *           synthesize_voice_stream`. A slot is named by a caller-chosen
+ *           voice id and holds one GGUF, the row of its voice table
+ *           (Paradee-8M v1.2 has four voices) and the G2P its phoneme format
+ *           needs: the misaki English lexicon ("misaki"; voices with accent
+ *           en-gb are refused: there is no British lexicon) or the
+ *           eSpeak-only EspeakG2P ("espeak-es", Delibes-8M-esES, Castilian
+ *           Spanish; needs eSpeak NG data with es_dict).
+ *         - Every Paradee synthesis (v17 calls included) chunks to the
+ *           model's validated input length (paradee.input.validated_max_ids:
+ *           360 ids for Delibes, else 512) and clamps speed to its validated
+ *           range (paradee.validated_speed: [0.85, 1.15] for Delibes, else
+ *           [0.25, 4]); Paradee GGUFs declare neither, so their v17
+ *           behaviour is unchanged.
+ *         - The v17 calls use slot "" (`paradee_load` loads it). One mutex
+ *           guards every slot; `cancel_tts` cancels whichever synthesis is
+ *           running; `mmap_evict("tts")` frees every slot and the next use
+ *           reloads it. All additions are new symbols.
  *   v19: bounded Paradee model-chunk PCM delivery and cancellation.
  *   v18: text-model context capacity resolved before stream admission.
  *         - `eliza_inference_llm_context_capacity(ctx, requested_context,
@@ -297,9 +332,9 @@ extern "C" {
  *   v7: real Silero VAD (same symbol surface as v6).
  *   v6: fused wake-word, speaker, diarizer.
  */
-#define ELIZA_INFERENCE_ABI_VERSION 19
+#define ELIZA_INFERENCE_ABI_VERSION 21
 
-/* Returns a static, NUL-terminated string of the form "19" matching
+/* Returns a static, NUL-terminated string of the form "21" matching
  * ELIZA_INFERENCE_ABI_VERSION at the time the library was built. The
  * pointer is owned by the library — do NOT free. */
 const char * eliza_inference_abi_version(void);
@@ -332,6 +367,9 @@ const char * eliza_inference_abi_version(void);
  *   Kokoro G2P kind         eliza_inference_kokoro_g2p_kind(ctx)     v14
  *   Paradee TTS + misaki    eliza_inference_paradee_supported        v17
  *   misaki fallback kind    eliza_inference_paradee_g2p_kind(ctx)    v17
+ *   Paradee voice slots     eliza_inference_paradee_voices_supported v20
+ *   slot speed range        eliza_inference_paradee_set_voice_speed_range
+ *                           (the symbol; behind voices_supported)    v21
  *   Silero VAD              eliza_inference_vad_supported            v3/v7
  *   wake word               eliza_inference_wakeword_supported       v5
  *   speaker embedding       eliza_inference_speaker_supported        v6
@@ -705,6 +743,103 @@ int eliza_inference_paradee_synthesize_phonemes_alloc(
     float speed,
     float ** out_pcm,
     size_t * out_samples,
+    char ** out_error);
+
+/* ---- Paradee voice slots (ABI v20) -------------------------------- *
+ *
+ * Several Paradee-family voices on one ctx, each in a slot named by a
+ * non-empty, caller-chosen `voice_id` (for example "en" and "es"). The v17
+ * calls above use slot "". Same build flag, lock, cancellation, eviction and
+ * PCM ownership as the v17 calls. */
+
+/* 1 when this build has the slot calls (ELIZA_ENABLE_PARADEE); 0 otherwise. */
+int eliza_inference_paradee_voices_supported(void);
+
+/* Load `gguf_path` into slot `voice_id`. `model_voice` picks a row of the
+ * GGUF's voice table by name (NULL or "" = the GGUF's default, af_heart for
+ * Paradee, em_alex for Delibes). The G2P follows the GGUF's
+ * paradee.phoneme_format:
+ *   "misaki"     `lexicon_path` (misaki-en-us.lex) is required; a voice
+ *                whose accent is en-gb is refused (no British lexicon);
+ *                `espeak_data_dir` (may be NULL) enables the OOV fallback.
+ *   "espeak-es"  `espeak_data_dir` is required (eSpeak NG data with es_dict
+ *                and lang/roa/es); `lexicon_path` is ignored and may be NULL.
+ * A repeat call with the same arguments is a no-op; on failure the slot's
+ * previous voice, if any, stays loaded. */
+int eliza_inference_paradee_load_voice(
+    EliInferenceContext * ctx,
+    const char * voice_id,
+    const char * gguf_path,
+    const char * lexicon_path,
+    const char * espeak_data_dir,
+    const char * model_voice,
+    char ** out_error);
+
+/* Free slot `voice_id` and forget its paths (ELIZA_OK when it did not exist). */
+int eliza_inference_paradee_unload_voice(
+    EliInferenceContext * ctx,
+    const char * voice_id,
+    char ** out_error);
+
+/* The slot's model as a JSON object (free with `eliza_inference_free_string`;
+ * the return value is its byte length): voice_id, family ("paradee",
+ * "delibes"), language ("en", "es"), phoneme_format, voice (the selected
+ * row's name), voices [{name, accent}], sample_rate, g2p_kind
+ * (ELIZA_PARADEE_G2P_*), validated_max_ids, validated_speed [lo, hi] (the
+ * model's) and, since v21, speed_range [lo, hi] (what synthesis clamps to:
+ * the slot's override, else validated_speed).
+ * `voice_id` "" describes the v17 slot. */
+int eliza_inference_paradee_voice_info(
+    EliInferenceContext * ctx,
+    const char * voice_id,
+    char ** out_json,
+    char ** out_error);
+
+/* Set the range synthesis on slot `voice_id` clamps `speed` to (ABI v21).
+ * Requires PARADEE_MIN_SPEED (0.25) <= min_speed <= 1 <= max_speed <=
+ * PARADEE_MAX_SPEED (4), both finite; min_speed == max_speed == 0 restores
+ * the model's validated range. ELIZA_ERR_INVALID_ARG for any other value or
+ * a slot never loaded. A speed outside the model's validated range was not
+ * validated by its release; the caller who sets this owns that choice.
+ * Does not load or reload the model. See the v21 changelog for its lifetime. */
+int eliza_inference_paradee_set_voice_speed_range(
+    EliInferenceContext * ctx,
+    const char * voice_id,
+    float min_speed,
+    float max_speed,
+    char ** out_error);
+
+/* `paradee_phonemize`, `paradee_synthesize_alloc` and
+ * `paradee_synthesize_stream` on slot `voice_id`. Synthesis chunks the
+ * phonemes to the model's validated input length and clamps `speed` to the
+ * slot's speed range: the model's validated range (see the v20 changelog)
+ * unless `paradee_set_voice_speed_range` set another. */
+int eliza_inference_paradee_phonemize_voice(
+    EliInferenceContext * ctx,
+    const char * voice_id,
+    const char * text,
+    size_t text_len,
+    char ** out_utf8,
+    char ** out_error);
+
+int eliza_inference_paradee_synthesize_voice_alloc(
+    EliInferenceContext * ctx,
+    const char * voice_id,
+    const char * text,
+    size_t text_len,
+    float speed,
+    float ** out_pcm,
+    size_t * out_samples,
+    char ** out_error);
+
+int eliza_inference_paradee_synthesize_voice_stream(
+    EliInferenceContext * ctx,
+    const char * voice_id,
+    const char * text,
+    size_t text_len,
+    float speed,
+    eliza_tts_chunk_cb on_chunk,
+    void * user_data,
     char ** out_error);
 
 /* ---- OmniVoice reference encode (ABI v4) -------------------------- *

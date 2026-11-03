@@ -1,6 +1,6 @@
 {
   "name": "@elizaos/plugin-native-inference",
-  "version": "2.0.3-beta.7",
+  "version": "2.0.12-beta.0",
   "description": "Native inference for AOSP and Capacitor, mobile host bridges, and Android ML Kit OCR.",
   "type": "module",
   "main": "./dist/index.js",
@@ -228,7 +228,7 @@
     "bun-types": "1.4.2",
     "@typescript/native": "npm:typescript@^7.0.2",
     "typescript": "^6.0.3",
-    "@biomejs/biome": "2.5.15",
+    "@biomejs/biome": "2.6.3",
     "@types/bun": "1.4.2",
     "@types/ws": "^8.5.13",
     "vitest": "^5.0.5",

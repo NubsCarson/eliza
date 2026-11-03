@@ -102,7 +102,10 @@ public class ElizaAgentService extends Service {
     private static final String AGENT_STAGING_DIR_NAME = "agent.staging";
     private static final String AGENT_TRASH_DIR_NAME = "agent.trash";
     private static final String AGENT_STAMP_NAME = ".apk-stamp";
-    private static final String AGENT_STATE_DIR_NAME = ".eliza";
+    /** ELIZA_STATE_DIR under getFilesDir(); {@link ElizaDataResetStores} lists it. */
+    static final String AGENT_STATE_DIR_NAME = ".eliza";
+    /** Workflow resident state under the agent state dir (see WorkflowSurvivorInventory). */
+    static final String WORKFLOW_STATE_DIR_NAME = "smthrs";
     private static final String AGENT_BUNDLE_NAME = "agent-bundle.js";
     private static final String AGENT_LAUNCH_SCRIPT = "launch.sh";
     private static final String AGENT_LAUNCH_CHILD_SCRIPT = "launch-child.sh";
@@ -254,39 +257,87 @@ public class ElizaAgentService extends Service {
     // Ordered cross-instance starts and releases. All waits stay off Android's main thread.
     private static volatile java.util.concurrent.CompletableFuture<Void> serviceLifecycleCompletion =
         java.util.concurrent.CompletableFuture.completedFuture(null);
+    private static long ownerRequestEpoch;
+    private static boolean ownerRequestsOpen = true;
+
+    /** The service owns request admission across Activities and asynchronous runtime replacement. */
+    private static void retireRuntimeRequests() {
+        synchronized (ElizaAgentService.class) { ownerRequestEpoch++; ownerRequestsOpen = false; }
+    }
+    private static long beginRuntimeStart() {
+        synchronized (ElizaAgentService.class) { ownerRequestsOpen = false; return ++ownerRequestEpoch; }
+    }
+    private static void runtimeStarted(long epoch) {
+        synchronized (ElizaAgentService.class) { if (ownerRequestEpoch == epoch) ownerRequestsOpen = true; }
+    }
+    public static final class RequestObservation {
+        private final long epoch;
+        private RequestObservation() {
+            synchronized (ElizaAgentService.class) {
+                if (!ownerRequestsOpen) throw new IllegalStateException("Resident requests unavailable");
+                epoch = ownerRequestEpoch;
+            }
+        }
+        public boolean same(RequestObservation other) { return other != null && epoch == other.epoch; }
+        public <T> T withCurrent(java.util.concurrent.Callable<T> effect) throws Exception {
+            synchronized (ElizaAgentService.class) {
+                if (!ownerRequestsOpen || epoch != ownerRequestEpoch)
+                    throw new IllegalStateException("Resident request lifecycle changed");
+                return effect.call();
+            }
+        }
+    }
+    public static RequestObservation observeRequests() { return new RequestObservation(); }
+
     private static final String CREDENTIAL_SHUTDOWN_EPOCH = "credentialShutdownEpoch";
-    private static long credentialShutdownEpoch;
-    private static boolean credentialShutdownConfirmed;
-    private static volatile boolean credentialShutdownPending;
+    private static final ai.eliza.plugins.agent.runtime.CredentialShutdownLease credentialShutdown =
+        new ai.eliza.plugins.agent.runtime.CredentialShutdownLease();
     private long admittedCredentialShutdownEpoch = -1;
 
-    private static synchronized void invalidateCredentialShutdown() {
-        if (credentialShutdownPending) throw new IllegalStateException("Credential shutdown is pending");
-        ++credentialShutdownEpoch;
-        credentialShutdownConfirmed = false;
+    private static void invalidateCredentialShutdown() { credentialShutdown.beforeStart(); }
+
+    /** Native credential writers retain this exact request through their durable commit. */
+    public static long stopForCredentialChange(Context context) {
+        long request = reserveCredentialShutdown();
+        retryCredentialShutdown(context, request);
+        return request;
     }
 
-    /** Native credential writers must await this exact request and normal service/socket absence. */
-    public static synchronized long stopForCredentialChange(Context context) {
-        // Retry the same fenced request if Android did not deliver its earlier stop intent.
-        long epoch = credentialShutdownPending ? credentialShutdownEpoch : ++credentialShutdownEpoch;
-        credentialShutdownPending = true;
-        credentialShutdownConfirmed = false;
+    /** Reserve before dispatch so a throwing Android call cannot lose the request identity. */
+    public static long reserveCredentialShutdown() { return credentialShutdown.acquire(); }
+
+    /** Retry only the existing owner; a newer mutation cannot be released by this caller. */
+    public static long retryCredentialShutdown(Context context, long request) {
+        credentialShutdown.retry(request);
+        if (!credentialShutdown.isConfirmed(request)) dispatchCredentialShutdown(context, request);
+        return request;
+    }
+
+    private static void dispatchCredentialShutdown(Context context, long request) {
+        retireRuntimeRequests();
         Intent intent = new Intent(context, ElizaAgentService.class);
         intent.setAction(ACTION_STOP);
-        intent.putExtra(CREDENTIAL_SHUTDOWN_EPOCH, epoch);
-        try {
-            context.startService(intent);
-        } catch (RuntimeException unavailable) {
-            // Dispatch may be uncertain. Keep starts fenced until an actual teardown acknowledges it.
-            throw unavailable;
-        }
-        return epoch;
+        intent.putExtra(CREDENTIAL_SHUTDOWN_EPOCH, request);
+        // No service/credential monitor is held across Android's dispatch boundary.
+        context.startService(intent);
     }
 
-    /** Correlation only: never grants credentials, runtime enrollment or owner authority. */
-    public static synchronized boolean isCredentialShutdownConfirmed(long epoch) {
-        return epoch == credentialShutdownEpoch && credentialShutdownConfirmed;
+    public static boolean isCredentialShutdownConfirmed(long request) {
+        return credentialShutdown.isConfirmed(request);
+    }
+
+    public static boolean isCredentialShutdownReleased(long request) {
+        return credentialShutdown.isReleased(request);
+    }
+
+    /** Called after a confirmed commit or proven pre-commit cancellation, never on uncertain writes. */
+    public static boolean releaseCredentialShutdown(long request) {
+        return credentialShutdown.release(request);
+    }
+
+    /** A pre-commit cancellation remains fenced until this request's actual stop ACK. */
+    public static boolean abandonCredentialShutdown(long request) {
+        return credentialShutdown.abandon(request);
     }
 
 
@@ -1161,10 +1212,13 @@ public class ElizaAgentService extends Service {
             return START_NOT_STICKY;
         }
         if (ACTION_STOP.equals(action)) {
-            synchronized (ElizaAgentService.class) {
-                long requested = intent.getLongExtra(CREDENTIAL_SHUTDOWN_EPOCH, -1);
-                admittedCredentialShutdownEpoch = requested == credentialShutdownEpoch ? requested : -1;
+            long requested = intent.getLongExtra(CREDENTIAL_SHUTDOWN_EPOCH, -1);
+            if (intent.hasExtra(CREDENTIAL_SHUTDOWN_EPOCH) && !credentialShutdown.isCurrent(requested)) {
+                appendDiagnosticEvent("credential-stop-superseded", null);
+                return START_NOT_STICKY;
             }
+            admittedCredentialShutdownEpoch = requested;
+            retireRuntimeRequests();
             shuttingDown = true;
             appendDiagnosticEvent("service-stop-intent", details);
             stopSelf();
@@ -1203,6 +1257,7 @@ public class ElizaAgentService extends Service {
         // its contract is the opposite — "a surviving detached agent process
         // is left untouched for [the next launch] to adopt" — so exclude it.
         boolean requestedStop = shuttingDown && !foregroundStartDenied;
+        if (requestedStop) retireRuntimeRequests();
         Map<String, String> details = new LinkedHashMap<>();
         details.put("shuttingDown", String.valueOf(requestedStop));
         details.put("currentStatus", currentStatus);
@@ -1251,10 +1306,10 @@ public class ElizaAgentService extends Service {
                 }
                 synchronized (ElizaAgentService.class) {
                     if (activeInstance == this && (!requestedStop || confirmed)) activeInstance = null;
-                    if (admittedCredentialShutdownEpoch == credentialShutdownEpoch) {
-                        credentialShutdownConfirmed = strictCredentialStop && confirmed && activeInstance == null;
-                        credentialShutdownPending = false;
-                    }
+                    credentialShutdown.acknowledge(admittedCredentialShutdownEpoch,
+                        strictCredentialStop && confirmed && activeInstance == null);
+                    // ACK is an absence proof. The credential writer still owns the launch
+                    // fence until its commit or explicit pre-commit cleanup releases it.
                 }
             } finally {
                 // Completion means no teardown work can still launch or signal a process.
@@ -2182,6 +2237,13 @@ public class ElizaAgentService extends Service {
      * additive: worst case the host stays down and TalkMode falls back to system
      * TTS exactly as before — it cannot affect agent startup.
      */
+    private File prepareVoiceBundle() throws IOException {
+        if (ai.eliza.voice.VoiceBundleAssets.isPackaged(this)) {
+            return ai.eliza.voice.VoiceBundleAssets.install(this).root;
+        }
+        return ai.eliza.voice.VoiceBundleAssets.bundleRoot(this);
+    }
+
     private synchronized void ensureBionicVoiceHost() {
         if (bionicInferenceServer != null) {
             return;
@@ -2190,14 +2252,14 @@ public class ElizaAgentService extends Service {
         if (!fusedLib.isFile() && !hasPackagedNativeLibrary("elizainference")) {
             return;
         }
-        File paradeeModel = new File(getFilesDir(), "eliza-1/bundle/"
-            + ElizaBionicInferenceServer.PARADEE_DIR + "/" + ElizaBionicInferenceServer.PARADEE_MODEL);
-        if (!paradeeModel.isFile()) {
-            return;
-        }
         try {
-            String defaultBundleDir =
-                new File(getFilesDir(), "eliza-1/bundle").getAbsolutePath();
+            // This worker runs before the live-runtime adoption check as well
+            // as a fresh spawn. No model copying runs on the service main thread.
+            File bundleRoot = prepareVoiceBundle();
+            File paradeeModel = new File(bundleRoot,
+                ElizaBionicInferenceServer.PARADEE_DIR + "/" + ElizaBionicInferenceServer.PARADEE_MODEL);
+            if (!paradeeModel.isFile()) return;
+            String defaultBundleDir = bundleRoot.getAbsolutePath();
             ElizaBionicInferenceServer host = newBionicInferenceServer(defaultBundleDir);
             host.start();
             bionicInferenceServer = host;
@@ -2237,6 +2299,7 @@ public class ElizaAgentService extends Service {
             if (startWorker != null && startWorker.isAlive()) {
                 return;
             }
+            retireRuntimeRequests();
             currentStatus = restartFirst ? "restarting" : "starting";
             updateNotification();
             final java.util.concurrent.CompletableFuture<Void> previousLifecycle, lifecycle =
@@ -2268,7 +2331,8 @@ public class ElizaAgentService extends Service {
                             updateNotification();
                             return;
                         }
-                        startAgentProcess(!restartFirst);
+                        long ownerRequestEpoch = beginRuntimeStart();
+                        if (startAgentProcess(!restartFirst)) runtimeStarted(ownerRequestEpoch);
                     }
                 } finally {
                     synchronized (processLock) {
@@ -2282,12 +2346,12 @@ public class ElizaAgentService extends Service {
         }
     }
 
-    private void startAgentProcess(boolean allowAdoption) {
+    private boolean startAgentProcess(boolean allowAdoption) {
         synchronized (processLock) {
             // A queued worker may acquire this lock after teardown has confirmed absence.
-            if (shuttingDown) return;
+            if (shuttingDown) return false;
             if (agentProcess != null && agentProcess.isAlive()) {
-                return;
+                return true;
             }
 
             // Detached agents outlive the service/app process that launched
@@ -2315,7 +2379,7 @@ public class ElizaAgentService extends Service {
                     currentStatus="runtime-identity-unavailable";
                     appendDiagnosticEvent("runtime-adoption-refused", null);
                     updateNotification();
-                    return; // Preserve the prior owner; never launch a second resident.
+                    return false; // Preserve the prior owner; never launch a second resident.
                 }
                 detachedAgentMode = true;
                 restoreAdoptedRuntimeOwnership();
@@ -2325,7 +2389,7 @@ public class ElizaAgentService extends Service {
                 }
                 appendDiagnosticEvent("detached-agent-adopted", null);
                 Log.i(TAG, "Detached agent already accepting on the request socket; adopting it (no relaunch).");
-                return;
+                return true;
             }
 
             // The agent may have been launched moments ago and still be in its
@@ -2376,7 +2440,7 @@ public class ElizaAgentService extends Service {
                     armDetachedStartupProbeOnce(
                         launchStartedAt,
                         childStart != null ? childStart.startupTraceId : null);
-                    return;
+                    return true;
                 }
                 Map<String, String> staleDetails = new LinkedHashMap<>();
                 staleDetails.put("ageMs", String.valueOf(System.currentTimeMillis() - launchStartedAt));
@@ -2403,7 +2467,7 @@ public class ElizaAgentService extends Service {
                 Log.e(TAG, "Failed to extract agent assets for abi=" + abi, error);
                 currentStatus = "extract-failed";
                 updateNotification();
-                return;
+                return false;
             }
 
             File root = agentRoot();
@@ -2413,7 +2477,7 @@ public class ElizaAgentService extends Service {
             final RuntimeLaunchPaths launchPaths;
             try { launchPaths=runtimeLaunchPaths(abi); }
             catch (IOException invalidTarget) {
-                currentStatus="runtime-identity-unavailable"; updateNotification(); return;
+                currentStatus="runtime-identity-unavailable"; updateNotification(); return false;
             }
             File bun = launchPaths.bun;
             String loaderName = launchPaths.loaderName;
@@ -2422,19 +2486,19 @@ public class ElizaAgentService extends Service {
                 Log.e(TAG, "Agent bundle missing at " + bundle);
                 currentStatus = "missing-bundle";
                 updateNotification();
-                return;
+                return false;
             }
             if (!bun.exists()) {
                 Log.e(TAG, "bun binary missing at " + bun);
                 currentStatus = "missing-bun";
                 updateNotification();
-                return;
+                return false;
             }
             if (!launchScript.exists()) {
                 Log.e(TAG, "Agent launch script missing at " + launchScript);
                 currentStatus = "missing-launcher";
                 updateNotification();
-                return;
+                return false;
             }
             File loader = launchPaths.launchExecutable;
 
@@ -2456,7 +2520,7 @@ public class ElizaAgentService extends Service {
                 Log.e(TAG, "Runtime deployment paths could not be resolved", identityError);
                 currentStatus = "runtime-identity-unavailable";
                 updateNotification();
-                return;
+                return false;
             }
 
             // Serialize recovery across native supervisors, preserving every unproven owner.
@@ -2469,7 +2533,7 @@ public class ElizaAgentService extends Service {
                 Log.e(TAG, "Private IPC recovery refused", recoveryError);
                 appendDiagnosticEvent("ipc-recovery-required", java.util.Collections.singletonMap("reason", recoveryError.getMessage()));
                 updateNotification();
-                return;
+                return false;
             }
 
             // Generate a fresh per-boot token for the WebView↔agent loopback.
@@ -2793,11 +2857,6 @@ public class ElizaAgentService extends Service {
                 // Stand up the in-process GPU inference server BEFORE the agent
                 // spawns so the abstract socket is already bound when the agent's
                 // BionicHostLoader first connects. Idempotent across restarts.
-                if (bionicInferenceServer == null) {
-                    String defaultBundleDir =
-                        new File(getFilesDir(), "eliza-1/bundle").getAbsolutePath();
-                    bionicInferenceServer = newBionicInferenceServer(defaultBundleDir);
-                }
                 // Guard the start: a failure here (e.g. the fused-voice native
                 // libs failing to dlopen) must NOT leave the delegation env set,
                 // or the musl agent registers dead "(via bionic-host)" handlers
@@ -2806,6 +2865,11 @@ public class ElizaAgentService extends Service {
                 // the non-delegated inference path below. UnsatisfiedLinkError is
                 // an Error, not an Exception, so catch Throwable here.
                 try {
+                    if (bionicInferenceServer == null) {
+                        // A failed earlier install must not be bypassed by this fallback.
+                        String defaultBundleDir = prepareVoiceBundle().getAbsolutePath();
+                        bionicInferenceServer = newBionicInferenceServer(defaultBundleDir);
+                    }
                     bionicInferenceServer.start();
                 } catch (Throwable startError) {
                     Log.e(TAG, "ElizaBionicInferenceServer.start() failed; disabling "
@@ -3178,7 +3242,7 @@ public class ElizaAgentService extends Service {
                 pb.redirectOutput(ProcessBuilder.Redirect.to(devNull));
             }
 
-            if (shuttingDown) return;
+            if (shuttingDown) return false;
             Process started;
             try {
                 started = pb.start();
@@ -3187,7 +3251,7 @@ public class ElizaAgentService extends Service {
                 currentStatus = "spawn-failed";
                 updateNotification();
                 scheduleRestart();
-                return;
+                return false;
             }
 
             agentProcess = started;
@@ -3277,6 +3341,7 @@ public class ElizaAgentService extends Service {
             }, "ElizaAgent-exit-watcher");
             exitWatcher.setDaemon(true);
             exitWatcher.start();
+            return true;
         }
     }
 
@@ -3404,7 +3469,7 @@ public class ElizaAgentService extends Service {
                     // A detached launch shell may fork after an earlier inventory saw no resident.
                     // Only authenticated workflow siblings may remain when ownership is released.
                     WorkflowSurvivorInventory.requireClassified(
-                        getFilesDir(), new File(agentStateDir(), "smthrs"), bun.getCanonicalFile(), loader.getCanonicalFile(), deadline, observation);
+                        getFilesDir(), new File(agentStateDir(), WORKFLOW_STATE_DIR_NAME), bun.getCanonicalFile(), loader.getCanonicalFile(), deadline, observation);
                     break;
                 } catch (IOException unsettled) {
                     if (android.os.SystemClock.elapsedRealtime() >= deadline) throw unsettled;
@@ -4111,6 +4176,13 @@ public class ElizaAgentService extends Service {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             return;
         }
+        // The shared privacy-bounded problem log (plugin-native-system crash.CrashLog) keeps only
+        // the failure class of each problem exit; the developer diagnostics below keep their fuller record.
+        try {
+            ai.eliza.plugins.system.crash.CrashLog.collectExitReasons(this);
+        } catch (Exception unavailable) {
+            Log.w(TAG, "Could not record exit reasons in the problem log: " + unavailable.getClass().getSimpleName());
+        }
         ActivityManager manager = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
         if (manager == null) {
             return;
@@ -4329,6 +4401,7 @@ public class ElizaAgentService extends Service {
                         + " consecutive).");
                     if (decision.restartRequired) {
                         Log.w(TAG, "Agent unresponsive — force-restarting.");
+                        retireRuntimeRequests();
                         if (stopAgentProcessOrPreserve(false)) {
                             scheduleRestart(true);
                         } else {
@@ -4715,6 +4788,7 @@ public class ElizaAgentService extends Service {
 
     /** Request a graceful stop via the ACTION_STOP intent. */
     public static void stop(Context context) {
+        retireRuntimeRequests();
         Intent intent = new Intent(context, ElizaAgentService.class);
         intent.setAction(ACTION_STOP);
         context.startService(intent);
@@ -4722,6 +4796,7 @@ public class ElizaAgentService extends Service {
 
     /** Restart the agent process without tearing down the service. */
     public static void restart(Context context) {
+        retireRuntimeRequests();
         Intent intent = new Intent(context, ElizaAgentService.class);
         intent.setAction(ACTION_RESTART);
         context.startService(intent);

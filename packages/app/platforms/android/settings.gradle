@@ -14,3 +14,9 @@ apply from: 'capacitor.settings.gradle'
 
 // Explicit image-only companion; neither module is a launcher dependency.
 include ':sense', ':sense-speech'
+
+include ':voice-assets'
+
+// Shared native Eliza Cloud sign-in client (packages/auth/android); ElizaCloudSignInPlugin hosts it.
+include ':eliza-auth-cloud'
+project(':eliza-auth-cloud').projectDir = new File(settingsDir, '../../../auth/android')

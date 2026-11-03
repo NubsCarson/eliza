@@ -1,4 +1,7 @@
-import type { ActionParameterSchema, JSONSchema } from "@elizaos/core";
+import type {
+  ActionParameterSchema,
+  JSONSchema,
+} from "@elizaos/core/schema-types";
 import {
   type AuthoredNoteContent,
   type AuthoredNoteEdit,
@@ -76,6 +79,9 @@ export interface CreateNoteInput {
   title: string;
   body: string;
   color: StickyColor;
+  /** Owner-UI drafts set this so a new note keeps its own id when its first
+   * saved text matches another note. Agent creates omit it and still replay. */
+  forceNew?: boolean;
 }
 
 /** Append carries only the exact suffix; old content stays inside the transaction. */
@@ -106,7 +112,7 @@ export const noteTextEditSchema: ActionParameterSchema & JSONSchema = {
       type: "object",
       properties: {
         action: { type: "string", enum: ["append"] },
-        field: { type: "string", enum: ["body"] },
+        field: { type: "string", enum: ["body", "item"] },
         text: { type: "string", minLength: 1, maxLength: 20001 },
       },
       required: ["action", "field", "text"],

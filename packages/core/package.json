@@ -1,6 +1,6 @@
 {
 	"name": "@elizaos/core",
-	"version": "2.0.3-beta.7",
+	"version": "2.0.12-beta.0",
 	"description": "Core runtime, plugin abstractions, and AgentRuntime for elizaOS \u2014 actions, providers, evaluators, services, models, and types.",
 	"homepage": "https://github.com/elizaOS/eliza",
 	"repository": {
@@ -73,6 +73,12 @@
 			"import": "./dist/protocol.js",
 			"default": "./dist/protocol.js"
 		},
+		"./permissions": {
+			"eliza-source": "./src/types/permissions.ts",
+			"types": "./dist/types/permissions.d.ts",
+			"import": "./dist/types/permissions.js",
+			"default": "./dist/types/permissions.js"
+		},
 		"./security/redact": {
 			"eliza-source": "./src/security/redact.ts",
 			"types": "./dist/security/redact.d.ts",
@@ -90,6 +96,18 @@
 			"types": "./dist/messaging/task-widgets.d.ts",
 			"import": "./dist/messaging/task-widgets.js",
 			"default": "./dist/messaging/task-widgets.js"
+		},
+		"./read-memo": {
+			"eliza-source": "./src/read-memo.ts",
+			"types": "./dist/read-memo.d.ts",
+			"import": "./dist/read-memo.js",
+			"default": "./dist/read-memo.js"
+		},
+		"./schema-types": {
+			"eliza-source": "./src/schema-types.ts",
+			"types": "./dist/schema-types.d.ts",
+			"import": "./dist/schema-types.js",
+			"default": "./dist/schema-types.js"
 		}
 	},
 	"files": [

@@ -84,11 +84,14 @@ import { isDesktopExternalApiBaseUrl } from "./desktop-external-api-base";
 import { isDesktopLocalApiBaseUrl } from "./desktop-local-api-base";
 import {
   getHostRequestTransport,
+  hostRequestOwnerId,
   isHostInProcessAgentBase,
 } from "./host-transport";
 import { defaultFetchTimeoutMs } from "./request-timeout";
 import {
   type AgentRequestTransport,
+  type ElizaClientFetch,
+  type ElizaClientFetchOptions,
   fetchAgentTransport,
   SseEventFramer,
 } from "./transport";
@@ -856,7 +859,7 @@ function sleepUnlessAborted(
 // ---------------------------------------------------------------------------
 // Client
 // ---------------------------------------------------------------------------
-export class ElizaClient {
+export class ElizaClient implements ElizaClientFetch {
   private _baseUrl: string;
   private _userSetBase: boolean;
   private _token: string | null;
@@ -1505,6 +1508,7 @@ export class ElizaClient {
     // setBaseUrl cannot attribute another host's 404 to the new binding.
     let requestBase = this.baseUrl;
     let requestUrl = this.rawRequestUrl(path);
+    const ownerId = hostRequestOwnerId(requestUrl);
     let token =
       this.apiToken ?? (await hydrateAndroidLocalAgentTokenForUrl(requestUrl));
     // One bounded classification loop: EVERY response — first attempt or any
@@ -1535,6 +1539,7 @@ export class ElizaClient {
         options,
         token,
         ++requestAttempt,
+        ownerId,
       );
     let res = await requestOnce();
     // Personal-Eliza cutover repoint happens once, before classification: a
@@ -1878,6 +1883,7 @@ export class ElizaClient {
       | undefined,
     token: string | null,
     requestAttempt: number,
+    ownerId?: string,
   ): Promise<Response> {
     const timeoutMs = options?.timeoutMs ?? defaultFetchTimeoutMs(path, init);
     const abortController = new AbortController();
@@ -1907,7 +1913,10 @@ export class ElizaClient {
         requestAttempt,
       );
       const transport = await this.rawRequestTransport(requestUrl, requestInit);
-      return await transport.request(requestUrl, requestInit, { timeoutMs });
+      return await transport.request(requestUrl, requestInit, {
+        timeoutMs,
+        ownerId,
+      });
     } catch (err) {
       // error-policy:J2 context-adding rethrow — throwRawRequestError wraps
       // the transport failure with path/timeout/abort context and throws.
@@ -2136,20 +2145,7 @@ export class ElizaClient {
   async fetch<T>(
     path: string,
     init?: RequestInit,
-    options?: {
-      allowNonOk?: boolean;
-      timeoutMs?: number;
-      /** Skip the 202 resume-retry loop (see `rawRequest.skipResume`). */
-      skipResume?: boolean;
-      /**
-       * Called with the (bounded-read, best-effort-parsed) body when the FIRST
-       * response is a 202 and `skipResume` is set — lets the status poll map the
-       * cloud resume-progress body to a real value WITHOUT bypassing the shared
-       * bounded body-read / timeout logic (#14040 sub-defect 2). Non-202
-       * responses go through the normal strict-parse path unchanged.
-       */
-      on202?: (body: unknown) => T;
-    },
+    options?: ElizaClientFetchOptions<T>,
   ): Promise<T> {
     const res = await this.rawRequest(
       path,

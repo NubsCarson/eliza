@@ -1,6 +1,6 @@
 {
   "name": "@elizaos/capacitor-browser-surface",
-  "version": "2.0.3-beta.7",
+  "version": "2.0.12-beta.0",
   "description": "Layers isolated native web surfaces (iOS WKWebView pool, Android out-of-process WebView) for the Browser view's third-party tabs.",
   "keywords": [
     "browser",
@@ -28,6 +28,26 @@
       "eliza-source": "./src/submitted-navigation.ts",
       "types": "./dist/esm/submitted-navigation.d.ts",
       "import": "./dist/esm/submitted-navigation.js"
+    },
+    "./browsing-session": {
+      "eliza-source": "./src/browsing-session.ts",
+      "types": "./dist/esm/browsing-session.d.ts",
+      "import": "./dist/esm/browsing-session.js"
+    },
+    "./page-reading": {
+      "eliza-source": "./src/page-reading.ts",
+      "types": "./dist/esm/page-reading.d.ts",
+      "import": "./dist/esm/page-reading.js"
+    },
+    "./page-source": {
+      "eliza-source": "./src/page-source.ts",
+      "types": "./dist/esm/page-source.d.ts",
+      "import": "./dist/esm/page-source.js"
+    },
+    "./tab-host": {
+      "eliza-source": "./src/tab-host.ts",
+      "types": "./dist/esm/tab-host.d.ts",
+      "import": "./dist/esm/tab-host.js"
     }
   },
   "unpkg": "dist/plugin.js",
@@ -65,7 +85,7 @@
   "devDependencies": {
     "@capacitor/core": "^8.3.1",
     "@rollup/plugin-node-resolve": "^16.0.0",
-    "rollup": "^4.64.9",
+    "rollup": "^4.65.0",
     "@typescript/native": "npm:typescript@^7.0.2",
     "typescript": "^6.0.3",
     "vitest": "^5.0.5"
@@ -97,5 +117,8 @@
       "ios": true,
       "android": true
     }
+  },
+  "dependencies": {
+    "@elizaos/contracts": "workspace:*"
   }
 }

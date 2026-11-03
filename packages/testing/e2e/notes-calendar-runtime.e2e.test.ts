@@ -237,6 +237,7 @@ async function scenario(label: string, withApprovals = false) {
   ) {
     const inbound = createMessageMemory({
       id: randomUUID() as UUID,
+      agentId: runtime.agentId,
       entityId: userId,
       roomId,
       createdAt: Date.parse("2030-10-01T16:00:00Z"),
@@ -353,8 +354,33 @@ async function scenario(label: string, withApprovals = false) {
           : ["notes"],
       messageToUser: checking,
     });
-    // Reuse the exact Stage-1 and native planner wire fixtures, replacing only
-    // their success-only evaluator with a receipt-aware scenario evaluator.
+    const notesOperation = new Map([
+      ["NOTES_CREATE", "create"],
+      ["NOTES_GET", "get"],
+      ["NOTES_LIST", "list"],
+      ["NOTES_UPDATE", "update"],
+      ["NOTES_PATCH", "patch"],
+      ["NOTES_DELETE", "delete"],
+    ]).get(actionName);
+    const stage1 = fixtures[0];
+    if (!stage1 || !isRecord(stage1.response))
+      throw new Error("Expected a structured Stage-1 scenario fixture");
+    // The Notes plugin requires this current-request interpretation before
+    // executing an operation. Supply the declared scenario effect, while the
+    // real runtime still checks ownership, permission and committed receipts.
+    stage1.response = {
+      ...stage1.response,
+      notesRequestEffect: {
+        classification: !notesOperation
+          ? "unresolved"
+          : notesOperation === "get" || notesOperation === "list"
+            ? "read_only"
+            : "mutation_requested",
+        operations: notesOperation ? [notesOperation] : [],
+      },
+    };
+    // Keep the native planner wire fixture and replace its success-only
+    // evaluator with the receipt-aware scenario evaluator below.
     harness.fixtures.register(...fixtures.slice(0, 2));
     if (options.paused === "stale-source")
       // A refused reference returns to the planner, which reports it here.
@@ -386,7 +412,24 @@ async function scenario(label: string, withApprovals = false) {
         times: 1,
       });
     if (options.extraction) {
-      const extraction = options.extraction;
+      // Script the current authority contract from this exact persisted request.
+      // The real Notes read supplied the content-bound source reference above;
+      // invented provenance or a stale case reference still fails production checks.
+      const details = record(args.details);
+      const sourceNote = details.sourceNote ?? null;
+      const evidence = [{ sourceId: `current:${inbound.id}`, quote: input }];
+      const extraction: Args = {
+        ...options.extraction,
+        guestIntent: { state: "none", evidence, guests: [] },
+        noteIntent: {
+          state: sourceNote === null ? "none" : "requested",
+          evidence,
+          sourceNote: sourceNote as JsonValue,
+          // These cases provide their desired literal description in the request;
+          // they do not ask Calendar to replace it with just the note body.
+          descriptionMode: "extracted",
+        },
+      };
       harness.fixtures.register({
         name: `extract-create-${input}`,
         match: {
@@ -487,6 +530,7 @@ async function scenario(label: string, withApprovals = false) {
         if (message.text) replies.push(message.text);
         return [];
       },
+      { abortSignal: new AbortController().signal },
     );
     expect(replies).toContain(reply);
     if (options.paused)
