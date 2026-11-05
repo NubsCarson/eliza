@@ -158,6 +158,8 @@ export interface HistoryDiscovery {
     speaker?: HistorySearchSpeaker;
     matchedSourceIds: string[];
   }[];
+  /** A full read that exceeded the budget: how many earlier originals it loaded. */
+  cappedFullRead?: { loaded: number; total: number };
 }
 
 export function projectReviewedHistory(
@@ -795,11 +797,43 @@ export function loadHistoryReferences(
       !searchAddedSource &&
       (emptySearchResults.length === 0 ||
         !!projection.emptySearchResults?.length));
-  return { projection: restoreAll ? undefined : evidence, evidence };
+  if (!restoreAll) return { projection: evidence, evidence };
+  // A long room's complete history does not fit one turn (live 2026-11-05:
+  // 1,760 originals, about 110k tokens, for one question). Past the budget,
+  // load the newest earlier originals that fit and say what remains.
+  const deferred = bound.sources.filter(
+    (source) =>
+      !projection.visibleEventIds.has(source.event.id) &&
+      !loadedSourceIds.has(source.id),
+  );
+  const size = (source: (typeof deferred)[number]) =>
+    source.event.segment.content.length;
+  if (
+    deferred.reduce((sum, source) => sum + size(source), 0) <=
+    FULL_HISTORY_READ_CHAR_BUDGET
+  )
+    return { projection: undefined, evidence };
+  let used = 0;
+  let loaded = 0;
+  for (const source of [...deferred].reverse()) {
+    used += size(source);
+    if (used > FULL_HISTORY_READ_CHAR_BUDGET) break;
+    loadedSourceIds.add(source.id);
+    loaded++;
+  }
+  const capped = {
+    ...evidence,
+    loadedSourceIds,
+    cappedFullRead: { loaded, total: deferred.length },
+  };
+  return { projection: capped, evidence: capped };
 }
 
+/** Earlier originals one full read may load, in characters (about 10k tokens). */
+const FULL_HISTORY_READ_CHAR_BUDGET = 40_000;
+
 export const REVIEWED_HISTORY_SELECTION_INSTRUCTIONS = `History selection: use the separate source map to identify original dialogue. Select facts, applicable constraints/corrections, referents and explicitly continued unfinished work; a complete selection retains their exact union, never a summary. Prior selection can miss dependencies.
-Read missing originals through READ_CONTEXT or contextRequests (empty reply/action fields): history:hN for known IDs; history:search:<literal>, history:search-user:<literal> or history:search-assistant:<literal> for case-insensitive substring search. For a specific saved-fact lookup, first read an advertised stored-memory reference, a known history ID or a literal search of the fact's subject. When only the fact's location is unknown, search its subject first. Inspect matched originals and their corrections before requesting broader history. Search subjects as well as current values to find corrections. Speaker filters mean roles, not people. Matches establish occurrences, not earliest versions; zero matches establish literal absence only. Use history:all when targeted reads leave dependencies or interpretation unresolved, for exhaustive coverage, or before claiming something was never discussed. These are conversation reads, not external app actions; do not reread supplied originals or infer omitted permission.
+Read missing originals through READ_CONTEXT or contextRequests (empty reply/action fields): history:hN for known IDs; history:search:<literal>, history:search-user:<literal> or history:search-assistant:<literal> for case-insensitive substring search. For a specific saved-fact lookup, first read an advertised stored-memory reference, a known history ID or a literal search of the fact's subject. When only the fact's location is unknown, search its subject first. Inspect matched originals and their corrections before requesting broader history. Search subjects as well as current values to find corrections. Speaker filters mean roles, not people. Matches establish occurrences, not earliest versions; zero matches establish literal absence only. Use history:all only when targeted reads leave dependencies or interpretation unresolved; in a long conversation it loads only the newest originals that fit a size budget. These are conversation reads, not external app actions; do not reread supplied originals or infer omitted permission.
 Once dependencies are resolved, use relevant_prior_dialogue with complete=true and the sourceSetId required by the response schema. Incomplete selection restores all originals. Original speaker attribution, current request, system/provider constraints, receipts and retention checkpoints remain intact. Navigation receipts follow their original request.`;
 
 export function historyReferenceNotice(
@@ -807,7 +841,11 @@ export function historyReferenceNotice(
   projection?: HistoryDiscovery,
 ): string {
   if (!projection) return "";
-  return `\nHistory index: history:h1–history:h${collectCompletionContextSources(context).length} in chronological order. For a specific saved-fact lookup, first use an advertised stored-memory reference, a known history:hN, or history:search:<text> for the fact's subject; inspect matched originals and their corrections. Read all originals with history:all when targeted reads leave dependencies unresolved, for exhaustive coverage, or before claiming something was never discussed. Supplied/loaded originals need no reread.`;
+  return `\nHistory index: history:h1–history:h${collectCompletionContextSources(context).length} in chronological order. For a specific saved-fact lookup, first use an advertised stored-memory reference, a known history:hN, or history:search:<text> for the fact's subject; inspect matched originals and their corrections. Use history:all only when targeted reads leave dependencies unresolved; in a long conversation it loads only the newest originals that fit a size budget. Supplied/loaded originals need no reread.${
+    projection.cappedFullRead
+      ? `\nhistory_full_read_capped: the full read loaded the newest ${projection.cappedFullRead.loaded} of ${projection.cappedFullRead.total} earlier originals. Older dialogue was not read; find it with history:search:<text> or history:hN, and do not treat it as absent.`
+      : ""
+  }`;
 }
 
 /** Matches print as the history:hN reads READ_CONTEXT accepts. */

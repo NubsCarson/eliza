@@ -1,6 +1,6 @@
 import {
-  completionContextSources,
   type ContextEvent,
+  completionContextSources,
   type IAgentRuntime,
   type Memory,
 } from "@elizaos/core";
@@ -21,6 +21,7 @@ import {
   parseReplyRecoveryHistorySelection,
 } from "./egress-policy.ts";
 import {
+  historyReferenceNotice,
   loadHistoryReferences,
   projectBackgroundHistory,
   projectReviewedHistory,
@@ -682,3 +683,34 @@ it.each([
     expect(full.metadata).toEqual(before.metadata);
   },
 );
+
+it("loads every deferred original for a full read that fits the budget", () => {
+  const { context, history } = fixture();
+  expect(
+    loadHistoryReferences(context, history, ["history:all"]).projection,
+  ).toBeUndefined();
+});
+
+it("caps a long full read at the newest deferred originals and says what remains", () => {
+  const { context, history } = fixture("owner", 1500, false);
+  const sources = completionContextSources(context).sources;
+  const read = loadHistoryReferences(context, history, ["history:all"]);
+  const capped = read.projection?.cappedFullRead;
+  expect(capped).toBeDefined();
+  expect(capped?.loaded).toBeGreaterThan(0);
+  expect(capped?.loaded).toBeLessThan(capped?.total ?? 0);
+  const deferred = sources.filter(
+    (source) => !history?.visibleEventIds.has(source.event.id),
+  );
+  expect(read.projection?.loadedSourceIds.has(deferred.at(-1)?.id ?? "")).toBe(
+    true,
+  );
+  expect(read.projection?.loadedSourceIds.has(deferred[0].id)).toBe(false);
+  const loadedChars = sources
+    .filter((source) => read.projection?.loadedSourceIds.has(source.id))
+    .reduce((sum, source) => sum + source.event.segment.content.length, 0);
+  expect(loadedChars).toBeLessThanOrEqual(40_000);
+  expect(historyReferenceNotice(context, read.projection)).toContain(
+    `history_full_read_capped: the full read loaded the newest ${capped?.loaded} of ${capped?.total} earlier originals.`,
+  );
+});

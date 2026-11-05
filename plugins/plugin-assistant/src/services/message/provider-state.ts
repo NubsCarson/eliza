@@ -34,6 +34,9 @@ export const STAGE1_RESPONSE_STATE_PROVIDERS = [
   "CURRENT_TIME",
   "CHARACTER_GATE_NOTICE",
   "ENTITIES",
+  // Saved facts are advertised by count and read on demand, so remembered
+  // details are looked up before any conversation-history read.
+  "FACTS",
   "userPersonalityPreferences",
   "BOT_AWARENESS",
   "CHOICE",
