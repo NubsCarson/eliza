@@ -170,7 +170,10 @@ import {
   withActionResultsForPrompt,
   withContextRoutingValues,
 } from "./response-state.ts";
-import { replyClaimsInProgressWork } from "./side-effect-claims.ts";
+import {
+  replyClaimsCompletedSideEffect,
+  replyClaimsInProgressWork,
+} from "./side-effect-claims.ts";
 import {
   getSourceReplyRendering,
   sourceReplyAssertionText,
@@ -848,8 +851,24 @@ export async function runV5MessageRuntimeStage1(
       replyText: parsedResponseHandlerReply || fieldRunResult?.parsed.replyText,
     }));
 
+    // Stage 1 declared nothing applied yet worded its direct reply as a done
+    // change (live 2026-11-05: "saved: buy batteries…" with no tool, or a
+    // REPLY_GROUNDING_FAILED error once egress refused it). The request needs
+    // its effect, so plan it instead of replying.
+    const unappliedClaim =
+      route.type === "final_reply" &&
+      prePatchStageOneReplyEffectStatus === "non_applied" &&
+      replyClaimsCompletedSideEffect(route.reply, { pendingWork: true });
+    if (unappliedClaim) {
+      // The planner receives the claim only as an undelivered draft.
+      messageHandler.plan.reply = undefined;
+      const request = getUserMessageText(args.message)?.trim();
+      if (request && !messageHandler.plan.intents?.length)
+        messageHandler.plan.intents = [request];
+    }
     if (
       route.type === "final_reply" &&
+      !unappliedClaim &&
       !resumedPlanner &&
       !args.resolveTypedReadReply
     ) {
@@ -967,7 +986,11 @@ export async function runV5MessageRuntimeStage1(
     }
 
     const currentContexts =
-      route.type === "planning_needed" ? route.contexts : [];
+      route.type === "planning_needed"
+        ? route.contexts
+        : unappliedClaim
+          ? ["general"]
+          : [];
     // Checkpoint domains are retrieval hints, never saved authorization or tools.
     // Refresh against this turn's catalog before loading providers or actions.
     const resumedContexts = resumedPlanner

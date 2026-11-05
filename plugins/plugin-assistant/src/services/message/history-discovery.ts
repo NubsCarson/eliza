@@ -17,6 +17,7 @@ import {
   selectHistoricalNavigation,
 } from "@elizaos/core";
 import {
+  HISTORY_TURN_CHAR_BUDGET,
   type HistoryRetentionCheckpoint,
   type HistoryRetentionScope,
   includeLinkedSources,
@@ -810,14 +811,14 @@ export function loadHistoryReferences(
     source.event.segment.content.length;
   if (
     deferred.reduce((sum, source) => sum + size(source), 0) <=
-    FULL_HISTORY_READ_CHAR_BUDGET
+    HISTORY_TURN_CHAR_BUDGET
   )
     return { projection: undefined, evidence };
   let used = 0;
   let loaded = 0;
   for (const source of [...deferred].reverse()) {
     used += size(source);
-    if (used > FULL_HISTORY_READ_CHAR_BUDGET) break;
+    if (used > HISTORY_TURN_CHAR_BUDGET) break;
     loadedSourceIds.add(source.id);
     loaded++;
   }
@@ -828,9 +829,6 @@ export function loadHistoryReferences(
   };
   return { projection: capped, evidence: capped };
 }
-
-/** Earlier originals one full read may load, in characters (about 10k tokens). */
-const FULL_HISTORY_READ_CHAR_BUDGET = 40_000;
 
 export const REVIEWED_HISTORY_SELECTION_INSTRUCTIONS = `History selection: use the separate source map to identify original dialogue. Select facts, applicable constraints/corrections, referents and explicitly continued unfinished work; a complete selection retains their exact union, never a summary. Prior selection can miss dependencies.
 Read missing originals through READ_CONTEXT or contextRequests (empty reply/action fields): history:hN for known IDs; history:search:<literal>, history:search-user:<literal> or history:search-assistant:<literal> for case-insensitive substring search. For a specific saved-fact lookup, first read an advertised stored-memory reference, a known history ID or a literal search of the fact's subject. When only the fact's location is unknown, search its subject first. Inspect matched originals and their corrections before requesting broader history. Search subjects as well as current values to find corrections. Speaker filters mean roles, not people. Matches establish occurrences, not earliest versions; zero matches establish literal absence only. Use history:all only when targeted reads leave dependencies or interpretation unresolved; in a long conversation it loads only the newest originals that fit a size budget. These are conversation reads, not external app actions; do not reread supplied originals or infer omitted permission.

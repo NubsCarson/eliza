@@ -11,6 +11,9 @@ import {
 
 /** Complete recent sources always supplied to the foreground. */
 export const HISTORY_CONTINUITY_SOURCE_COUNT = 10;
+/** Earlier originals one turn carries inline or loads in one full read, in
+ * characters (about 10k tokens). */
+export const HISTORY_TURN_CHAR_BUDGET = 40_000;
 
 export type HistoryRetentionScope = {
   agentId: string;
@@ -348,8 +351,20 @@ export function visibleHistoryEventIds(
     start,
     Math.max(0, sources.length - HISTORY_CONTINUITY_SOURCE_COUNT),
   );
-  for (const [i, source] of sources.entries())
-    if (i >= cp.reviewedCount || i >= start) result.add(source.event.id);
+  // Originals the background review has not reached stay inline newest first
+  // within the turn budget (live 2026-11-05: a 1,100-message backlog put 125k
+  // characters before every model call). Older ones stay readable through the
+  // history index, like deferred originals, until the review reaches them.
+  let unreviewedChars = 0;
+  for (let i = sources.length - 1; i >= 0; i--) {
+    const source = sources[i];
+    if (i >= start) result.add(source.event.id);
+    else if (i >= cp.reviewedCount) {
+      unreviewedChars += source.event.segment.content.length;
+      if (unreviewedChars <= HISTORY_TURN_CHAR_BUDGET)
+        result.add(source.event.id);
+    }
+  }
   includeLinkedSources(result, cp.dependencyEventGroups ?? []);
   return result;
 }

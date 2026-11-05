@@ -487,6 +487,61 @@ describe("Stage 1 response format", () => {
     },
   );
 
+  it("plans a request that Stage 1 marked unapplied but worded as done", async () => {
+    const runtime = makeRuntime([
+      stage1Response({
+        contexts: ["simple"],
+        replyText: "saved: buy batteries for the tv remote.",
+        extra: { replyEffectStatus: "non_applied" },
+      }),
+      {
+        text: "",
+        toolCalls: [
+          {
+            id: "planned-reply",
+            name: "REPLY",
+            arguments: { text: "I haven't saved that note yet." },
+          },
+        ],
+      },
+    ]);
+
+    const result = await runStage1({
+      runtime,
+      message: makeMessage({
+        text: "make a note: buy batteries for the tv remote",
+      }),
+    });
+
+    expect(result.kind).toBe("planned_reply");
+    if (result.kind === "planned_reply")
+      expect(result.result.responseContent?.text).toBe(
+        "I haven't saved that note yet.",
+      );
+    expect(useModelCalls(runtime)).toHaveLength(2);
+  });
+
+  it("keeps an unapplied direct reply that claims no change", async () => {
+    const reply = "nothing saved yet. want me to make that note?";
+    const runtime = makeRuntime([
+      stage1Response({
+        contexts: ["simple"],
+        replyText: reply,
+        extra: { replyEffectStatus: "non_applied" },
+      }),
+    ]);
+
+    const result = await runStage1({
+      runtime,
+      message: makeMessage({ text: "could you note the battery thing?" }),
+    });
+
+    expect(result.kind).toBe("direct_reply");
+    if (result.kind === "direct_reply")
+      expect(result.result.responseContent?.text).toBe(reply);
+    expect(useModelCalls(runtime)).toHaveLength(1);
+  });
+
   it("blocks a Stage-1 array containing a control record", async () => {
     const actionBatch =
       '[{"status":"queued"},{"action":"BROWSER","parameters":{"url":"https://example.com"}}]';

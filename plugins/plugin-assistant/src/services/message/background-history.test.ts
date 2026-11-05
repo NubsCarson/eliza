@@ -10,7 +10,10 @@ import { CalendarService } from "../../../../plugin-calendar/src/service/Calenda
 import { runEvaluator } from "../../runtime/evaluator.ts";
 import {
   applyHistoryRetentionReview,
+  HISTORY_CONTINUITY_SOURCE_COUNT,
+  HISTORY_TURN_CHAR_BUDGET,
   prepareHistoryRetention,
+  visibleHistoryEventIds,
 } from "../../runtime/history-retention.ts";
 import {
   ACTION_CONTEXT_ARG,
@@ -713,4 +716,33 @@ it("caps a long full read at the newest deferred originals and says what remains
   expect(historyReferenceNotice(context, read.projection)).toContain(
     `history_full_read_capped: the full read loaded the newest ${capped?.loaded} of ${capped?.total} earlier originals.`,
   );
+});
+
+it("keeps unreviewed originals inline only within the turn budget", () => {
+  const { context, scope } = fixture("owner", 1500, false);
+  const prepared = prepareHistoryRetention(
+    context,
+    scope,
+    null,
+    "evidence",
+    100,
+  );
+  const checkpoint = applyHistoryRetentionReview(prepared, {
+    sourceSetId: prepared.sourceSetId,
+    complete: true,
+    retainSourceIds: [],
+    deferSourceIds: prepared.candidates.map((s) => s.id),
+    uncertainSourceIds: [],
+    dependencyGroups: [],
+  });
+  const sources = completionContextSources(context).sources;
+  const visible = visibleHistoryEventIds(context, scope, checkpoint);
+  expect(visible?.has(sources.at(-1)?.event.id ?? "")).toBe(true);
+  expect(visible?.has(sources[100].event.id)).toBe(false);
+  const unreviewedChars = sources
+    .slice(100, -HISTORY_CONTINUITY_SOURCE_COUNT)
+    .filter((source) => visible?.has(source.event.id))
+    .reduce((sum, source) => sum + source.event.segment.content.length, 0);
+  expect(unreviewedChars).toBeGreaterThan(0);
+  expect(unreviewedChars).toBeLessThanOrEqual(HISTORY_TURN_CHAR_BUDGET);
 });

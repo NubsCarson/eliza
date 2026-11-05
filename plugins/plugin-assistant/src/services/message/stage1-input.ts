@@ -175,7 +175,7 @@ export function renderMessageHandlerModelInput(
       id: "background-history-notice",
       stable: false,
       content:
-        "Earlier originals were deferred by a complete, source-bound background review. This is not a review of the current request. Read missing constraints, corrections, referents or exact historical evidence before replying or planning." +
+        "Earlier originals were deferred by a complete, source-bound background review or, while that review catches up, by the turn's history size budget. This is not a review of the current request. Read missing constraints, corrections, referents or exact historical evidence before replying or planning." +
         historyReferenceNotice(context, options?.history),
     });
   const instructions = renderMessageHandlerInstructions(
