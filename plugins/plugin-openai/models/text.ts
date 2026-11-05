@@ -87,6 +87,7 @@ import {
 import { emitModelUsageEvent, type ModelRetryTelemetry } from "../utils/events";
 import { factorResponseSchema } from "../utils/factor-response-schema";
 import {
+  capCerebrasEnumValues,
   cloneSchemaForBoundedTransport,
   JSON_SCHEMA_ARRAY_KEYWORDS,
   JSON_SCHEMA_MAP_KEYWORDS,
@@ -1033,6 +1034,12 @@ function normalizeNativeToolsForCall(
       return nativeToolStrictness(tool, functionTool, options.cerebrasMode) === true;
     });
 
+  const prepared: {
+    registeredName: string;
+    description: string | undefined;
+    inputSchema: JSONSchema7;
+    strict: boolean | undefined;
+  }[] = [];
   for (const rawTool of tools) {
     const tool = asRecord(rawTool);
     const functionTool = asRecord(tool.function);
@@ -1130,6 +1137,11 @@ function normalizeNativeToolsForCall(
       recordArgTransformsByTool[registeredName] = recordArgTransforms;
     }
 
+    prepared.push({ registeredName, description, inputSchema, strict });
+  }
+
+  if (options.cerebrasMode) capCerebrasEnumValues(prepared.map((tool) => tool.inputSchema));
+  for (const { registeredName, description, inputSchema, strict } of prepared) {
     toolSet[registeredName] = {
       // Caller-controlled strings are sanitized HERE, before the AI SDK
       // jsonSchema() wrapper: the wrapper exposes `jsonSchema` as a lazy

@@ -643,3 +643,44 @@ export function normalizeSchemaForCerebras(
 ): unknown {
   return normalizeSchemaForCerebrasWalk(schema, isRoot, options, 0, createSchemaWalkContext());
 }
+
+/** Cerebras rejects a request whose schemas hold more enum values in total. */
+export const MAX_CEREBRAS_REQUEST_ENUM_VALUES = 500;
+
+/**
+ * Keeps one request's normalized tool schemas under the Cerebras enum budget
+ * (live 2026-11-05: 723 values made a planner call a request-fatal 400). The
+ * longest lists become description text naming the same values, so the model
+ * still sees every choice; argument validation stays with the action. Mutates
+ * the normalized schemas, which belong to this call alone.
+ */
+export function capCerebrasEnumValues(
+  schemas: readonly unknown[],
+  limit = MAX_CEREBRAS_REQUEST_ENUM_VALUES
+): void {
+  const enums: Record<string, unknown>[] = [];
+  const visit = (node: unknown, depth: number) => {
+    if (!node || typeof node !== "object" || depth > MAX_CEREBRAS_SCHEMA_WALK_DEPTH) return;
+    if (Array.isArray(node)) {
+      for (const child of node) visit(child, depth + 1);
+      return;
+    }
+    const record = node as Record<string, unknown>;
+    if (Array.isArray(record.enum)) enums.push(record);
+    for (const [key, child] of Object.entries(record)) if (key !== "enum") visit(child, depth + 1);
+  };
+  for (const schema of schemas) visit(schema, 0);
+  let total = enums.reduce((sum, node) => sum + (node.enum as unknown[]).length, 0);
+  enums.sort((a, b) => (b.enum as unknown[]).length - (a.enum as unknown[]).length);
+  for (const node of enums) {
+    if (total <= limit) return;
+    const values = node.enum as unknown[];
+    const choices = `One of: ${values.map((value) => JSON.stringify(value)).join(", ")}.`;
+    node.description =
+      typeof node.description === "string" && node.description.trim()
+        ? `${node.description.trim()} ${choices}`
+        : choices;
+    delete node.enum;
+    total -= values.length;
+  }
+}
