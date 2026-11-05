@@ -649,33 +649,47 @@ export const MAX_CEREBRAS_REQUEST_ENUM_VALUES = 500;
 
 /**
  * Keeps one request's normalized tool schemas under the Cerebras enum budget
- * (live 2026-11-05: 723 values made a planner call a request-fatal 400). The
- * longest lists become description text naming the same values, so the model
- * still sees every choice; argument validation stays with the action. Mutates
- * the normalized schemas, which belong to this call alone.
+ * (live 2026-11-05: four history source-ID lists of 171 values each made a
+ * Stage 1 call a request-fatal 400). The longest lists become description
+ * text naming the same values; an identical list already spelled out is
+ * named by its field instead of repeated. Argument validation stays with the
+ * action. Mutates the normalized schemas, which belong to this call alone.
  */
 export function capCerebrasEnumValues(
   schemas: readonly unknown[],
   limit = MAX_CEREBRAS_REQUEST_ENUM_VALUES
 ): void {
-  const enums: Record<string, unknown>[] = [];
-  const visit = (node: unknown, depth: number) => {
+  const enums: { node: Record<string, unknown>; field: string; values: unknown[] }[] = [];
+  const visit = (node: unknown, field: string, depth: number) => {
     if (!node || typeof node !== "object" || depth > MAX_CEREBRAS_SCHEMA_WALK_DEPTH) return;
     if (Array.isArray(node)) {
-      for (const child of node) visit(child, depth + 1);
+      for (const child of node) visit(child, field, depth + 1);
       return;
     }
     const record = node as Record<string, unknown>;
-    if (Array.isArray(record.enum)) enums.push(record);
-    for (const [key, child] of Object.entries(record)) if (key !== "enum") visit(child, depth + 1);
+    if (Array.isArray(record.enum)) enums.push({ node: record, field, values: record.enum });
+    for (const [key, child] of Object.entries(record)) {
+      if (key === "enum") continue;
+      // A property's own name labels its list; `items` and other keywords keep the parent's.
+      visit(
+        child,
+        field === "properties" ? key : key === "properties" ? "properties" : field,
+        depth + 1
+      );
+    }
   };
-  for (const schema of schemas) visit(schema, 0);
-  let total = enums.reduce((sum, node) => sum + (node.enum as unknown[]).length, 0);
-  enums.sort((a, b) => (b.enum as unknown[]).length - (a.enum as unknown[]).length);
-  for (const node of enums) {
+  for (const schema of schemas) visit(schema, "value", 0);
+  let total = enums.reduce((sum, entry) => sum + entry.values.length, 0);
+  enums.sort((a, b) => b.values.length - a.values.length);
+  const spelledOut = new Map<string, string>();
+  for (const { node, field, values } of enums) {
     if (total <= limit) return;
-    const values = node.enum as unknown[];
-    const choices = `One of: ${values.map((value) => JSON.stringify(value)).join(", ")}.`;
+    const key = JSON.stringify(values);
+    const named = spelledOut.get(key);
+    const choices = named
+      ? `Same choices as ${named}.`
+      : `One of: ${values.map((value) => JSON.stringify(value)).join(", ")}.`;
+    if (!named) spelledOut.set(key, field);
     node.description =
       typeof node.description === "string" && node.description.trim()
         ? `${node.description.trim()} ${choices}`

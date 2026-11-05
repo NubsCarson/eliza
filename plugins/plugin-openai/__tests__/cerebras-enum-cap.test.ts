@@ -24,6 +24,33 @@ describe("Cerebras request enum budget", () => {
     expect(mode.enum).toEqual(["list", "create"]);
   });
 
+  it("names an identical list by its field instead of repeating it", () => {
+    const ids = list("h", 171);
+    const field = () => ({ type: "array", items: { type: "string", enum: [...ids] } });
+    const context = {
+      relevantSourceIds: field(),
+      constraintSourceIds: field(),
+      referentSourceIds: field(),
+      pendingIntentSourceIds: field(),
+    };
+    capCerebrasEnumValues([
+      {
+        type: "object",
+        properties: { completionContext: { type: "object", properties: context } },
+      },
+    ]);
+    const described = Object.values(context).filter((entry) => !("enum" in entry.items));
+    expect(described).toHaveLength(2);
+    expect(context.relevantSourceIds.items).toMatchObject({
+      description: expect.stringMatching(/^One of: "h0", /),
+    });
+    expect(context.constraintSourceIds.items).toEqual({
+      type: "string",
+      description: "Same choices as relevantSourceIds.",
+    });
+    expect(context.referentSourceIds.items.enum).toHaveLength(171);
+  });
+
   it("leaves a request within the budget unchanged", () => {
     const schema = { type: "object", properties: { a: { type: "string", enum: list("a", 500) } } };
     const before = structuredClone(schema);
