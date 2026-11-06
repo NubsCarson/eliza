@@ -26,7 +26,7 @@ import {
 import {
   bindFilterEvidence,
   calendarMutationPrerequisites,
-  calendarSearchFiltersAreBound,
+  calendarSearchFilterQueries,
 } from "./search-filter-evidence.js";
 
 describe("Calendar operation bindings", () => {
@@ -754,7 +754,6 @@ describe("Calendar mutation lookup prerequisites", () => {
       },
     ],
   };
-  const normalize = (text: string) => text.trim().toLowerCase() || undefined;
 
   it("routes the actual unequal query/quote mutation proposal to bounded feed without search authority", async () => {
     const f = fixture();
@@ -783,23 +782,15 @@ describe("Calendar mutation lookup prerequisites", () => {
       { intentId: "intent:2", operation: "feed", execution: "required" },
     ]);
     expect(
-      calendarSearchFiltersAreBound(
+      calendarSearchFilterQueries(
         carrier,
         f.message,
         String(f.runtime.agentId),
-        [oldTitle],
-        normalize,
       ),
-    ).toBe(false);
-    expect(
-      calendarSearchFiltersAreBound(
-        carrier,
-        f.message,
-        String(f.runtime.agentId),
-        ["5 minute test event at 3 PM"],
-        normalize,
-      ),
-    ).toBe(false);
+    ).toEqual([]);
+    expect(JSON.stringify(handler.plan)).not.toContain(
+      "A search_events query must be exactly one of",
+    );
     expect(JSON.stringify(handler.plan)).toContain(
       "A read alone does not complete the mutation",
     );
@@ -821,36 +812,33 @@ describe("Calendar mutation lookup prerequisites", () => {
     expect(handler.plan.requiresTool).toBe(beforeRequiresTool);
   });
 
-  it("preserves an actually verified literal search prerequisite and rejects a different query", async () => {
-    const f = fixture(`Rename the event ${oldTitle} to Alpha demo verified.`);
-    const { carrier, handler } = await f.bind([
-      {
-        ...malformedLiveSearch,
-        filterEvidence: [
-          { query: oldTitle, quote: oldTitle, origin: "current" },
-        ],
-      },
-    ]);
-    expect(handler.plan.candidateActions).toContain("CALENDAR_SEARCH_EVENTS");
-    expect(
-      calendarSearchFiltersAreBound(
-        carrier,
-        f.message,
-        String(f.runtime.agentId),
-        [oldTitle],
-        normalize,
-      ),
-    ).toBe(true);
-    expect(
-      calendarSearchFiltersAreBound(
-        carrier,
-        f.message,
-        String(f.runtime.agentId),
-        ["different event"],
-        normalize,
-      ),
-    ).toBe(false);
-  });
+  it.each(["mutation_prerequisite", "requested_read"])(
+    "preserves an actually verified literal search filter as a %s and names it to the planner",
+    async (purpose) => {
+      const f = fixture(`Rename the event ${oldTitle} to Alpha demo verified.`);
+      const { carrier, handler } = await f.bind([
+        {
+          ...malformedLiveSearch,
+          purpose,
+          filterEvidence: [
+            { query: oldTitle, quote: oldTitle, origin: "current" },
+          ],
+        },
+      ]);
+      expect(handler.plan.candidateActions).toContain("CALENDAR_SEARCH_EVENTS");
+      expect(
+        calendarSearchFilterQueries(
+          carrier,
+          f.message,
+          String(f.runtime.agentId),
+        ),
+      ).toEqual([oldTitle]);
+      // The search handler refuses any other query, so the first search can copy it.
+      expect(handler.plan.contextSlices).toContain(
+        `A search_events query must be exactly one of ${JSON.stringify([oldTitle])}.`,
+      );
+    },
+  );
 
   it("does not turn an invalid requested content search into a feed or prerequisite", async () => {
     const f = fixture();
@@ -868,14 +856,12 @@ describe("Calendar mutation lookup prerequisites", () => {
     ).toEqual([]);
     expect(handler.plan.candidateActions).not.toContain("CALENDAR_FEED");
     expect(
-      calendarSearchFiltersAreBound(
+      calendarSearchFilterQueries(
         carrier,
         f.message,
         String(f.runtime.agentId),
-        [oldTitle],
-        normalize,
       ),
-    ).toBe(false);
+    ).toEqual([]);
   });
 
   it.each(
@@ -911,14 +897,12 @@ describe("Calendar mutation lookup prerequisites", () => {
       ).toEqual([]);
       expect(handler.plan.candidateActions).not.toContain("CALENDAR_FEED");
       expect(
-        calendarSearchFiltersAreBound(
+        calendarSearchFilterQueries(
           carrier,
           f.message,
           String(f.runtime.agentId),
-          [oldTitle],
-          normalize,
         ),
-      ).toBe(false);
+      ).toEqual([]);
     },
   );
 
@@ -987,14 +971,12 @@ describe("Calendar mutation lookup prerequisites", () => {
         ),
       ).toEqual([]);
       expect(
-        calendarSearchFiltersAreBound(
+        calendarSearchFilterQueries(
           carrier,
           current,
           String(f.runtime.agentId),
-          [oldTitle],
-          normalize,
         ),
-      ).toBe(false);
+      ).toEqual([]);
     },
   );
 

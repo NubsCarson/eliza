@@ -207,6 +207,16 @@ describe("dedupeCalendarQueries", () => {
     ]);
     expect(dedupeCalendarQueries(["2026-04-19"])).toEqual(["2026-04-19"]);
   });
+
+  // The search gate matches bound filters by this key, so a key must be stable.
+  it.each([
+    ["Interview: Jane Doe", "interview jane doe"],
+    ["lunch with Sam, Priya and Lee", "lunch with sam priya and lee"],
+    ["standup ; notes", "standup notes"],
+  ])("normalizes %j to the stable key %j", (query, key) => {
+    expect(dedupeCalendarQueries([query])).toEqual([key]);
+    expect(dedupeCalendarQueries([key])).toEqual([key]);
+  });
 });
 
 describe("parseExplicitLocalDate Intl names", () => {

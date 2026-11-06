@@ -2730,6 +2730,284 @@ describe("redacted source placeholders (real PGlite)", {
     );
   });
 
+  // Stage 1 binds one phrase; the planner may name it differently, add an
+  // extra query, or search when nothing was bound.
+  async function boundSearchTurn(
+    text: string,
+    filterEvidence: unknown[] | undefined,
+    calls: Record<string, unknown>[],
+  ) {
+    const request = {
+      ...coffeeRequest("00000000-0000-0000-0000-000000000993"),
+      content: { text },
+    };
+    const model = vi.fn(async () => {
+      throw Error("No model call in a typed search");
+    });
+    const action = createCalendarActionRunner({
+      runTextModel: model,
+      runJsonModel: model,
+      recentConversationTexts: async () => [],
+    });
+    const boundRuntime = {
+      ...runtime,
+      actions: [{ name: "CALENDAR_SEARCH_EVENTS" }],
+    } as IAgentRuntime;
+    const registry = new ResponseHandlerFieldRegistry();
+    registry.register(calendarReadBindingField);
+    return runWithStreamingContext(
+      { messageId: request.id, abortSignal: new AbortController().signal },
+      async () => {
+        const fields = filterEvidence
+          ? await registry.dispatch({
+              runtime: boundRuntime,
+              message: request,
+              state: { values: {}, data: {}, text: "" },
+              senderRole: "OWNER",
+              turnSignal: new AbortController().signal,
+              rawParsed: {
+                intents: [text],
+                calendarReadBindings: [
+                  {
+                    intentId: "intent:1",
+                    purpose: "requested_read",
+                    operation: "search_events",
+                    execution: "required",
+                    filterEvidence,
+                  },
+                ],
+              },
+            })
+          : undefined;
+        const results = [];
+        for (const params of calls)
+          results.push(
+            await action.handler(boundRuntime, request, undefined, {
+              parameters: {
+                subaction: "search_events",
+                details: { timeZone: TIME_ZONE },
+                ...params,
+              },
+            }),
+          );
+        expect(model).not.toHaveBeenCalled();
+        return { request, fields, results };
+      },
+    );
+  }
+  const drinkCoffee = [
+    { query: "Drink coffee", quote: "Drink coffee", origin: "current" },
+  ];
+
+  it("searches the bound filter the planner named, drops its unbound extra query, and verifies coverage", async () => {
+    const seeded = await seedEarlierTodayCoffee();
+    const params = { query: "drink coffee?", queries: ["coffee event"] };
+    const {
+      request,
+      fields,
+      results: [result],
+    } = await boundSearchTurn("When is the Drink coffee event?", drinkCoffee, [
+      params,
+    ]);
+    expect(result).toMatchObject({
+      success: true,
+      data: { events: [{ id: seeded.id }], queries: ["Drink coffee"] },
+    });
+    const context = {
+      id: request.id,
+      metadata: {
+        messageId: request.id,
+        roomId: request.roomId,
+        actorId: request.entityId,
+        calendarReadBindings: fields?.parsed.calendarReadBindings,
+      },
+    };
+    expect(
+      calendarReadCoverage(
+        {
+          success: true,
+          decision: "FINISH",
+          requestFullyCovered: true,
+          outcomeCoverage: [
+            {
+              intentId: "intent:1",
+              status: "completed",
+              evidenceStepIds: ["step:1"],
+            },
+          ],
+        },
+        context,
+        {
+          context,
+          outcomeIntents: [request.content.text],
+          steps: [
+            {
+              iteration: 1,
+              toolCall: {
+                id: "search",
+                name: "CALENDAR_SEARCH_EVENTS",
+                params: { subaction: "search_events", ...params },
+              },
+              result,
+            },
+          ],
+          evaluatorOutputs: [],
+          plannedQueue: [],
+        },
+      ).verified,
+    ).toBe(true);
+  });
+
+  it("refuses an unbound query before any read, naming the bound filter the exact retry then reads", async () => {
+    const seeded = await seedEarlierTodayCoffee();
+    const feed = vi.spyOn(service, "getCalendarFeed");
+    try {
+      const {
+        results: [refused, retried],
+      } = await boundSearchTurn(
+        "When is the Drink coffee event?",
+        drinkCoffee,
+        [{ query: "coffee event" }, { query: "drink coffee" }],
+      );
+      expect(refused).toMatchObject({
+        success: false,
+        data: {
+          error: "CALENDAR_SEARCH_FILTER_UNBOUND",
+          coachingFailure: true,
+        },
+      });
+      expect(refused?.data?.replyContext).toMatchObject({
+        facts: expect.stringContaining('exactly one of ["Drink coffee"]'),
+      });
+      expect(retried).toMatchObject({
+        success: true,
+        data: { events: [{ id: seeded.id }] },
+      });
+      expect(feed).toHaveBeenCalledTimes(1);
+    } finally {
+      feed.mockRestore();
+    }
+  });
+
+  it("refuses a search with no bound filter before any read and points to a windowed feed", async () => {
+    await seedEarlierTodayCoffee();
+    const feed = vi.spyOn(service, "getCalendarFeed");
+    try {
+      const {
+        results: [refused],
+      } = await boundSearchTurn("When is the Drink coffee event?", undefined, [
+        { query: "drink coffee" },
+      ]);
+      expect(refused).toMatchObject({
+        success: false,
+        data: {
+          error: "CALENDAR_SEARCH_FILTER_UNBOUND",
+          coachingFailure: true,
+        },
+      });
+      expect(refused?.data?.replyContext).toMatchObject({
+        facts: expect.stringMatching(/CALENDAR_FEED.*reads only today/),
+      });
+      expect(feed).not.toHaveBeenCalled();
+    } finally {
+      feed.mockRestore();
+    }
+  });
+
+  it("reads the exact retry of a bound filter containing punctuation", async () => {
+    const title = "Interview: Jane Doe for the staff engineer role";
+    const created = await service.createCalendarEventMutation(INTERNAL_URL, {
+      title,
+      startAt: "2026-10-29T16:00:00.000Z",
+      endAt: "2026-10-29T17:00:00.000Z",
+      timeZone: TIME_ZONE,
+      idempotencyKey: "bound-interview",
+    });
+    const feed = vi.spyOn(service, "getCalendarFeed");
+    try {
+      const {
+        results: [refused, retried],
+      } = await boundSearchTurn(
+        `When is "${title}"?`,
+        [{ query: title, quote: title, origin: "current" }],
+        [{ query: "Jane Doe interview" }, { query: title }],
+      );
+      expect(refused?.data?.replyContext).toMatchObject({
+        facts: expect.stringContaining(
+          `exactly one of ${JSON.stringify([title])}`,
+        ),
+      });
+      expect(retried).toMatchObject({
+        success: true,
+        data: { events: [{ id: created.event?.id }], queries: [title] },
+      });
+      expect(feed).toHaveBeenCalledTimes(1);
+    } finally {
+      feed.mockRestore();
+    }
+  });
+
+  const climateRally = {
+    query: "Climate Action rally",
+    quote: "Climate Action rally",
+    origin: "current",
+  };
+  it.each([
+    [
+      "lists only bound filters a search can apply",
+      [...drinkCoffee, climateRally],
+      { query: "coffee event" },
+      "CALENDAR_SEARCH_FILTER_UNBOUND",
+      'exactly one of ["Drink coffee"].',
+    ],
+    [
+      "gives the feed guidance when no bound filter can apply",
+      [climateRally],
+      { query: "climate rally" },
+      "CALENDAR_SEARCH_FILTER_UNBOUND",
+      "this request has no verified search filter",
+    ],
+    [
+      "names the bound filter for a query-less typed search",
+      drinkCoffee,
+      {},
+      "CALENDAR_SEARCH_FILTER_UNBOUND",
+      'exactly one of ["Drink coffee"].',
+    ],
+    [
+      "keeps the query requirement for a query-less search with nothing bound",
+      undefined,
+      {},
+      "CALENDAR_SEARCH_QUERY_REQUIRED",
+      "requires a user-supplied event-content filter",
+    ],
+  ])(
+    "%s, before any read",
+    async (_name, filterEvidence, params, error, fact) => {
+      await seedEarlierTodayCoffee();
+      const feed = vi.spyOn(service, "getCalendarFeed");
+      try {
+        const {
+          results: [refused],
+        } = await boundSearchTurn(
+          "When is the Drink coffee event, and the Climate Action rally?",
+          filterEvidence,
+          [params],
+        );
+        expect(refused).toMatchObject({
+          success: false,
+          data: { error, coachingFailure: true },
+        });
+        expect(refused?.data?.replyContext).toMatchObject({
+          facts: expect.stringContaining(fact),
+        });
+        expect(feed).not.toHaveBeenCalled();
+      } finally {
+        feed.mockRestore();
+      }
+    },
+  );
+
   it.each([
     [
       "the runtime mask copied as source ids",

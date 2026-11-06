@@ -19,7 +19,7 @@ import {
   STATED_CLOCK_MENTION_SOURCE,
   WEEKDAY_NAME_PATTERN,
 } from "../internal/request-time.js";
-import { calendarSearchFiltersAreBound } from "../search-filter-evidence.js";
+import { calendarSearchFilterQueries } from "../search-filter-evidence.js";
 import {
   calendarCreateAuthorityProperties,
   calendarCreateUserSources,
@@ -1221,6 +1221,7 @@ function buildCalendarServiceErrorFallback(
 ): string {
   if (
     error.code === "CALENDAR_SEARCH_QUERY_REQUIRED" ||
+    error.code === "CALENDAR_SEARCH_FILTER_UNBOUND" ||
     error.code === "CALENDAR_TRIP_LOCATION_REQUIRED" ||
     error.code === "CALENDAR_READ_DATE_INVALID" ||
     error.code === "CALENDAR_READ_DATE_CONFLICT" ||
@@ -1430,7 +1431,7 @@ function normalizeCalendarSearchQueryValue(
     .replace(/\bsupported keys include\b.*$/g, "")
     .replace(/\bmatch against titles\b.*$/g, "")
     .replace(/\bstructured calendar arguments\b.*$/g, "")
-    .replace(/[;:,]+/g, " ")
+    .replace(/[;:,\s]+/g, " ")
     .replace(/^[^\p{L}\p{M}\p{N}]+|[^\p{L}\p{M}\p{N}]+$/gu, "")
     .trim();
 
@@ -5876,12 +5877,23 @@ export function createCalendarActionRunner(
             );
           }
         }
+        // This request's Stage-1-bound search filters that a search can apply.
+        const boundQueries =
+          subaction === "search_events"
+            ? calendarSearchFilterQueries(
+                getStreamingContext()?.actionConstraints,
+                message,
+                String(runtime.agentId),
+              ).filter((query) => normalizeCalendarSearchQueryValue(query))
+            : [];
         // A typed search is the planner's selected operation. Missing filters
         // belong back at that boundary, not in another full-history model call
         // that can silently reinterpret an agenda range as a title search.
+        // With bound filters, the search gate below names them instead.
         if (
           explicitSubaction === "search_events" &&
-          searchQueries.length === 0
+          searchQueries.length === 0 &&
+          !boundQueries.length
         ) {
           throw new CalendarServiceError(
             400,
@@ -7262,21 +7274,23 @@ export function createCalendarActionRunner(
         const request = baseResolved.request;
         const label = baseResolved.label;
         const hasExplicitWindow = baseResolved.explicitWindow;
-        if (
-          subaction === "search_events" &&
-          !calendarSearchFiltersAreBound(
-            getStreamingContext()?.actionConstraints,
-            message,
-            String(runtime.agentId),
-            searchQueries,
-            normalizeCalendarSearchQueryValue,
-          )
-        ) {
-          throw new CalendarServiceError(
-            400,
-            "Calendar search filters are not bound to this request's verified current or same-room referent evidence. No Calendar event read occurred. Use the requested unfiltered feed or a source-bound content lookup; do not invent a query.",
-            "CALENDAR_SEARCH_FILTER_UNBOUND",
-          );
+        if (subaction === "search_events") {
+          // Search only the bound filters the planner named, refusing before
+          // any read when it named none, so an invented query never runs.
+          // searchQueries already holds normalized keys.
+          const applied = boundQueries.filter((query) => {
+            const key = normalizeCalendarSearchQueryValue(query);
+            return key !== undefined && searchQueries.includes(key);
+          });
+          if (!applied.length)
+            throw new CalendarServiceError(
+              400,
+              boundQueries.length
+                ? `No Calendar event was read: the search needs a query that is one of this request's verified filters. Retry with query set to exactly one of ${JSON.stringify(boundQueries)}.`
+                : "No Calendar event was read: this request has no verified search filter. Use CALENDAR_FEED with details covering the asked period (date/endDate, timeMin/timeMax or windowDays); a feed without them reads only today.",
+              "CALENDAR_SEARCH_FILTER_UNBOUND",
+            );
+          searchQueries = applied;
         }
         const feed = await service.getCalendarFeed(INTERNAL_URL, {
           includeHiddenCalendars:
@@ -7289,7 +7303,7 @@ export function createCalendarActionRunner(
         });
 
         if (subaction === "search_events") {
-          let queriesForSearch = searchQueries;
+          let queriesForSearch = dedupeCalendarQueries(searchQueries);
           const currentMessageText = messageText(message);
           if (queriesForSearch.length === 0) {
             if (!searchQueriesInferred) {
@@ -7499,11 +7513,6 @@ export function createCalendarActionRunner(
             query,
             label,
           );
-          // queriesForSearch values are LLM-extracted and can be blobs; clamp
-          // every machine-facing render while matching above kept the raw values.
-          const queryViews = queriesForSearch.map((value) =>
-            userReferenceLogView(value),
-          );
           return respond({
             success: true,
             text: await renderReply("search_results", fallback, {
@@ -7513,12 +7522,16 @@ export function createCalendarActionRunner(
               feed,
               events: filteredEvents,
               operation: "calendar.event.search",
-              discriminator: userReferenceLogView(JSON.stringify(queryViews)),
+              discriminator: userReferenceLogView(
+                JSON.stringify(queriesForSearch),
+              ),
             }),
             data: toActionData({
               ...feed,
               query: userReferenceLogView(query),
-              queries: queryViews,
+              // The bound filters as Stage 1 recorded them; read coverage
+              // matches these exactly.
+              queries: searchQueries,
               events: filteredEvents,
             }),
           });

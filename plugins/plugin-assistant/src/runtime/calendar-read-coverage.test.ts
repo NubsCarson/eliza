@@ -2238,6 +2238,7 @@ function liveMoveFixture() {
         success: true,
         data: {
           events: [before],
+          queries: ["coffee with Sam"],
           replyContext: {
             domain: "calendar",
             scenario: "search_results",
@@ -2390,6 +2391,29 @@ describe("committed Calendar mutations behind a read binding", () => {
     expect((await evaluate()).messageToUser).toContain(
       "I couldn't look up that event in your calendar just now.",
     );
+  });
+});
+
+describe("Calendar search coverage", () => {
+  // The handler searches only the bound filters the planner named and records
+  // them; the raw arguments may still carry a dropped or unnormalized query.
+  it.each([
+    [["coffee with Sam"], true],
+    [["coffee with Sam", "Sam"], false],
+    [[], false],
+  ])("checks the handler's recorded queries %j", (queries, verified) => {
+    const f = liveMoveFixture();
+    const search = requiredFixtureValue(f.trajectory.steps[0]);
+    requiredFixtureValue(search.toolCall).params = {
+      query: "Coffee with Sam?",
+      queries: ["Sam"],
+    };
+    requiredFixtureValue(requiredFixtureValue(search.result).data).queries =
+      queries;
+    f.trajectory.steps = [search];
+    expect(
+      calendarReadCoverage(f.output, f.context, f.trajectory).verified,
+    ).toBe(verified);
   });
 });
 

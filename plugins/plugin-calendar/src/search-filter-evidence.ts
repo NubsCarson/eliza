@@ -202,27 +202,20 @@ export function calendarMutationPrerequisites(
   return result;
 }
 
-/** Rejection must happen before getCalendarFeed, not after an empty search. */
-export function calendarSearchFiltersAreBound(
+/** This exact request's verified search filter queries; [] when none. */
+export function calendarSearchFilterQueries(
   turn: object | undefined,
   current: Message,
   agentId: string,
-  queries: readonly string[],
-  normalize: (s: string) => string | undefined,
-): boolean {
-  if (
-    !queries.length ||
-    queries.some((q) => typeof q !== "string" || !q.trim())
-  )
-    return false;
-  const bindings = currentReadBindings(turn, current, agentId);
-  if (!bindings) return false;
-  const bound = bindings
-    .filter((b) => b.operation === "search_events")
-    .flatMap((b) => b.filterEvidence ?? [])
-    .map((e) => normalize(e.query))
-    .filter(Boolean);
-  return bound.length > 0 && queries.every((q) => bound.includes(normalize(q)));
+): string[] {
+  return [
+    ...new Set(
+      (currentReadBindings(turn, current, agentId) ?? [])
+        .filter((b) => b.operation === "search_events")
+        .flatMap((b) => b.filterEvidence ?? [])
+        .map((e) => e.query),
+    ),
+  ];
 }
 
 /** Host-only entry after owner authorization. Tool arguments cannot create this

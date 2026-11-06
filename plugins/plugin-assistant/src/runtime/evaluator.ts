@@ -3264,27 +3264,10 @@ export function calendarReadCoverage(
         return answer === "complete";
       }
       if (binding.operation === "search_events") {
-        let details = step.toolCall.params?.details;
-        if (typeof details === "string") {
-          try {
-            details = JSON.parse(details);
-          } catch {
-            return rejectEvidence("CALENDAR_READ_EVIDENCE_REJECTED");
-          }
-        }
         const filters = binding.filterEvidence;
-        const values = [
-          step.toolCall.params?.query,
-          ...(Array.isArray(step.toolCall.params?.queries)
-            ? step.toolCall.params.queries
-            : []),
-          ...(isObjectRecord(details)
-            ? [
-                details.query,
-                ...(Array.isArray(details.queries) ? details.queries : []),
-              ]
-            : []),
-        ].filter((v): v is string => typeof v === "string" && !!v.trim());
+        // The handler records the bound filter queries it searched with, after
+        // its own normalization dropped every unbound planner query.
+        const values = Array.isArray(data.queries) ? data.queries : [];
         const scope = reply.context;
         if (
           !Array.isArray(filters) ||
@@ -3307,11 +3290,7 @@ export function calendarReadCoverage(
               Number.isFinite(e.sourceCreatedAt) &&
               e.sourceCreatedAt <= binding.requestedAt,
           ) ||
-          !values.every((q) =>
-            filters.some(
-              (e) => e.query.toLowerCase() === q.trim().toLowerCase(),
-            ),
-          ) ||
+          !values.every((q) => filters.some((e) => e.query === q)) ||
           !isObjectRecord(scope) ||
           scope.selection !== "filtered_search" ||
           scope.contentFilterApplied !== true
