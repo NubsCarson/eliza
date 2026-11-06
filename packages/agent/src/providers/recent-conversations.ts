@@ -1,16 +1,17 @@
 /**
- * Exposes the complete authorized cross-platform conversation history inline,
- * with a room index for exact storage-backed reads when a permitted
- * memory-read action exists. Current dialogue stays in RECENT_MESSAGES;
+ * Exposes the authorized cross-platform conversation history inline, with a
+ * room index for exact storage-backed reads when a permitted memory-read
+ * action exists. Current dialogue stays in RECENT_MESSAGES;
  * relevant-conversations independently recalls matching historical evidence.
- * No authorized body is replaced by the index, shortened or dropped under an
- * estimated budget. When a permitted memory-read action can page every stored
- * body back, the result also declares `overflowText`: a body-free room
- * manifest with each room's message count and the exact read contract, which
- * the planner renders instead only after the model rejected the complete
- * input at its context limit. Automation/page rooms are excluded and
- * owner-private disclosure is checked before identity expansion or history
- * reads.
+ * Without a permitted memory-read action every authorized body is inline.
+ * With one, the newest bodies are inline within the per-turn history budget
+ * (HISTORY_TURN_CHAR_BUDGET, the same fixed budget as current-room history,
+ * not an estimate of the model's window), and the older ones are announced
+ * with per-room counts and the exact read contract that pages them back. The
+ * result then also declares `overflowText`: a body-free room manifest that
+ * the planner renders instead only after the model rejected the input at its
+ * context limit. Automation/page rooms are excluded and owner-private
+ * disclosure is checked before identity expansion or history reads.
  */
 import {
   actionGateRejection,
@@ -31,7 +32,10 @@ import {
   type UUID,
 } from "@elizaos/core";
 
-import { dedupeHygienicDialogueMessages } from "@elizaos/plugin-assistant";
+import {
+  dedupeHygienicDialogueMessages,
+  HISTORY_TURN_CHAR_BUDGET,
+} from "@elizaos/plugin-assistant";
 import {
   extractConversationMetadataFromRoom,
   isAutomationConversationMetadata,
@@ -62,7 +66,7 @@ function attachmentPromptSummary(attachments: readonly Media[]): string {
 export const recentConversationsProvider: Provider = {
   name: "recent-conversations",
   description:
-    "Complete authorized cross-platform conversation history with a room index for storage-backed recall.",
+    "Authorized cross-platform conversation history, newest first, with a room index for storage-backed recall of older messages.",
   descriptionCompressed:
     "authorized cross platform conversation history room index stored recall",
   dynamic: true,
@@ -149,9 +153,8 @@ export const recentConversationsProvider: Provider = {
         });
         return rejection === undefined;
       });
-      // Complete authorized bodies are always inline. A recall action adds a
-      // room index for exact reads and a manifest the planner falls back to
-      // when the model rejects the complete input.
+      // Read the complete authorized set: the room index counts every stored
+      // message even when only the newest bodies fit inline.
       const memories = await runtime.getMemoriesByRoomIds({
         tableName: "messages",
         roomIds,
@@ -220,31 +223,43 @@ export const recentConversationsProvider: Provider = {
       });
       markOwnerExclusiveDisclosureUsed(message);
 
-      const lines = ["Stored conversations (complete authorized history):"];
+      const recallCall = recallAction
+        ? `${recallAction.name}${recallAction.name === "MEMORY" ? " action=search" : ""}`
+        : undefined;
+      // Only a permitted reader can page omitted bodies back, so only then does
+      // the per-turn history budget cap what is inline; the newest body stays.
+      const bodyLines: string[] = [];
+      let used = 0;
       for (const memory of sorted) {
         const room = roomCache.get(memory.roomId) ?? null;
         const body = toWellFormedUnicode(memory.content.text ?? "");
         const attachments = attachmentPromptSummary(
           memory.content.attachments ?? [],
         );
-        lines.push(
-          `${roomSourceTag(room)} ${formatRelativeTimestampPrefix(memory.createdAt)}${formatSpeakerLabel(runtime, memory)}: ${[body, attachments].filter(Boolean).join(" ")}`,
-        );
+        const line = `${roomSourceTag(room)} ${formatRelativeTimestampPrefix(memory.createdAt)}${formatSpeakerLabel(runtime, memory)}: ${[body, attachments].filter(Boolean).join(" ")}`;
+        used += line.length;
+        if (
+          recallCall &&
+          used > HISTORY_TURN_CHAR_BUDGET &&
+          bodyLines.length > 0
+        ) {
+          break;
+        }
+        bodyLines.push(line);
       }
-      const recallCall = recallAction
-        ? `${recallAction.name}${recallAction.name === "MEMORY" ? " action=search" : ""}`
-        : undefined;
+      const omitted = sorted.length - bodyLines.length;
+      const lines = [
+        omitted === 0
+          ? "Stored conversations (complete authorized history):"
+          : `Stored conversations (newest ${bodyLines.length} of ${sorted.length} authorized messages):`,
+        ...bodyLines,
+      ];
       // Without a permitted reader a manifest would leave the bodies
       // unreachable, so none is declared. With one, every authorized room with
       // stored messages is listed with its exact count, and the read contract
       // pages each room completely on demand.
       let overflowText: string | undefined;
       if (recallCall) {
-        lines.push(
-          "",
-          `Room index for exact reads with ${recallCall}, type=messages and a roomId below:`,
-          ...rooms.map((room) => `- ${room.label} roomId=${room.id}`),
-        );
         const indexedRooms = rooms
           .flatMap((room) => {
             const list = byRoom.get(room.id);
@@ -259,15 +274,30 @@ export const recentConversationsProvider: Provider = {
               : [];
           })
           .sort((left, right) => right.newest - left.newest);
+        const readContract = `Read with ${recallCall}, author=any, type=messages and an exact roomId below. query optionally narrows by text; an empty or omitted query reads the whole room. Request a limit and follow nextOffset/snapshot with identical filters until the needed range is complete. Never treat a page as all history.`;
+        const roomLines = indexedRooms.map(({ room, count, newest }) => {
+          const age = formatRelativeTimestamp(newest);
+          return `- ${room.label} roomId=${room.id} messages=${count}${age ? ` newest=${age}` : ""}`;
+        });
+        lines.push(
+          "",
+          ...(omitted === 0
+            ? [
+                `Room index for exact reads with ${recallCall}, type=messages and a roomId below:`,
+                ...rooms.map((room) => `- ${room.label} roomId=${room.id}`),
+              ]
+            : [
+                `${omitted} older stored message(s) are not inline. They remain stored and readable; do not infer first, earliest, never or absence from the shown messages.`,
+                readContract,
+                ...roomLines,
+              ]),
+        );
         overflowText = [
           "Stored conversation manifest (bodies not inline: the complete authorized cross-room history did not fit the model's input):",
           `${sorted.length} stored message(s) across ${indexedRooms.length} authorized room(s). Every body remains stored and readable on demand. This is a room index, not a summary or a claim about what was said.`,
           "Use current dialogue and relevant recalled evidence for continuity. If an answer needs history not already present, select the memory context and read it before answering; do not guess or treat this index as empty history.",
-          `Read with ${recallCall}, author=any, type=messages and an exact roomId below. query optionally narrows by text; an empty or omitted query reads the whole room. Request a limit and follow nextOffset/snapshot with identical filters until the needed range is complete. Never treat a page as all history.`,
-          ...indexedRooms.map(({ room, count, newest }) => {
-            const age = formatRelativeTimestamp(newest);
-            return `- ${room.label} roomId=${room.id} messages=${count}${age ? ` newest=${age}` : ""}`;
-          }),
+          readContract,
+          ...roomLines,
         ].join("\n");
       }
       return {
@@ -275,6 +305,7 @@ export const recentConversationsProvider: Provider = {
         ...(overflowText ? { overflowText } : {}),
         values: {
           recentConversationCount: sorted.length,
+          recentConversationInlineCount: bodyLines.length,
           recentConversationRoomCount: rooms.length,
         },
         data: { rooms },

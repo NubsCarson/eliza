@@ -259,7 +259,10 @@ export { plannerTemplate } from "./prompts/planner.ts";
 export * from "./runtime/action-catalog.js";
 // Feature-owned public API.
 export * from "./runtime/builtin-field-evaluators.ts";
-export { visibleHistoryEventIds } from "./runtime/history-retention.ts";
+export {
+  HISTORY_TURN_CHAR_BUDGET,
+  visibleHistoryEventIds,
+} from "./runtime/history-retention.ts";
 export {
   getMessageHandlerReply,
   type MessageHandlerRoute,

@@ -163,7 +163,8 @@ it("loads cross-room originals only for their selected context while preserving 
       message,
       emptyState,
     );
-    // A recall action only adds a room index; complete bodies stay inline.
+    // A recall action only adds a room index; bodies within the per-turn
+    // history budget stay inline.
     expect(manifest.text).toContain(original);
     expect(manifest.text).toContain(corrected);
     expect(manifest.text).toContain(
