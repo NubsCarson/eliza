@@ -127,12 +127,8 @@ describe("historical message temporal grounding", () => {
   it("distinguishes same text recorded today from the prior local day on the actual Stage1 native wire", () => {
     const today = context([memory(observed)]),
       yesterday = context([memory(observed - 86400000)]);
-    expect(userWire(today)).toContain(
-      "[message_at=2026-10-26T13:42:36.954-07:00]",
-    );
-    expect(userWire(yesterday)).toContain(
-      "[message_at=2026-10-25T13:42:36.954-07:00]",
-    );
+    expect(userWire(today)).toContain("[2026-10-26 13:42] Eliza: " + body);
+    expect(userWire(yesterday)).toContain("[2026-10-25 13:42] Eliza: " + body);
     expect(userWire(today)).not.toEqual(userWire(yesterday));
     expect(stageOne(today)[0]).toEqual(stageOne(yesterday)[0]);
   });
@@ -180,7 +176,7 @@ describe("historical message temporal grounding", () => {
       userRoles: ["OWNER"],
     });
     expect(assembled.metadata?.displayTimeZone).toBe("America/Los_Angeles");
-    expect(userWire(assembled)).toContain("2026-10-26T13:42:36.954-07:00");
+    expect(userWire(assembled)).toContain("[2026-10-26 13:42] ");
   });
   it("preserves raw originals, source IDs, exact text hashes and append-only events", () => {
     const ctx = context([memory(observed)]),
@@ -214,16 +210,21 @@ describe("historical message temporal grounding", () => {
       ]);
     const wire = userWire(ctx, true);
     expect(wire).toContain("same_text_as=");
-    expect(wire).toContain("2026-10-25T13:42:36.954-07:00");
-    expect(wire).toContain("2026-10-26T13:42:36.954-07:00");
+    expect(wire).toContain("[2026-10-25 13:42] ");
+    expect(wire).toContain("[2026-10-26 13:42] ");
   });
-  it("preserves distinct offsets during a repeated DST hour without relative-date guesses", () => {
-    expect(block(Date.parse("2026-11-01T08:30:00Z"))).toContain(
-      "2026-11-01T01:30:00.000-07:00",
+  it("renders the repeated DST hour as one local wall time, no longer distinguished except by position", () => {
+    const wire = userWire(
+      context([
+        memory(Date.parse("2026-11-01T09:30:00Z"), "after", "Second 01:30."),
+        memory(Date.parse("2026-11-01T08:30:00Z"), "before", "First 01:30."),
+      ]),
     );
-    expect(block(Date.parse("2026-11-01T09:30:00Z"))).toContain(
-      "2026-11-01T01:30:00.000-08:00",
-    );
+    const first = "[2026-11-01 01:30] Eliza: First 01:30.",
+      second = "[2026-11-01 01:30] Eliza: Second 01:30.";
+    expect(wire).toContain(first);
+    expect(wire).toContain(second);
+    expect(wire.indexOf(first)).toBeLessThan(wire.indexOf(second));
   });
   it.each([undefined, 0, -1, NaN, Infinity, 8.64e15 + 1, "2026-10-26"])(
     "does not invent a date for missing/invalid recorded time %s",
@@ -239,10 +240,12 @@ describe("historical message temporal grounding", () => {
         stable: false,
         createdAt: observed,
       }),
-    ).toContain("2026-10-26T20:42:36.954Z");
+    ).toBe("[2026-10-26 20:42Z] " + body);
     expect(block(observed, "invalid-zone-value")).toBe(
-      "[message_at=2026-10-26T20:42:36.954Z] " + body,
+      "[2026-10-26 20:42Z] " + body,
     );
+    // A resolved zone, even UTC, is named by CURRENT_TIME and needs no marker.
+    expect(block(observed, "UTC")).toBe("[2026-10-26 20:42] " + body);
   });
   it("does not duplicate clock facts or annotate providers, instructions or current user messages", () => {
     expect(
@@ -294,8 +297,8 @@ describe("historical message temporal grounding", () => {
         version: "v5",
         events: [event],
       });
-    expect(segmentBlock(rendered.promptSegments[0])).toContain(
-      "2026-10-26T13:42:36.954-07:00",
+    expect(segmentBlock(rendered.promptSegments[0])).toBe(
+      "[2026-10-26 13:42] " + body,
     );
     expect(event).toEqual(original);
   });
@@ -310,15 +313,13 @@ describe("historical message temporal grounding", () => {
         stepMessages: [],
       });
     expect(wire(observed)[0]).toEqual(wire(observed - 86400000)[0]);
-    expect(wire(observed)[1].content).toContain(
-      "2026-10-26T13:42:36.954-07:00",
-    );
+    expect(wire(observed)[1].content).toContain("[2026-10-26 13:42] ");
   });
   it("does not convert a message timestamp into a contained operation timestamp or grant new scope", () => {
     const text =
       "Historical operation committedAt: 2026-10-24T10:00:00Z; this message is a later recap.";
     const wire = userWire(context([memory(observed, "recap", text)]));
-    expect(wire).toContain("[message_at=2026-10-26T13:42:36.954-07:00]");
+    expect(wire).toContain("[2026-10-26 13:42] Eliza: " + text);
     expect(wire).toContain(text);
     expect(wire).not.toContain("deleted_at=");
   });

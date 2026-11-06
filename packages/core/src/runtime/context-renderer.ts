@@ -54,42 +54,41 @@ function historyMessageTimestamp(
 		return undefined;
 	const date = new Date(at);
 	if (!Number.isFinite(date.getTime())) return undefined;
-	const zone = segment.metadata?.displayTimeZone;
-	if (typeof zone !== "string" || !zone.trim()) return date.toISOString();
-	try {
+	const wallClock = (timeZone: string) => {
 		const parts = Object.fromEntries(
 			new Intl.DateTimeFormat("en-CA", {
-				timeZone: zone,
+				timeZone,
 				year: "numeric",
 				month: "2-digit",
 				day: "2-digit",
 				hour: "2-digit",
 				minute: "2-digit",
-				second: "2-digit",
 				hourCycle: "h23",
-				timeZoneName: "longOffset",
 			})
 				.formatToParts(date)
 				.map((part) => [part.type, part.value]),
 		);
-		const offset =
-			parts.timeZoneName === "GMT"
-				? "Z"
-				: parts.timeZoneName?.replace(/^GMT/, "");
-		if (!offset || !/^(?:Z|[+-]\d{2}:\d{2})$/.test(offset))
-			return date.toISOString();
-		return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}.${String(date.getUTCMilliseconds()).padStart(3, "0")}${offset}`;
-	} catch {
-		// An unavailable display zone cannot erase the actual recorded UTC instant.
-		return date.toISOString();
+		return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`;
+	};
+	// The context states its display zone once, so stamps carry no offset;
+	// minutes suffice on the wire (createdAt keeps the exact instant).
+	const zone = segment.metadata?.displayTimeZone;
+	if (typeof zone === "string" && zone.trim()) {
+		try {
+			return wallClock(zone);
+		} catch {
+			// An unavailable display zone cannot erase the actual recorded UTC instant.
+		}
 	}
+	// Z marks a stamp that is not in the context's display zone.
+	return `${wallClock("UTC")}Z`;
 }
 
 /** Render readable block framing while keeping machine labels in segment metadata. */
 export function segmentBlock(segment: ContextObjectPromptSegment): string {
 	const timestamp = historyMessageTimestamp(segment);
 	const content = timestamp
-		? `[message_at=${timestamp}] ${segment.content}`
+		? `[${timestamp}] ${segment.content}`
 		: segment.content;
 	const label = (segment as PromptSegment & { label?: unknown }).label;
 	if (

@@ -16,8 +16,8 @@ import {
   type UUID,
 } from "@elizaos/core/protocol";
 import { describe, expect, it, vi } from "vitest";
-import { projectDiscoverableContext } from "../../services/message/context-discovery.js";
 import { notesRequestEffectField } from "../../../../plugin-notes/src/request-effect.ts";
+import { projectDiscoverableContext } from "../../services/message/context-discovery.js";
 import {
   BUILTIN_RESPONSE_HANDLER_EVALUATORS,
   messageContinuesAfterRecentAgentCorrection,
@@ -2753,7 +2753,7 @@ describe("Stage 1 response format", () => {
       userContent.indexOf("# Conversation"),
     );
     expect(conversation).toMatch(
-      /^\[message_at=[^\]]+\] Test Agent: BTC is around \$63,000 right now\.$/m,
+      /^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}Z?\] Test Agent: BTC is around \$63,000 right now\.$/m,
     );
     expect(conversation).not.toContain(priceUrl);
     expect(userContent).toContain(
