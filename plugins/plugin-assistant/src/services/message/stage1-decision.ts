@@ -104,6 +104,8 @@ import {
 } from "./stage1-completion.js";
 import {
   getStage1DirectIgnoreReview,
+  getStage1RequestedChange,
+  getStage1RequestedChangeReview,
   getStage1RetryReason,
   getStage1RoutingRepair,
   getStage1UnusableDecisionRepair,
@@ -938,6 +940,9 @@ export async function generateStage1Decision(
   // its draft, extraction fields, or action candidates. Each provider can be
   // expanded once; there is no action-planner loop for reading provider text.
   let routingRepairAttempted = false;
+  // Its own one-shot budget: an earlier IGNORE/empty-reply review must not
+  // silently disable it.
+  let requestedChangeReviewed = false;
   // Separate from routing repair: a successful read in between restores it,
   // while a second consecutive invalid read still fails closed.
   let invalidReadRepairAttempted = false;
@@ -963,6 +968,17 @@ export async function generateStage1Decision(
         parsedDecision,
         discovery.available,
       );
+      // An advertised reference named as a routing context (live 2026-11-05:
+      // contexts:["FACTS"]) is a read in the wrong field: read it, never route it.
+      if (Array.isArray(parsedDecision?.contexts))
+        for (const name of parsedDecision.contexts)
+          if (
+            typeof name === "string" &&
+            discovery.available.has(name) &&
+            !availableContexts.some((definition) => definition.id === name) &&
+            !explicit.includes(name)
+          )
+            explicit.push(name);
     } catch (error) {
       if (
         invalidReadRepairAttempted ||
@@ -1052,12 +1068,35 @@ export async function generateStage1Decision(
               })
             : undefined))
         : undefined;
+    // A terminal reply whose own classification names an explicit change
+    // (e.g. notesRequestEffect mutation_requested) gets one review.
+    const requestedChangeReview =
+      !requestedChangeReviewed &&
+      !controlRepair &&
+      !repairHistoryIdentity &&
+      !repairHistorySourceIds &&
+      !terminalReview &&
+      requested.length === 0 &&
+      args.message.entityId !== args.runtime.agentId &&
+      !automatedSender &&
+      !isSubAgentCompletionArtifact(args.message)
+        ? getStage1RequestedChangeReview(
+            parsedDecision,
+            getStage1RequestedChange(
+              parsedDecision,
+              selectedResponseHandlerFields,
+              responseHandlerFieldPrompt.activeFieldNames,
+              responseHandlerFieldContext,
+            ),
+          )
+        : undefined;
     const decisionRepair =
       controlRepair ??
       (repairHistorySourceIds
         ? "source_label_repair: A previous completionContext entry was not a history label. Nothing from that response was processed or executed. Regenerate the decision from the supplied originals using only the history labels allowed by HANDLE_RESPONSE. Record IDs belong to tool work, not source arrays. If dialogue evidence is missing, choose READ_CONTEXT first. Do not assume the previous draft or selection was correct."
         : undefined) ??
       terminalReview ??
+      requestedChangeReview ??
       (repairHistoryIdentity
         ? "source_identity_repair: Your previous response used a sourceSetId that does not match this request. Nothing from it was processed or executed. Regenerate HANDLE_RESPONSE for the original request using the source identity required by its schema. Review the supplied originals again; request missing history through contextRequests. Do not assume the previous selection or draft was correct."
         : undefined);
@@ -1068,6 +1107,7 @@ export async function generateStage1Decision(
       // contradictory, normal pending-intent guards still own routing.
       if (invalidReadRepair) invalidReadRepairAttempted = true;
       if (routingRepair) routingRepairAttempted = true;
+      if (requestedChangeReview) requestedChangeReviewed = true;
       if (terminalReview && decisionRepair === terminalReview) {
         terminalDecisionReviewed = true;
         terminalReviewAnswerPending = true;
@@ -1408,6 +1448,7 @@ export async function generateStage1Decision(
       {
         providers: requested,
         routingRepair: Boolean(routingRepair),
+        requestedChangeReview: Boolean(requestedChangeReview),
         invalidReadRepair: Boolean(invalidReadRepair),
         historyIdentityRepair: repairHistoryIdentity,
       },

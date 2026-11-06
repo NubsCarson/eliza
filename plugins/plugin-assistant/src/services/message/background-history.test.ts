@@ -746,3 +746,46 @@ it("keeps unreviewed originals inline only within the turn budget", () => {
   expect(unreviewedChars).toBeGreaterThan(0);
   expect(unreviewedChars).toBeLessThanOrEqual(HISTORY_TURN_CHAR_BUDGET);
 });
+
+it("restores everything on a second full read, so the read loop ends", () => {
+  const { context, history } = fixture("owner", 1500, false);
+  const first = loadHistoryReferences(context, history, ["history:all"]);
+  expect(first.projection?.cappedFullRead).toBeDefined();
+  const second = loadHistoryReferences(context, first.projection, [
+    "history:all",
+  ]);
+  expect(second.projection).toBeUndefined();
+  expect(second.evidence?.loadedSourceIds).toEqual(
+    first.projection?.loadedSourceIds,
+  );
+});
+
+it("loads at least one original when the newest alone exceeds the budget", () => {
+  const { context, history } = fixture("owner", 1500, false);
+  if (!history) throw new Error("expected a history projection");
+  const newest = completionContextSources(context)
+    .sources.filter((source) => !history.visibleEventIds.has(source.event.id))
+    .at(-1);
+  if (!newest) throw new Error("expected a deferred original");
+  newest.event.segment.content = "x".repeat(40_001);
+  // The source set binds content, so rebind the projection to the edit.
+  const read = loadHistoryReferences(
+    context,
+    { ...history, sourceSetId: completionContextSources(context).sourceSetId },
+    ["history:all"],
+  );
+  expect(read.projection?.cappedFullRead?.loaded).toBe(1);
+  expect(read.projection?.loadedSourceIds.has(newest.id)).toBe(true);
+});
+
+it("names the originals a turn does not show", () => {
+  const { context, history } = fixture("owner", 1500, false);
+  const sources = completionContextSources(context).sources;
+  const hidden = sources.filter(
+    (source) => !history?.visibleEventIds.has(source.event.id),
+  );
+  expect(hidden.length).toBeGreaterThan(0);
+  expect(historyReferenceNotice(context, history)).toContain(
+    `history_not_shown: ${hidden.length} of ${sources.length} originals, the earliest history:${hidden[0].id}.`,
+  );
+});

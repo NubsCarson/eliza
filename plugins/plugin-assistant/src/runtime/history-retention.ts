@@ -169,7 +169,8 @@ export function includeLinkedSources(
 }
 
 /** The caller supplies the end of its complete ordered evidence page; this is
- * not a source cap. Every later original stays inline and pending for review. */
+ * not a source cap. Every later original stays pending for review and inline
+ * within the turn's history budget. */
 export function prepareHistoryRetention(
   context: ContextObject,
   scope: HistoryRetentionScope,
@@ -346,7 +347,7 @@ export function visibleHistoryEventIds(
     start--;
   // Keep conversational continuity even when the background reviewer has
   // deferred ordinary recent exchanges. This is a floor, never a cap on
-  // retained constraints, unreviewed originals or the current exchange.
+  // retained constraints or the current exchange.
   start = Math.min(
     start,
     Math.max(0, sources.length - HISTORY_CONTINUITY_SOURCE_COUNT),

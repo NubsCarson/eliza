@@ -15,6 +15,7 @@ import {
   type UUID,
 } from "@elizaos/core/protocol";
 import { describe, expect, it, vi } from "vitest";
+import { notesRequestEffectField } from "../../../../plugin-notes/src/request-effect.ts";
 import {
   BUILTIN_RESPONSE_HANDLER_EVALUATORS,
   messageContinuesAfterRecentAgentCorrection,
@@ -280,6 +281,38 @@ describe("Stage 1 response format", () => {
     },
   );
 
+  it("reads an advertised reference that Stage 1 named as a routing context", async () => {
+    const full = "Complete saved facts: the user's dog is Biscuit.";
+    const runtime = makeRuntime([
+      stage1Response({ contexts: ["userPersonalityPreferences"] }),
+      stage1Response({ contexts: ["simple"], replyText: "Biscuit, right?" }),
+    ]);
+    runtime.providers = [{ name: "userPersonalityPreferences", get: vi.fn() }];
+    const state = makeState();
+    state.data.providers = {
+      userPersonalityPreferences: {
+        text: full,
+        discoveryText: "context_discovery: userPersonalityPreferences",
+      },
+    };
+    runtime.composeState = vi.fn(async () => structuredClone(state));
+
+    const result = await runStage1({
+      runtime,
+      message: makeMessage({
+        text: "what's my dog called?",
+        channelType: ChannelType.DM,
+      }),
+      state,
+    });
+
+    const calls = useModelCalls(runtime);
+    expect(calls).toHaveLength(2);
+    expect(JSON.stringify(calls[0])).not.toContain(full);
+    expect(JSON.stringify(calls[1])).toContain(full);
+    expect(result.kind).toBe("direct_reply");
+  });
+
   it("separates shared-room agents while preserving resumed Stage 1 affinity", async () => {
     const captures: Array<{ key: string; messages: unknown }> = [];
     for (const suffix of ["3", "4", "3"]) {
@@ -487,38 +520,114 @@ describe("Stage 1 response format", () => {
     },
   );
 
-  it("plans a request that Stage 1 marked unapplied but worded as done", async () => {
-    const runtime = makeRuntime([
+  describe("a terminal reply that its own classification calls a change", () => {
+    const createNote = {
+      classification: "mutation_requested",
+      operations: ["create"],
+    };
+    const handBack = (replyText: string) =>
       stage1Response({
-        contexts: ["simple"],
-        replyText: "saved: buy batteries for the tv remote.",
-        extra: { replyEffectStatus: "non_applied" },
-      }),
-      {
-        text: "",
-        toolCalls: [
-          {
-            id: "planned-reply",
-            name: "REPLY",
-            arguments: { text: "I haven't saved that note yet." },
-          },
-        ],
-      },
-    ]);
-
-    const result = await runStage1({
-      runtime,
-      message: makeMessage({
+        replyText,
+        extra: {
+          replyEffectStatus: "non_applied",
+          notesRequestEffect: createNote,
+        },
+      });
+    const ownerRuntime = (responses: unknown[], owner = true) => {
+      const runtime = makeRuntime(responses);
+      runtime.responseHandlerFieldRegistry.register(notesRequestEffectField);
+      const message = makeMessage({
         text: "make a note: buy batteries for the tv remote",
-      }),
+        channelType: ChannelType.DM,
+      });
+      const world = {
+        id: "00000000-0000-0000-0000-000000000091" as UUID,
+        agentId: runtime.agentId,
+        metadata: owner ? { ownership: { ownerId: message.entityId } } : {},
+      };
+      runtime.getRoom = async () => ({
+        id: message.roomId,
+        agentId: runtime.agentId,
+        worldId: world.id,
+        source: "test",
+        type: ChannelType.DM,
+      });
+      runtime.getWorld = async () => world;
+      return { runtime, message };
+    };
+    const reviewOf = (runtime: IAgentRuntime, call: number) =>
+      JSON.stringify(useModelCalls(runtime)[call]?.[1]);
+
+    it("reviews once and plans the change it claimed", async () => {
+      const { runtime, message } = ownerRuntime([
+        handBack("noted: buy batteries for the tv remote."),
+        stage1Response({
+          contexts: ["general"],
+          intents: ["Create a note: buy batteries for the tv remote"],
+          extra: {
+            replyEffectStatus: "pending",
+            notesRequestEffect: createNote,
+          },
+        }),
+        {
+          text: "",
+          toolCalls: [
+            {
+              id: "planned-reply",
+              name: "REPLY",
+              arguments: { text: "I can't save notes here yet." },
+            },
+          ],
+        },
+      ]);
+
+      const result = await runStage1({ runtime, message });
+
+      expect(reviewOf(runtime, 1)).toContain("response_contract_review:");
+      expect(reviewOf(runtime, 1)).toContain("notesRequestEffect: create");
+      expect(result.kind).toBe("planned_reply");
+      if (result.kind === "planned_reply")
+        expect(result.result.responseContent?.text).not.toContain("noted:");
     });
 
-    expect(result.kind).toBe("planned_reply");
-    if (result.kind === "planned_reply")
-      expect(result.result.responseContent?.text).toBe(
-        "I haven't saved that note yet.",
-      );
-    expect(useModelCalls(runtime)).toHaveLength(2);
+    it.each(["noted.", "got it, noted.", "i'll remember that"])(
+      "reviews %s the same way",
+      async (reply) => {
+        const { runtime, message } = ownerRuntime([
+          handBack(reply),
+          handBack("what should the note say?"),
+        ]);
+
+        await runStage1({ runtime, message });
+
+        expect(reviewOf(runtime, 1)).toContain("response_contract_review:");
+      },
+    );
+
+    it("keeps a reaffirmed hand-back after one review", async () => {
+      const question = "what should the note say?";
+      const { runtime, message } = ownerRuntime([
+        handBack(question),
+        handBack(question),
+      ]);
+
+      const result = await runStage1({ runtime, message });
+
+      expect(result.kind).toBe("direct_reply");
+      if (result.kind === "direct_reply")
+        expect(result.result.responseContent?.text).toBe(question);
+      expect(useModelCalls(runtime)).toHaveLength(2);
+    });
+
+    it("does not review a sender without the classification field", async () => {
+      const reply = "what should the note say?";
+      const { runtime, message } = ownerRuntime([handBack(reply)], false);
+
+      const result = await runStage1({ runtime, message });
+
+      expect(result.kind).toBe("direct_reply");
+      expect(useModelCalls(runtime)).toHaveLength(1);
+    });
   });
 
   it("keeps an unapplied direct reply that claims no change", async () => {

@@ -201,8 +201,9 @@ export const historyRetentionEvaluator: Evaluator<
     // inside the foreground continuity floor: those originals are inline either
     // way, so the journal accumulates instead of paying for a review now. A
     // rejected checkpoint (renamed agent, changed source serialization) or a
-    // longer unreviewed backlog renders the complete room until reviewed, so
-    // it progresses now, as do backfill, source mutations and size-limited batches.
+    // longer unreviewed backlog is inline only within the turn's history budget
+    // until reviewed, so it progresses now, as do backfill, source mutations and
+    // size-limited batches.
     if (
       evidence.progressState &&
       !evidence.isBackfill &&

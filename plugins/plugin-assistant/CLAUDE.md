@@ -116,5 +116,9 @@ navigation declarations (VIEWS_SHOW with no navigation, or navigation-only with
 multiple/unknown views). It never converts forbidden navigation into permission,
 infers an action from wording, or adds an unbounded retry. Normal plugin admission
 and navigation receipts remain authoritative after the review.
+A terminal none/non_applied RESPOND decision whose active same-call request
+classification declares an explicit change gets one separate review. It reads
+declarations, never reply wording, and grants no permission; a reaffirmed
+hand-back stays a direct reply.
 
 Text and completed voice transcripts share response admission, native schemas, history/source reads, provider selection, action discovery, planning and completion. Only audio ingress/playback and interruption transport differ. Stage 1 receives exact room dialogue and essential interpretation state; action catalogs and domain evidence belong to planning or explicit authorized reads. Display routing contexts only when backed by available actions/providers, using authored short descriptions without internal registry metadata.

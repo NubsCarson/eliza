@@ -6,8 +6,14 @@ import type {
   IAgentRuntime,
   Memory,
   MessageHandlerResult,
+  ResponseHandlerFieldContext,
+  ResponseHandlerFieldEvaluator,
 } from "@elizaos/core";
-import { ChannelType, MESSAGE_SOURCE_CLIENT_CHAT } from "@elizaos/core";
+import {
+  ChannelType,
+  isObjectRecord,
+  MESSAGE_SOURCE_CLIENT_CHAT,
+} from "@elizaos/core";
 import { parseMessageHandlerOutput } from "../../runtime/message-handler";
 import { textContainsAgentName } from "./addressing.js";
 import {
@@ -190,6 +196,87 @@ export function getStage1UnusableDecisionRepair(
       ? `Your previous HANDLE_RESPONSE ended a directly addressed turn with ${String(shouldRespond)}. Reconsider the complete original request, standing instructions and context. Preserve STOP for explicit disengagement and IGNORE when silence is appropriate; otherwise provide an answer or actionable route. This is review of the original response, not a new user request. Nothing has been delivered or executed.`
       : "Your previous HANDLE_RESPONSE declared RESPOND but provided neither an answer nor pending work. A simple response must contain the complete nonempty answer. Reconsider the original request and all its instructions. This is validation of that response, not a new user request. Nothing in it has been delivered or executed.",
     'Return HANDLE_RESPONSE with a consistent decision for the original request: either answer it simply with a nonempty replyText, intents=[], contexts=["simple"], replyEffectStatus="none", or route it to the applicable planning contexts and a pending reply. If the original request calls for disengagement or silence, use STOP or IGNORE without a reply or actions. Otherwise do not declare RESPOND with an empty reply and no pending work. Do not invent tool names or claim an unverified effect.',
+    "previous_model_response:",
+    JSON.stringify(parsed),
+  ].join("\n");
+}
+
+/**
+ * The explicit change the current request asks for, as classified in the same
+ * HANDLE_RESPONSE by an active field and validated by that field's own parse.
+ * Evidence for a review, never permission.
+ */
+export function getStage1RequestedChange(
+  parsed: Record<string, unknown> | null,
+  fields: readonly ResponseHandlerFieldEvaluator[],
+  activeFieldNames: readonly string[],
+  context: ResponseHandlerFieldContext,
+): { field: string; operations: string[] } | undefined {
+  for (const field of fields) {
+    const raw = parsed?.[field.name];
+    if (
+      !activeFieldNames.includes(field.name) ||
+      !isObjectRecord(raw) ||
+      raw.classification !== "mutation_requested"
+    )
+      continue;
+    let value: unknown;
+    try {
+      value = field.parse ? field.parse(raw, context) : raw;
+    } catch {
+      continue; // field dispatch reports the owner's parse failure
+    }
+    if (
+      isObjectRecord(value) &&
+      value.classification === "mutation_requested" &&
+      Array.isArray(value.operations) &&
+      value.operations.length > 0
+    )
+      return { field: field.name, operations: value.operations.map(String) };
+  }
+  return undefined;
+}
+
+/**
+ * A RESPOND decision that ends the turn (none/non_applied, no pending intent,
+ * tool requirement or read) while its own classification names an explicit
+ * change. Stage 1 executes nothing, so that is valid only as a hand-back:
+ * missing details, a required confirmation, or a decline. One review; it reads
+ * declarations, never reply wording, and grants no permission.
+ */
+export function getStage1RequestedChangeReview(
+  parsed: Record<string, unknown> | null,
+  change: { field: string; operations: readonly string[] } | undefined,
+): string | undefined {
+  if (!change || parsed?.shouldRespond !== "RESPOND") return undefined;
+  const reply = parsed.replyText;
+  const replied =
+    typeof reply === "string"
+      ? reply.trim().length > 0
+      : Array.isArray(reply) &&
+        reply.some(
+          (part) =>
+            isObjectRecord(part) &&
+            typeof part.value === "string" &&
+            part.value.trim().length > 0,
+        );
+  if (
+    !replied ||
+    (parsed.replyEffectStatus !== "none" &&
+      parsed.replyEffectStatus !== "non_applied") ||
+    parsed.requiresTool === true ||
+    (Array.isArray(parsed.contextRequests) &&
+      parsed.contextRequests.length > 0) ||
+    (Array.isArray(parsed.intents) &&
+      parsed.intents.some(
+        (intent) => typeof intent === "string" && intent.trim().length > 0,
+      ))
+  )
+    return undefined;
+  return [
+    "response_contract_review:",
+    `Your previous HANDLE_RESPONSE classifies the current request as an explicit change (${change.field}: ${change.operations.join(", ")}) but ends the turn with replyEffectStatus=${String(parsed.replyEffectStatus)} and no pending intents. Stage 1 executes nothing: that change was not made in this turn, and earlier confirmations in the conversation are not receipts for it. Nothing from that response was delivered or executed; this review is not a new user request.`,
+    'If the user already supplied what the change needs, it is pending work: name it in intents, select its context, use replyEffectStatus="pending" and do not say it is done. Keep intents=[] with replyEffectStatus="non_applied" only when the change must wait for the user (missing details, or a preview or confirmation the user or a standing instruction requires) or you decline it; that reply asks for what is missing or states the decline. Keep the request classification unless it misdescribes the current request, and preserve standing restrictions.',
     "previous_model_response:",
     JSON.stringify(parsed),
   ].join("\n");
