@@ -581,11 +581,16 @@ export interface GenerateTextParams {
 	 * how long the job waits for the lane before failing back to its
 	 * scheduler, and (c) reject output requests unsupported by the device RAM
 	 * class before dispatch. Unset means `"interactive"` (user-facing turns are
-	 * never deprioritized or rewritten). Cloud adapters ignore this field.
+	 * never deprioritized or rewritten). The OpenAI-compatible adapter keeps a
+	 * background request on its primary model during that model's rate-limit
+	 * hold (no `OPENAI_FALLBACK_MODEL` or `OPENROUTER_FALLBACK_MODEL` route), so
+	 * it fails with the provider's reset time for its scheduler to honor.
 	 *
-	 * Producers: `PromptDispatcher` (prompt batcher).
+	 * Producers: `PromptDispatcher` (prompt batcher), `EvaluatorService`
+	 * background memory jobs.
 	 * Consumers: the mobile/AOSP local text handlers via
-	 * `InferencePriorityGate` (`utils/inference-priority-gate.ts`).
+	 * `InferencePriorityGate` (`utils/inference-priority-gate.ts`), and the
+	 * OpenAI-compatible adapter's fallback routing.
 	 */
 	priority?: LocalInferencePriority;
 	user?: string;

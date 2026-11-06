@@ -29,6 +29,7 @@ import {
   getTrajectoryContext,
   isModelOutputLimitFinishReason,
   isPermanentQuotaError,
+  isProviderContextOverflowError,
   logActiveTrajectoryLlmCall,
   logger,
   MAX_WELL_FORMED_DEPTH,
@@ -2696,9 +2697,13 @@ function resolveModelRoute(
   const primaryModelName =
     endpoint?.modelName ??
     resolveRequestedModelName(params as GenerateTextParamsWithOpenAIOptions, runtime, getModelFn);
-  const fallbackModelName = endpoint
-    ? undefined
-    : resolveFallbackModelName(runtime, primaryModelName);
+  // Deferred work keeps its primary model: during a hold it fails with the
+  // provider's reset time, which its scheduler honors, and the fallback's own
+  // bucket stays with interactive turns.
+  const fallbackModelName =
+    endpoint || params.priority === "background"
+      ? undefined
+      : resolveFallbackModelName(runtime, primaryModelName);
   return {
     modelCooldowns,
     primaryModelName,
@@ -3308,10 +3313,12 @@ async function generateTextByModelType(
   getModelFn: ModelNameGetter
 ): Promise<string | TextStreamResult> {
   // Cross-provider recovery belongs to one model call, never to the action
-  // executor. Only an explicit alternative credential/model enables it.
+  // executor. Only an explicit alternative credential/model enables it, and
+  // never for deferred work (see resolveModelRoute).
   const modelName = getSetting(runtime, "OPENROUTER_FALLBACK_MODEL")?.trim();
   const apiKey = getSetting(runtime, "OPENROUTER_API_KEY")?.trim();
-  const canFallback = isCerebrasMode(runtime) && !!modelName && !!apiKey;
+  const canFallback =
+    isCerebrasMode(runtime) && !!modelName && !!apiKey && params.priority !== "background";
   // The 429 that starts the primary's hold is answered in this call by the
   // configured fallback model, which serves every later call during the hold,
   // instead of failing the call up to the runtime's model-tier hop.
@@ -3347,6 +3354,7 @@ async function generateTextByModelType(
       rateLimitedBeforeDelivery(error) &&
       !isPermanentQuotaError(error)
     ) {
+      const hold = route.modelCooldowns.get(route.primaryModelName);
       try {
         return await generateTextAtEndpoint(
           runtime,
@@ -3360,6 +3368,16 @@ async function generateTextByModelType(
         // error-policy:J4 the fallback's failure is the call's outcome; a 429
         // still reaches the OpenRouter lane below, and nothing is retried twice.
         error = fallbackError;
+        // The fallback rejecting this identical request for length shows the
+        // primary's 429 answered one oversized request, not a spent bucket.
+        // Lift the hold it started so other calls keep the primary; a spent
+        // bucket sets it again on its next 429.
+        if (
+          isProviderContextOverflowError(fallbackError) &&
+          route.modelCooldowns.get(route.primaryModelName) === hold
+        ) {
+          route.modelCooldowns.delete(route.primaryModelName);
+        }
       }
     }
     // error-policy:J4 operator-approved alternate inference preserves the

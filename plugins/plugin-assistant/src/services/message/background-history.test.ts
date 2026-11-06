@@ -2,9 +2,10 @@ import {
   type ContextEvent,
   completionContextSources,
   type IAgentRuntime,
+  logger,
   type Memory,
 } from "@elizaos/core";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createCalendarActionRunner } from "../../../../plugin-calendar/src/actions/calendar-handler.ts";
 import { CalendarService } from "../../../../plugin-calendar/src/service/CalendarService.ts";
 import { runEvaluator } from "../../runtime/evaluator.ts";
@@ -788,4 +789,186 @@ it("names the originals a turn does not show", () => {
   expect(historyReferenceNotice(context, history)).toContain(
     `history_not_shown: ${hidden.length} of ${sources.length} originals, the earliest history:${hidden[0].id}.`,
   );
+});
+
+/** fixture() originals, each padded to `chars`, with no review applied yet.
+ * fixture()'s own review is discarded; only its context and scope are reused. */
+function padded(count: number, chars: number) {
+  const { context, scope } = fixture("owner", count, false);
+  for (const source of completionContextSources(context).sources)
+    source.event.segment.content = source.event.segment.content.padEnd(
+      chars,
+      ".",
+    );
+  return {
+    context,
+    scope,
+    prepared: prepareHistoryRetention(context, scope, null, "padded", count),
+  };
+}
+
+it("rejects a complete review that classifies none of its candidates", () => {
+  const { context, scope } = fixture();
+  const prepared = prepareHistoryRetention(context, scope, null, "next", 30);
+  expect(() =>
+    applyHistoryRetentionReview(prepared, {
+      sourceSetId: prepared.sourceSetId,
+      complete: true,
+      retainSourceIds: [],
+      deferSourceIds: [],
+      uncertainSourceIds: [],
+      dependencyGroups: [],
+    }),
+  ).toThrow("Complete review left its candidates unclassified");
+});
+
+it("rejects a review whose omitted originals exceed one turn and keeps accepted omissions retained", () => {
+  const { context, scope } = fixture();
+  const small = prepareHistoryRetention(context, scope, null, "next", 30);
+  expect(
+    applyHistoryRetentionReview(small, {
+      sourceSetId: small.sourceSetId,
+      complete: true,
+      retainSourceIds: [],
+      deferSourceIds: small.candidates.slice(0, -1).map((s) => s.id),
+      uncertainSourceIds: [],
+      dependencyGroups: [],
+    }).retainedEventIds,
+  ).toEqual(["history:29"]);
+  const { prepared } = padded(60, 1_000);
+  expect(() =>
+    applyHistoryRetentionReview(prepared, {
+      sourceSetId: prepared.sourceSetId,
+      complete: true,
+      retainSourceIds: [],
+      deferSourceIds: ["h1"],
+      uncertainSourceIds: [],
+      dependencyGroups: [],
+    }),
+  ).toThrow("Complete review left its candidates unclassified");
+});
+
+it("rejects a review of new sources that keeps more than one turn without deferring any", () => {
+  const keepAll = (target: ReturnType<typeof prepareHistoryRetention>) => ({
+    sourceSetId: target.sourceSetId,
+    complete: true,
+    retainSourceIds: target.candidates.map((s) => s.id),
+    deferSourceIds: [] as string[],
+    uncertainSourceIds: [],
+    dependencyGroups: [],
+  });
+  const large = padded(60, 1_000);
+  expect(() =>
+    applyHistoryRetentionReview(large.prepared, keepAll(large.prepared)),
+  ).toThrow("Review kept more than one turn carries without deferring any");
+  const { context, scope } = fixture();
+  const small = prepareHistoryRetention(context, scope, null, "next", 30);
+  expect(
+    applyHistoryRetentionReview(small, keepAll(small)).retainedEventIds,
+  ).toHaveLength(30);
+  // The no-new-source carry-forward keeps a stored set, however large.
+  const stored = applyHistoryRetentionReview(large.prepared, {
+    ...keepAll(large.prepared),
+    retainSourceIds: large.prepared.candidates.slice(1).map((s) => s.id),
+    deferSourceIds: ["h1"],
+  });
+  const carried = prepareHistoryRetention(
+    large.context,
+    large.scope,
+    stored,
+    "carry",
+    60,
+  );
+  expect(carried.candidates).toHaveLength(59);
+  expect(applyHistoryRetentionReview(carried, keepAll(carried))).toEqual(
+    stored,
+  );
+});
+
+it("renders retained originals within the turn budget, newest first", () => {
+  const { context, scope, prepared } = padded(300, 500);
+  const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+  const checkpoint = applyHistoryRetentionReview(prepared, {
+    sourceSetId: prepared.sourceSetId,
+    complete: true,
+    retainSourceIds: prepared.candidates.slice(1).map((s) => s.id),
+    deferSourceIds: ["h1"],
+    uncertainSourceIds: [],
+    dependencyGroups: [],
+  });
+  const sources = completionContextSources(context).sources;
+  const floor = sources.slice(-HISTORY_CONTINUITY_SOURCE_COUNT);
+  const history = projectReviewedHistory(context, scope, checkpoint);
+  // The accepted review reports its over-budget retained set once; views do not.
+  expect(warn).toHaveBeenCalledTimes(1);
+  warn.mockRestore();
+  const visible = history?.visibleEventIds;
+  for (const source of floor) expect(visible?.has(source.event.id)).toBe(true);
+  const earlier = sources.slice(0, -HISTORY_CONTINUITY_SOURCE_COUNT);
+  const shownChars = earlier
+    .filter((source) => visible?.has(source.event.id))
+    .reduce((sum, source) => sum + source.event.segment.content.length, 0);
+  expect(shownChars).toBeGreaterThan(0);
+  expect(shownChars).toBeLessThanOrEqual(HISTORY_TURN_CHAR_BUDGET);
+  expect(visible?.has(earlier.at(-1)?.event.id ?? "")).toBe(true);
+  expect(visible?.has(sources[1].event.id)).toBe(false);
+  const hidden = sources.filter((source) => !visible?.has(source.event.id));
+  expect(historyReferenceNotice(context, history)).toContain(
+    `history_not_shown: ${hidden.length} of ${sources.length} originals, the earliest history:${hidden[0].id}.`,
+  );
+});
+
+it("keeps a retained original visible ahead of an over-budget unreviewed backlog", () => {
+  const { context, scope } = fixture("owner", 1500, false);
+  const prepared = prepareHistoryRetention(
+    context,
+    scope,
+    null,
+    "evidence",
+    100,
+  );
+  const checkpoint = applyHistoryRetentionReview(prepared, {
+    sourceSetId: prepared.sourceSetId,
+    complete: true,
+    retainSourceIds: ["h1"],
+    deferSourceIds: prepared.candidates.slice(1).map((s) => s.id),
+    uncertainSourceIds: [],
+    dependencyGroups: [],
+  });
+  const sources = completionContextSources(context).sources;
+  const visible = visibleHistoryEventIds(context, scope, checkpoint);
+  expect(sources[0].event.segment.content).toContain("Never send mail");
+  expect(visible?.has(sources[0].event.id)).toBe(true);
+  expect(visible?.has(sources[100].event.id)).toBe(false);
+  expect(
+    visible?.has(
+      sources.at(-HISTORY_CONTINUITY_SOURCE_COUNT - 1)?.event.id ?? "",
+    ),
+  ).toBe(true);
+});
+
+it("skips an oversized retained original without hiding older retained ones", () => {
+  const { context, scope } = fixture("owner", 30, false);
+  const sources = completionContextSources(context).sources;
+  const oversized = sources[15];
+  oversized.event.segment.content = oversized.event.segment.content.padEnd(
+    HISTORY_TURN_CHAR_BUDGET + 1,
+    ".",
+  );
+  const prepared = prepareHistoryRetention(context, scope, null, "large", 30);
+  const keep = ["h1", oversized.id];
+  const checkpoint = applyHistoryRetentionReview(prepared, {
+    sourceSetId: prepared.sourceSetId,
+    complete: true,
+    retainSourceIds: keep,
+    deferSourceIds: prepared.candidates
+      .map((s) => s.id)
+      .filter((id) => !keep.includes(id)),
+    uncertainSourceIds: [],
+    dependencyGroups: [],
+  });
+  const visible = visibleHistoryEventIds(context, scope, checkpoint);
+  expect(sources[0].event.segment.content).toContain("Never send mail");
+  expect(visible?.has(sources[0].event.id)).toBe(true);
+  expect(visible?.has(oversized.event.id)).toBe(false);
 });

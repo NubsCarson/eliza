@@ -679,8 +679,9 @@ async function generateEvaluationOutput(params: {
   runtime: IAgentRuntime;
   rendered: RenderedEvaluatorPrompt;
   schema: JSONSchema;
+  background: boolean;
 }): Promise<unknown> {
-  const { runtime, rendered, schema } = params;
+  const { runtime, rendered, schema, background } = params;
   const modelInput = (input: EvaluatorPromptInput) => ({
     // Extraction has its own task contract; inheriting conversational persona
     // instructions adds unrelated input and competes with structured output.
@@ -689,6 +690,9 @@ async function generateEvaluationOutput(params: {
     messages: [{ role: "user" as const, content: input.prompt }],
     promptSegments: input.promptSegments,
     providerOptions: input.providerOptions,
+    // A durable job is deferred work: its scheduler waits out a provider
+    // hold instead of taking a fallback model meant for interactive turns.
+    ...(background ? { priority: "background" as const } : {}),
   });
   // Post-turn evaluation runs on the SMALL model: it is a cheap, frequent,
   // structured extraction/classification pass (all active evaluators share one
@@ -1502,18 +1506,20 @@ export class EvaluatorService extends BaseService {
     evaluatorId: string;
     rendered: RenderedEvaluatorPrompt;
     schema: JSONSchema;
+    background: boolean;
   }): Promise<{
     output: Record<string, unknown> | null;
     error?: string;
     retryAt?: number;
     retryable?: boolean;
   }> {
-    const { evaluatorId, rendered, schema } = params;
+    const { evaluatorId, rendered, schema, background } = params;
     try {
       const raw = await generateEvaluationOutput({
         runtime: this.runtime,
         rendered,
         schema,
+        background,
       });
       const output = coerceObjectOutput(raw);
       if (!output) {
@@ -1578,10 +1584,21 @@ export class EvaluatorService extends BaseService {
           : entry.resolvedOutput !== undefined
             ? entry.resolvedOutput
             : output[evaluator.name];
+      const outputSource =
+        entry.progress?.pendingOutput !== undefined
+          ? "staged"
+          : entry.resolvedOutput !== undefined
+            ? "resolved"
+            : "model";
+      // At temperature 0 the same section input returns the same answer, like
+      // an output-limit stop. The evidence stays pending until its input changes.
+      const terminal =
+        outputSource === "model" ? { retryable: false as const } : {};
       if (rawSection === undefined) {
         errors.push({
           evaluatorName: evaluator.name,
           error: "Evaluator output section is missing",
+          ...terminal,
         });
         continue;
       }
@@ -1589,12 +1606,7 @@ export class EvaluatorService extends BaseService {
       try {
         parsed = evaluator.parse
           ? evaluator.parse(rawSection, {
-              outputSource:
-                entry.progress?.pendingOutput !== undefined
-                  ? "staged"
-                  : entry.resolvedOutput !== undefined
-                    ? "resolved"
-                    : "model",
+              outputSource,
               runtime: this.runtime,
               message: entry.message,
               options: entry.options,
@@ -1610,6 +1622,7 @@ export class EvaluatorService extends BaseService {
         errors.push({
           evaluatorName: evaluator.name,
           error: error instanceof Error ? error.message : String(error),
+          ...terminal,
         });
         continue;
       }
@@ -1634,6 +1647,7 @@ export class EvaluatorService extends BaseService {
         errors.push({
           evaluatorName: evaluator.name,
           error: "Evaluator output section did not validate",
+          ...terminal,
         });
         continue;
       }
@@ -2215,6 +2229,7 @@ ${JSON.stringify(references.map(evaluatorEvidenceRecord))}`
           evaluatorId,
           rendered,
           schema,
+          background,
         })
       : {
           output: {},
@@ -2324,6 +2339,7 @@ ${JSON.stringify(references.map(evaluatorEvidenceRecord))}`
         evaluatorId,
         rendered,
         schema,
+        background,
       }));
     }
     if (

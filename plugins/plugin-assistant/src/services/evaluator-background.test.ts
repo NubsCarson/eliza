@@ -266,7 +266,7 @@ describe("durable background memory", () => {
       }
     },
   );
-  it("turns provider reasoning off for the schema and JSON-object evaluation requests", async () => {
+  it("turns provider reasoning off and marks background priority for the schema and JSON-object evaluation requests", async () => {
     const { runtime, service, message } = await setup();
     const process = vi.fn(async () => undefined);
     runtime.registerEvaluator(evaluator(process));
@@ -279,18 +279,19 @@ describe("durable background memory", () => {
     }) as AgentRuntime["useModel"];
     await service.enqueue(message, state, { phase: "post_turn" });
     await execute(runtime, await job(runtime));
-    const thinkingOff = {
+    const backgroundThinkingOff = {
       providerOptions: {
         eliza: expect.objectContaining({ thinking: "off" }),
       },
+      priority: "background",
     };
     expect(requests).toEqual([
       expect.objectContaining({
-        ...thinkingOff,
+        ...backgroundThinkingOff,
         responseSchema: expect.anything(),
       }),
       expect.objectContaining({
-        ...thinkingOff,
+        ...backgroundThinkingOff,
         responseFormat: { type: "json_object" },
       }),
     ]);
@@ -299,6 +300,16 @@ describe("durable background memory", () => {
     expect(process).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ output: { ok: true } }),
     );
+    // A foreground evaluation stays interactive.
+    runtime.registerEvaluator({
+      ...evaluator(),
+      name: "afterDelivery",
+      background: false,
+      incremental: false,
+    });
+    await service.enqueue(message, state, { phase: "post_turn" });
+    expect(requests).toHaveLength(3);
+    expect(requests[2]).not.toHaveProperty("priority");
   });
   it.each([relationshipEvaluator, identityEvaluator])(
     "holds $name source reconciliation before inference without acknowledging the evidence",
@@ -1300,8 +1311,8 @@ describe("durable background memory", () => {
     expect(runtime.useModel).toHaveBeenCalledTimes(2);
   });
 
-  it.each(["incomplete", "unknown-reference"])(
-    "keeps invalid retention %s pending without hiding originals",
+  it.each(["incomplete", "unknown-reference", "unclassified"])(
+    "stops on an invalid %s retention review without hiding originals, and the next message reviews them",
     async (invalid) => {
       const { runtime, service, message } = await setup();
       runtime.registerEvaluator(historyRetentionEvaluator);
@@ -1312,12 +1323,16 @@ describe("durable background memory", () => {
         if (invalid === "incomplete") output.historyRetention.complete = false;
         if (invalid === "unknown-reference")
           output.historyRetention.referenceMessageIds = [String(message.id)];
+        if (invalid === "unclassified")
+          output.historyRetention.retainSourceIds = [];
         return JSON.stringify(output);
       }) as AgentRuntime["useModel"];
       await service.enqueue(message, state, { phase: "post_turn" });
-      await expect(execute(runtime, await job(runtime))).rejects.toThrow(
-        "Background memory remains pending",
-      );
+      const task = await job(runtime);
+      // At temperature 0 the unchanged review input returns the same answer:
+      // the job finishes instead of buying it again.
+      await execute(runtime, task);
+      expect(await runtime.getTask(task.id)).toBeNull();
       expect(
         await getEvaluatorProgressState(
           runtime,
@@ -1330,21 +1345,53 @@ describe("durable background memory", () => {
         content: message.content,
       });
       expect(runtime.useModel).toHaveBeenCalledOnce();
+
+      // The evidence stayed pending: the next message's review covers it.
+      const next: Memory = {
+        ...message,
+        id: stringToUuid(`invalid-retention-next-${invalid}`),
+        createdAt: 20,
+        content: { ...message.content, text: "Quote me exactly from now on." },
+      };
+      await runtime.upsertMemory(next, "messages");
+      runtime.useModel = vi.fn(async (_type, params) =>
+        retentionAnswer(retentionPrompt(params), ["h2"]),
+      ) as AgentRuntime["useModel"];
+      await service.enqueue(next, state, { phase: "post_turn" });
+      await execute(runtime, await job(runtime));
+      expect(
+        await getEvaluatorProgressState(
+          runtime,
+          next,
+          historyRetentionEvaluator.name,
+        ),
+      ).toMatchObject({
+        reviewedCount: 2,
+        retainedEventIds: [`history:${next.id}`],
+      });
+      expect(runtime.useModel).toHaveBeenCalledOnce();
     },
   );
 
   it("commits a review that omits a source and keeps that source visible", async () => {
     const { runtime, service, message } = await setup();
+    const next: Memory = {
+      ...message,
+      id: stringToUuid("omitted-retention-next"),
+      createdAt: 20,
+      content: { ...message.content, text: "Thanks." },
+    };
+    await runtime.upsertMemory(next, "messages");
     runtime.registerEvaluator(historyRetentionEvaluator);
     runtime.useModel = vi.fn(async (_type, params) => {
-      // The reviewer answers with h1 in no classification at all.
+      // The reviewer defers h2 and answers with h1 in no classification.
       const output = JSON.parse(
         retentionAnswer(retentionPrompt(params), ["h1"]),
       );
       output.historyRetention.retainSourceIds = [];
       return JSON.stringify(output);
     }) as AgentRuntime["useModel"];
-    await service.enqueue(message, state, { phase: "post_turn" });
+    await service.enqueue(next, state, { phase: "post_turn" });
     await execute(runtime, await job(runtime));
     if (!message.id) throw new Error("Fixture source has no ID");
     expect(
@@ -1354,7 +1401,7 @@ describe("durable background memory", () => {
         historyRetentionEvaluator.name,
       ),
     ).toMatchObject({
-      reviewedCount: 1,
+      reviewedCount: 2,
       retainedEventIds: [`history:${message.id}`],
     });
     expect(await runtime.getMemoryById(message.id)).toMatchObject({
@@ -1596,16 +1643,16 @@ describe("durable background memory", () => {
           ).map((row) => row.content.text),
         ).toEqual([legacy.ops[0].claim]);
       } else {
-        await expect(execute(runtime, task)).rejects.toThrow(
-          "Background memory remains pending",
-        );
+        // The unchanged input returns the same scope-less section, so the
+        // job stops and leaves its evidence pending.
+        await execute(runtime, task);
         expect(
           await runtime.getMemories({
             tableName: "facts",
             roomId: message.roomId,
           }),
         ).toEqual([]);
-        expect(await runtime.getTask(task.id)).not.toBeNull();
+        expect(await runtime.getTask(task.id)).toBeNull();
         const snapshots = await prepareEvaluatorProgress(
           runtime,
           message,
@@ -1620,10 +1667,39 @@ describe("durable background memory", () => {
           snapshots.get(preferenceEvaluator.name)?.pendingOutput,
         ).toBeUndefined();
         expect(runtime.useModel).toHaveBeenCalledOnce();
+
+        // The next message's job extracts that evidence again.
+        const next: Memory = {
+          ...message,
+          id: stringToUuid("preference-scope-next"),
+          createdAt: 20,
+          content: { text: "Thanks.", channelType: ChannelType.DM },
+        };
+        await runtime.upsertMemory(next, "messages");
+        const scoped = {
+          ...legacy.ops[0],
+          scope: "across_conversations",
+          keywords: ["morning", "check-ins"],
+        };
+        runtime.useModel = vi.fn(async (_type, params) => {
+          expect(JSON.stringify(params)).toContain(message.content.text);
+          return JSON.stringify({ preferences: { ops: [scoped] } });
+        }) as AgentRuntime["useModel"];
+        await service.enqueue(next, state, { phase: "post_turn" });
+        await execute(runtime, await job(runtime));
+        expect(
+          (
+            await runtime.getMemories({
+              tableName: "facts",
+              roomId: message.roomId,
+            })
+          ).map((row) => row.content.text),
+        ).toEqual([scoped.claim]);
+        expect(runtime.useModel).toHaveBeenCalledOnce();
       }
     },
   );
-  it("keeps malformed preference output pending without applying or acknowledging its valid subset", async () => {
+  it("stops on malformed preference output without applying or acknowledging its valid subset", async () => {
     const { runtime, service, message } = await setup();
     if (!message.id) throw new Error("Persisted evidence must have an id");
     runtime.registerEvaluator(preferenceEvaluator);
@@ -1652,21 +1728,28 @@ describe("durable background memory", () => {
     await service.enqueue(message, state, { phase: "post_turn" });
     expect(runtime.useModel).not.toHaveBeenCalled();
     const task = await job(runtime);
-    await expect(execute(runtime, task)).rejects.toThrow(
-      "Background memory remains pending",
-    );
-    expect(await runtime.getTask(task.id)).not.toBeNull();
+    // Retrying the unchanged input returns the same malformed section.
+    await execute(runtime, task);
+    expect(await runtime.getTask(task.id)).toBeNull();
     expect(
       await runtime.getMemories({ tableName: "facts", roomId: message.roomId }),
     ).toEqual([]);
 
-    // A later valid worker attempt must still receive the original evidence.
+    // The next message's job must still receive the original evidence.
+    const next: Memory = {
+      ...message,
+      id: stringToUuid("malformed-preference-next"),
+      createdAt: 20,
+      content: { text: "Thanks.", channelType: ChannelType.DM },
+    };
+    await runtime.upsertMemory(next, "messages");
     runtime.useModel = vi.fn(async (_type, params) => {
       expect(JSON.stringify(params)).toContain(message.content.text);
       return JSON.stringify({ preferences: { ops: [valid] } });
     }) as AgentRuntime["useModel"];
+    await service.enqueue(next, state, { phase: "post_turn" });
     await execute(runtime, await job(runtime));
-    expect(await runtime.getTask(task.id)).toBeNull();
+    expect(await runtime.getTasksByName("POST_TURN_MEMORY")).toEqual([]);
     const facts = await runtime.getMemories({
       tableName: "facts",
       roomId: message.roomId,

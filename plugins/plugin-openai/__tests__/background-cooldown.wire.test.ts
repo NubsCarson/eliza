@@ -10,19 +10,33 @@ import { createSQLiteTestRuntime } from "@elizaos/testing/runtime";
 import { expect, it, vi } from "vitest";
 import { handleTextSmall } from "../models/text";
 
-it("shares a provider hold across memory jobs and resumes after restart and foreground release", async () => {
+it("shares a provider hold across memory jobs and resumes after restart and foreground release", () =>
+  sharedHold());
+
+// The interactive fallback model never serves a memory job: the job waits out
+// the primary's hold exactly as it does with no fallback configured.
+it("keeps memory jobs on the held primary when a fallback model is configured", () =>
+  sharedHold("gpt-oss-120b"));
+
+async function sharedHold(fallback?: string) {
   const start = Date.now();
   let now = start;
   const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
   let requests = 0,
     attempts = 0,
     processed = 0;
+  const models: string[] = [];
   const deadline = start + 61_000;
   const server = createServer((request, response) => {
-    request.resume();
+    let input = "";
+    request.on("data", (chunk) => {
+      input += chunk;
+    });
     request.on("end", () => {
       requests++;
-      const limited = now < deadline;
+      const model = String(JSON.parse(input).model);
+      models.push(model);
+      const limited = model === "qwen-3.8-27b" && now < deadline;
       response.writeHead(limited ? 429 : 200, {
         "content-type": "application/json",
         ...(limited ? { "retry-after": "60" } : {}),
@@ -63,6 +77,7 @@ it("shares a provider hold across memory jobs and resumes after restart and fore
         OPENAI_SMALL_MODEL: "qwen-3.8-27b",
         OPENROUTER_API_KEY: "",
         OPENROUTER_FALLBACK_MODEL: "",
+        ...(fallback ? { OPENAI_FALLBACK_MODEL: fallback } : {}),
       },
       logLevel: "fatal",
     });
@@ -167,6 +182,7 @@ it("shares a provider hold across memory jobs and resumes after restart and fore
     await restarted.runDueTasks();
     expect(attempts).toBe(4);
     expect(requests).toBe(3);
+    expect(models).toEqual(["qwen-3.8-27b", "qwen-3.8-27b", "qwen-3.8-27b"]);
     expect(processed).toBe(2);
     expect(await runtime.getTasksByName("POST_TURN_MEMORY")).toHaveLength(0);
     for (const message of messages) {
@@ -179,4 +195,4 @@ it("shares a provider hold across memory jobs and resumes after restart and fore
       server.close((error) => (error ? reject(error) : resolve()))
     );
   }
-});
+}

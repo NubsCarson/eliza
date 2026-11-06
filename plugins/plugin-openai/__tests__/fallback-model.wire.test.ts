@@ -10,6 +10,7 @@ import {
   createModelAttemptAllowance,
   type GenerateTextParams,
   type IAgentRuntime,
+  isProviderContextOverflowError,
   ModelType,
   runWithStreamingContext,
   runWithTrajectoryContext,
@@ -53,6 +54,7 @@ let baseUrl: string;
 let requestedModels: string[];
 let rateLimited: Set<string>;
 let primaryFailure: { status: number; error: Record<string, unknown> };
+let fallbackFailure: { status: number; error: Record<string, unknown> };
 let records: Record<string, unknown>[];
 let wireBodies: Record<string, unknown>[];
 let forceUnavailable: boolean;
@@ -86,7 +88,7 @@ beforeAll(async () => {
         answerCompletion(response, body, "served by fallback");
         return;
       }
-      const failure = model === PRIMARY ? primaryFailure : RATE_LIMITED;
+      const failure = model === PRIMARY ? primaryFailure : fallbackFailure;
       response.writeHead(failure.status, {
         "content-type": "application/json",
         "retry-after": "60",
@@ -111,6 +113,7 @@ beforeEach(() => {
   records = [];
   rateLimited = new Set([PRIMARY]);
   primaryFailure = RATE_LIMITED;
+  fallbackFailure = RATE_LIMITED;
   wireBodies = [];
   forceUnavailable = false;
   heldResponse = undefined;
@@ -555,6 +558,51 @@ describe("fallback model while the primary is rate limited", () => {
       { name: "ProviderRateLimitCooldownError" }
     );
     expect(requestedModels).toEqual([PRIMARY, FALLBACK]);
+  });
+
+  it("keeps a background call on the held primary and leaves both fallbacks to interactive calls", async () => {
+    const agent = runtime({
+      OPENAI_FALLBACK_MODEL: FALLBACK,
+      OPENROUTER_FALLBACK_MODEL: "router-model",
+      OPENROUTER_API_KEY: "loopback-only-key",
+      OPENROUTER_BASE_URL: baseUrl,
+    });
+    const background = { stream: false, priority: "background" } as const;
+    await expect(handleTextSmall(agent, { prompt: "first", ...background })).rejects.toMatchObject({
+      statusCode: 429,
+    });
+    await expect(handleTextSmall(agent, { prompt: "second", ...background })).rejects.toMatchObject(
+      {
+        name: "ProviderRateLimitCooldownError",
+      }
+    );
+    expect(requestedModels).toEqual([PRIMARY]);
+    await expect(handleTextSmall(agent, { prompt: "third", stream: false })).resolves.toBe(
+      "served by fallback"
+    );
+    expect(requestedModels).toEqual([PRIMARY, FALLBACK]);
+  });
+
+  it("lifts the primary's hold when the fallback rejects the same request for length", async () => {
+    rateLimited.add(FALLBACK);
+    fallbackFailure = {
+      status: 400,
+      error: {
+        message:
+          "Please reduce the length of the messages or completion. Current length is 511815 while limit is 131000",
+      },
+    };
+    const agent = runtime();
+    const rejection = await handleTextSmall(agent, { prompt: "oversized", stream: false }).catch(
+      (error: unknown) => error
+    );
+    expect(rejection).toMatchObject({ statusCode: 400 });
+    expect(isProviderContextOverflowError(rejection)).toBe(true);
+    rateLimited.clear();
+    await expect(handleTextSmall(agent, { prompt: "next", stream: false })).resolves.toBe(
+      "served by fallback"
+    );
+    expect(requestedModels).toEqual([PRIMARY, FALLBACK, PRIMARY]);
   });
 
   it.each([

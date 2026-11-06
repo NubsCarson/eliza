@@ -365,6 +365,11 @@ export const relevantConversationsProvider: Provider = {
                 checkpoint,
               );
               if (!visible) return;
+              // visibleHistoryEventIds validated the checkpoint. A retained
+              // original past the turn budget is hidden for size, not deferred.
+              const retained = new Set(
+                (checkpoint as { retainedEventIds: string[] }).retainedEventIds,
+              );
               const originalIds = new Set(
                 context.events.map((event) => event.id),
               );
@@ -387,7 +392,11 @@ export const relevantConversationsProvider: Provider = {
                 )
                   continue;
                 const eventId = `history:${memory.id}`;
-                if (originalIds.has(eventId) && !visible.has(eventId))
+                if (
+                  originalIds.has(eventId) &&
+                  !visible.has(eventId) &&
+                  !retained.has(eventId)
+                )
                   roomDeferred.push(memory.id);
               }
               for (const id of roomDeferred) deferred.add(id);
