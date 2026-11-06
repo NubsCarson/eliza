@@ -645,6 +645,81 @@ describe("history ID grammar", () => {
     expect(f.prompt(1)).not.toContain("previous_context_read_decision");
   });
 
+  it.each(["history:all", "reread", "search"] as const)(
+    "ends the read loop on the capped view after a repeated full read: %s",
+    async (trigger) => {
+      // About 120k characters of earlier dialogue, so a full read is capped.
+      const long = prior.slice(0, 300).map((memory, i) => ({
+        ...memory,
+        content: {
+          ...memory.content,
+          text: `entry ${i + 1}: `.padEnd(400, "x"),
+        },
+      }));
+      const responses: unknown[] = [];
+      const f = await fixture(responses, long);
+      const sourceSetId = f.history.sourceSetId;
+      const capped = loadHistoryReferences(f.context, f.history, [
+        "history:all",
+      ]).projection;
+      const loaded = completionContextSources(f.context)
+        .sources.filter((source) => capped?.loadedSourceIds.has(source.id))
+        .at(-1);
+      assert(capped?.cappedFullRead && loaded);
+      const ordinal = Number(loaded.id.slice(1));
+      expect(loaded.event.segment.content).toContain(`entry ${ordinal}:`);
+      const readContext = (reads: unknown[]) => ({
+        text: "",
+        toolCalls: [
+          { name: "READ_CONTEXT", arguments: { reads, acknowledgment: "" } },
+        ],
+      });
+      responses.push(
+        readContext([{ kind: "history-all", sourceSetId }]),
+        trigger === "history:all"
+          ? // No longer offered as a typed read; the compatibility string
+            // form still reaches it.
+            read(["history:all"])
+          : readContext([
+              trigger === "reread"
+                ? {
+                    kind: "history-source",
+                    sourceSetId,
+                    sourceOrdinals: [ordinal],
+                  }
+                : {
+                    kind: "history-search",
+                    sourceSetId,
+                    speaker: "all",
+                    query: `entry ${ordinal}:`,
+                  },
+            ]),
+        handle({ replyText: "found it." }),
+      );
+      expect((await f.run()).kind).toBe("decision");
+      expect(f.useModel).toHaveBeenCalledTimes(3);
+      // The oldest original stays unread instead of a full render.
+      expect(f.prompt(2)).not.toContain("entry 1: ");
+      const tools = (index: number) =>
+        JSON.stringify(
+          (
+            f.useModel.mock.calls[index] as unknown as [
+              unknown,
+              { tools: Array<{ name: string }> },
+            ]
+          )[1].tools.find((tool) => tool.name === "READ_CONTEXT"),
+        );
+      expect(tools(0)).toContain("history-all");
+      expect(f.prompt(1)).toContain("history_full_read_capped");
+      expect(tools(1)).not.toContain("history-all");
+      expect(f.prompt(2)).not.toContain("context_read_repair");
+      expect(f.prompt(2)).toContain(
+        "history reads are closed for this turn; decide from the shown originals.",
+      );
+      expect(f.prompt(2)).not.toContain("Read missing constraints");
+    },
+  );
+
   it("still fails closed on two consecutive invalid reads", async () => {
     const f = await fixture([read(["h9999"]), read(["general"])]);
     await expect(f.run()).rejects.toMatchObject({

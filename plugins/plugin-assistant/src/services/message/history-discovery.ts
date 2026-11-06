@@ -160,8 +160,10 @@ export interface HistoryDiscovery {
     speaker?: HistorySearchSpeaker;
     matchedSourceIds: string[];
   }[];
-  /** A full read that exceeded the budget: how many earlier originals it loaded. */
-  cappedFullRead?: { loaded: number; total: number };
+  /** A full read that exceeded the budget: how many earlier originals it
+   * loaded. closed: a later full read kept this view and ended history reads
+   * for the turn. */
+  cappedFullRead?: { loaded: number; total: number; closed?: true };
 }
 
 export function projectReviewedHistory(
@@ -294,14 +296,15 @@ export function historyReferences(
   context: ContextObject,
   projection?: HistoryDiscovery,
 ): Set<string> {
-  if (!projection) return new Set();
+  if (!projection || projection.cappedFullRead?.closed) return new Set();
   const bound = completionContextSources(context);
   if (projection.sourceSetId !== bound.sourceSetId) return new Set();
   return new Set([
-    ALL_HISTORY_REFERENCE,
+    // A capped full read is not offered again in the same turn.
+    ...(projection.cappedFullRead ? [] : [ALL_HISTORY_REFERENCE]),
     // A model may explicitly reread a retained original already inline.
     // Resolve it through the same fresh authorization/source checks once;
-    // a repeated explicit read restores full history instead of failing
+    // a repeated explicit read counts as a full read instead of failing
     // as an unknown provider or entering an unbounded read loop.
     ...bound.sources.map((source) => `${HISTORY_REFERENCE_PREFIX}${source.id}`),
   ]);
@@ -314,7 +317,7 @@ export function nativeHistoryReadBinding(
   available: ReadonlySet<string>,
   scope: HistoryRetentionScope,
 ): NativeHistoryReadBinding | undefined {
-  if (!projection) return undefined;
+  if (!projection || projection.cappedFullRead?.closed) return undefined;
   const bound = completionContextSources(context);
   const sameScope = () =>
     projection.scope.agentId === scope.agentId &&
@@ -362,8 +365,9 @@ export function nativeHistoryReadBinding(
   };
 }
 
-/** Admit literal queries, bare bound source IDs (hN, the form history labels
- * print) and exact bound source event IDs (history:<message id>, the
+/** Admit literal queries, history:all (no longer offered after a capped full
+ * read, which it then closes), bare bound source IDs (hN, the form history
+ * labels print) and exact bound source event IDs (history:<message id>, the
  * requestSourceEventId historical receipts print) only while the optional
  * source-bound history index is active. Each alias resolves to its canonical
  * history:hN read, and only when that read is offered; an advertised provider
@@ -377,7 +381,11 @@ export function readHistoryContextRequests(
 ): string[] {
   const references = new Set(available);
   const aliases = new Map<string, string>();
-  if (projection && Array.isArray(raw?.contextRequests)) {
+  if (
+    projection &&
+    !projection.cappedFullRead?.closed &&
+    Array.isArray(raw?.contextRequests)
+  ) {
     const bound = completionContextSources(context);
     if (projection.sourceSetId === bound.sourceSetId) {
       for (const { id, event } of bound.sources) {
@@ -390,7 +398,9 @@ export function readHistoryContextRequests(
       for (const name of raw.contextRequests) {
         if (
           typeof name === "string" &&
-          (aliases.has(name) || historySearchRequest(name))
+          (aliases.has(name) ||
+            name === ALL_HISTORY_REFERENCE ||
+            historySearchRequest(name))
         )
           references.add(name);
       }
@@ -415,7 +425,7 @@ export function requestedHistory(
   explicit: readonly string[],
   explicitRead = false,
 ): string[] {
-  if (!projection) return [];
+  if (!projection || projection.cappedFullRead?.closed) return [];
   const bound = completionContextSources(context);
   const selection = parseCompletionContextSelection(raw?.completionContext);
   if (bound.sourceSetId !== projection.sourceSetId)
@@ -856,9 +866,17 @@ export function loadHistoryReferences(
       (emptySearchResults.length === 0 ||
         !!projection.emptySearchResults?.length));
   if (!restoreAll) return { projection: evidence, evidence };
-  // A second full read in one turn restores everything, so the read loop
-  // still ends (it continues only while history references are advertised).
-  if (projection.cappedFullRead) return { projection: undefined, evidence };
+  // After a capped read, another full read (history:all, a reread of a loaded
+  // original or a search that adds nothing) keeps the capped view and ends
+  // history reads for the turn, so the read loop ends without rendering every
+  // original.
+  if (projection.cappedFullRead) {
+    const closed = {
+      ...evidence,
+      cappedFullRead: { ...projection.cappedFullRead, closed: true as const },
+    };
+    return { projection: closed, evidence: closed };
+  }
   // A long room's complete history does not fit one turn (live 2026-11-05:
   // 1,760 originals, about 110k tokens, for one question). Past the budget,
   // load the newest earlier originals that fit and say what remains.
@@ -890,20 +908,18 @@ export function loadHistoryReferences(
   return { projection: capped, evidence: capped };
 }
 
-export const REVIEWED_HISTORY_SELECTION_INSTRUCTIONS = `History selection: use the separate source map to identify original dialogue. Select facts, applicable constraints/corrections, referents and explicitly continued unfinished work; a complete selection retains their exact union, never a summary. Prior selection can miss dependencies.
-Read missing originals through READ_CONTEXT or contextRequests (empty reply/action fields): history:hN for known IDs; history:search:<literal>, history:search-user:<literal> or history:search-assistant:<literal> for case-insensitive substring search. For a specific saved-fact lookup, first read an advertised stored-memory reference, a known history ID or a literal search of the fact's subject. When only the fact's location is unknown, search its subject first. Inspect matched originals and their corrections before requesting broader history. Search subjects as well as current values to find corrections. Speaker filters mean roles, not people. Matches establish occurrences, not earliest versions; zero matches establish literal absence only. Use history:all when targeted reads leave dependencies or interpretation unresolved; in a long conversation it loads only the newest originals that fit a size budget. Before claiming something was never discussed, search its subject; a search scans every original. These are conversation reads, not external app actions; do not reread supplied originals or infer omitted permission.
-Once dependencies are resolved, use relevant_prior_dialogue with complete=true and the sourceSetId required by the response schema. Incomplete selection triggers a full history read. Original speaker attribution, current request, system/provider constraints, receipts and retention checkpoints remain intact. Navigation receipts follow their original request.`;
-
 export function historyReferenceNotice(
   context: ContextObject,
   projection?: HistoryDiscovery,
 ): string {
   if (!projection) return "";
-  return `\nHistory index: history:h1–history:h${collectCompletionContextSources(context).length} in chronological order. For a specific saved-fact lookup, first use an advertised stored-memory reference, a known history:hN, or history:search:<text> for the fact's subject; inspect matched originals and their corrections. Use history:all when targeted reads leave dependencies unresolved; in a long conversation it loads only the newest originals that fit a size budget. Before claiming something was never discussed, search its subject; a search scans every original. Supplied/loaded originals need no reread.${hiddenHistoryNotice(context, projection)}${
-    projection.cappedFullRead
-      ? `\nhistory_full_read_capped: the full read loaded the newest ${projection.cappedFullRead.loaded} of ${projection.cappedFullRead.total} earlier originals. Older dialogue was not read; find it with history:search:<text> or history:hN, and do not treat it as absent.`
-      : ""
-  }`;
+  const capped = projection.cappedFullRead;
+  const hidden = hiddenHistoryNotice(context, projection);
+  const cappedNotice = capped
+    ? `\nhistory_full_read_capped: the full read loaded the newest ${capped.loaded} of ${capped.total} earlier originals. Older dialogue was not read; ${capped.closed ? "history reads are closed for this turn; decide from the shown originals" : "find it with history:search:<text> or history:hN, and do not treat it as absent"}.`
+    : "";
+  if (capped?.closed) return hidden + cappedNotice;
+  return `\nHistory index: history:h1–history:h${collectCompletionContextSources(context).length} in chronological order. For a specific saved-fact lookup, first use an advertised stored-memory reference, a known history:hN, or history:search:<text> for the fact's subject; inspect matched originals and their corrections. ${capped ? "" : "Use history:all when targeted reads leave dependencies unresolved; in a long conversation it loads only the newest originals that fit a size budget. "}Before claiming something was never discussed, search its subject; a search scans every original. Supplied/loaded originals need no reread.${hidden ? `${hidden} Read or search the hidden ones.` : ""}${cappedNotice}`;
 }
 
 /** Originals this turn does not show, so the model does not read the visible
@@ -919,7 +935,7 @@ function hiddenHistoryNotice(
       !projection.loadedSourceIds.has(source.id),
   );
   if (!hidden.length) return "";
-  return `\nhistory_not_shown: ${hidden.length} of ${sources.length} originals, the earliest history:${hidden[0].id}. Do not infer first, earliest, never or elapsed time from the shown originals; read or search the hidden ones.`;
+  return `\nhistory_not_shown: ${hidden.length} of ${sources.length} originals, the earliest history:${hidden[0].id}. Do not infer first, earliest, never or elapsed time from the shown originals.`;
 }
 
 /** Matches print as the history:hN reads READ_CONTEXT accepts. */
@@ -1011,7 +1027,7 @@ export function loadedHistorySegments(
         {
           id: "history-literal-search-results",
           stable: false,
-          content: `history_literal_search_results: ${historySearchReceipt(bound.sourceSetId, receipts)}\nThese are completed reads of this conversation source set, excluding the current request. Every matching complete original is supplied with its source ID and role. Exact earlier sources quoted by assistant matches may also be supplied; only matchedSourceIds are literal hits. An optional speaker field restricts that receipt to user- or assistant-authored sources. A longer query containing a searched literal within the same speaker scope can only match a subset of these supplied originals; another lookup is not needed to establish that literal coverage. Assistant recaps do not establish user authorship or permission. Zero matches establishes only no exact substring occurrence in the scanned speaker scope; it says nothing about other speakers. It does not establish semantic absence; read history:all for paraphrases, synonyms, corrections or unresolved interpretation. Other rooms and stored app records were not searched.`,
+          content: `history_literal_search_results: ${historySearchReceipt(bound.sourceSetId, receipts)}\nThese are completed reads of this conversation source set, excluding the current request. Every matching complete original is supplied with its source ID and role. Exact earlier sources quoted by assistant matches may also be supplied; only matchedSourceIds are literal hits. An optional speaker field restricts that receipt to user- or assistant-authored sources. A longer query containing a searched literal within the same speaker scope can only match a subset of these supplied originals; another lookup is not needed to establish that literal coverage. Assistant recaps do not establish user authorship or permission. Zero matches establishes only no exact substring occurrence in the scanned speaker scope; it says nothing about other speakers. It does not establish semantic absence; ${projection.cappedFullRead?.closed ? "history reads are closed for this turn" : projection.cappedFullRead ? "search other wording or read history:hN for paraphrases, synonyms, corrections or unresolved interpretation" : "read history:all for paraphrases, synonyms, corrections or unresolved interpretation"}. Other rooms and stored app records were not searched.`,
         },
       ]
     : [];

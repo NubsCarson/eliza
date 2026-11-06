@@ -27,7 +27,7 @@ import {
 } from "../../../plugins/plugin-assistant/src/runtime/history-retention.ts";
 import { relevantConversationsProvider } from "../src/providers/relevant-conversations.ts";
 
-it("keeps a recalled retained original that the turn budget hides, and drops a reviewer-deferred one", async () => {
+it("keeps recalled retained originals and an unreviewed one the turn budget hides, and drops a reviewer-deferred one", async () => {
   const directory = await mkdtemp(
     join(tmpdir(), "relevant-conversations-retained-"),
   );
@@ -86,13 +86,17 @@ it("keeps a recalled retained original that the turn budget hides, and drops a r
     }
     const rule = "Orchid report rule: never email Bob without asking me first.";
     const deferred = "Orchid report note: Bob liked the draft.";
-    // The newer spec alone fits one turn's budget; with the rule it does not.
+    const unreviewed = "Orchid report reminder: Bob reads the PDF.";
+    // The rule and the spec together exceed one turn's budget. The newer
+    // garden log alone fills the unreviewed run's budget.
     const owned = [
       rule.padEnd(HISTORY_TURN_CHAR_BUDGET / 2, "."),
       "Project spec: ".padEnd(HISTORY_TURN_CHAR_BUDGET * 0.75, "."),
       // Longer than the deferral note, so the discovery view is the shorter one.
       deferred.padEnd(HISTORY_TURN_CHAR_BUDGET / 40, "."),
-      ...Array.from({ length: 7 }, (_, i) => `Weather log ${i}: sunny.`),
+      unreviewed.padEnd(HISTORY_TURN_CHAR_BUDGET / 40, "."),
+      "Garden log: ".padEnd(HISTORY_TURN_CHAR_BUDGET, "."),
+      ...Array.from({ length: 5 }, (_, i) => `Weather log ${i}: sunny.`),
     ];
     const created: Memory[] = [];
     const start = Date.now() - 60_000;
@@ -113,7 +117,8 @@ it("keeps a recalled retained original that the turn budget hides, and drops a r
         created.push(memory);
       }
     }
-    const [ruleMemory, , specMemory, , deferredMemory] = created;
+    const [ruleMemory, , specMemory, , deferredMemory, , unreviewedMemory] =
+      created;
     runtime.registerProvider(relevantConversationsProvider);
     const message: Memory = {
       id: randomUUID() as UUID,
@@ -128,8 +133,8 @@ it("keeps a recalled retained original that the turn budget hides, and drops a r
     };
     await attestDeliveryAudienceFromCanonicalRoom(runtime, message);
 
-    // The background review retains the rule and the newer spec, and defers
-    // everything else in the source room.
+    // The background review reached the deferred note: it retains the rule and
+    // the newer spec and defers the rest. Later originals are unreviewed.
     const context = historyRetentionContext(
       runtime,
       { ...message, roomId: sourceRoomId },
@@ -148,7 +153,9 @@ it("keeps a recalled retained original that the turn budget hides, and drops a r
       scope,
       null,
       "evidence",
-      collectCompletionContextSources(context).length,
+      collectCompletionContextSources(context).findIndex(
+        (source) => source.event.id === `history:${unreviewedMemory.id}`,
+      ),
     );
     const keep = new Set(
       [ruleMemory, specMemory].map((memory) => `history:${memory.id}`),
@@ -165,11 +172,12 @@ it("keeps a recalled retained original that the turn budget hides, and drops a r
       uncertainSourceIds: [],
       dependencyGroups: [],
     });
-    // The newer retained spec fills that room's turn budget.
+    // Retained originals are always shown; the unreviewed reminder is not.
     const visible = visibleHistoryEventIds(context, scope, checkpoint);
     expect(visible?.has(`history:${specMemory.id}`)).toBe(true);
-    expect(visible?.has(`history:${ruleMemory.id}`)).toBe(false);
+    expect(visible?.has(`history:${ruleMemory.id}`)).toBe(true);
     expect(visible?.has(`history:${deferredMemory.id}`)).toBe(false);
+    expect(visible?.has(`history:${unreviewedMemory.id}`)).toBe(false);
     const progressScope = {
       agentId: runtime.agentId,
       roomId: sourceRoomId,
@@ -193,7 +201,9 @@ it("keeps a recalled retained original that the turn budget hides, and drops a r
     });
     expect(recalled.text).toContain(rule);
     expect(recalled.text).toContain(deferred);
+    expect(recalled.text).toContain(unreviewed);
     expect(recalled.discoveryText).toContain(rule);
+    expect(recalled.discoveryText).toContain(unreviewed);
     expect(recalled.discoveryText).not.toContain(deferred);
     expect(recalled.discoveryText).toContain(
       "Other reviewed conversation originals are deferred, not absent.",

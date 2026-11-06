@@ -15,6 +15,7 @@ import {
   buildAccessContext,
   type CanonicalRecallResult,
   ChannelType,
+  collectCompletionContextSources,
   filterByAccessContext,
   getUserMessageText,
   getValidationKeywordTerms,
@@ -365,13 +366,17 @@ export const relevantConversationsProvider: Provider = {
                 checkpoint,
               );
               if (!visible) return;
-              // visibleHistoryEventIds validated the checkpoint. A retained
-              // original past the turn budget is hidden for size, not deferred.
-              const retained = new Set(
-                (checkpoint as { retainedEventIds: string[] }).retainedEventIds,
-              );
-              const originalIds = new Set(
-                context.events.map((event) => event.id),
+              // visibleHistoryEventIds validated the checkpoint. Only a
+              // reviewed original that is not shown was deferred; an
+              // unreviewed one past the turn budget is hidden for size.
+              const reviewerDeferred = new Set(
+                collectCompletionContextSources(context)
+                  .slice(
+                    0,
+                    (checkpoint as { reviewedCount: number }).reviewedCount,
+                  )
+                  .map((source) => source.event.id)
+                  .filter((id) => !visible.has(id)),
               );
               const byId = new Map(
                 originals.map((original) => [original.id, original]),
@@ -391,12 +396,7 @@ export const relevantConversationsProvider: Provider = {
                     JSON.stringify(memory.metadata)
                 )
                   continue;
-                const eventId = `history:${memory.id}`;
-                if (
-                  originalIds.has(eventId) &&
-                  !visible.has(eventId) &&
-                  !retained.has(eventId)
-                )
+                if (reviewerDeferred.has(`history:${memory.id}`))
                   roomDeferred.push(memory.id);
               }
               for (const id of roomDeferred) deferred.add(id);

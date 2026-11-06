@@ -26,9 +26,12 @@ import {
 } from "./egress-policy.ts";
 import {
   historyReferenceNotice,
+  historyReferences,
   loadHistoryReferences,
+  nativeHistoryReadBinding,
   projectBackgroundHistory,
   projectReviewedHistory,
+  readHistoryContextRequests,
   requestedHistory,
   withBackgroundHistory,
 } from "./history-discovery.ts";
@@ -748,18 +751,102 @@ it("keeps unreviewed originals inline only within the turn budget", () => {
   expect(unreviewedChars).toBeLessThanOrEqual(HISTORY_TURN_CHAR_BUDGET);
 });
 
-it("restores everything on a second full read, so the read loop ends", () => {
-  const { context, history } = fixture("owner", 1500, false);
-  const first = loadHistoryReferences(context, history, ["history:all"]);
-  expect(first.projection?.cappedFullRead).toBeDefined();
-  const second = loadHistoryReferences(context, first.projection, [
+it("stops offering a full read once one was capped", () => {
+  const { context, history, scope } = fixture("owner", 1500, false);
+  const capped = loadHistoryReferences(context, history, [
     "history:all",
-  ]);
-  expect(second.projection).toBeUndefined();
-  expect(second.evidence?.loadedSourceIds).toEqual(
-    first.projection?.loadedSourceIds,
+  ]).projection;
+  expect(capped?.cappedFullRead).toBeDefined();
+  const offered = historyReferences(context, capped);
+  expect(offered.has("history:all")).toBe(false);
+  expect(offered.has("history:h1")).toBe(true);
+  expect(
+    nativeHistoryReadBinding(context, capped, offered, scope)?.all,
+  ).toBeUndefined();
+  expect(historyReferenceNotice(context, capped)).not.toContain(
+    "Use history:all",
   );
 });
+
+it.each(["history:all", "reread", "search"] as const)(
+  "keeps the capped view and ends history reads on a repeated full read: %s",
+  (trigger) => {
+    const { context, history, scope } = fixture("owner", 1500, false);
+    const first = loadHistoryReferences(context, history, ["history:all"]);
+    const capped = first.projection;
+    if (!capped?.cappedFullRead) throw new Error("expected a capped read");
+    const newest = completionContextSources(context)
+      .sources.filter((source) => capped.loadedSourceIds.has(source.id))
+      .at(-1);
+    if (!newest) throw new Error("expected a loaded original");
+    // history:all is no longer offered, but it is still accepted.
+    const raw = {
+      contextRequests: [
+        trigger === "history:all"
+          ? "history:all"
+          : trigger === "reread"
+            ? `history:${newest.id}`
+            : // Only the already loaded original matches.
+              `history:search:${newest.event.segment.content.split(" ")[0]}`,
+      ],
+    };
+    const requested = requestedHistory(
+      context,
+      capped,
+      raw,
+      readHistoryContextRequests(
+        context,
+        capped,
+        raw,
+        historyReferences(context, capped),
+      ),
+    );
+    const second = loadHistoryReferences(context, capped, requested);
+    const none = new Set<string>();
+    expect(second.projection?.cappedFullRead).toEqual({
+      ...capped.cappedFullRead,
+      closed: true,
+    });
+    expect(second.projection?.loadedSourceIds).toEqual(capped.loadedSourceIds);
+    expect(historyReferences(context, second.projection).size).toBe(0);
+    expect(
+      nativeHistoryReadBinding(context, second.projection, none, scope),
+    ).toBeUndefined();
+    expect(
+      requestedHistory(
+        context,
+        second.projection,
+        { completionContext: {} },
+        [],
+      ),
+    ).toEqual([]);
+    expect(() =>
+      readHistoryContextRequests(
+        context,
+        second.projection,
+        { contextRequests: ["history:search:original"] },
+        none,
+      ),
+    ).toThrowError(
+      expect.objectContaining({ code: "CONTEXT_DISCOVERY_INVALID_REQUEST" }),
+    );
+    const closed =
+      "history reads are closed for this turn; decide from the shown originals.";
+    const notice = historyReferenceNotice(context, second.projection);
+    expect(notice.endsWith(closed)).toBe(true);
+    expect(notice).not.toContain("History index");
+    const stage1 = JSON.stringify(
+      renderMessageHandlerModelInput(
+        { character: { name: "Eliza" } },
+        context,
+        [],
+        { directMessage: true, nativeTools: true, history: second.projection },
+      ).messages,
+    );
+    expect(stage1).toContain(closed);
+    expect(stage1).not.toContain("Read missing constraints");
+  },
+);
 
 it("loads at least one original when the newest alone exceeds the budget", () => {
   const { context, history } = fixture("owner", 1500, false);
@@ -885,7 +972,7 @@ it("rejects a review of new sources that keeps more than one turn without deferr
   );
 });
 
-it("renders retained originals within the turn budget, newest first", () => {
+it("shows every retained original even when they exceed the turn budget", () => {
   const { context, scope, prepared } = padded(300, 500);
   const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
   const checkpoint = applyHistoryRetentionReview(prepared, {
@@ -897,25 +984,47 @@ it("renders retained originals within the turn budget, newest first", () => {
     dependencyGroups: [],
   });
   const sources = completionContextSources(context).sources;
-  const floor = sources.slice(-HISTORY_CONTINUITY_SOURCE_COUNT);
   const history = projectReviewedHistory(context, scope, checkpoint);
   // The accepted review reports its over-budget retained set once; views do not.
   expect(warn).toHaveBeenCalledTimes(1);
   warn.mockRestore();
-  const visible = history?.visibleEventIds;
-  for (const source of floor) expect(visible?.has(source.event.id)).toBe(true);
-  const earlier = sources.slice(0, -HISTORY_CONTINUITY_SOURCE_COUNT);
-  const shownChars = earlier
-    .filter((source) => visible?.has(source.event.id))
-    .reduce((sum, source) => sum + source.event.segment.content.length, 0);
-  expect(shownChars).toBeGreaterThan(0);
-  expect(shownChars).toBeLessThanOrEqual(HISTORY_TURN_CHAR_BUDGET);
-  expect(visible?.has(earlier.at(-1)?.event.id ?? "")).toBe(true);
-  expect(visible?.has(sources[1].event.id)).toBe(false);
-  const hidden = sources.filter((source) => !visible?.has(source.event.id));
+  for (const source of sources.slice(1))
+    expect(history?.visibleEventIds.has(source.event.id)).toBe(true);
+  expect(history?.visibleEventIds.has(sources[0].event.id)).toBe(false);
   expect(historyReferenceNotice(context, history)).toContain(
-    `history_not_shown: ${hidden.length} of ${sources.length} originals, the earliest history:${hidden[0].id}.`,
+    "history_not_shown: 1 of 300 originals, the earliest history:h1.",
   );
+});
+
+it("shows every retained original and a bounded unreviewed run when both exceed the budget", () => {
+  const { context, scope } = padded(300, 500);
+  const prepared = prepareHistoryRetention(context, scope, null, "part", 200);
+  const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+  const checkpoint = applyHistoryRetentionReview(prepared, {
+    sourceSetId: prepared.sourceSetId,
+    complete: true,
+    retainSourceIds: prepared.candidates.slice(1).map((s) => s.id),
+    deferSourceIds: ["h1"],
+    uncertainSourceIds: [],
+    dependencyGroups: [],
+  });
+  warn.mockRestore();
+  const sources = completionContextSources(context).sources;
+  const visible = visibleHistoryEventIds(context, scope, checkpoint);
+  for (const source of sources.slice(1, 200))
+    expect(visible?.has(source.event.id)).toBe(true);
+  // The unreviewed originals outside the continuity floor are one newest run
+  // within the budget.
+  const unreviewed = sources
+    .slice(200, -HISTORY_CONTINUITY_SOURCE_COUNT)
+    .map((source) => visible?.has(source.event.id) ?? false);
+  const shown = unreviewed.filter(Boolean).length;
+  expect(shown).toBeGreaterThan(0);
+  expect(unreviewed).toEqual(
+    unreviewed.map((_, i) => i >= unreviewed.length - shown),
+  );
+  expect(shown * 500).toBeLessThanOrEqual(HISTORY_TURN_CHAR_BUDGET);
+  expect(unreviewed.length * 500).toBeGreaterThan(HISTORY_TURN_CHAR_BUDGET);
 });
 
 it("keeps a retained original visible ahead of an over-budget unreviewed backlog", () => {
@@ -945,30 +1054,4 @@ it("keeps a retained original visible ahead of an over-budget unreviewed backlog
       sources.at(-HISTORY_CONTINUITY_SOURCE_COUNT - 1)?.event.id ?? "",
     ),
   ).toBe(true);
-});
-
-it("skips an oversized retained original without hiding older retained ones", () => {
-  const { context, scope } = fixture("owner", 30, false);
-  const sources = completionContextSources(context).sources;
-  const oversized = sources[15];
-  oversized.event.segment.content = oversized.event.segment.content.padEnd(
-    HISTORY_TURN_CHAR_BUDGET + 1,
-    ".",
-  );
-  const prepared = prepareHistoryRetention(context, scope, null, "large", 30);
-  const keep = ["h1", oversized.id];
-  const checkpoint = applyHistoryRetentionReview(prepared, {
-    sourceSetId: prepared.sourceSetId,
-    complete: true,
-    retainSourceIds: keep,
-    deferSourceIds: prepared.candidates
-      .map((s) => s.id)
-      .filter((id) => !keep.includes(id)),
-    uncertainSourceIds: [],
-    dependencyGroups: [],
-  });
-  const visible = visibleHistoryEventIds(context, scope, checkpoint);
-  expect(sources[0].event.segment.content).toContain("Never send mail");
-  expect(visible?.has(sources[0].event.id)).toBe(true);
-  expect(visible?.has(oversized.event.id)).toBe(false);
 });

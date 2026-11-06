@@ -291,8 +291,8 @@ export function applyHistoryRetentionReview(
   );
   // A review of new sources whose candidates (new and re-supplied retained)
   // exceed one turn selected nothing unless it defers something; committing it
-  // would carry all of them into every later review (the render stays within
-  // the turn budget). The resolver carry-forward has no new sources.
+  // would carry all of them into every later review and turn. The resolver
+  // carry-forward has no new sources.
   requireValue(
     prepared.prefix.length === (prepared.previous?.reviewedCount ?? 0) ||
       output.deferSourceIds.length > 0 ||
@@ -326,7 +326,7 @@ export function applyHistoryRetentionReview(
         retained: retained.size,
         retainedChars,
       },
-      "Review retained more originals than one turn carries; only those that fit render inline until a later review defers some",
+      "Review retained more originals than one turn carries; all render inline until a later review defers some",
     );
   const dependencyEventGroups = [
     ...new Map(
@@ -386,31 +386,21 @@ export function visibleHistoryEventIds(
     start,
     Math.max(0, sources.length - HISTORY_CONTINUITY_SOURCE_COUNT),
   );
-  const result = new Set(sources.slice(start).map((s) => s.event.id));
-  // Earlier originals share one turn's budget, newest first (live 2026-11-05:
-  // a 1,100-message backlog put 125k characters before every model call).
-  // Retained ones come first, so a large unreviewed backlog cannot push out a
-  // standing constraint. The rest stay readable through history:hN,
-  // history:search, a full read and the history_not_shown notice.
-  const retained = new Set(cp.retainedEventIds);
-  let earlierChars = 0;
-  /** Shows the original when it fits the budget left. */
-  const admit = (source: Source) => {
-    const chars = earlierChars + source.event.segment.content.length;
-    if (chars > HISTORY_TURN_CHAR_BUDGET) return false;
-    earlierChars = chars;
+  // Every retained original is inline: the review, not the render, decides
+  // what stays. Unreviewed originals stay inline as one newest run within the
+  // turn budget (live 2026-11-05: a 1,100-message backlog put 125k characters
+  // before every model call); older ones stay readable through the history
+  // index until the review reaches them.
+  const result = new Set([
+    ...cp.retainedEventIds,
+    ...sources.slice(start).map((s) => s.event.id),
+  ]);
+  let unreviewedChars = 0;
+  for (const source of sources.slice(cp.reviewedCount, start).reverse()) {
+    unreviewedChars += source.event.segment.content.length;
+    if (unreviewedChars > HISTORY_TURN_CHAR_BUDGET) break;
     result.add(source.event.id);
-    return true;
-  };
-  // A retained original that does not fit is skipped, so one large original
-  // cannot hide older standing constraints. Unreviewed originals stay one
-  // contiguous newest run.
-  for (const source of sources
-    .slice(0, Math.min(start, cp.reviewedCount))
-    .reverse())
-    if (retained.has(source.event.id)) admit(source);
-  for (const source of sources.slice(cp.reviewedCount, start).reverse())
-    if (!admit(source)) break;
+  }
   includeLinkedSources(result, cp.dependencyEventGroups ?? []);
   return result;
 }
