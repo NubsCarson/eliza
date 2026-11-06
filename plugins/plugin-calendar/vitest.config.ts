@@ -157,6 +157,10 @@ export default defineConfig({
         replacement: path.join(coreSrc, "utils", "atomic-json.ts"),
       },
       {
+        find: /^@elizaos\/core\/(task-events|task-widgets)$/,
+        replacement: path.join(coreSrc, "messaging", "$1.ts"),
+      },
+      {
         find: /^@elizaos\/core\/(.+)$/,
         replacement: path.join(coreSrc, "$1"),
       },
