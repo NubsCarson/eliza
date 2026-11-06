@@ -7275,19 +7275,27 @@ export function createCalendarActionRunner(
         const label = baseResolved.label;
         const hasExplicitWindow = baseResolved.explicitWindow;
         if (subaction === "search_events") {
-          // Search only the bound filters the planner named, refusing before
-          // any read when it named none, so an invented query never runs.
+          // Search only the bound filters the planner named. With none bound, a
+          // planner query found word for word in the current request is the
+          // user's own phrase, the rule Stage-1 filter evidence follows. Refuse
+          // anything else before any read, so an invented query never runs.
           // searchQueries already holds normalized keys.
-          const applied = boundQueries.filter((query) => {
-            const key = normalizeCalendarSearchQueryValue(query);
-            return key !== undefined && searchQueries.includes(key);
-          });
+          const requestKey = normalizeText(messageText(message)).replace(
+            /[;:,\s]+/g,
+            " ",
+          );
+          const applied = boundQueries.length
+            ? boundQueries.filter((query) => {
+                const key = normalizeCalendarSearchQueryValue(query);
+                return key !== undefined && searchQueries.includes(key);
+              })
+            : searchQueries.filter((key) => requestKey.includes(key));
           if (!applied.length)
             throw new CalendarServiceError(
               400,
               boundQueries.length
                 ? `No Calendar event was read: the search needs a query that is one of this request's verified filters. Retry with query set to exactly one of ${JSON.stringify(boundQueries)}.`
-                : "No Calendar event was read: this request has no verified search filter. Use CALENDAR_FEED with details covering the asked period (date/endDate, timeMin/timeMax or windowDays); a feed without them reads only today.",
+                : "No Calendar event was read: the search query is not in the user's own words. Search with words exactly as the user wrote them, or use CALENDAR_FEED with details covering the asked period (date/endDate, timeMin/timeMax or windowDays); a feed without them reads only today.",
               "CALENDAR_SEARCH_FILTER_UNBOUND",
             );
           searchQueries = applied;

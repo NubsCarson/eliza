@@ -2889,14 +2889,27 @@ describe("redacted source placeholders (real PGlite)", {
     }
   });
 
-  it("refuses a search with no bound filter before any read and points to a windowed feed", async () => {
+  it("searches the user's own words when nothing was bound", async () => {
+    const seeded = await seedEarlierTodayCoffee();
+    const {
+      results: [result],
+    } = await boundSearchTurn("When is the Drink coffee event?", undefined, [
+      { query: "drink coffee" },
+    ]);
+    expect(result).toMatchObject({
+      success: true,
+      data: { events: [{ id: seeded.id }], queries: ["drink coffee"] },
+    });
+  });
+
+  it("refuses an invented query with no bound filter before any read and points to a windowed feed", async () => {
     await seedEarlierTodayCoffee();
     const feed = vi.spyOn(service, "getCalendarFeed");
     try {
       const {
         results: [refused],
       } = await boundSearchTurn("When is the Drink coffee event?", undefined, [
-        { query: "drink coffee" },
+        { query: "coffee meeting" },
       ]);
       expect(refused).toMatchObject({
         success: false,
@@ -2965,7 +2978,7 @@ describe("redacted source placeholders (real PGlite)", {
       [climateRally],
       { query: "climate rally" },
       "CALENDAR_SEARCH_FILTER_UNBOUND",
-      "this request has no verified search filter",
+      "not in the user's own words",
     ],
     [
       "names the bound filter for a query-less typed search",
