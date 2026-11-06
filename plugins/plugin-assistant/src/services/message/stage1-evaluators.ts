@@ -43,6 +43,7 @@ import {
   replyClaimsCompletedSideEffect,
   replyClaimsEmptyTrackedWorkState,
   replyClaimsInProgressWork,
+  replyIsClaimSafeAcknowledgment,
 } from "./side-effect-claims.ts";
 import {
   inferDirectCurrentRequestCandidateInference,
@@ -706,7 +707,12 @@ export const BUILTIN_RESPONSE_HANDLER_EVALUATORS: readonly ResponseHandlerEvalua
           typeof messageHandler.plan.reply === "string"
             ? messageHandler.plan.reply
             : "";
-        return replyClaimsInProgressWork(reply);
+        // A grammar-valid acknowledgement promises the same work and carries
+        // no result, even when labelled terminal.
+        return (
+          replyClaimsInProgressWork(reply) ||
+          replyIsClaimSafeAcknowledgment(reply)
+        );
       },
       evaluate: ({ messageHandler, runtime }) => {
         if (messageHandler.plan.replyEffectStatus === "pending") {

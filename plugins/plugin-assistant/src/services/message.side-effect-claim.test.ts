@@ -2804,6 +2804,30 @@ describe("core.simple_progress_promise", () => {
     },
   );
 
+  // Wording the shared acknowledgement rule asks Stage 1 to write.
+  it.each(
+    (["none", "non_applied"] as const).flatMap((status) =>
+      [
+        "Let me take a look.",
+        "I’ll search.",
+        "Let me look through your notes.",
+        "Let me open Calendar.",
+      ].map((reply) => [status, reply] as const),
+    ),
+  )(
+    "routes a %s pre-tool acknowledgement as work: %s",
+    async (status, reply) => {
+      const handler = simpleReplyHandler(reply);
+      handler.plan.replyEffectStatus = status;
+      const context = makeContext(handler);
+      expect(await getProgressEvaluator().shouldRun(context)).toBe(true);
+      expect(await getProgressEvaluator().evaluate(context)).toMatchObject({
+        requiresTool: true,
+        clearReply: true,
+      });
+    },
+  );
+
   it("still routes explicitly pending work with a conversational acknowledgement", async () => {
     const handler = simpleReplyHandler("Got it.");
     handler.plan.replyEffectStatus = "pending";

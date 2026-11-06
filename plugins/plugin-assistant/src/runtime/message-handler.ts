@@ -21,7 +21,10 @@ import {
   stripJsonStructuralJunkReply,
 } from "@elizaos/core";
 import { looksLikeMediaGenerationRequest } from "../services/message/direct-action-heuristics";
-import { replyClaimsInProgressWork } from "../services/message/side-effect-claims";
+import {
+  replyClaimsInProgressWork,
+  replyIsClaimSafeAcknowledgment,
+} from "../services/message/side-effect-claims";
 import {
   normalizeReplyEffectStatus,
   normalizeTopics,
@@ -486,7 +489,12 @@ export function routeMessageHandlerOutput(
       };
     }
     // Judge the whole model-authored reply; protected source quotations are data.
-    if (replyClaimsInProgressWork(assertedReply)) {
+    // A pre-tool acknowledgement carries no result by its grammar, so it is
+    // never the whole turn either.
+    if (
+      replyClaimsInProgressWork(assertedReply) ||
+      replyIsClaimSafeAcknowledgment(assertedReply)
+    ) {
       return {
         type: "planning_needed",
         output,
