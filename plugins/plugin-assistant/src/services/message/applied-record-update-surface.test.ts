@@ -122,7 +122,8 @@ const records = {
   family: "RECORDS",
   operations: ["create", "update", "delete"],
   call: "create",
-  intent: "add a record to call the dentist tomorrow at 10am",
+  // Add/write/save wording already offers update and patch beside the create.
+  intent: "create a record to call the dentist tomorrow at 10am",
 };
 
 it("offers the update of the record a create applied, after the create", async () => {

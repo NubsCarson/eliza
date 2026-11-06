@@ -12,12 +12,7 @@ import {
 } from "./history-discovery.ts";
 
 function fixture() {
-  const scope = {
-    agentId: "agent",
-    roomId: "room",
-    entityId: "owner",
-    roles: ["OWNER"],
-  };
+  const scope = { agentId: "agent", roomId: "room" };
   const base = {
     receiptId: "receipt",
     operation: "record.create",
@@ -156,7 +151,8 @@ it("full history restoration returns the original settled receipt unchanged", ()
   expect(projected.context.events).toEqual(f.context.events);
 });
 
-it("a stale account-bound checkpoint cannot remove historical effects", () => {
+// The review binds agent and room only; one review serves every speaker.
+it("a checkpoint bound to another room cannot remove historical effects", () => {
   const f = fixture(),
     full = withBackgroundHistory(f.context, f.discovery);
   const raw = full.metadata?.backgroundHistory as Record<string, unknown>;
@@ -166,7 +162,7 @@ it("a stale account-bound checkpoint cannot remove historical effects", () => {
       ...full.metadata,
       backgroundHistory: {
         ...raw,
-        scope: { ...f.scope, entityId: "another-owner" },
+        scope: { ...f.scope, roomId: "another-room" },
       },
     },
   };

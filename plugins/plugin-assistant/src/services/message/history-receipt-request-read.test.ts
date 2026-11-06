@@ -31,7 +31,6 @@ import {
   HISTORY_RETENTION_EVALUATOR,
   historyRetentionEvaluator,
 } from "../history-retention.ts";
-import { resolveStage1SenderRole } from "./addressing.ts";
 import { createV5MessageContextObject } from "./context-assembly.ts";
 import {
   projectReviewedHistory,
@@ -247,12 +246,8 @@ async function fixture(responses: unknown[]) {
     message,
     state: state(),
   });
-  const reviewScope = {
-    agentId,
-    roomId,
-    entityId: userId,
-    roles: [await resolveStage1SenderRole(runtime, message)],
-  };
+  // The room-wide review and journal (evidenceScope "room") have no speaker.
+  const reviewScope = { agentId, roomId };
   const prepared = prepareHistoryRetention(
     context,
     reviewScope,
@@ -274,7 +269,6 @@ async function fixture(responses: unknown[]) {
     scope: {
       agentId,
       roomId,
-      entityId: userId,
       evaluatorName: HISTORY_RETENTION_EVALUATOR,
       version: 1,
     },
