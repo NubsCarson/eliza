@@ -1,4 +1,5 @@
 import { parseClientTurnObservation } from "@elizaos/contracts/client-turn-observation";
+import { getStreamingContext } from "@elizaos/core";
 import {
   type CalendarFields,
   type CalendarWindow,
@@ -18,6 +19,7 @@ import {
   STATED_CLOCK_MENTION_SOURCE,
   WEEKDAY_NAME_PATTERN,
 } from "../internal/request-time.js";
+import { calendarSearchFiltersAreBound } from "../search-filter-evidence.js";
 import {
   calendarCreateAuthorityProperties,
   calendarCreateUserSources,
@@ -5360,9 +5362,15 @@ export function createCalendarActionRunner(
         normalizedDetails,
         sourceSelection,
       );
-      // Connected provider source IDs retain the canonical strict merge below.
+      const nativeGrantId = nativeCalendarFailure
+        ? connectorGrantIdDetail(details)
+        : undefined;
+      // The native preparation ports own local Calendar writes. An explicit
+      // connected grant must reach its own source checks and never fall into
+      // the phone-only interpretation path.
       if (
         nativeCalendarFailure &&
+        !nativeGrantId &&
         normalizeCalendarSubaction(params.subaction) === "create_event" &&
         hostDeps.requestLocalCreate
       ) {
@@ -5371,6 +5379,7 @@ export function createCalendarActionRunner(
       }
       if (
         nativeCalendarFailure &&
+        !nativeGrantId &&
         normalizeCalendarSubaction(params.subaction) === "update_event" &&
         hostDeps.requestLocalUpdate
       ) {
@@ -5388,9 +5397,6 @@ export function createCalendarActionRunner(
           if (named) return named;
         }
       }
-      const nativeGrantId = nativeCalendarFailure
-        ? connectorGrantIdDetail(details)
-        : undefined;
       const localAgendaCandidate =
         Boolean(hostDeps.requestLocalAgenda) &&
         (normalizeCalendarSubaction(params.subaction) === "feed" ||
@@ -7256,6 +7262,22 @@ export function createCalendarActionRunner(
         const request = baseResolved.request;
         const label = baseResolved.label;
         const hasExplicitWindow = baseResolved.explicitWindow;
+        if (
+          subaction === "search_events" &&
+          !calendarSearchFiltersAreBound(
+            getStreamingContext()?.actionConstraints,
+            message,
+            String(runtime.agentId),
+            searchQueries,
+            normalizeCalendarSearchQueryValue,
+          )
+        ) {
+          throw new CalendarServiceError(
+            400,
+            "Calendar search filters are not bound to this request's verified current or same-room referent evidence. No Calendar event read occurred. Use the requested unfiltered feed or a source-bound content lookup; do not invent a query.",
+            "CALENDAR_SEARCH_FILTER_UNBOUND",
+          );
+        }
         const feed = await service.getCalendarFeed(INTERNAL_URL, {
           includeHiddenCalendars:
             detailBoolean(details, "includeHiddenCalendars") ??
@@ -7513,7 +7535,19 @@ export function createCalendarActionRunner(
             operation: "calendar.feed.read",
             discriminator: label,
           }),
-          data: toActionData(feed),
+          data: toActionData({
+            ...feed,
+            requestWindow: {
+              kind: "calendar.request-window.v1",
+              sourceMessageId: message.id,
+              roomId: message.roomId,
+              actorId: message.entityId,
+              requestedAt: Date.parse(calendarMessageObservedAt(message)),
+              timeZone: planningTimeZone,
+              timeMin: request.timeMin,
+              timeMax: request.timeMax,
+            },
+          }),
         });
       } catch (error) {
         // error-policy:J1 A local-time rejection needs the user's choice.
@@ -7605,6 +7639,7 @@ export function createCalendarActionRunner(
           // swallowed "mode must be one of ..." surfaced only as
           // CALENDAR_SERVICE_400).
           const coachingFailure =
+            error.code === "CALENDAR_SEARCH_FILTER_UNBOUND" ||
             error.code === "CALENDAR_TARGET_SELECTOR_INVALID" ||
             error.code === "CALENDAR_ATTENDEE_ARGUMENT_INVALID" ||
             error.code === "CALENDAR_TRIP_LOCATION_REQUIRED" ||

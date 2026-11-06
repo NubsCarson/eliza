@@ -170,7 +170,10 @@ import {
   withActionResultsForPrompt,
   withContextRoutingValues,
 } from "./response-state.ts";
-import { replyClaimsInProgressWork } from "./side-effect-claims.ts";
+import {
+  replyClaimsInProgressWork,
+  replyIsClaimSafeAcknowledgment,
+} from "./side-effect-claims.ts";
 import {
   getSourceReplyRendering,
   sourceReplyAssertionText,
@@ -1080,11 +1083,16 @@ export async function runV5MessageRuntimeStage1(
       earlyReplyText.length > 0 &&
       (onResponseHandlerEarlyReply || args.onPlanningAcknowledgment)
     ) {
-      // A pending draft is not a read result. Only whole-reply progress can
-      // precede tools; answer-like text (including progress plus an answer)
-      // waits for the normal grounded final path.
+      // A pending draft is not a read result. The transient acknowledgement
+      // keeps the model's forward-looking wording; the durable early reply
+      // stays whole-reply progress. Answer-like text (including progress plus
+      // an answer) waits for the normal grounded final path.
       const visibleProgress = stageOnePendingReply(earlyReplyText);
-      earlyReplyText = replyClaimsInProgressWork(visibleProgress)
+      earlyReplyText = (
+        args.onPlanningAcknowledgment
+          ? replyIsClaimSafeAcknowledgment
+          : replyClaimsInProgressWork
+      )(visibleProgress)
         ? visibleProgress
         : "";
     }
@@ -1147,13 +1155,22 @@ export async function runV5MessageRuntimeStage1(
           // refresh RECENT_MESSAGES only when an early reply actually
           // changed history. An empty refresh set means maximum reuse;
           // planner-only context-gated providers still run because they
-          // are not cached yet.
+          // are not cached yet. With discovery on, the planner and evaluator
+          // see only discoveryText for providers Stage 1 did not load, and
+          // restoreProviderContext composes their complete text again.
           await args.runtime.composeState(
             args.message,
             plannerProviderNames,
             true,
             false,
             earlyReplySent ? ["RECENT_MESSAGES"] : [],
+            {
+              deferredReferenceProviders: providerDiscoveryEnabled
+                ? plannerProviderNames.filter(
+                    (name) => !loadedContextProviders.includes(name),
+                  )
+                : [],
+            },
           )
         : args.state;
     const selectedContextRoutingState =

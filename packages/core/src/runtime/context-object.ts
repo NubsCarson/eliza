@@ -93,6 +93,8 @@ export interface ContextProviderEvent extends ContextEventBase {
 	 * rejected the complete input at its context limit).
 	 */
 	overflowText?: string;
+	/** Complete body requires fresh composition; never a fully loaded source. */
+	referenceBodyDeferred?: true;
 	values?: Record<string, JsonValue | undefined>;
 	data?: Record<string, unknown>;
 	/**
