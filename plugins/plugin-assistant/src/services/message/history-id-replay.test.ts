@@ -482,7 +482,7 @@ describe("history ID grammar", () => {
     expect(
       nativeHistoryReadBinding(context, history, all, {
         ...scope,
-        roles: ["WRONG_ROLE"],
+        roomId: "00000000-0000-4000-8000-000000000099",
       }),
     ).toBeUndefined();
     expect(

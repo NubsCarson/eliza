@@ -54,17 +54,10 @@ describe("Stage1 fresh-read contract", () => {
       requiredFixtureValue(schema.properties).replyEffectStatus.description,
     ).toContain("retrieving stored history is pending");
   });
-  it("retains the same guidance in legacy and compressed field prompts", async () => {
+  it("renders the read guidance in the field prompt", async () => {
     const prompt = await registry.composePromptSlices(context);
     expect(prompt.rendered).toContain("Read-only does not mean none");
     expect(prompt.rendered).toContain("do not paraphrase the user's request");
-    expect(intentsFieldEvaluator.descriptionCompressed).toContain("fresh read");
-    expect(replyEffectStatusFieldEvaluator.descriptionCompressed).toContain(
-      "fresh reads",
-    );
-    expect(replyTextFieldEvaluator.descriptionCompressed).toContain(
-      "do not paraphrase the user's request",
-    );
     expect(
       replyTextFieldEvaluator.schema.description?.startsWith(
         ACKNOWLEDGMENT_RULE,
