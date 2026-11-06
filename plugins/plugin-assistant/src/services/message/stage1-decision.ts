@@ -558,8 +558,6 @@ export async function generateStage1Decision(
         : nativeHistoryReadBinding(context, history, discovery.available, {
             agentId: args.runtime.agentId,
             roomId: args.message.roomId,
-            entityId: args.message.entityId,
-            roles: [senderRole],
           });
       nativeReadContract = {
         providers: new Set(
@@ -629,10 +627,7 @@ export async function generateStage1Decision(
         evidence &&
         (evidence.sourceSetId !== sourceSetId ||
           evidence.scope.agentId !== nativeTurnIdentity.agentId ||
-          evidence.scope.roomId !== nativeTurnIdentity.roomId ||
-          evidence.scope.entityId !== nativeTurnIdentity.entityId ||
-          evidence.scope.roles.length !== 1 ||
-          evidence.scope.roles[0] !== senderRole)
+          evidence.scope.roomId !== nativeTurnIdentity.roomId)
       ) {
         throw new TurnAbortedError("Context read authorization changed");
       }

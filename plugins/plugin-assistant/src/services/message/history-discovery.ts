@@ -318,10 +318,7 @@ export function nativeHistoryReadBinding(
   const bound = completionContextSources(context);
   const sameScope = () =>
     projection.scope.agentId === scope.agentId &&
-    projection.scope.roomId === scope.roomId &&
-    projection.scope.entityId === scope.entityId &&
-    projection.scope.roles.length === scope.roles.length &&
-    projection.scope.roles.every((role, index) => role === scope.roles[index]);
+    projection.scope.roomId === scope.roomId;
   if (projection.sourceSetId !== bound.sourceSetId || !sameScope())
     return undefined;
   const sources = new Map<number, string>();
