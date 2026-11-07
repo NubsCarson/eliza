@@ -24,7 +24,9 @@ import {
  * is bypassed and access is decided solely by whether the caller satisfies the
  * policy's minimum role. Used to whitelist actions whose upstream `contextGate`
  * is narrower than a particular deployment needs. A key that names an umbrella
- * also gates its promoted virtuals, the stricter role winning.
+ * also gates its promoted virtuals, the stricter role winning. A minimum role
+ * can never refuse an OWNER caller (or the agent itself); a host that must keep
+ * an action away from every caller uses `ELIZA_ACTION_ALLOWLIST` instead.
  *
  * The policy is evaluated in exactly one place — the shared `actionGateFailure`
  * / `canActionRun` gate in `runtime/action-gate.ts` — which every

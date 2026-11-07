@@ -134,10 +134,10 @@ async function sharedHold(fallback?: string) {
     const scheduler = () =>
       new TaskService(runtime, {
         now: () => now,
-        setInterval: () => {
+        setTimeout: () => {
           throw new Error("Manual ticks only");
         },
-        clearInterval: () => undefined,
+        clearTimeout: () => undefined,
       });
     now = start + 1000;
     await expect(scheduler().runDueTasks()).rejects.toThrow();

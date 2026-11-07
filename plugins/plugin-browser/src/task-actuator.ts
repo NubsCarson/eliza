@@ -6,6 +6,7 @@ import {
   TASK_ACTION_NOT_DISPATCHED,
   type TaskActionProposal,
   type TaskObservation,
+  type TaskOutcome,
   type TaskOwner,
 } from "@elizaos/core/protocol";
 import {
@@ -208,7 +209,10 @@ export class NativeTaskActuator {
        */
       target: Pick<NativeSocketBrowserTarget, "bindTask" | "execute"> &
         Partial<
-          Pick<NativeSocketBrowserTarget, "guideTask" | "hasCapability">
+          Pick<
+            NativeSocketBrowserTarget,
+            "guideTask" | "hasCapability" | "settled"
+          >
         > & {
           advertised?: ReadonlySet<string>;
         };
@@ -239,10 +243,7 @@ export class NativeTaskActuator {
         task: InteractiveTask,
         proposal: TaskActionProposal,
         snapshot: TaskBrowserSnapshot,
-      ) => Promise<
-        | { status: "succeeded" | "failed"; evidenceRef: string }
-        | { status: "unknown"; evidenceRef?: string }
-      >;
+      ) => Promise<TaskOutcome>;
       now?: () => number;
       /** Product display name for the browser overlay; host configuration. */
       assistantName?: string;
@@ -677,7 +678,11 @@ export class NativeTaskActuator {
 
   /**
    * May run after task revocation. It only removes this owner's cached
-   * overlay, or with `pausedCursor` pauses it (see that option).
+   * overlay, or with `pausedCursor` pauses it (see that option). It resolves
+   * only once no cancelled browser command can still reach the page, so a
+   * Pause never answers before its fence did. The overlay is removed or
+   * paused first, so an unconfirmed fence never leaves guidance showing on a
+   * stopped task.
    */
   async quiesce({
     owner,
@@ -688,9 +693,13 @@ export class NativeTaskActuator {
     taskId: string;
     reason?: TaskCleanupReason;
   }): Promise<void> {
-    if (this.options.pausedCursor && this.pausedByPerson(taskId, reason))
-      return this.pauseGuidance({ owner, taskId });
-    return this.hide(owner, taskId);
+    try {
+      if (this.options.pausedCursor && this.pausedByPerson(taskId, reason))
+        await this.pauseGuidance({ owner, taskId });
+      else await this.hide(owner, taskId);
+    } finally {
+      await this.options.target.settled?.();
+    }
   }
 
   private pausedByPerson(taskId: string, reason?: TaskCleanupReason) {
@@ -736,10 +745,7 @@ export class NativeTaskActuator {
       signal: AbortSignal;
       isCurrent: () => boolean;
     },
-  ): Promise<
-    | { status: "succeeded" | "failed"; evidenceRef: string }
-    | { status: "unknown"; evidenceRef?: string }
-  > {
+  ): Promise<TaskOutcome> {
     const task = this.options.getTask(proposal.taskId);
     const operation = task.operations.find(
       (op) => op.proposal.id === proposal.id,
@@ -788,10 +794,7 @@ export class NativeTaskActuator {
       signal: AbortSignal;
       isCurrent: () => boolean;
     },
-  ): Promise<
-    | { status: "succeeded" | "failed"; evidenceRef: string }
-    | { status: "unknown"; evidenceRef?: string }
-  > {
+  ): Promise<TaskOutcome> {
     let prepared: Awaited<ReturnType<NativeTaskActuator["prepareDispatch"]>>;
     try {
       prepared = await this.prepareDispatch(proposal, context);
@@ -1057,7 +1060,9 @@ export class NativeTaskActuator {
           taskContext: binding.context,
           subaction,
           targetRef: proposal.targetRef,
-          selector: proposal.expectedSelector,
+          // The selector the browser will check. Under "omit" none is sent,
+          // and a commit is never sent without its reviewed control checked.
+          selector: expectedSelector,
           now: this.now(),
         }) ||
         // The page the person said yes on: for an extended task this is the

@@ -102,6 +102,21 @@ trusted list. Other values return 400 before any provider request. Omitting
 language never changes the default or another capture. Hosts without the list
 continue using their default and reject explicit language selections.
 
+Subscription grant codes are off by default. A billing host that sets
+`hostPolicy.subscriptionCodes: true` gets `POST /cloud/account/subscription/redeem`
+(`{code}` in, `{replayed, grant: {planKey, startsAt, endsAt, paidPlanTakesPrecedence}}`
+out) and its `projectAccountAccess(user, snapshot, {grant})` receives the
+account's grant from the billing snapshot (`subscriptionGrantFromSnapshot`:
+`active`, `none` or `unknown`). The route uses the saved sign-in, refuses during
+a pending disconnect, derives the idempotency key from the code, replays a lost
+answer once with the same key and reports a grant only to the same sign-in. A
+refusal is `{error, code}`: `invalid` 400, `signed-out` 401, `account` 403,
+`already-redeemed`, `paid-plan-active` or `ended` 409, `rate-limited` 429 (with
+`retryAfter` seconds when Cloud gave one) and `unavailable` 503. `error` is the
+host message `subscriptionCode<Code>` (for example `subscriptionCodePaidPlanActive`).
+The parsers are in `native-host/subscription-grant.mjs`, which has no
+dependencies; `@elizaos/cloud-sdk/subscription-entitlement` re-exports them.
+
 
 Use `@elizaos/cloud-sdk/testing` for deterministic setup-session mocks. The older
 setup-session mock exports remain compatible; the client root does not load them.
@@ -193,14 +208,21 @@ Call the returned route handler's `closeSpeechStreams()` when shutting down a
 host. Streams are private in-memory sessions, not persistent playback jobs:
 request replay protection lasts at most ten minutes and ends on host restart.
 Never automatically restart an uncertain synthesis under a new request identity.
-Two active streams and 32 retained identities bound host resources; capacity
-rejection is explicit. Clients must stop playback on cancellation/account change
+Two active streams and 256 retained identities bound host resources; a finished
+stream whose audio the client has not received still counts as active. A finished
+stream keeps its undelivered audio for 30 s after it finished or was last pulled,
+then only its `done` frame. Capacity rejection is explicit. Clients must stop playback on cancellation/account change
 and discard unfinished media; this transport alone does not implement playback.
 
 `@elizaos/cloud-sdk/native-speech-stream` is the browser-safe counterpart to the
 native session routes. Inject the host's authenticated JSON transport into
 `createNativeSpeechStream`, call `open`/`pull`, and retain the same instance when
-explicitly retrying a lost transport reply. Its request identity and cursor do not
+explicitly retrying a lost transport reply. Each pull request sends `batch: true`
+and gets the frames the host has ready after the cursor (`{cursor, frames}`),
+up to about 512 KiB of base64 audio per reply; `pull` then returns them one at a
+time. A provider failure still delivers the frames read before it. A pull without `batch` keeps the old
+single-frame reply (`{cursor, frame}`). Pulling cursor N tells the host the
+client has every frame before N. Its request identity and cursor do not
 change on transport failure; malformed protocol data stops the session. Concurrent
 pulls share one delivery. A ten-minute client deadline prevents an expired host
 identity from accidentally starting a new synthesis. Pass an account/playback

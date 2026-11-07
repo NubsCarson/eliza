@@ -216,7 +216,9 @@ export {
 	actionGateNeedsCallerRoles,
 	actionGateRejection,
 	actionRoleAllowed,
+	assertActionAllowlistMatchesActions,
 	canActionRun,
+	readActionAllowlist,
 	resolveActionCallerRoles,
 	resolveActionExecutionGateFailure,
 	resolveActionGateFailure,
@@ -462,6 +464,8 @@ export { PiiScrubService } from "./services/pii-scrub.ts";
 export {
 	TaskService,
 	type TaskServiceClock,
+	type TaskServiceIntervalClock,
+	type TaskServiceTimeoutClock,
 	type TaskServiceTimerHandle,
 } from "./services/task";
 export {
@@ -592,7 +596,6 @@ export {
 	isSyntheticConversationArtifactMemory,
 	isSyntheticConversationArtifactText,
 } from "./utils/synthetic-conversation-artifact";
-export { extractFirstSentence, hasFirstSentence } from "./utils/text-splitting";
 export { timeZoneOffsetAt } from "./utils/time-zone.ts";
 export {
 	isTtsDebugEnabled,
