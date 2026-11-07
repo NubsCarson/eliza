@@ -57,7 +57,9 @@ const DIRECT_REPLY_PRECEDING_FIELDS: Readonly<
   // Source selection for a direct answer; it never routes to actions.
   completionContext: () => true,
   requiresTool: (value) => value !== true,
-  replyEffectStatus: (value) => value === "none" || value === "non_applied",
+  // non_applied is where models label a claimed change they never made
+  // ("saved: ..."), so that reply waits for the post-Stage-1 checks.
+  replyEffectStatus: (value) => value === "none",
 };
 
 /** Fields every streamable attempt must have decided: without them there is no routing decision. */

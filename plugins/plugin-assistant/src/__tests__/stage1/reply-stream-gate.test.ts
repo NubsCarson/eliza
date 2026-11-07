@@ -194,6 +194,10 @@ describe("Stage 1 reply stream gate", () => {
     if (precedingKeys.includes("replyEffectStatus")) {
       const { replyEffectStatus: _status, ...withoutStatus } = direct;
       expect(gate?.(withoutStatus)).toBe(false);
+      // A non_applied reply may claim a change nothing made; it waits whole.
+      expect(gate?.({ ...direct, replyEffectStatus: "non_applied" })).toBe(
+        false,
+      );
     }
     expect(gate?.({ ...direct, contextRequests: ["history:all"] })).toBe(false);
     // The gate waits for contextRequests only when the sent schema asks for it.
