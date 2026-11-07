@@ -6193,10 +6193,12 @@ async function streamConversationMessage(
                 connectionDescriptor,
               );
               const receiptId = crypto.randomUUID() as UUID;
+              // An unconfirmed Stage-1 draft is never a delivered reply.
+              const interruptedText = streamedTextIsDraft ? "" : streamedText;
               const persisted = await persistInterruptedAssistantReceipt(
                 runtime,
                 conv.roomId,
-                streamedText,
+                interruptedText,
                 channelType,
                 messageToStore.id,
                 receiptId,
@@ -6205,7 +6207,7 @@ async function streamConversationMessage(
               );
               conv.updatedAt = new Date().toISOString();
               const interruptedOutcome: ChatMessageIdOutcome = {
-                text: streamedText,
+                text: interruptedText,
                 agentName: state.agentName,
                 ...(persisted.id ? { messageId: persisted.id } : {}),
                 userMessageId: messageToStore.id,
