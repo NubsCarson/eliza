@@ -118,7 +118,7 @@ navigation declarations (VIEWS_SHOW with no navigation, or navigation-only with
 multiple/unknown views). It never converts forbidden navigation into permission,
 infers an action from wording, or adds an unbounded retry. Normal plugin admission
 and navigation receipts remain authoritative after the review.
-A terminal none/non_applied RESPOND decision whose active same-call request
+A none/non_applied/applied RESPOND decision with no named intent whose active same-call request
 classification declares an explicit change gets one separate review. It reads
 declarations, never reply wording, and grants no permission; a reaffirmed
 hand-back stays a direct reply.

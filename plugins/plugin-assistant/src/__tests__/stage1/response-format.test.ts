@@ -592,6 +592,44 @@ describe("Stage 1 response format", () => {
         expect(result.result.responseContent?.text).not.toContain("noted:");
     });
 
+    it("reviews an applied claim that names no work before planning", async () => {
+      const { runtime, message } = ownerRuntime([
+        stage1Response({
+          contexts: [],
+          replyText: "note saved: buy batteries for the tv remote",
+          extra: {
+            replyEffectStatus: "applied",
+            notesRequestEffect: createNote,
+          },
+        }),
+        stage1Response({
+          contexts: ["general"],
+          intents: ["Create a note: buy batteries for the tv remote"],
+          extra: {
+            replyEffectStatus: "pending",
+            notesRequestEffect: createNote,
+          },
+        }),
+        {
+          text: "",
+          toolCalls: [
+            {
+              id: "planned-reply",
+              name: "REPLY",
+              arguments: { text: "I can't save notes here yet." },
+            },
+          ],
+        },
+      ]);
+
+      const result = await runStage1({ runtime, message });
+
+      expect(reviewOf(runtime, 1)).toContain("replyEffectStatus=applied");
+      expect(result.kind).toBe("planned_reply");
+      if (result.kind === "planned_reply")
+        expect(result.result.responseContent?.text).not.toContain("note saved");
+    });
+
     it.each(["noted.", "got it, noted.", "i'll remember that"])(
       "reviews %s the same way",
       async (reply) => {

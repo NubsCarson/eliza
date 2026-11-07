@@ -80,7 +80,7 @@ describe("getStage1RequestedChange", () => {
 describe("getStage1RequestedChangeReview", () => {
   const change = { field: "notesRequestEffect", operations: ["create"] };
 
-  it.each(["none", "non_applied"])(
+  it.each(["none", "non_applied", "applied"])(
     "reviews a terminal %s reply once a change is classified",
     (status) => {
       const review = getStage1RequestedChangeReview(
@@ -116,7 +116,6 @@ describe("getStage1RequestedChangeReview", () => {
   it.each([
     ["no classified change", {}, undefined],
     ["pending work", { replyEffectStatus: "pending" }, change],
-    ["an applied claim", { replyEffectStatus: "applied" }, change],
     ["a tool requirement", { requiresTool: true }, change],
     ["pending intents", { intents: ["Create the note"] }, change],
     ["a context read", { contextRequests: ["FACTS"] }, change],

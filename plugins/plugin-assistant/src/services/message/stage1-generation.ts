@@ -238,11 +238,13 @@ export function getStage1RequestedChange(
 }
 
 /**
- * A RESPOND decision that ends the turn (none/non_applied, no pending intent,
- * tool requirement or read) while its own classification names an explicit
- * change. Stage 1 executes nothing, so that is valid only as a hand-back:
- * missing details, a required confirmation, or a decline. One review; it reads
- * declarations, never reply wording, and grants no permission.
+ * A RESPOND decision with no pending intent, tool requirement or read
+ * (none/non_applied, or an applied claim) while its own classification names
+ * an explicit change. Stage 1 executes nothing, so that is valid only as a
+ * hand-back: missing details, a required confirmation, or a decline. An
+ * applied claim without a named intent would reach the planner with nothing to
+ * plan. One review; it reads declarations, never reply wording, and grants no
+ * permission.
  */
 export function getStage1RequestedChangeReview(
   parsed: Record<string, unknown> | null,
@@ -263,7 +265,8 @@ export function getStage1RequestedChangeReview(
   if (
     !replied ||
     (parsed.replyEffectStatus !== "none" &&
-      parsed.replyEffectStatus !== "non_applied") ||
+      parsed.replyEffectStatus !== "non_applied" &&
+      parsed.replyEffectStatus !== "applied") ||
     parsed.requiresTool === true ||
     (Array.isArray(parsed.contextRequests) &&
       parsed.contextRequests.length > 0) ||
