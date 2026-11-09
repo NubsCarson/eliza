@@ -1,7 +1,7 @@
 /**
  * Covers userPersonalityProvider.get against the in-memory FakeRuntime and a
  * real PersonalityStore: rendering of user and global slots, suppression for
- * agent self-messages and default (`always`) reply gates, and backward-
+ * agent self-messages and routing-only (`always`) reply gates, and backward-
  * compatible display of legacy free-text preference memories. Deterministic —
  * no live model.
  */
@@ -131,7 +131,7 @@ describe("userPersonalityProvider", () => {
       message,
       emptyState,
     );
-    // reply_gate=always is the default — don't pollute the prompt
+    // always only changes routing; it adds no prompt guidance
     expect(result.text).not.toContain("reply_gate: always");
   });
 

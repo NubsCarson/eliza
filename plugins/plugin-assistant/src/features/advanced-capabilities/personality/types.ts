@@ -41,6 +41,10 @@ export type PersonalityScope = "user" | "global";
 export type VerbosityLevel = "terse" | "normal" | "verbose";
 export type ToneLevel = "warm" | "neutral" | "direct" | "cold";
 export type FormalityLevel = "casual" | "professional" | "formal";
+/**
+ * Unset (null) is the default. "always" is an explicit opt-out that treats
+ * every turn as addressed to the agent, even turns aimed at someone else.
+ */
 export type ReplyGateMode =
   | "always"
   | "addressed_or_ambient"

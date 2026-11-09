@@ -18,7 +18,7 @@ import type { PersonalitySlot, ReplyGateMode } from "./types.ts";
  * Resolution order (most specific wins):
  *   1. user slot reply_gate (if set)
  *   2. global slot reply_gate (if set)
- *   3. "always" (no gate)
+ *   3. unset (null): no gate
  */
 export type ReplyGateDecision =
   | {

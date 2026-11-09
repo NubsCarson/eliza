@@ -38,6 +38,7 @@ import {
   stringToUuid,
   userReferenceLogView,
 } from "@elizaos/core";
+import { resolveEffectiveReplyGate } from "../reply-gate.ts";
 import {
   getPersonalityStore,
   type PersonalityStore,
@@ -49,6 +50,7 @@ import {
   type PersonalityScope,
   type PersonalitySlot,
   REPLY_GATE_VALUES,
+  type ReplyGateMode,
   SCOPE_VALUES,
   TONE_VALUES,
   TRAIT_VALUES,
@@ -240,6 +242,13 @@ function clarifyScopeResult(op: PersonalityOp): ActionResult {
   };
 }
 
+const REPLY_GATE_SUMMARY: Record<ReplyGateMode, string> = {
+  never_until_lift: "staying silent until told otherwise",
+  on_mention: "replying only when mentioned",
+  addressed_or_ambient: "replying when addressed or to undirected chat",
+  always: "replying to every message, even ones aimed at someone else",
+};
+
 /** Render a slot as a human sentence fragment (#17923: user-facing text stays
  * human; the raw slot rides in `data.slot` for planner/log consumers). */
 function summarizeSlot(slot: PersonalitySlot): string {
@@ -249,14 +258,9 @@ function summarizeSlot(slot: PersonalitySlot): string {
     slot.formality ? `formality ${slot.formality}` : null,
   ].filter((part): part is string => part !== null);
   const traitPart = traits.length > 0 ? traits.join(", ") : "no traits pinned";
-  const gate =
-    slot.reply_gate === "never_until_lift"
-      ? "staying silent until told otherwise"
-      : slot.reply_gate === "on_mention"
-        ? "replying only when mentioned"
-        : slot.reply_gate === "addressed_or_ambient"
-          ? "replying when addressed or to undirected chat"
-          : "replying normally";
+  const gate = slot.reply_gate
+    ? REPLY_GATE_SUMMARY[slot.reply_gate]
+    : "default reply behavior";
   const count = slot.custom_directives.length;
   const directives =
     count === 0
@@ -326,7 +330,7 @@ export const personalityAction: Action = {
     },
     {
       name: "mode",
-      description: `set_reply_gate: gate mode. One of ${REPLY_GATE_VALUES.join(", ")}. 'never_until_lift' is the canonical "shut up" mode.`,
+      description: `set_reply_gate: gate mode. One of ${REPLY_GATE_VALUES.join(", ")}. 'never_until_lift' is the canonical "shut up" mode. 'always' replies to every message, even ones aimed at someone else; to undo a gate use lift_reply_gate.`,
       required: false,
       schema: { type: "string", enum: [...REPLY_GATE_VALUES] },
     },
@@ -741,7 +745,7 @@ async function runSetReplyGate(
   const mode = args.params.mode;
   if (!mode || !(REPLY_GATE_VALUES as readonly string[]).includes(mode)) {
     const text =
-      "Should I always reply, reply only when mentioned, or stay silent until told otherwise?";
+      "Should I reply only when mentioned, stay silent until told otherwise, or go back to my default behavior?";
     await args.callback?.({ text, thought: "Missing mode" });
     return paramError("set_reply_gate", text);
   }
@@ -779,8 +783,8 @@ async function runSetReplyGate(
   } else {
     text =
       args.scope === "user"
-        ? "Reply gate cleared — I'll respond normally to you."
-        : "Reply gate cleared globally.";
+        ? "Got it — I'll reply to every message from you, even ones aimed at someone else."
+        : "Got it — I'll reply to every message, even ones aimed at someone else (global).";
   }
   await args.callback?.({
     text,
@@ -806,7 +810,8 @@ async function runLiftReplyGate(
     userId: args.userId,
     agentId: args.agentId,
     actorId: args.actorId,
-    mode: "always",
+    // Unset default, not "always" (see ReplyGateMode).
+    mode: null,
   });
   await recordAuditMemory(
     args.runtime,
@@ -816,10 +821,18 @@ async function runLiftReplyGate(
     before,
     after,
   );
+  // The gate now in effect for the requester: a personal lift falls through
+  // to any global gate.
+  const effective = resolveEffectiveReplyGate(
+    args.store.getSlot(args.userId, args.agentId),
+    args.store.getSlot(GLOBAL_PERSONALITY_SCOPE, args.agentId),
+  );
   const text =
-    args.scope === "user"
-      ? "Reply gate lifted — back to normal."
-      : "Global reply gate lifted.";
+    args.scope === "global"
+      ? "Global reply gate lifted."
+      : effective.scope === "global"
+        ? "Cleared your personal reply gate, but the global gate still applies — only the owner can lift it."
+        : "Reply gate lifted — back to normal.";
   await args.callback?.({ text, actions: ["PERSONALITY"] });
   return {
     text,
@@ -827,7 +840,12 @@ async function runLiftReplyGate(
     userFacingText: text,
     verifiedUserFacing: true,
     turnComplete: true,
-    values: { scope: args.scope, mode: "always" },
+    values: {
+      scope: args.scope,
+      mode: null,
+      effectiveMode: effective.mode,
+      effectiveScope: effective.scope,
+    },
     data: { action: "PERSONALITY", op: "lift_reply_gate", after },
   };
 }

@@ -10,7 +10,9 @@ import type { PersonalityProfile } from "../types.ts";
  * of these via the PERSONALITY action to replace the active global slot.
  *
  * `default` is intentionally all-nulls so loading it restores the agent's
- * character.json baseline behavior (no global overrides).
+ * character.json baseline behavior (no global overrides). None of them sets
+ * `reply_gate`, so loading one resets any explicit global reply gate to the
+ * unset default (see ReplyGateMode).
  */
 export const defaultProfiles: PersonalityProfile[] = [
   {
@@ -30,7 +32,7 @@ export const defaultProfiles: PersonalityProfile[] = [
     verbosity: "terse",
     tone: "direct",
     formality: "professional",
-    reply_gate: "always",
+    reply_gate: null,
     custom_directives: [
       "Skip preamble. Lead with the answer.",
       "No emojis. No hedging.",
@@ -43,7 +45,7 @@ export const defaultProfiles: PersonalityProfile[] = [
     verbosity: "normal",
     tone: "direct",
     formality: "casual",
-    reply_gate: "always",
+    reply_gate: null,
     custom_directives: [
       "State problems plainly.",
       "Do not soften or hedge.",
@@ -57,7 +59,7 @@ export const defaultProfiles: PersonalityProfile[] = [
     verbosity: "terse",
     tone: "warm",
     formality: "professional",
-    reply_gate: "always",
+    reply_gate: null,
     custom_directives: [
       "Acknowledge feelings briefly.",
       "Offer to help without pressure.",
@@ -70,7 +72,7 @@ export const defaultProfiles: PersonalityProfile[] = [
     verbosity: "terse",
     tone: "neutral",
     formality: "casual",
-    reply_gate: "always",
+    reply_gate: null,
     custom_directives: ["One or two sentences max per reply."],
   },
 ];

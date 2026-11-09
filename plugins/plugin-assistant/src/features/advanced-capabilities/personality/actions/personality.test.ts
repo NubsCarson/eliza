@@ -13,6 +13,8 @@ import {
   makeFakeRuntime,
   makeMessage,
 } from "../__tests__/test-helpers.ts";
+import { defaultProfiles } from "../profiles/index.ts";
+import { PersonalityStore } from "../services/personality-store.ts";
 import * as personalityModule from "./personality.ts";
 
 const { personalityAction } = personalityModule;
@@ -135,7 +137,11 @@ describe("personalityAction parameter boundaries", () => {
     ["set_trait", { scope: "user", value: "warm" }, "trait"],
     ["set_trait", { scope: "user", trait: "tone", value: "" }, "set it"],
     ["clear_trait", { scope: "user", trait: "speed" }, "trait"],
-    ["set_reply_gate", { scope: "user", mode: "sometimes" }, "always reply"],
+    [
+      "set_reply_gate",
+      { scope: "user", mode: "sometimes" },
+      "or go back to my default behavior?",
+    ],
     ["add_directive", { scope: "user", directive: "   " }, "directive text"],
   ] as const)(
     "rejects invalid parameters for %s",
@@ -186,7 +192,7 @@ describe("personalityAction parameter boundaries", () => {
     ["never_until_lift", "stay silent"],
     ["on_mention", "only reply"],
     ["addressed_or_ambient", "undirected"],
-    ["always", "respond normally"],
+    ["always", "even ones aimed at someone else"],
   ] as const)("renders the user acknowledgement for %s", async (mode, text) => {
     const fake = makeFakeRuntime();
     await initStore(fake);
@@ -228,5 +234,128 @@ describe("personalityAction parameter boundaries", () => {
 
     expect(result.text).toContain("replying only when mentioned");
     expect(result.text).toContain("2 custom directives");
+  });
+});
+
+describe("personalityAction reply gate defaults", () => {
+  test.each([
+    ["user", "never_until_lift"],
+    ["user", "on_mention"],
+    ["global", "never_until_lift"],
+    ["global", "always"],
+  ] as const)(
+    "lift_reply_gate (%s) clears %s to the unset default, durably",
+    async (scope, mode) => {
+      const fake = makeFakeRuntime({ owner: TEST_SENDER });
+      await initStore(fake);
+      const target = scope === "global" ? "global" : TEST_SENDER;
+      await run(fake, { action: "set_reply_gate", scope, mode });
+
+      const { result } = await run(fake, { action: "lift_reply_gate", scope });
+
+      expect(result.success).toBe(true);
+      const slot = fake.store.getSlot(target);
+      expect(slot.reply_gate).toBeNull();
+      expect(slot.trait_sources).not.toHaveProperty("reply_gate");
+      const reloaded = await PersonalityStore.start(fake.runtime);
+      expect(reloaded.getSlot(target).reply_gate).toBeNull();
+    },
+  );
+
+  test("a personal lift reports a global gate that still applies", async () => {
+    const fake = makeFakeRuntime({ owner: TEST_SENDER });
+    await initStore(fake);
+    await run(fake, {
+      action: "set_reply_gate",
+      scope: "global",
+      mode: "on_mention",
+    });
+    await run(fake, {
+      action: "set_reply_gate",
+      scope: "user",
+      mode: "never_until_lift",
+    });
+
+    const { result } = await run(fake, {
+      action: "lift_reply_gate",
+      scope: "user",
+    });
+
+    expect(fake.store.getSlot(TEST_SENDER).reply_gate).toBeNull();
+    expect(result.text).toContain("the global gate still applies");
+    expect(result.values).toMatchObject({
+      effectiveMode: "on_mention",
+      effectiveScope: "global",
+    });
+  });
+
+  test("lift_reply_gate clears only the named scope, durably", async () => {
+    const fake = makeFakeRuntime({ owner: TEST_SENDER });
+    await initStore(fake);
+    await run(fake, {
+      action: "set_reply_gate",
+      scope: "user",
+      mode: "never_until_lift",
+    });
+    await run(fake, {
+      action: "set_reply_gate",
+      scope: "global",
+      mode: "on_mention",
+    });
+    const gates = async () =>
+      [fake.store, await PersonalityStore.start(fake.runtime)].map((store) => [
+        store.getSlot(TEST_SENDER).reply_gate,
+        store.getSlot("global").reply_gate,
+      ]);
+
+    await run(fake, { action: "lift_reply_gate", scope: "global" });
+    expect(await gates()).toEqual([
+      ["never_until_lift", null],
+      ["never_until_lift", null],
+    ]);
+
+    await run(fake, { action: "lift_reply_gate", scope: "user" });
+    expect(await gates()).toEqual([
+      [null, null],
+      [null, null],
+    ]);
+  });
+
+  test.each(defaultProfiles.map((profile) => profile.name))(
+    "load_profile %s resets an explicit global reply gate to the default",
+    async (name) => {
+      const fake = makeFakeRuntime({ owner: TEST_SENDER });
+      await initStore(fake);
+      await run(fake, {
+        action: "set_reply_gate",
+        scope: "global",
+        mode: "on_mention",
+      });
+
+      const { result } = await run(fake, { action: "load_profile", name });
+
+      expect(result.success).toBe(true);
+      const slot = fake.store.getSlot("global");
+      expect(slot.reply_gate).toBeNull();
+      expect(slot.trait_sources).not.toHaveProperty("reply_gate");
+    },
+  );
+
+  test("show_state describes the unset default and an explicit always", async () => {
+    const fake = makeFakeRuntime();
+    await initStore(fake);
+
+    const unset = await run(fake, { action: "show_state", scope: "user" });
+    await run(fake, {
+      action: "set_reply_gate",
+      scope: "user",
+      mode: "always",
+    });
+    const always = await run(fake, { action: "show_state", scope: "user" });
+
+    expect(unset.result.text).toContain("default reply behavior");
+    expect(always.result.text).toContain(
+      "replying to every message, even ones aimed at someone else",
+    );
   });
 });
