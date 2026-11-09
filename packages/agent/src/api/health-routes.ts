@@ -19,13 +19,13 @@ import type http from "node:http";
 import { CLIENT_TURN_OBSERVATION_SUPPORT } from "@elizaos/contracts/client-turn-observation";
 import {
   type AgentRuntime,
-  createSecretsRedactor,
   getSwarmCoordinatorService,
   ModelType,
   parseCanonicalInteger,
   toWellFormedUnicode,
   truncateWellFormed,
 } from "@elizaos/core";
+import { redactWithSecrets } from "@elizaos/core/security/redact";
 import type { ElizaConfig } from "@elizaos/host/protocol";
 import { hasTextGenerationHandler } from "@elizaos/plugin-assistant";
 import { isCloudProvisionedContainer } from "@elizaos/plugin-elizacloud/cloud-config/cloud-provisioning";
@@ -143,7 +143,8 @@ function createRuntimeSecretRedactor(
         held[`${label}.${key}`] = value;
     }
   }
-  const redactHeld = createSecretsRedactor(held, false);
+  const redactHeld = (text: string) =>
+    redactWithSecrets(text, { secrets: held, applyPatterns: false });
   return (text) => runtime.redactSecrets(redactHeld(text));
 }
 /**

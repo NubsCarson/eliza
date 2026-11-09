@@ -20,7 +20,7 @@ import type {
 import {
   buildReadSlice,
   buildReadView,
-  sha256Text,
+  sha256Hex,
   stripHtmlRawTextElements,
   toWellFormedUnicode,
 } from "@elizaos/core";
@@ -322,7 +322,7 @@ function pagedBodyResult(body: FetchedBody, offset: number): ActionResult {
       range: { unit: "fragment", start, end, total },
       completeness: hasMore ? "partial-recoverable" : "complete",
       revision: body.revision,
-      sliceSha256: sha256Text(page),
+      sliceSha256: sha256Hex(page),
       sourceSha256: body.revision,
     }),
   });
@@ -688,7 +688,7 @@ export function createWebFetchAction(
           value: wellFormed,
           url,
           extract,
-          revision: sha256Text(wellFormed),
+          revision: sha256Hex(wellFormed),
           metadata: {
             final_url: response.url,
             status: response.status,
