@@ -10,6 +10,7 @@ import { and, eq, inArray, ne, or, sql } from "drizzle-orm";
 import { dbWrite, writeTransaction } from "../../db/helpers";
 import { decideAppBillingDeletionScope } from "../../db/repositories/app-billing-deletion-dispositions";
 import { readAppBillingDeletionObligations } from "../../db/repositories/app-billing-deletion-inventory";
+import { hasUnconfirmedAppCleanup } from "../../db/repositories/app-deletion-cleanup";
 import { subscriptionAuthorityRepository } from "../../db/repositories/subscription-authority";
 import {
   agentBackupGcOutbox,
@@ -41,6 +42,7 @@ import { billingSubscriptionCommands } from "../../db/schemas/subscription-billi
 import { userVoices } from "../../db/schemas/user-voices";
 import type { RuntimeR2Bucket, RuntimeR2ObjectMetadata } from "../storage/r2-runtime-binding";
 import { getStripe } from "../stripe";
+import { countUnconfirmedAccountEvmSweeps } from "./account-deletion-crypto-sweeps";
 import type {
   AccountDeletionProviderAdapter,
   AccountDeletionProviderAdapters,
@@ -734,13 +736,21 @@ export function createAccountDeletionProviderAdapters(
           .from(apps)
           .where(eq(apps.organization_id, context.organizationId))
           .limit(1);
-        return row ? { state: "needs_execution" } : complete(context, "github_repositories");
+        return row || (await hasUnconfirmedAppCleanup(context.organizationId))
+          ? { state: "needs_execution" }
+          : complete(context, "github_repositories");
       },
       async execute(context) {
         const rows = await dbWrite
           .select({ id: apps.id })
           .from(apps)
           .where(eq(apps.organization_id, context.organizationId));
+        if (rows.length === 0 && (await hasUnconfirmedAppCleanup(context.organizationId))) {
+          throw new ElizaError("Original app artifact cleanup is pending", {
+            code: "ACCOUNT_DELETION_APP_CLEANUP_PENDING",
+            severity: "ephemeral",
+          });
+        }
         for (const row of rows) {
           const deleted = await deleteAppWithCleanup(row.id, {
             continueOnError: false,
@@ -856,6 +866,8 @@ export function createAccountDeletionProviderAdapters(
     },
     other_grants: {
       async inspect(context) {
+        if (await countUnconfirmedAccountEvmSweeps(context.userId, context.organizationId))
+          return { state: "action_required", errorCode: "ACCOUNT_DELETION_EVM_SWEEP_UNCONFIRMED" };
         const count = await countLocalRestrictiveRows(context);
         return count === 0 ? complete(context, "other_grants") : { state: "needs_execution" };
       },

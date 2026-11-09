@@ -267,7 +267,7 @@ export function canActionRun(
 	action: GateableAction,
 	ctx: ActionGateContext,
 ): boolean {
-	return actionGateFailure(action, ctx) === undefined;
+	return actionGateRejection(action, ctx) === undefined;
 }
 
 /**
@@ -279,17 +279,14 @@ export async function resolveActionCallerRoles(
 	runtime: IAgentRuntime,
 	message: Memory,
 ): Promise<RoleGateRole[]> {
-	if (
-		typeof message.entityId === "string" &&
-		message.entityId === runtime.agentId
-	) {
+	if (message.entityId === runtime.agentId) {
 		return ["OWNER"];
 	}
 
 	try {
 		const result = await checkSenderRole(runtime, message);
 		if (result?.role) {
-			return [result.role as RoleGateRole];
+			return [result.role];
 		}
 	} catch (error) {
 		// error-policy:J2 A role-store failure cannot be converted into a role
@@ -391,12 +388,6 @@ export async function resolveActionExecutionGateFailure(
 }
 
 /**
- * Gate that keeps `private` actions off any non-autonomous turn — exposing and
- * executing them only when the triggering message is one of the autonomy
- * service's own self-prompts.
- */
-
-/**
  * "Private" actions (see {@link Action.private}) may only run inside the
  * agent's own autonomous loop, never in direct response to a user request.
  *
@@ -407,23 +398,9 @@ export async function resolveActionExecutionGateFailure(
  * withheld.
  *
  * The marker is trustworthy here because inbound messages are stripped of a
- * forged `isAutonomous` upstream: `hardenIncomingUserMessage`
- * removes it from every
- * message whose source is not the autonomy service, so a connector forwarding
- * client-supplied metadata cannot use it to unlock private actions.
- */
-function isAutonomousTurn(message: Memory | undefined): boolean {
-	const metadata = message?.content?.metadata;
-	if (typeof metadata !== "object" || metadata === null) {
-		return false;
-	}
-	return (metadata as { isAutonomous?: unknown }).isAutonomous === true;
-}
-
-/**
- * Returns true when `action` is allowed to be exposed/executed on the current
- * turn given its private-mode flag. Private actions are allowed only on
- * autonomous turns; non-private actions are always allowed.
+ * forged `isAutonomous` upstream: `hardenIncomingUserMessage` removes it from
+ * every message whose source is not the autonomy service, so a connector
+ * forwarding client-supplied metadata cannot use it to unlock private actions.
  */
 function privateActionAllowedOnTurn(
 	action: Pick<Action, "private">,
@@ -432,5 +409,10 @@ function privateActionAllowedOnTurn(
 	if (!action.private) {
 		return true;
 	}
-	return isAutonomousTurn(message);
+	const metadata = message?.content?.metadata;
+	return (
+		typeof metadata === "object" &&
+		metadata !== null &&
+		(metadata as { isAutonomous?: unknown }).isAutonomous === true
+	);
 }

@@ -55,19 +55,10 @@ function historyMessageTimestamp(
 	const date = new Date(at);
 	if (!Number.isFinite(date.getTime())) return undefined;
 	const wallClock = (timeZone: string) => {
-		const parts = Object.fromEntries(
-			new Intl.DateTimeFormat("en-CA", {
-				timeZone,
-				year: "numeric",
-				month: "2-digit",
-				day: "2-digit",
-				hour: "2-digit",
-				minute: "2-digit",
-				hourCycle: "h23",
-			})
-				.formatToParts(date)
-				.map((part) => [part.type, part.value]),
-		);
+		const parts: Partial<Record<Intl.DateTimeFormatPartTypes, string>> = {};
+		for (const part of displayZoneFormatter(timeZone).formatToParts(date)) {
+			parts[part.type] = part.value;
+		}
 		return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`;
 	};
 	// The context states its display zone once, so stamps carry no offset;
@@ -84,13 +75,33 @@ function historyMessageTimestamp(
 	return `${wallClock("UTC")}Z`;
 }
 
+/** Constructing Intl.DateTimeFormat is costly; only valid zones are cached, and
+ * the set of valid IANA zones is finite. */
+const displayZoneFormatters = new Map<string, Intl.DateTimeFormat>();
+function displayZoneFormatter(zone: string): Intl.DateTimeFormat {
+	let formatter = displayZoneFormatters.get(zone);
+	if (!formatter) {
+		formatter = new Intl.DateTimeFormat("en-CA", {
+			timeZone: zone,
+			year: "numeric",
+			month: "2-digit",
+			day: "2-digit",
+			hour: "2-digit",
+			minute: "2-digit",
+			hourCycle: "h23",
+		});
+		displayZoneFormatters.set(zone, formatter);
+	}
+	return formatter;
+}
+
 /** Render readable block framing while keeping machine labels in segment metadata. */
 export function segmentBlock(segment: ContextObjectPromptSegment): string {
 	const timestamp = historyMessageTimestamp(segment);
 	const content = timestamp
 		? `[${timestamp}] ${segment.content}`
 		: segment.content;
-	const label = (segment as PromptSegment & { label?: unknown }).label;
+	const label = segment.label;
 	if (
 		label === "system" ||
 		(typeof label === "string" &&
@@ -103,28 +114,19 @@ export function segmentBlock(segment: ContextObjectPromptSegment): string {
 }
 
 /**
- * Drop segments with empty content. Used by `normalizePromptSegments` and as a
- * post-step in renderers that build segment lists incrementally.
- */
-export function compactPromptSegments(
-	segments: PromptSegment[],
-): PromptSegment[] {
-	return segments.filter((segment) => segment.content.length > 0);
-}
-
-/**
  * Prefix all but the first segment with `\n\n` without changing its content.
  * Exact empty values are dropped because they carry no model-visible bytes.
  */
 export function normalizePromptSegments(
 	segments: PromptSegment[],
 ): PromptSegment[] {
-	return compactPromptSegments(
-		segments.map((segment, index) => ({
-			...segment,
-			content: `${index === 0 ? "" : "\n\n"}${segment.content}`,
-		})),
-	);
+	const normalized: PromptSegment[] = [];
+	for (let index = 0; index < segments.length; index++) {
+		const segment = segments[index];
+		const content = `${index === 0 ? "" : "\n\n"}${segment.content}`;
+		if (content.length > 0) normalized.push({ ...segment, content });
+	}
+	return normalized;
 }
 
 /**
@@ -160,23 +162,18 @@ export function buildStageChatMessages(args: {
 	dynamicBlocks: string[];
 	stepMessages: ChatMessage[];
 }): ChatMessage[] {
-	const stableContext = args.contextSegments
-		.filter((segment) => segment.stable)
-		.map(segmentBlock)
-		.filter(Boolean);
-	const dynamicContext = args.contextSegments
-		.filter((segment) => !segment.stable)
-		.map(segmentBlock)
-		.filter(Boolean);
-	const systemContent = [
-		...stableContext,
-		`${args.stageLabel}:\n${args.instructions}`,
-	]
-		.filter(Boolean)
-		.join("\n\n");
-	const userContent = [...dynamicContext, ...args.dynamicBlocks]
-		.filter((block) => block.length > 0)
-		.join("\n\n");
+	const systemBlocks: string[] = [];
+	const userBlocks: string[] = [];
+	for (const segment of args.contextSegments) {
+		const block = segmentBlock(segment);
+		if (block) (segment.stable ? systemBlocks : userBlocks).push(block);
+	}
+	systemBlocks.push(`${args.stageLabel}:\n${args.instructions}`);
+	for (const block of args.dynamicBlocks) {
+		if (block.length > 0) userBlocks.push(block);
+	}
+	const systemContent = systemBlocks.join("\n\n");
+	const userContent = userBlocks.join("\n\n");
 	return [
 		{ role: "system", content: systemContent },
 		{ role: "user", content: userContent },
@@ -198,6 +195,19 @@ const DIALOGUE_CONTENT_FIELDS = new Set([
 	"metadata",
 	"attachments",
 	"chatIdempotency",
+]);
+const CHAT_IDEMPOTENCY_STRING_FIELDS = new Set([
+	"scope",
+	"clientMessageId",
+	"fingerprint",
+]);
+const INJECTION_RISK_NUMBER_FIELDS = new Set([
+	"hiddenCharCount",
+	"nonAsciiCount",
+	"letterSplitHits",
+	"wordReversalHits",
+	"structuralInjectionHits",
+	"score",
 ]);
 const DIALOGUE_METADATA_FIELDS = new Set([
 	"selectedValue",
@@ -230,8 +240,7 @@ function isChatIdempotencyMarker(value: unknown): boolean {
 		fields.every(([key, item]) =>
 			key === "version"
 				? item === 1
-				: ["scope", "clientMessageId", "fingerprint"].includes(key) &&
-					typeof item === "string",
+				: CHAT_IDEMPOTENCY_STRING_FIELDS.has(key) && typeof item === "string",
 		)
 	);
 }
@@ -258,14 +267,7 @@ function isDialogueMetadataValue(key: string, value: unknown): boolean {
 			}
 			if (field === "socialEngineeringClasses") return isStringArray(item);
 			return (
-				[
-					"hiddenCharCount",
-					"nonAsciiCount",
-					"letterSplitHits",
-					"wordReversalHits",
-					"structuralInjectionHits",
-					"score",
-				].includes(field) &&
+				INJECTION_RISK_NUMBER_FIELDS.has(field) &&
 				typeof item === "number" &&
 				Number.isFinite(item)
 			);
@@ -352,12 +354,6 @@ function renderEvidenceValue(value: unknown): string {
 	return value === undefined ? "undefined" : JSON.stringify(value);
 }
 
-function renderProviderContent(event: ContextProviderEvent): string {
-	// Provider identity stays in segment metadata rather than prompt framing.
-	const text = event.text;
-	return text === undefined ? "" : text;
-}
-
 function toChatRole(role: string | undefined): ChatMessageRole {
 	if (
 		role === "system" ||
@@ -385,28 +381,6 @@ function appendPromptSegment(
 		role: toChatRole(role),
 		content: segment.content,
 	});
-}
-
-function appendSyntheticSegment(
-	rendered: RenderedContextObject,
-	args: {
-		id: string;
-		label: string;
-		content: string;
-		stable: boolean;
-		role?: string;
-	},
-): void {
-	appendPromptSegment(
-		rendered,
-		{
-			id: args.id,
-			label: args.label,
-			content: args.content,
-			stable: args.stable,
-		},
-		args.role,
-	);
 }
 
 function isMessageEvent(event: ContextEvent): event is ContextMessageEvent {
@@ -511,7 +485,8 @@ function renderEvent(
 	}
 
 	if (isProviderEvent(event)) {
-		const content = renderProviderContent(event);
+		// Provider identity stays in segment metadata rather than prompt framing.
+		const content = event.text ?? "";
 		if (!content.trim()) {
 			return;
 		}
@@ -519,11 +494,7 @@ function renderEvent(
 			id: event.id,
 			label: `provider:${event.name}`,
 			content,
-			// Honor the provider's declared cache stability (threaded through by
-			// appendStateProviderEvents). A stable provider's content belongs in
-			// the cached system message; leaving this hardcoded false forced
-			// every provider into the uncached user message in
-			// buildStageChatMessages (planner/evaluator stages).
+			// A stable provider's content belongs in the cached system message.
 			stable: event.cacheStable === true,
 		});
 		return;
@@ -571,7 +542,7 @@ function renderEvent(
 		return;
 	}
 
-	appendSyntheticSegment(rendered, {
+	appendPromptSegment(rendered, {
 		id: event.id,
 		label: `event:${event.type}`,
 		content: `${event.type}: ${renderRuntimeEventContent(event)}`,
@@ -622,7 +593,7 @@ export function renderContextObject(
 	// evaluator system prefix byte-stable across turns for provider prompt
 	// caches (live 2026-09-13: 6.6K of 19K system chars shared before).
 	if (context.trajectoryPrefix?.messageHandlerThought) {
-		appendSyntheticSegment(rendered, {
+		appendPromptSegment(rendered, {
 			id: "message-handler-thought",
 			label: "system",
 			content: `message_handler_thought: ${context.trajectoryPrefix.messageHandlerThought}`,
@@ -630,7 +601,7 @@ export function renderContextObject(
 		});
 	}
 	if (context.trajectoryPrefix?.selectedContexts?.length) {
-		appendSyntheticSegment(rendered, {
+		appendPromptSegment(rendered, {
 			id: "selected-contexts",
 			label: "system",
 			content: `selected_contexts: ${context.trajectoryPrefix.selectedContexts.join(", ")}`,
@@ -646,7 +617,7 @@ export function renderContextObject(
 					: `- ${definition.id}`;
 			},
 		);
-		appendSyntheticSegment(rendered, {
+		appendPromptSegment(rendered, {
 			id: "context-definitions",
 			label: "system",
 			content: `contexts:\n${lines.join("\n")}`,
@@ -663,18 +634,20 @@ export function renderContextObject(
 		renderPrefixTool(rendered, tool);
 	}
 
+	const displayTimeZone =
+		typeof context.metadata?.displayTimeZone === "string"
+			? context.metadata.displayTimeZone
+			: undefined;
 	// After a provider rejected the complete input at its context limit, a
 	// provider that declares a lossless retrieval form renders that form.
 	const overflow = context.metadata?.providerOverflow === true;
-	for (const event of context.events ?? []) {
+	for (const event of context.events) {
 		renderEvent(
 			rendered,
 			overflow && isProviderEvent(event) && event.overflowText
 				? { ...event, text: event.overflowText }
 				: event,
-			typeof context.metadata?.displayTimeZone === "string"
-				? context.metadata.displayTimeZone
-				: undefined,
+			displayTimeZone,
 		);
 	}
 

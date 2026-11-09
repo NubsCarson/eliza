@@ -27,6 +27,8 @@
  * the two projections agree about what constitutes a marker.
  */
 
+import { isObjectRecord } from "../utils/type-guards.ts";
+
 /** Matches `[CONFIG:<pluginId>]` — keep in lockstep with the dashboard's CONFIG_RE. */
 const DASHBOARD_CONFIG_MARKER_RE = /\[CONFIG:([@\w][\w@./:-]*)\]/g;
 
@@ -43,10 +45,6 @@ const CHECKLIST_STATUS_GLYPHS: Record<string, string> = {
 	pending: "[ ]",
 };
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function parseWidgetRecord(body: string): Record<string, unknown> | null {
 	let parsed: unknown;
 	try {
@@ -56,7 +54,7 @@ function parseWidgetRecord(body: string): Record<string, unknown> | null {
 		// block degrades to its body text instead of a fake-valid widget.
 		return null;
 	}
-	return isRecord(parsed) ? parsed : null;
+	return isObjectRecord(parsed) ? parsed : null;
 }
 
 /**
@@ -69,7 +67,7 @@ function checklistBodyToPlainText(body: string): string | null {
 	if (!parsed || !Array.isArray(parsed.items)) return null;
 	const lines: string[] = [];
 	for (const raw of parsed.items) {
-		if (!isRecord(raw) || typeof raw.content !== "string") continue;
+		if (!isObjectRecord(raw) || typeof raw.content !== "string") continue;
 		const content = raw.content.trim();
 		if (!content) continue;
 		const glyph =
@@ -96,7 +94,7 @@ function workflowBodyToPlainText(body: string): string | null {
 	if (!parsed || !Array.isArray(parsed.steps)) return null;
 	const lines: string[] = [];
 	for (const raw of parsed.steps) {
-		if (!isRecord(raw) || typeof raw.label !== "string") continue;
+		if (!isObjectRecord(raw) || typeof raw.label !== "string") continue;
 		const label = raw.label.trim();
 		if (!label) continue;
 		const status =
