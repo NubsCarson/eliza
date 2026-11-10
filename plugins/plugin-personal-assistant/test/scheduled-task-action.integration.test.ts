@@ -20,6 +20,7 @@ import {
   attestDeliveryAudienceFromCanonicalRoom,
   ChannelType,
   executePlannedToolCall,
+  normalizeEffectReceipts,
   validateToolArgs,
 } from "@elizaos/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -169,6 +170,39 @@ describe("SCHEDULED_TASK action", () => {
       completed?.data as { task?: ScheduledTask } | undefined
     )?.task;
     expect(completedTask?.state.status).toBe("completed");
+  });
+
+  it("keeps repeated reads and failures in one turn as separate receipts", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-10T04:10:00.000Z"));
+    runtimeResult = await createLifeOpsTestRuntime();
+    const { runtime } = runtimeResult;
+    const message = ownerMessage(runtime.agentId, "what's scheduled today?");
+    const run = async (parameters: Record<string, unknown>) => {
+      vi.setSystemTime(new Date(Date.now() + 1_000));
+      const result = await scheduledTaskAction.handler?.(
+        runtime,
+        message,
+        undefined,
+        { parameters },
+        undefined,
+        [],
+      );
+      return receipt(result);
+    };
+    // Live 2026-11-10: the planner listed twice in one turn and the turn
+    // failed with "Effect receipt ID was reused for a different outcome."
+    const reads = [
+      await run({ subaction: "list", dueWindow: "today", ownerVisible: true }),
+      await run({ subaction: "list", dueWindow: "today" }),
+    ];
+    const failures = [
+      await run({ subaction: "get", taskId: "missing-task" }),
+      await run({ subaction: "get", taskId: "missing-task" }),
+    ];
+    expect(reads.map((r) => r.outcome)).toEqual(["noop", "noop"]);
+    expect(failures.map((r) => r.outcome)).toEqual(["failed", "failed"]);
+    expect(normalizeEffectReceipts([...reads, ...failures])).toHaveLength(4);
   });
 
   it("reads an offset-free once time in the message's time zone, not the host's", async () => {

@@ -389,11 +389,7 @@ function scheduledFailureReceipt(args: {
 }) {
   const observedAt = args.observedAt ?? new Date().toISOString();
   return lifeOpsFailedEffect({
-    receiptId: scheduledReceiptId(
-      args.message,
-      args.operation,
-      args.resourceId,
-    ),
+    receiptId: `${scheduledReceiptId(args.message, args.operation, args.resourceId)}:${observedAt}`,
     operation: args.operation,
     resource: { kind: "lifeops.scheduled_task", id: args.resourceId },
     artifacts: [],
@@ -482,7 +478,9 @@ async function completeScheduledTaskResult(args: {
       args.callback,
       args.result,
       lifeOpsNoopEffect({
-        receiptId: scheduledReceiptId(args.message, operation, taskId),
+        // A read is one observation: a second read in the same turn is a
+        // separate receipt, not a conflicting outcome for the first one.
+        receiptId: `${scheduledReceiptId(args.message, operation, taskId)}:${observedAt}`,
         operation,
         resource: {
           kind:
@@ -509,7 +507,7 @@ async function completeScheduledTaskResult(args: {
       args.callback,
       args.result,
       lifeOpsNoopEffect({
-        receiptId: scheduledReceiptId(args.message, operation, taskId),
+        receiptId: `${scheduledReceiptId(args.message, operation, taskId)}:${observedAt}`,
         operation,
         resource: { kind: "lifeops.scheduled_task", id: taskId },
         artifacts: [],
