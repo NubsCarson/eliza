@@ -12515,8 +12515,10 @@ function hasInFlightActionClaim(candidate: string): boolean {
         /\b(?:if|when|once|after)\s+you\s+(?:say|tell|send|share|provide|give|choose|pick|select|confirm|specify|enter)\b/i.test(
           after,
         );
+      // The request may follow a leading condition ("if it's titled
+      // differently, tell me the exact wording and I'll cancel it").
       const requestedInput =
-        /^\s*(?:(?:just|please)\s+)?(?:say|tell|send|share|provide|give|choose|pick|select|confirm|specify|enter)\b[\s\S]*\band\s*$/i.test(
+        /(?:^|[,—–]|\s-)\s*(?:(?:just|please)\s+)?(?:say|tell|send|share|provide|give|choose|pick|select|confirm|specify|enter)\b[\s\S]*\band\s*$/i.test(
           before,
         );
       // Only a user-owned prerequisite in this same clause qualifies; quoted
