@@ -766,9 +766,9 @@ export const notesAction: Action = {
     const target = noteId ?? content;
     if (!target) {
       return parameterFailure(
-        op === "update"
-          ? "Name the existing note with noteId or content."
-          : "Tell me what the note should say.",
+        op === "create"
+          ? "Tell me what the note should say."
+          : "Name the existing note with noteId or content.",
         "NOTES_MISSING_TEXT",
         "content",
       );

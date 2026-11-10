@@ -168,6 +168,13 @@ for (const [label, parameters, code] of [
     }));
 }
 
+test("a delete with no selector asks which existing note, not for new text", () =>
+  withService(async ({ service, remove }) => {
+    await seed(service);
+    const result = await remove({});
+    assert.equal(result.text, "Name the existing note with noteId or content.");
+  }));
+
 test("unknown IDs and IDs passed as text are never reinterpreted", () =>
   withService(async ({ service, remove }) => {
     const target = await seed(service);
