@@ -1684,6 +1684,101 @@ describe("planner-loop death after a completed tool", () => {
     },
   );
 
+  it("keeps an unregroundable reply after a committed change out of the failure reply", async () => {
+    let actionCalls = 0;
+    const h = await createHarness({
+      actionResult: {
+        success: true,
+        transcriptVisibility: "internal",
+        modelReplyRequired: true,
+        data: { noteId: "note-1" },
+        effectReceipts: [
+          {
+            receiptId: "saved-note-1",
+            operation: "notes.note.create",
+            outcome: "applied",
+            resource: { kind: "note", id: "note-1" },
+            artifacts: [],
+            idempotency: { key: null, replayed: false },
+            observedAt: "2026-09-14T00:00:00.000Z",
+            commit: {
+              kind: "durable",
+              id: "note-1",
+              committedAt: "2026-09-14T00:00:00.000Z",
+            },
+          },
+        ],
+      },
+      actionGate: async () => {
+        actionCalls++;
+      },
+    });
+    const claim = "Saved the note and deleted the old draft.";
+    let handlerCalls = 0;
+    h.runtime.registerModel(
+      ModelType.RESPONSE_HANDLER,
+      async () => {
+        if (handlerCalls++ === 0) return stageOneToolTurn();
+        return JSON.stringify({
+          thought: "The note was saved.",
+          success: true,
+          decision: "FINISH",
+          messageToUser: claim,
+        });
+      },
+      "settled-grounding-failure-test",
+      300,
+    );
+    let reviewCalls = 0;
+    h.runtime.registerModel(
+      ModelType.TEXT_SMALL,
+      async (_runtime, params) => {
+        if (!params.prompt.startsWith("Review recovered reply grounding.")) {
+          return JSON.stringify({
+            response: claim,
+            effectReceiptIds: ["saved-note-1"],
+          });
+        }
+        reviewCalls++;
+        // Every rewrite keeps the unreceipted deletion, so recovery fails.
+        return JSON.stringify({
+          grounded: false,
+          claims: [
+            {
+              quote: "deleted the old draft",
+              actor: "assistant",
+              change: true,
+              supported: false,
+              evidence: "",
+            },
+          ],
+        });
+      },
+      "settled-grounding-failure-test",
+      300,
+    );
+    const failureModel = vi.fn(async () => "sorry, i couldn't save that.");
+    h.runtime.registerModel(
+      ModelType.TEXT_LARGE,
+      failureModel,
+      "settled-grounding-failure-test",
+      300,
+    );
+    const outcome = await new DefaultMessageService()
+      .handleMessage(
+        h.runtime,
+        makeMessage(h.runtime, "Save the note."),
+        h.callback,
+      )
+      .catch((error: unknown) => error);
+    expect(actionCalls).toBe(1);
+    expect(reviewCalls).toBeGreaterThan(0);
+    expect(outcome).toMatchObject({ code: "REPLY_GROUNDING_FAILED" });
+    // The committed note must not be reported as not done.
+    expect(failureModel).not.toHaveBeenCalled();
+    expect(visibleTexts(h.callbacks)).toEqual([]);
+  });
+
   it("retains prior dialogue when immediate reply grounding needs a rewrite without replaying the tool", async () => {
     let actionCalls = 0;
     const h = await createHarness({

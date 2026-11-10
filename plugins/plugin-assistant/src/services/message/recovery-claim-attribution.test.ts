@@ -75,11 +75,11 @@ function fixture(
     content: { text: SENDER_REPORT },
   };
   return {
-    recover: (actionResults: ActionResult[] = []) =>
+    recover: (actionResults: ActionResult[] = [], reply = "") =>
       resolvePlannedReplyEgress({
         runtime,
         message,
-        reply: "",
+        reply,
         actionResults,
       }),
     runtime,
@@ -172,6 +172,30 @@ it("degrades an assistant change without a receipt once, judging both drafts on 
     evidenceOf(f.reviewPrompts[0] ?? ""),
   );
   expect(f.reviewPrompts[0]).not.toContain("unsupportedClaims");
+});
+
+it("reviews the rewrite without the rejected draft it replaces", async () => {
+  const rejected = "cancelled the stretch reminder";
+  const f = fixture(
+    [{ response: DEGRADED }],
+    [
+      {
+        grounded: true,
+        claims: [senderClaim("your commit removes the 25-point cap")],
+      },
+    ],
+  );
+  await expect(f.recover([], rejected)).resolves.toEqual({
+    text: DEGRADED,
+    effectReceiptIds: [],
+  });
+  // The rewrite must see what it replaces; the review judges only the rewrite.
+  expect(payloadOf(f.renderPrompts[0] ?? "")).toMatchObject({
+    reason: "completed_side_effect",
+    rejectedReply: rejected,
+  });
+  expect(f.reviewPrompts).toHaveLength(1);
+  expect(evidenceOf(f.reviewPrompts[0] ?? "")).not.toContain(rejected);
 });
 
 it.each([

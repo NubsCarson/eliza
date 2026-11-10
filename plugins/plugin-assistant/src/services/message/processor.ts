@@ -933,13 +933,6 @@ export class MessageProcessor {
         ) {
           throw error;
         }
-        if (isRecord(error) && error.code === "REPLY_GROUNDING_FAILED") {
-          // The result renderer already exhausted its grounded model reply.
-          // Effects may be committed: preserve the typed delivery failure for
-          // the caller's settled-result handling, never synthesize an apology
-          // from the pre-action state or invite a duplicate mutation.
-          throw error;
-        }
         if (hasSettledEffectEvidence) {
           // Preserve the original unexpected failure for the caller's
           // settled-result boundary. Do not make another model call from

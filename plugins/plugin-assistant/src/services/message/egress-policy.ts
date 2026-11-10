@@ -911,9 +911,11 @@ export async function resolvePlannedReplyEgress(args: {
       )
     : undefined;
   let selected = historySelection !== undefined;
-  const payload = () => ({
+  // The rejected draft is rewrite input, never evidence: a review that sees it
+  // quotes its claim against the rewrite (live: "cancelled the stretch
+  // reminder" judged after the rewrite said none was found).
+  const evidence = () => ({
     request: args.message.content,
-    rejectedReply: args.reply,
     reason,
     results: renderActionResultsForModel(actionResults(), {
       redactText: composeToolDiagnosticRedactor(args.runtime),
@@ -967,7 +969,7 @@ export async function resolvePlannedReplyEgress(args: {
   };
   // Renders and checks one recovered draft. A degrade attempt rewrites the
   // previous draft without its unsupported claims; the grounding review still
-  // judges against the original payload.
+  // judges against the original evidence.
   const attempt = async (degrade?: {
     recoveredDraft: string;
     unsupportedClaims: readonly Pick<
@@ -977,7 +979,11 @@ export async function resolvePlannedReplyEgress(args: {
   }) => {
     const rewrite = async () => {
       abortSignal?.throwIfAborted();
-      const text = JSON.stringify({ ...payload(), ...degrade });
+      const text = JSON.stringify({
+        ...evidence(),
+        rejectedReply: args.reply,
+        ...degrade,
+      });
       try {
         return await renderActionCallbackInCharacter({
           runtime: args.runtime,
@@ -1071,7 +1077,7 @@ export async function resolvePlannedReplyEgress(args: {
     )
       return fail("A grounded conversational reply could not be generated");
     const review = async () => {
-      const evidenceJson = JSON.stringify(payload());
+      const evidenceJson = JSON.stringify(evidence());
       const verdict = await reviewRecoveredReply({
         runtime: args.runtime,
         reply,
@@ -1079,7 +1085,7 @@ export async function resolvePlannedReplyEgress(args: {
         effectReceiptIds: rewritten?.effectReceiptIds ?? [],
         allowFullContextRequest: selected,
       });
-      if (evidenceJson !== JSON.stringify(payload())) {
+      if (evidenceJson !== JSON.stringify(evidence())) {
         throw new ElizaError(
           "Recovery evidence changed during grounding review",
           {
