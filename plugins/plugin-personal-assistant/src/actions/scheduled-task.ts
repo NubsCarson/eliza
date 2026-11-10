@@ -562,6 +562,7 @@ async function completeScheduledTaskResult(args: {
       idempotencyKey !== null &&
       task.idempotencyKey === idempotencyKey
     ) {
+      const observedAt = new Date().toISOString();
       return completeLifeOpsEffect(
         args.callback,
         {
@@ -574,12 +575,12 @@ async function completeScheduledTaskResult(args: {
           },
         },
         lifeOpsNoopEffect({
-          receiptId: scheduledReceiptId(args.message, operation, task.taskId),
+          receiptId: `${scheduledReceiptId(args.message, operation, task.taskId)}:${observedAt}`,
           operation,
           resource: { kind: "lifeops.scheduled_task", id: task.taskId },
           artifacts: [],
           idempotency: { key: idempotencyKey, replayed: true },
-          observedAt: new Date().toISOString(),
+          observedAt,
           reason:
             "The persisted idempotency key already identified this scheduled task.",
         }),
