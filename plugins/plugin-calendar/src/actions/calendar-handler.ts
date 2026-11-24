@@ -2030,8 +2030,16 @@ export function resolveCalendarMutationCandidates(args: {
   titleHint: string | undefined;
   texts: (string | undefined)[];
   timeZone: string;
-  /** Target text with the planner's date field excluded by provenance, given only when the planner supplied a date, so a contradiction only it causes can be told apart from one the user stated. */
+  /** Model-authored `details.date`, so a contradiction only it causes can be told apart from one the user stated. */
+  explicitDate?: string;
+  /** Target text with the planner's date field excluded by provenance. */
   nonPlannerDateTexts?: (string | undefined)[];
+  /**
+   * The owner's own current message, when the target is a promoted typed
+   * query. A day the planner folded into that target yields to the only title
+   * match only when these words refer to the event.
+   */
+  promotedTargetOwnerText?: string;
   /**
    * The owner's own current message, when it is free prose (not a promoted,
    * source-scoped target). Only a bare day in these words, after the event's
@@ -2092,13 +2100,19 @@ export function resolveCalendarMutationCandidates(args: {
     onDate.length === 0 &&
     byTitle.length === 1 &&
     titleHint?.trim() &&
-    args.nonPlannerDateTexts
+    args.nonPlannerDateTexts &&
+    (args.explicitDate ||
+      (args.promotedTargetOwnerText !== undefined &&
+        ownerReferredToCalendarEvent(byTitle[0], args.promotedTargetOwnerText)))
   ) {
     // The only date came from the planner (its `details.date`, or a day it
-    // folded into a typed query target) and it contradicts the single event
-    // carrying the requested title. The user's own words name no day, so the
-    // title identifies the target. A day the user stated, or several title
-    // matches, still take the strict paths above.
+    // folded into a typed query target the owner referred to in their own
+    // words, "the chimney thing" for "Chimney sweep") and it contradicts the
+    // single event carrying the requested title. The user's own words name no
+    // day, so the title identifies the target. A day the user stated, several
+    // title matches, or a promoted target the owner only pointed at ("move it
+    // to 10am" for target "v613 check tomorrow", where the planner supplied
+    // both the title and its day) still take the strict paths above.
     const userStatedDate = resolveStatedTargetLocalDate({
       action: args.action,
       texts: args.nonPlannerDateTexts.map(dateText),
@@ -2115,6 +2129,7 @@ export function resolveCalendarMutationCandidates(args: {
     !hasDestinationClause &&
     args.ownerText !== undefined &&
     statedSource.text.trim() === dateText(args.ownerText)?.trim() &&
+    statedSource.text.trim() !== args.explicitDate?.trim() &&
     !CALENDAR_SOURCE_DAY_MARKER_PATTERN.test(statedSource.text) &&
     bareDayFollowsTitle(
       args.ownerText,
@@ -2727,6 +2742,23 @@ function calendarGuestRemovalUnresolved(): CalendarServiceError {
 }
 
 /**
+ * Whether the owner's own words refer to this event: they share a title word
+ * that is not a date word ("the chimney thing" for "Chimney sweep"). A
+ * reference that is only a pronoun ("move it to 10am") does not.
+ */
+function ownerReferredToCalendarEvent(
+  event: Pick<LifeOpsCalendarEvent, "title">,
+  ownerText: string,
+): boolean {
+  const spoken = new Set(wordTokens(ownerText).flatMap(tokenVariants));
+  return wordTokens(event.title).some(
+    (word) =>
+      !REFERENCE_DATE_WORD.test(word) &&
+      tokenVariants(word).some((variant) => spoken.has(variant)),
+  );
+}
+
+/**
  * Whether the owner named this one event: its whole title is in their own
  * words, and their reference says no more than the title and a date or time.
  * A partial or model-resolved match is not a name, and neither is a shorter
@@ -3160,32 +3192,6 @@ function mutationTargetTexts(args: {
   return messageNamesSeveralDays
     ? [intent, explicitDate, message]
     : [message, intent, explicitDate];
-}
-
-/**
- * The target texts without the planner's date, when the planner supplied one
- * as `details.date` or inside a typed `targetKind: "query"` target; undefined
- * when every date in the target came from the user.
- */
-function nonPlannerDateTargetTexts(args: {
-  details: Record<string, unknown> | undefined;
-  currentMessage: string;
-  intent: string;
-  timeZone: string;
-  explicitSourceQuery: string | undefined;
-}): (string | undefined)[] | undefined {
-  if (
-    args.explicitSourceQuery === undefined &&
-    detailString(args.details, "date") === undefined
-  )
-    return undefined;
-  return mutationTargetTexts({
-    details: args.details,
-    currentMessage: args.currentMessage,
-    intent: args.intent,
-    timeZone: args.timeZone,
-    excludePlannerDate: true,
-  });
 }
 
 const PAST_START_GRACE_MS = 5 * 60 * 1000;
@@ -7334,14 +7340,20 @@ export function createCalendarActionRunner(
                     intent,
                     timeZone: planningTimeZone,
                   }),
+              explicitDate: explicitSourceQuery
+                ? undefined
+                : detailString(details, "date"),
               ownerText: explicitSourceQuery ? undefined : messageText(message),
-              nonPlannerDateTexts: nonPlannerDateTargetTexts({
+              nonPlannerDateTexts: mutationTargetTexts({
                 details,
                 currentMessage: messageText(message),
                 intent,
                 timeZone: planningTimeZone,
-                explicitSourceQuery,
+                excludePlannerDate: true,
               }),
+              promotedTargetOwnerText: explicitSourceQuery
+                ? messageText(message)
+                : undefined,
               timeZone: planningTimeZone,
             });
             requireFreshCalendarMutationTarget(feed, candidates, "update");
@@ -7932,13 +7944,17 @@ export function createCalendarActionRunner(
                 intent,
                 timeZone: planningTimeZone,
               }),
-              nonPlannerDateTexts: nonPlannerDateTargetTexts({
+              explicitDate: detailString(details, "date"),
+              nonPlannerDateTexts: mutationTargetTexts({
                 details,
                 currentMessage: messageText(message),
                 intent,
                 timeZone: planningTimeZone,
-                explicitSourceQuery,
+                excludePlannerDate: true,
               }),
+              promotedTargetOwnerText: explicitSourceQuery
+                ? messageText(message)
+                : undefined,
               timeZone: planningTimeZone,
             });
             requireFreshCalendarMutationTarget(feed, candidates, "delete");

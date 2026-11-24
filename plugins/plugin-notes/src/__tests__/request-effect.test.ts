@@ -981,26 +981,23 @@ describe("request-bound Notes negative constraints", () => {
             requestOperationIssuer: f.issuer,
           });
         },
-        evaluate: async () =>
-          ++evaluations === 1
-            ? {
-                success: false,
-                decision: "CONTINUE" as const,
-                thought: "Retry the update with expectedRevision.",
-              }
-            : {
-                success: true,
-                decision: "FINISH" as const,
-                thought: "The append applied with a durable receipt.",
-                messageToUser: "Added second check to the ideas note.",
-                replyEffectStatus: "applied" as const,
-                effectReceiptIds: receiptId ? [receiptId] : [],
-                raw: {
-                  messageToUser: "Added second check to the ideas note.",
-                },
-              },
+        evaluate: async () => {
+          evaluations++;
+          return {
+            success: true,
+            decision: "FINISH" as const,
+            thought: "The append applied with a durable receipt.",
+            messageToUser: "Added second check to the ideas note.",
+            replyEffectStatus: "applied" as const,
+            effectReceiptIds: receiptId ? [receiptId] : [],
+            raw: { messageToUser: "Added second check to the ideas note." },
+          };
+        },
       });
       expect(executed).toEqual(["NOTES_UPDATE", "NOTES_UPDATE"]);
+      // The coaching rejection ran nothing, so the planner repairs it without
+      // an evaluator call; only the applied retry is judged.
+      expect(evaluations).toBe(1);
       expect(f.writes).toHaveBeenCalledTimes(1);
       expect(f.service.getNote(noteId).body).toBe(
         "\nlaunch on a Tuesday\nsecond check",

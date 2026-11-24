@@ -270,21 +270,28 @@ it("drops the row from a verdict that trails prose, too", async () => {
 });
 
 it.each([
-  ["one of the turn's own intents", 2, "intent:2"],
-  ["the last intent of a turn longer than the fixed list", 9, "intent:9"],
+  ["one of the turn's own intents", 2, "intent:2", "intent:2"],
+  [
+    "the last intent of a turn longer than the fixed list",
+    9,
+    "intent:9",
+    "intent:9",
+  ],
+  // A non-strict route does not enforce the enum: the rendered text names
+  // exactly one intent, so the row is reported under that intent's id.
+  ["an intent named by its text", 2, "do thing 2", "intent:2"],
   // Not an id the schema offers: the failure report for it is unchanged.
-  ["an intent named by its text", 2, "do thing 2"],
-  ["an id the schema does not spell", 2, "intent:03"],
+  ["an id the schema does not spell", 2, "intent:03", "intent:03"],
 ])(
   "still reports failure for a pending row on %s",
-  async (_name, intents, pending) => {
+  async (_name, intents, pending, reported) => {
     const { output } = await evaluate(finishedTurn(intents), {
       verdict: finished([row("intent:1"), row(pending, "pending")]),
     });
     expect(output.decision).toBe("FINISH");
     expect(output.success).toBe(false);
     expect(output.requestFullyCovered).toBe(false);
-    expect(output.outcomeCoverage).toContainEqual(row(pending, "pending"));
+    expect(output.outcomeCoverage).toContainEqual(row(reported, "pending"));
   },
 );
 

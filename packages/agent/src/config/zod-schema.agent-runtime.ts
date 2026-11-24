@@ -500,6 +500,7 @@ export const AgentEntrySchema = z
     templates: z
       .object({
         authFailedReply: z.string().optional(),
+        connectionFailedReply: z.string().optional(),
         contextOverflowFailureReply: z.string().optional(),
         insufficientCreditsReply: z.string().optional(),
         missingCapabilityFailureReply: z.string().optional(),

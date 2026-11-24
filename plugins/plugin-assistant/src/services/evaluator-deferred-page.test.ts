@@ -14,7 +14,7 @@ import {
 import { SQLiteDatabaseAdapter } from "@elizaos/testing/runtime";
 import { describe, expect, it, vi } from "vitest";
 import { createAssistantPlugin } from "../index.ts";
-import { EvaluatorService } from "./evaluator.ts";
+import { EVIDENCE_PAGE_INTERVAL_MS, EvaluatorService } from "./evaluator.ts";
 import { prepareEvaluatorProgress } from "./evaluator-progress.ts";
 
 const state: State = { values: {}, data: {}, text: "" };
@@ -185,7 +185,11 @@ describe("deferred evidence after an output limit", () => {
       };
     }) as AgentRuntime["useModel"];
     const first = await job(runtime);
-    expect(await execute(runtime, first)).toBeUndefined();
+    // An output-limit stop is a model call: the deferred page waits out the
+    // evidence-page spacing.
+    expect(await execute(runtime, first)).toEqual({
+      nextInterval: EVIDENCE_PAGE_INTERVAL_MS,
+    });
     const retained = await job(runtime);
     expect(retained.id).toBe(first.id);
     expect(retained.metadata?.nonRetryableEvidenceIds).toEqual([
@@ -306,7 +310,9 @@ describe("deferred evidence after an output limit", () => {
     runtime.useModel = vi.fn(async () =>
       outputLimit(),
     ) as AgentRuntime["useModel"];
-    expect(await execute(runtime, current)).toBeUndefined();
+    expect(await execute(runtime, current)).toEqual({
+      nextInterval: EVIDENCE_PAGE_INTERVAL_MS,
+    });
     expect((await job(runtime)).metadata?.nonRetryableEvidenceIds).toHaveLength(
       1,
     );

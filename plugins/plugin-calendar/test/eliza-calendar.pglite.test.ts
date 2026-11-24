@@ -45,6 +45,7 @@ import {
   createCalendarActionRunner,
   inferNativeCalendarCreate,
   registerCalendarActionHostAdapter,
+  resolveCalendarMutationCandidates,
 } from "../src/actions/calendar-handler.js";
 import { __testing } from "../src/apple-calendar.js";
 import {
@@ -1703,6 +1704,29 @@ describe("built-in Eliza calendar (real PGlite)", { timeout: 30_000 }, () => {
     });
   });
 
+  it("lets a typed target's planner date yield when the owner refers to the event in their own words", async () => {
+    const created = await service.createCalendarEventMutation(
+      INTERNAL_URL,
+      originalEvent,
+    );
+    const updated = await runUpdate(
+      "Can you push the QA thing to 11 AM UTC for 15 minutes instead?",
+      {},
+      {
+        startAt: "2026-08-09T11:00:00",
+        endAt: "2026-08-09T11:15:00",
+        timeZone: "UTC",
+      },
+      true,
+      "Willow Harbor QA on August 11, 2026",
+    );
+    expect(updated).toMatchObject({
+      id: created.event?.id,
+      startAt: "2026-08-09T11:00:00.000Z",
+      endAt: "2026-08-09T11:15:00.000Z",
+    });
+  });
+
   it("does not write or report success for an empty extracted update", async () => {
     const created = await service.createCalendarEventMutation(
       INTERNAL_URL,
@@ -2135,7 +2159,9 @@ describe("built-in Eliza calendar (real PGlite)", { timeout: 30_000 }, () => {
           if (actionType !== "lifeops.calendar.extract_update_event")
             return null;
           prompts.push(prompt);
-          return { rawResponse: "{}", parsed: {} };
+          // A conforming no-change record: `{}` is rejected and retried.
+          const parsed = { requiresInput: false };
+          return { rawResponse: JSON.stringify(parsed), parsed };
         }),
         recentConversationTexts: vi.fn(async () => []),
       });
@@ -4759,4 +4785,84 @@ describe("past start on a stated date (real PGlite)", {
       ).toHaveLength(0);
     },
   );
+});
+
+describe("a planner-only target day and the only title match", () => {
+  const event = (title: string, startAt: string) =>
+    ({
+      id: title,
+      title,
+      startAt,
+      endAt: startAt,
+      isAllDay: false,
+    }) as never;
+  const resolve = (args: {
+    action: "update" | "delete";
+    title: string;
+    startAt: string;
+    titleHint: string;
+    ownerText: string;
+    explicitDate?: string;
+    promotedTarget?: string;
+  }) =>
+    resolveCalendarMutationCandidates({
+      action: args.action,
+      events: [event(args.title, args.startAt)],
+      titleHint: args.titleHint,
+      texts: args.promotedTarget
+        ? [args.promotedTarget]
+        : [args.ownerText, undefined, args.explicitDate],
+      explicitDate: args.explicitDate,
+      nonPlannerDateTexts: [args.ownerText, undefined, undefined],
+      promotedTargetOwnerText: args.promotedTarget ? args.ownerText : undefined,
+      timeZone: "America/Los_Angeles",
+    }).map((match) => (match as { id: string }).id);
+
+  it("yields a contradicting details.date to a partial or longer-titled reference", () => {
+    for (const [action, title, titleHint, ownerText] of [
+      [
+        "update",
+        "Dentist appointment",
+        "dentist",
+        "move my dentist appt to friday at 4pm",
+      ],
+      [
+        "update",
+        "Dentist appointment with Dr. Lee",
+        "dentist appointment",
+        "move my dentist appointment to friday at 4pm",
+      ],
+      ["delete", "Dentist appointment", "dentist", "cancel the dentist"],
+    ] as const)
+      expect(
+        resolve({
+          action,
+          title,
+          startAt: "2026-09-11T22:00:00.000Z",
+          titleHint,
+          ownerText,
+          explicitDate: "2026-09-04",
+        }),
+        ownerText,
+      ).toEqual([title]);
+  });
+
+  it("yields a promoted target's day only when the owner's words refer to the event", () => {
+    const chimney = {
+      action: "update",
+      title: "Chimney sweep",
+      startAt: "2026-10-09T17:00:00.000Z",
+      titleHint: "chimney sweep Oct 7",
+      promotedTarget: "chimney sweep Oct 7",
+    } as const;
+    expect(
+      resolve({
+        ...chimney,
+        ownerText: "can you move the chimney thing to 4 instead",
+      }),
+    ).toEqual(["Chimney sweep"]);
+    expect(
+      resolve({ ...chimney, ownerText: "can you move it to 4 instead" }),
+    ).toEqual([]);
+  });
 });

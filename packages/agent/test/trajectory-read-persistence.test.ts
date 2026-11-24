@@ -809,13 +809,13 @@ it("redacts the text that a model-call update fills in as it redacts a call reco
 });
 
 it("keeps a model call's enrichment when another writer commits between its read and its save", async () => {
-  const trajectoryId = await direct.startTrajectory(fixture.runtime.agentId, {
+  const trajectoryId = await service.startTrajectory(fixture.runtime.agentId, {
     source: "enrichment-conflict",
     roomId: randomUUID(),
   });
-  const stepId = direct.startStep(trajectoryId, { kind: "llm" });
+  const stepId = service.startStep(trajectoryId, { kind: "llm" });
   const callId = randomUUID();
-  direct.logLlmCall({
+  service.logLlmCall({
     stepId,
     callId,
     model: "fixture",
@@ -824,7 +824,7 @@ it("keeps a model call's enrichment when another writer commits between its read
     userPrompt: "request",
     response: "result",
   });
-  await direct.flushWriteQueue(trajectoryId);
+  await service.flushWriteQueue(trajectoryId);
   const db = fixture.runtime.adapter.db as {
     execute(query: { queryChunks: { value?: string[] }[] }): Promise<unknown>;
   };
@@ -851,17 +851,17 @@ it("keeps a model call's enrichment when another writer commits between its read
     return result;
   });
   try {
-    direct.updateLlmCall(stepId, callId, { promptTokens: 42 });
-    await direct.flushWriteQueue(trajectoryId);
+    service.updateLlmCall(stepId, callId, { promptTokens: 42 });
+    await service.flushWriteQueue(trajectoryId);
   } finally {
     spy.mockRestore();
   }
   expect(concurrentWritePending).toBe(false);
   const calls = (
-    await direct.getTrajectoryDetail(trajectoryId)
+    await service.getTrajectoryDetail(trajectoryId)
   )?.steps?.flatMap((step) => step.llmCalls ?? []);
   expect(calls?.map((call) => call.promptTokens)).toEqual([42]);
-  await direct.endTrajectory(trajectoryId, "completed");
+  await service.endTrajectory(trajectoryId, "completed");
 });
 
 it("serves the viewer's config, export and delete requests from the registered service", async () => {

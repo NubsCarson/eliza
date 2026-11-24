@@ -58,9 +58,9 @@ describe("attachment video temp isolation", () => {
 		const manager = new AttachmentManager(runtime as never);
 		const extract = (
 			manager as unknown as {
-				extractAudioFromMP4: (data: Uint8Array) => Promise<Buffer>;
+				extractAudioFromVideo: (data: Uint8Array) => Promise<Buffer>;
 			}
-		).extractAudioFromMP4.bind(manager);
+		).extractAudioFromVideo.bind(manager);
 
 		// Pin the clock: pre-fix, both calls derive identical temp paths.
 		vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);

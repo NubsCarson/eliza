@@ -2790,7 +2790,7 @@ describe("Stage 1 response format", () => {
       userContent.indexOf("# Conversation"),
     );
     expect(conversation).toMatch(
-      /^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}Z?\] Test Agent: BTC is around \$63,000 right now\.$/m,
+      /^\[message_at=[^\]]+\] Test Agent: BTC is around \$63,000 right now\.$/m,
     );
     expect(conversation).not.toContain(priceUrl);
     expect(userContent).toContain(

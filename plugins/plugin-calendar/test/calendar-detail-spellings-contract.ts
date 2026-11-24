@@ -205,10 +205,12 @@ const READ_FIELDS = [
 ] as const satisfies readonly DetailFieldName[];
 
 /**
- * The fields each tool's `details` takes. Creation has always taken the
- * planner's spelling alone; every other tool takes every spelling.
+ * The fields each tool's `details` takes in the standalone registration.
+ * Creation has always taken the planner's spelling alone; every other tool
+ * takes every spelling. A registration that gives a tool its own `details`
+ * schema passes that tool's entry in its place.
  */
-const TOOL_DETAIL_FIELDS: Record<
+export const TOOL_DETAIL_FIELDS: Record<
   string,
   { fields: readonly DetailFieldName[]; everySpelling: boolean }
 > = {
@@ -250,8 +252,11 @@ const TOOL_DETAIL_FIELDS: Record<
   },
 };
 
-function acceptedSpellings(tool: string): string[] {
-  const { fields, everySpelling } = TOOL_DETAIL_FIELDS[tool];
+function acceptedSpellings(
+  toolDetailFields: typeof TOOL_DETAIL_FIELDS,
+  tool: string,
+): string[] {
+  const { fields, everySpelling } = toolDetailFields[tool];
   return fields.flatMap((field) => {
     const { spellings } = DETAIL_FIELDS[field];
     return everySpelling ? spellings : spellings.slice(0, 1);
@@ -307,21 +312,22 @@ export function plannerDetailLevels(action: Action): DetailsLevel[] {
 
 export function describeCalendarDetailSpellings(
   registered: readonly Action[],
+  toolDetailFields = TOOL_DETAIL_FIELDS,
 ): void {
-  const tools = Object.keys(TOOL_DETAIL_FIELDS).map((name) => {
+  const tools = Object.keys(toolDetailFields).map((name) => {
     const action = registered.find((candidate) => candidate.name === name);
     if (!action) throw new Error(`${name} is not registered`);
     return { name, action };
   });
 
   describe.each(tools)("$name details", ({ name, action }) => {
-    const { fields } = TOOL_DETAIL_FIELDS[name];
+    const { fields, everySpelling } = toolDetailFields[name];
 
     it("passes tool-argument validation under every accepted spelling", () => {
       for (const field of fields)
         for (const spelling of DETAIL_FIELDS[field].spellings.slice(
           0,
-          TOOL_DETAIL_FIELDS[name].everySpelling ? undefined : 1,
+          everySpelling ? undefined : 1,
         ))
           expect(
             validateToolArgs(action, argumentsWith(action, field, spelling)),
@@ -335,7 +341,9 @@ export function describeCalendarDetailSpellings(
           Object.keys(level.properties ?? {}),
         ),
       );
-      expect([...declared].sort()).toEqual(acceptedSpellings(name).sort());
+      expect([...declared].sort()).toEqual(
+        acceptedSpellings(toolDetailFields, name).sort(),
+      );
       expect(
         validateToolArgs(action, {
           ...argumentsWith(action, "calendarId", "calendarId"),
