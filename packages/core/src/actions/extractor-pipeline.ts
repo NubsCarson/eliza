@@ -8,9 +8,12 @@
  */
 
 import { ElizaError } from "../errors";
+import { turnRateLimitResendWaitMs } from "../security/model-failure.ts";
+import { getStreamingContext } from "../streaming-context";
 import { runWithTrajectoryPurpose } from "../trajectory-context";
 import { type GenerateTextParams, ModelType } from "../types/model.js";
 import type { IAgentRuntime } from "../types/runtime.js";
+import { sleepWithAbort } from "../utils/retry";
 
 type ModelTypeValue = (typeof ModelType)[keyof typeof ModelType];
 
@@ -33,6 +36,11 @@ export interface RunExtractorPipelineArgs<TParsed> {
 	system?: string;
 	/** Opt in to a provider text response format for both first and repair calls. */
 	responseFormat?: GenerateTextParams["responseFormat"];
+	/**
+	 * Per-call provider options for both first and repair calls, such as the
+	 * `eliza.thinking` reasoning hint. Omitted, the calls carry none.
+	 */
+	providerOptions?: GenerateTextParams["providerOptions"];
 	/**
 	 * Convert the raw model text into a typed value. Return `null` when the
 	 * output is unparseable or fails validation; that triggers the repair pass.
@@ -63,7 +71,11 @@ function asString(value: unknown): string {
  * 2. Run `parser` on the result. If it returns non-null, return that.
  * 3. Otherwise, if `buildRepairPrompt` is provided, call the model again
  * with the repair prompt and run `parser` on that result.
- * 4. Model and transport failures propagate after being reported.
+ * 4. A pass whose call is refused with a temporary rate limit waits out the
+ * refusal (at most 5 s, cancelled with the turn) and re-sends the same call
+ * once, unless the provider adapter already re-sent it (core's
+ * turnRateLimitResendWaitMs); each pass has its own re-send.
+ * 5. Model and transport failures propagate after being reported.
  */
 export async function runExtractorPipeline<TParsed>(
 	args: RunExtractorPipelineArgs<TParsed>,
@@ -75,14 +87,39 @@ export async function runExtractorPipeline<TParsed>(
 		...(args.responseFormat !== undefined
 			? { responseFormat: args.responseFormat }
 			: {}),
+		...(args.providerOptions !== undefined
+			? { providerOptions: args.providerOptions }
+			: {}),
+	};
+	const callPass = async (
+		purpose: string,
+		passPrompt: string,
+	): Promise<string> => {
+		const send = () =>
+			runWithTrajectoryPurpose(purpose, () =>
+				runtime.useModel(modelType, { prompt: passPrompt, ...callOptions }),
+			);
+		let result: unknown;
+		try {
+			result = await send();
+		} catch (error) {
+			// error-policy:J2 An extractor call waits out a temporary rate limit
+			// once and re-sends the same request, by the chat turn's rule; a
+			// second refusal and every other failure propagate unchanged.
+			const waitMs = turnRateLimitResendWaitMs(error);
+			if (waitMs === undefined) throw error;
+			runtime.logger.warn(
+				{ src: "lifeops:extractor-pipeline", purpose, delayMs: waitMs },
+				"Extractor pipeline model call is rate limited; waiting before one re-send",
+			);
+			await sleepWithAbort(waitMs, getStreamingContext()?.abortSignal);
+			result = await send();
+		}
+		return asString(result);
 	};
 
 	try {
-		const firstResult = await runWithTrajectoryPurpose(
-			"lifeops-extractor-first-pass",
-			() => runtime.useModel(modelType, { prompt, ...callOptions }),
-		);
-		const firstRaw = asString(firstResult);
+		const firstRaw = await callPass("lifeops-extractor-first-pass", prompt);
 		const firstParsed = parser(firstRaw);
 		if (firstParsed !== null) {
 			return { parsed: firstParsed, raw: firstRaw, repaired: false };
@@ -92,15 +129,10 @@ export async function runExtractorPipeline<TParsed>(
 			return { parsed: null, raw: firstRaw, repaired: false };
 		}
 
-		const repairResult = await runWithTrajectoryPurpose(
+		const repairRaw = await callPass(
 			"lifeops-extractor-repair-pass",
-			() =>
-				runtime.useModel(modelType, {
-					prompt: buildRepairPrompt(firstRaw),
-					...callOptions,
-				}),
+			buildRepairPrompt(firstRaw),
 		);
-		const repairRaw = asString(repairResult);
 		const repairParsed = parser(repairRaw);
 		return { parsed: repairParsed, raw: repairRaw, repaired: true };
 	} catch (error) {

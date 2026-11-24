@@ -20,9 +20,13 @@ import type { WorkdirRouteUrlMapping } from "./task-agent-routing.js";
 
 const PROBE_TIMEOUT_MS = 5_000;
 
-/** Absolute or workdir-relative file-path tokens in worker output. */
+/** Absolute or workdir-relative file-path tokens in worker output. A token may
+ *  end a sentence ("I created data/apps/x/index.html."), so sentence
+ *  punctuation before the boundary does not belong to the path; a mark followed
+ *  by more name characters (`index.html.bak`, `index.html:12`) still does not
+ *  end it. */
 const PATH_CANDIDATE_RE =
-  /(?:^|[\s"'`(=])((?:\/|(?:[\w.-]+\/)+)[\w./-]*[\w-]\.[A-Za-z]{1,8})(?=$|[\s"'`),])/gm;
+  /(?:^|[\s"'`(=])((?:\/|(?:[\w.-]+\/)+)[\w./-]*[\w-]\.[A-Za-z]{1,8})(?=[.:;!?]*(?:$|[\s"'`),]))/gm;
 
 /** Mine candidate file paths from worker-reported text. Claims only — the
  *  caller verifies each against the real filesystem before anything counts. */
@@ -58,6 +62,15 @@ function defaultStat(absolutePath: string): { mtimeMs: number } | undefined {
 }
 
 /**
+ * Workdir-relative paths in evidence use `/`, as in worker claims and route
+ * `localPath` mappings. On Windows `path.relative` returns `\`, which would
+ * never match a mapping.
+ */
+function toEvidencePath(relative: string): string {
+  return relative.split(path.sep).join("/");
+}
+
+/**
  * Verify candidate paths by direct filesystem inspection: the file must
  * resolve INSIDE the session workdir (no traversal) and carry an mtime at or
  * after session start. Returns workdir-relative paths, deterministic order.
@@ -79,7 +92,7 @@ export function collectFsObservedFiles(input: FsObservedFilesInput): string[] {
     const info = stat(absolute);
     if (!info) continue;
     if (info.mtimeMs + 1 < input.sessionStartedAt) continue;
-    observed.push(relative);
+    observed.push(toEvidencePath(relative));
   }
   return [...new Set(observed)].sort();
 }
@@ -265,7 +278,7 @@ export function readFsVerifiedContents(
     const content = read(absolute);
     if (content === undefined) continue;
     out.push({
-      path: relative,
+      path: toEvidencePath(relative),
       content,
     });
   }

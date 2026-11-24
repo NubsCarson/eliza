@@ -4,7 +4,7 @@ import { MobileAppAuthProtocolError } from "@elizaos/cloud-shared/lib/services/m
 
 const REGISTRATION = {
   appId: "0f8fad5b-d9cb-469f-a165-70867728950e",
-  clientId: "ai.elizaresearch.alphaphone",
+  clientId: "ai.alphacompute.alphaphone",
   environment: "production" as const,
   redirectUri: "https://eliza.app/alphaphone/auth/callback",
   scopes: ["cloud:user"] as const,
@@ -301,6 +301,7 @@ test("a refused or second-factor identity issues no key; the Steward session alw
     success: true,
     status: "mfa_required",
     mfa: { type: "totp", challengeId: "m1" },
+    googleSubject: "109876543210",
   });
   expect(events).not.toContain("issue:43");
   expect(logoutCalls).toHaveLength(0);

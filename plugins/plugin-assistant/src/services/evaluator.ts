@@ -10,7 +10,6 @@
 import {
   type ActionResult,
   Service as BaseService,
-  ChannelType,
   CONVERSATION_MESSAGES_HEADER_PREFIX,
   composeToolDiagnosticRedactor,
   computePrefixHashes,
@@ -46,7 +45,6 @@ import {
   type UUID,
   withStandaloneTrajectory,
 } from "@elizaos/core";
-import { isMobilePlatform } from "@elizaos/host/protocol";
 import { v4 as uuidv4 } from "uuid";
 import { renderActionResultsForModel } from "../runtime/planner-rendering.ts";
 import { buildProviderCachePlan } from "../runtime/provider-cache-plan";
@@ -62,6 +60,7 @@ import {
   type EvaluatorProgressSnapshot,
   evaluatorSourceRevision,
   hasEvaluatorSourceProgress,
+  postTurnReviewRuns,
   prepareEvaluatorProgress,
   prepareEvaluatorProgressForTranscript,
   stageEvaluatorOutput,
@@ -84,6 +83,39 @@ type PreparedEntry = {
   progress?: EvaluatorProgressSnapshot;
   inputBinding?: string;
 };
+interface MemoryJobResult extends EvaluatorRunResult {
+  /** Pages whose same input cannot succeed on another model call. */
+  nonRetryableEvidenceIds: readonly string[];
+  /** This run sent an evaluator model request. */
+  inferred?: boolean;
+}
+function nonRetryableEvidenceIds(
+  entries: readonly PreparedEntry[],
+  retryable: boolean | undefined,
+): string[] {
+  if (retryable !== false) return [];
+  const ids: string[] = [];
+  for (const entry of entries) {
+    if (
+      entry.progress?.pendingOutput !== undefined ||
+      entry.resolvedOutput !== undefined
+    )
+      continue;
+    const id = entry.progress?.evidenceId;
+    if (typeof id === "string" && id.length > 0) ids.push(id);
+  }
+  return ids;
+}
+function readBlockedEvidenceIds(task: Task): ReadonlySet<string> {
+  const raw = task.metadata?.nonRetryableEvidenceIds;
+  if (!Array.isArray(raw)) return new Set();
+  const ids: string[] = [];
+  for (const id of raw) {
+    if (typeof id !== "string" || id.length === 0) return new Set();
+    ids.push(id);
+  }
+  return new Set(ids);
+}
 function extractionOptions(
   snapshot: EvaluatorProgressSnapshot,
   runtime: IAgentRuntime,
@@ -115,10 +147,6 @@ const EVIDENCE_FRONTIER_CAS_ATTEMPTS = 8;
 function evidenceFrontierKey(agentId: UUID, roomId: UUID): string {
   return `evaluator-evidence-frontier:${agentId}:${roomId}`;
 }
-type ServiceRunResult = EvaluatorRunResult & {
-  /** This run sent an evaluator model request. */
-  inferred?: boolean;
-};
 function stringifyForPrompt(value: unknown): string {
   if (typeof value === "string") return value;
   return stringifyForModel(value);
@@ -823,8 +851,7 @@ export class EvaluatorService extends BaseService {
    * group voice/mobile keep their existing validation path. */
   ownsDeferredFacts(message: Memory): boolean {
     return (
-      !isMobilePlatform() &&
-      message.content.channelType !== ChannelType.VOICE_GROUP &&
+      postTurnReviewRuns(message) &&
       ["factMemory", "relationships"].every((name) =>
         this.runtime.evaluators.some(
           (entry) => entry.name === name && this.isBackground(entry),
@@ -887,6 +914,10 @@ export class EvaluatorService extends BaseService {
               baseInterval: BACKGROUND_JOB_INTERVAL_MS,
               maxFailures: 5,
               ...task.metadata,
+              // A cancelled row can be recreated for the same message while
+              // its previous model call is still running. Fence that old run
+              // from retaining evidence or deleting the replacement task.
+              reconciliationRevision: uuidv4(),
             },
           });
       }
@@ -1165,6 +1196,7 @@ export class EvaluatorService extends BaseService {
                 )
                   responses.push(response);
               }
+            const blocked = readBlockedEvidenceIds(task);
             const result = await this.runSelected(
               this.runtime.evaluators.filter((entry) =>
                 this.isBackground(entry),
@@ -1185,13 +1217,46 @@ export class EvaluatorService extends BaseService {
                 responses,
               },
               true,
+              blocked,
             );
-            // Retrying input that cannot succeed only re-buys the same failure.
-            // The evidence stays pending; a later job retries it once it changes.
-            if (
+            // A page that cannot succeed is not bought again by this job.
+            // Other admitted pages are different input and still run. The
+            // failed page stays in the journal until a later job sees new
+            // evidence. Deleting the job here would drop those other pages.
+            const allNonRetryableErrors =
               result.errors.length &&
-              result.errors.every((entry) => entry.retryable === false)
+              result.errors.every((entry) => entry.retryable === false);
+            const newlyBlocked = result.nonRetryableEvidenceIds.filter(
+              (id) => !blocked.has(id),
+            );
+            // An independent retryable failure must not re-buy a page that
+            // already exhausted its output. Keep that block through backoff.
+            if (
+              newlyBlocked.length > 0 &&
+              (result.hasMoreEvidence || !allNonRetryableErrors)
             ) {
+              if (
+                !(await this.retainBlockedEvidence(task, [
+                  ...blocked,
+                  ...newlyBlocked,
+                ]))
+              )
+                return this.finishBackgroundTask(task);
+              if (allNonRetryableErrors) {
+                this.runtime.logger.warn(
+                  {
+                    src: "service:evaluator",
+                    taskId: task.id,
+                    errors: result.errors,
+                    blockedEvidenceIds: [...blocked, ...newlyBlocked],
+                  },
+                  "Background memory page stopped: deferred evidence remains",
+                );
+                // An output-limit stop is a model call.
+                return { nextInterval: EVIDENCE_PAGE_INTERVAL_MS };
+              }
+            }
+            if (allNonRetryableErrors) {
               this.runtime.logger.warn(
                 {
                   src: "service:evaluator",
@@ -1273,6 +1338,32 @@ export class EvaluatorService extends BaseService {
       code: "EVALUATOR_PROGRESS_WRITE_FAILED",
       severity: "ephemeral",
     });
+  }
+  /** Remember pages this job must not buy again. A changed revision owns the
+   * task, so this leaves that revision's metadata untouched. */
+  private async retainBlockedEvidence(
+    task: Task,
+    ids: readonly string[],
+  ): Promise<boolean> {
+    return this.runtime.roomHandlerQueue.withLease(
+      task.roomId as UUID,
+      async () => {
+        const current = await this.runtime.getTask(task.id as UUID);
+        if (
+          !current ||
+          current.metadata?.reconciliationRevision !==
+            task.metadata?.reconciliationRevision
+        )
+          return false;
+        await this.runtime.updateTask(task.id as UUID, {
+          metadata: {
+            ...current.metadata,
+            nonRetryableEvidenceIds: [...ids],
+          },
+        });
+        return true;
+      },
+    );
   }
   private evidenceBatchBytes(): number {
     const configured = this.runtime.getSetting("MEMORY_EVIDENCE_BATCH_BYTES");
@@ -1786,9 +1877,10 @@ export class EvaluatorService extends BaseService {
     activeEvaluators?: string[];
     processedEvaluators?: string[];
     errors?: EvaluatorRunResult["errors"];
-  }): EvaluatorRunResult {
+  }): MemoryJobResult {
     return {
       skipped: true,
+      nonRetryableEvidenceIds: [],
       activeEvaluators: params?.activeEvaluators ?? [],
       processedEvaluators: params?.processedEvaluators ?? [],
       results: [],
@@ -1801,9 +1893,13 @@ export class EvaluatorService extends BaseService {
     error: string;
     retryAt?: number;
     retryable?: boolean;
-  }): EvaluatorRunResult {
+    hasMoreEvidence?: boolean;
+    nonRetryableEvidenceIds?: readonly string[];
+  }): MemoryJobResult {
     return {
       skipped: false,
+      hasMoreEvidence: params.hasMoreEvidence,
+      nonRetryableEvidenceIds: params.nonRetryableEvidenceIds ?? [],
       activeEvaluators: params.preparedEntries.map(
         ({ evaluator }) => evaluator.name,
       ),
@@ -1838,7 +1934,8 @@ export class EvaluatorService extends BaseService {
     state: State | undefined,
     options: EvaluatorRunOptions,
     background = false,
-  ): Promise<ServiceRunResult> {
+    blockedEvidenceIds: ReadonlySet<string> = new Set(),
+  ): Promise<MemoryJobResult> {
     const candidates = this.sortEvaluators(selected);
     const incremental =
       options.phase === "post_turn"
@@ -1865,6 +1962,7 @@ export class EvaluatorService extends BaseService {
         undefined,
         background,
         true,
+        blockedEvidenceIds,
       );
       if (regular.length === 0) return scopedResult;
       const regularResult = await this.runSelected(
@@ -1873,11 +1971,16 @@ export class EvaluatorService extends BaseService {
         state,
         options,
         background,
+        blockedEvidenceIds,
       );
       return {
         skipped: scopedResult.skipped && regularResult.skipped,
         hasMoreEvidence: regularResult.hasMoreEvidence,
         inferred: scopedResult.inferred || regularResult.inferred,
+        nonRetryableEvidenceIds: [
+          ...scopedResult.nonRetryableEvidenceIds,
+          ...regularResult.nonRetryableEvidenceIds,
+        ],
         activeEvaluators: [
           ...scopedResult.activeEvaluators,
           ...regularResult.activeEvaluators,
@@ -1898,6 +2001,8 @@ export class EvaluatorService extends BaseService {
         options,
         undefined,
         background,
+        false,
+        blockedEvidenceIds,
       );
     const { progress, progressErrors } = await this.inRoom(
       message,
@@ -1989,6 +2094,8 @@ export class EvaluatorService extends BaseService {
         options,
         progress,
         background,
+        false,
+        blockedEvidenceIds,
       ),
     ];
     const incrementalNames = new Set(incremental.map((entry) => entry.name));
@@ -2006,6 +2113,9 @@ export class EvaluatorService extends BaseService {
           result.processedEvaluators.some(
             (name) => (progress.get(name)?.remainingSourceCount ?? 0) > 0,
           ),
+      ),
+      nonRetryableEvidenceIds: results.flatMap(
+        (result) => result.nonRetryableEvidenceIds,
       ),
       activeEvaluators: results.flatMap((result) => result.activeEvaluators),
       processedEvaluators: results.flatMap(
@@ -2026,7 +2136,8 @@ export class EvaluatorService extends BaseService {
     progress?: Map<string, EvaluatorProgressSnapshot>,
     background = false,
     currentMessageOnly = false,
-  ): Promise<ServiceRunResult> {
+    blockedEvidenceIds: ReadonlySet<string> = new Set(),
+  ): Promise<MemoryJobResult> {
     setTrajectoryPurpose("evaluation");
     const preparation = await this.inRoom(message, background, async () => {
       const context: EvaluatorRunContext = {
@@ -2094,8 +2205,12 @@ export class EvaluatorService extends BaseService {
       );
       let hasDeferredEvidence = false;
       if (background && progress) {
+        const eligible = preparedEntries.filter((entry) => {
+          const id = entry.progress?.evidenceId;
+          return typeof id !== "string" || !blockedEvidenceIds.has(id);
+        });
         const admission = selectSharedEvidencePages(
-          preparedEntries,
+          eligible,
           (entry) =>
             entry.progress?.pendingOutput !== undefined ||
             entry.resolvedOutput !== undefined
@@ -2356,6 +2471,11 @@ ${JSON.stringify(references.map(evaluatorEvidenceRecord))}`
         error: error ?? "Evaluator model returned no output",
         retryAt,
         retryable,
+        hasMoreEvidence: hasDeferredEvidence,
+        nonRetryableEvidenceIds: nonRetryableEvidenceIds(
+          preparedEntries,
+          retryable,
+        ),
       });
     }
     if (!output)
@@ -2434,6 +2554,10 @@ ${JSON.stringify(references.map(evaluatorEvidenceRecord))}`
       skipped: false,
       hasMoreEvidence: hasDeferredEvidence,
       inferred: freshEntries.length > 0,
+      nonRetryableEvidenceIds: nonRetryableEvidenceIds(
+        preparedEntries,
+        retryable,
+      ),
       activeEvaluators: preparedEntries.map(({ evaluator }) => evaluator.name),
       processedEvaluators,
       results,
@@ -2455,12 +2579,7 @@ export async function runPostTurnEvaluators(
   // the room occupied until the runtime watchdog fires. Voice still runs the
   // complete response/action pipeline above, including ALWAYS_AFTER actions; only
   // this post-delivery reflection call is skipped.
-  if (
-    isMobilePlatform() ||
-    message.content.channelType === ChannelType.VOICE_GROUP
-  ) {
-    return null;
-  }
+  if (!postTurnReviewRuns(message)) return null;
   try {
     const service = (await runtime.getServiceLoadPromise(
       EvaluatorService.serviceType,

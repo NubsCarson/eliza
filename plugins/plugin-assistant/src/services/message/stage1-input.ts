@@ -9,6 +9,7 @@ import {
   compactHistoricalReceiptSegments,
   completionContextSources,
   HANDLE_RESPONSE_TOOL_NAME,
+  historicalRequestSourceIds,
   type IAgentRuntime,
   type Memory,
   normalizePromptSegments,
@@ -23,19 +24,27 @@ import { v4 } from "uuid";
 import { composePrompt } from "../../text/template-rendering.js";
 import type { OptimizedPromptTask } from "../optimized-prompt.ts";
 import { resolveStage1SenderRole } from "./addressing.js";
-import { createV5MessageContextObject } from "./context-assembly.js";
+import { CLIENT_OBSERVATION_SEGMENT_LABEL } from "./client-observation-context.js";
+import {
+  createV5MessageContextObject,
+  currentTurnBoundaryWithDeferredHistory,
+} from "./context-assembly.js";
 import {
   formatAvailableContextsForPrompt,
   listAvailableContextsForTurn,
 } from "./context-catalog.js";
 import {
+  cappedHistoryReadNotice,
   type HistoryDiscovery,
   historyReferenceNotice,
   loadedHistorySegments,
   projectBackgroundHistory,
   withBackgroundHistory,
 } from "./history-discovery.js";
-import { labelHistorySources } from "./history-wire.js";
+import {
+  isHistoryReceiptSegment,
+  labelHistorySources,
+} from "./history-wire.js";
 import { messageHandlerTemplate } from "./prompts.js";
 import {
   ambientTurnProviderExclusions,
@@ -170,17 +179,31 @@ export function renderMessageHandlerModelInput(
     ),
   );
   const rendered = renderContextObject(background.context);
-  if (background.applied)
-    rendered.promptSegments.push({
-      id: "background-history-notice",
-      stable: false,
-      content:
-        "Earlier originals were deferred by a complete, source-bound background review or hidden by the turn's history size budget. This is not a review of the current request." +
-        (options?.history?.cappedFullRead?.closed
-          ? ""
-          : " Read missing constraints, corrections, referents or exact historical evidence before replying or planning.") +
-        historyReferenceNotice(context, options?.history),
-    });
+  // The notice names the newest source, so it changes on every turn. It
+  // follows the transcript: what an earlier turn sent stays in the prefix.
+  const backgroundHistoryNotice = background.applied
+    ? [
+        {
+          id: "background-history-notice",
+          label: "runtime:history_not_shown",
+          stable: false,
+          content: background.windowed
+            ? `${background.omittedSourceCount} earlier messages and the recorded outcomes of their requests are not shown. The conversation holds the most recent ones, preceded by up to three earlier exchanges matched to this request by its words; others on the same subject may be unread. They were deferred by position, not reviewed, and that alone is no reason to read them. Answer from the messages shown when they hold what the request needs.` +
+              // A capped full read leaves the turn windowed. Once it closed
+              // history reads, no read instruction may follow; the capped
+              // notice says what stayed unread either way.
+              (options?.history?.cappedFullRead?.closed
+                ? ""
+                : ` When they do not (an earlier item, "as before", "like last time", an unresolved "it" or "that", something said, given or done earlier), read first, through READ_CONTEXT or contextRequests: search the subject's main words, or read a known history:hN. Do not reply that you do not know, do not have or will check something before such a read. When the read finds nothing, say what you looked for and that this conversation does not hold it.${options?.history?.cappedFullRead ? "" : " Read all history only when a search cannot express what is needed."} History index: history:h1–history:h${completionContextSources(context).sources.length} in chronological order.`) +
+              cappedHistoryReadNotice(options?.history)
+            : "Earlier originals were deferred by a complete, source-bound background review or hidden by the turn's history size budget. This is not a review of the current request." +
+              (options?.history?.cappedFullRead?.closed
+                ? ""
+                : " Read missing constraints, corrections, referents or exact historical evidence before replying or planning.") +
+              historyReferenceNotice(context, options?.history),
+        },
+      ]
+    : [];
   const instructions = renderMessageHandlerInstructions(
     runtime,
     availableContexts,
@@ -192,9 +215,16 @@ export function renderMessageHandlerModelInput(
   const dynamicSegments = rendered.promptSegments.filter(
     (segment) => !segment.stable,
   );
-  const currentTurnBoundary = dynamicSegments.filter(
-    (segment) => segment.id === "current-turn-boundary",
-  );
+  const currentTurnBoundary = dynamicSegments
+    .filter((segment) => segment.id === "current-turn-boundary")
+    .map((segment) =>
+      background.applied
+        ? {
+            ...segment,
+            content: currentTurnBoundaryWithDeferredHistory(segment.content),
+          }
+        : segment,
+    );
   const remainingDynamicSegments = dynamicSegments.filter(
     (segment) =>
       segment.id !== "current-turn-boundary" &&
@@ -245,17 +275,44 @@ export function renderMessageHandlerModelInput(
   const otherTurnSegments = turnTailSegments.filter(
     (segment) => !isCurrentTurnMessage(segment),
   );
+  // This region is ordered by how often it changes: text that rarely changes,
+  // then receipts, then navigation, which gains an entry on most navigation
+  // turns. Inside the dialogue window, a turn that adds no receipt shares the
+  // prefix through the transcript, and one that adds a receipt shares it
+  // through the earlier rows of its table (a row's bytes depend only on its
+  // record and its request's hN key) and re-sends the transcript; a proposal
+  // that ends rewrites its one row. hN keys are window positions: once a room
+  // outgrows the window, every key shifts on each new message, so the tables
+  // re-send from their first row, as the transcript's labels do. Receipts
+  // still lead because they are the larger region and change on fewer turns.
+  // What the client reported for this message alone changes every turn and
+  // follows the transcript.
+  const clientObservation = otherTurnSegments.filter(
+    (segment) => segment.label === CLIENT_OBSERVATION_SEGMENT_LABEL,
+  );
+  const receiptSegments = otherTurnSegments.filter(isHistoryReceiptSegment);
+  // This region is not interleaved with its requests: each record names its
+  // request by the history:hN label its source index and reads use.
+  const receiptWire = {
+    sourceIds: historicalRequestSourceIds(context),
+    layout: "table",
+  } as const;
+  const fixedTurnSegments = otherTurnSegments.filter(
+    (segment) =>
+      !isHistoryReceiptSegment(segment) &&
+      segment.label !== CLIENT_OBSERVATION_SEGMENT_LABEL,
+  );
   // The authored catalog and Task text are the same on every turn of a room,
-  // so they lead the user message ahead of the clock, providers and history
-  // and extend the cached prompt prefix. Past effects still precede the
-  // current-turn boundary that establishes the request.
+  // so they lead the user message and extend the cached prompt prefix. Past
+  // effects still precede the current-turn boundary that establishes the
+  // request. Providers that are not cache-stable (the clock among them)
+  // change between turns, so they follow the transcript, directly before the
+  // current message: the transcript an earlier turn sent stays in the prefix.
   const orderedDynamicSegments = [
     ...(catalogInstructions
       ? [{ content: catalogInstructions, stable: false }]
       : []),
     { id: "runtime-task", content: taskInstructions, stable: false },
-    ...compactHistoricalReceiptSegments(historicalNavigationSegments),
-    ...dynamicProviderSegments,
     ...(options?.contextCatalog?.loaded
       ? [
           {
@@ -271,7 +328,12 @@ export function renderMessageHandlerModelInput(
       undefined,
       false,
     ),
-    ...compactHistoricalReceiptSegments(otherTurnSegments),
+    ...fixedTurnSegments,
+    ...compactHistoricalReceiptSegments(receiptSegments, receiptWire),
+    ...compactHistoricalReceiptSegments(
+      historicalNavigationSegments,
+      receiptWire,
+    ),
     ...currentTurnBoundary,
     {
       id: "conversation",
@@ -283,6 +345,9 @@ export function renderMessageHandlerModelInput(
       ].join("\n\n"),
       stable: false,
     },
+    ...backgroundHistoryNotice,
+    ...clientObservation,
+    ...dynamicProviderSegments,
     ...currentMessages,
     ...(options?.responseHandlerContext?.trim()
       ? [

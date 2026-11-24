@@ -21,6 +21,7 @@ import {
   createLifeOpsTestRuntime as createBaseLifeOpsTestRuntime,
   getRecordedTestNotifications,
 } from "../../test/helpers/runtime.js";
+import * as taskCreate from "../actions/lib/extract-task-plan.js";
 import { PersonalAssistantStartupService } from "../startup-work.js";
 import {
   ensureLifeOpsSchedulerTask,
@@ -789,10 +790,17 @@ it("a long SMS reminder whose second part Twilio rejects is not sent again", asy
     });
   });
   await new Promise<void>((resolve) => twilio.listen(0, "127.0.0.1", resolve));
-  vi.stubEnv(
-    "ELIZA_MOCK_TWILIO_BASE",
-    `http://127.0.0.1:${(twilio.address() as AddressInfo).port}`,
-  );
+  const twilioBase = `http://127.0.0.1:${(twilio.address() as AddressInfo).port}`;
+  const realFetch = globalThis.fetch;
+  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    return url.startsWith("https://api.twilio.com/")
+      ? realFetch(
+          `${twilioBase}${url.slice("https://api.twilio.com".length)}`,
+          init,
+        )
+      : realFetch(input, init);
+  });
   vi.stubEnv("TWILIO_ACCOUNT_SID", "ACtest");
   vi.stubEnv("TWILIO_AUTH_TOKEN", "token");
   vi.stubEnv("TWILIO_PHONE_NUMBER", "+15550000000");
@@ -849,10 +857,118 @@ it("a long SMS reminder whose second part Twilio rejects is not sent again", asy
   } finally {
     model.mockRestore();
     vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
     await new Promise((resolve) => twilio.close(resolve));
     await f.cleanup();
   }
 }, 120000);
+
+it.each([
+  ["sms", "/Messages.json", "no answer", 1],
+  ["voice", "/Calls.json", "no answer", 1],
+  ["sms", "/Messages.json", 502, 1],
+  ["voice", "/Calls.json", 502, 1],
+  ["sms", "/Messages.json", 400, 3],
+] as const)(
+  "a %s reminder (%s) whose Twilio create got %s is sent %i time(s) in three ticks",
+  async (channel, endpoint, answer, expectedPosts) => {
+    const f = await createLifeOpsTestRuntime();
+    const posts: string[] = [];
+    // "no answer": the connection drops before any reply. 502: Twilio
+    // answers, but that does not prove the create was refused. Either way
+    // the message may have gone out, so it must not be sent again. A 400 is
+    // a clean refusal: nothing was sent, so later ticks retry it.
+    const twilio = createServer((request, response) => {
+      posts.push(request.url ?? "");
+      request.resume();
+      request.on("end", () => {
+        if (answer === "no answer") {
+          request.socket.destroy();
+          return;
+        }
+        response.writeHead(answer, { "Content-Type": "application/json" });
+        response.end(JSON.stringify({ message: `HTTP ${answer}` }));
+      });
+    });
+    await new Promise<void>((resolve) =>
+      twilio.listen(0, "127.0.0.1", resolve),
+    );
+    const twilioBase = `http://127.0.0.1:${(twilio.address() as AddressInfo).port}`;
+    const realFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input);
+      return url.startsWith("https://api.twilio.com/")
+        ? realFetch(
+            `${twilioBase}${url.slice("https://api.twilio.com".length)}`,
+            init,
+          )
+        : realFetch(input, init);
+    });
+    vi.stubEnv("TWILIO_ACCOUNT_SID", "ACtest");
+    vi.stubEnv("TWILIO_AUTH_TOKEN", "token");
+    vi.stubEnv("TWILIO_PHONE_NUMBER", "+15550000000");
+    const model = vi
+      .spyOn(f.runtime, "useModel")
+      .mockResolvedValue("Time to stretch.");
+    try {
+      const service = new LifeOpsService(f.runtime);
+      await service.upsertChannelPolicy({
+        channelType: channel,
+        channelRef: "+15551234567",
+        allowReminders: true,
+        allowEscalation: true,
+      });
+      const due = Date.now() + 90000;
+      await service.createDefinition({
+        title: "Twilio no-answer proof",
+        kind: "habit",
+        // High urgency: the voice channel only calls for high or critical.
+        priority: 2,
+        cadence: {
+          kind: "once",
+          dueAt: new Date(due).toISOString(),
+          visibilityLeadMinutes: 0,
+        },
+        timezone: "UTC",
+        metadata: { ownerSurface: "OWNER_REMINDERS" },
+        reminderPlan: {
+          steps: [{ channel, offsetMinutes: 0, label: "Phone" }],
+        },
+      });
+      vi.setSystemTime(new Date(due));
+      await service.processReminders({
+        now: new Date(due).toISOString(),
+        scope: "definitions",
+      });
+      expect(posts.filter((url) => url.endsWith(endpoint))).toHaveLength(1);
+      const attempts = await service.repository.listReminderAttempts(
+        f.runtime.agentId,
+      );
+      const [attempt] = attempts.filter((a) => a.channel === channel);
+      expect(attempt?.outcome).toBe("blocked_connector");
+      expect(attempt?.deliveryMetadata.reason ?? null).toBe(
+        expectedPosts === 1 ? "runtime_send_acceptance_unknown" : null,
+      );
+      for (const later of [due + 60_000, due + 120_000]) {
+        vi.setSystemTime(new Date(later));
+        await service.processReminders({
+          now: new Date(later).toISOString(),
+          scope: "definitions",
+        });
+      }
+      expect(posts.filter((url) => url.endsWith(endpoint))).toHaveLength(
+        expectedPosts,
+      );
+    } finally {
+      model.mockRestore();
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+      await new Promise((resolve) => twilio.close(resolve));
+      await f.cleanup();
+    }
+  },
+  120000,
+);
 
 it.each([
   [
@@ -1065,6 +1181,27 @@ it("native owner creation and a current body edit deliver exact UTF text once th
       text: `In two minutes, remind me once in Eliza. Title: ${title}. Body: ${originalBody} Use my usual in-app and Android notifications.`,
     },
   };
+  const createPlan = {
+    mode: "create",
+    multiStep: false,
+    requestKind: "reminder",
+    nativeProjection: "in_app_only",
+    notificationMode: "default",
+    timeOfDay: null,
+    timeZone: null,
+    title,
+    description: originalBody,
+    cadenceKind: "once",
+    dueDate: null,
+    dueInDays: null,
+    dueWeekday: null,
+    dueInMinutes: 2,
+  };
+  const verifiedPlan = taskCreate.buildTaskCreatePlan(createPlan);
+  if (!verifiedPlan) throw new Error("Invalid reminder extraction fixture");
+  const extraction = vi
+    .spyOn(taskCreate, "extractTaskCreatePlanWithLlm")
+    .mockResolvedValue(verifiedPlan);
   try {
     await attestDeliveryAudienceFromCanonicalRoom(runtime, message);
     const ordinary = await service.createDefinition({
@@ -1113,25 +1250,17 @@ it("native owner creation and a current body edit deliver exact UTF text once th
         name: "OWNER_REMINDERS_CREATE",
         params: {
           intent: message.content.text,
-          createPlan: {
-            mode: "create",
-            multiStep: false,
-            requestKind: "reminder",
-            nativeProjection: "in_app_only",
-            notificationMode: "default",
-            timeOfDay: null,
-            timeZone: null,
-            title,
-            description: originalBody,
-            cadenceKind: "once",
-            dueDate: null,
-            dueInDays: null,
-            dueWeekday: null,
-            dueInMinutes: 2,
-          },
+          createPlan,
         },
       },
     );
+    expect(extraction).toHaveBeenCalledOnce();
+    const verification = extraction.mock.calls[0]?.[0];
+    expect(verification?.intent).toBe(
+      `In two minutes, remind me once in Eliza. Title: ${title}. Body: Clock scope reminder QA, verification cdfaacf9. Résumé — café ☕; keep punctuation! Use my usual in-app and Android notifications.`,
+    );
+    expect(verification?.message?.id).toBe(message.id);
+    expect(verification?.message?.content.text).toBe(message.content.text);
     expect(created.success, JSON.stringify(created)).toBe(true);
     const applied = created.effectReceipts?.find(
       (receipt) => receipt.operation === "lifeops.definition.create",
@@ -1204,6 +1333,7 @@ it("native owner creation and a current body edit deliver exact UTF text once th
     emit.mockRestore();
     model.mockRestore();
   } finally {
+    extraction.mockRestore();
     await f.cleanup();
   }
 }, 120000);

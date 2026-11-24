@@ -47,7 +47,6 @@ import {
 import { FileBridgeCameraSource } from "./mobile/file-bridge-camera";
 import { OCRService } from "./ocr-service";
 import { ScreenCaptureService } from "./screen-capture";
-import { getTestImage } from "./test-input";
 import {
   type BoundingBox,
   type CameraInfo,
@@ -369,9 +368,7 @@ export class VisionService extends Service {
     // mirrors the documented MAX_MEMORY_USAGE_MB setting (default 2000 MB);
     // `0`/invalid disables the local RSS guard so only arbiter pressure pauses.
     const memoryCapMb = Number(
-      this.runtime.getSetting("MAX_MEMORY_USAGE_MB") ??
-        this.runtime.getSetting("VISION_MAX_MEMORY_USAGE_MB") ??
-        2000,
+      this.runtime.getSetting("MAX_MEMORY_USAGE_MB") ?? 2000,
     );
     this.describeBackpressure = new DescribeBackpressureController({
       memoryCapBytes:
@@ -397,85 +394,51 @@ export class VisionService extends Service {
             ? String(value)
             : undefined;
     };
-    const getBooleanSetting = (
-      primaryKey: string,
-      secondaryKey: string,
-      defaultValue: boolean,
-    ): boolean => {
-      const raw =
-        getSettingString(primaryKey) ?? getSettingString(secondaryKey);
+    const getBooleanSetting = (key: string, defaultValue: boolean): boolean => {
+      const raw = getSettingString(key);
       if (raw === undefined) return defaultValue;
       return raw.trim().toLowerCase() === "true";
     };
-    const primaryCaptureInterval = getSettingString("SCREEN_CAPTURE_INTERVAL");
-    const captureIntervalSetting =
-      primaryCaptureInterval ||
-      getSettingString("VISION_SCREEN_CAPTURE_INTERVAL");
-    const captureIntervalSettingName = primaryCaptureInterval
-      ? "SCREEN_CAPTURE_INTERVAL"
-      : "VISION_SCREEN_CAPTURE_INTERVAL";
 
     return {
       ...this.DEFAULT_CONFIG,
-      cameraName:
-        getSettingString("CAMERA_NAME") ||
-        getSettingString("VISION_CAMERA_NAME"),
+      cameraName: getSettingString("CAMERA_NAME"),
       pixelChangeThreshold:
-        Number(
-          runtime.getSetting("PIXEL_CHANGE_THRESHOLD") ||
-            runtime.getSetting("VISION_PIXEL_CHANGE_THRESHOLD"),
-        ) || this.DEFAULT_CONFIG.pixelChangeThreshold,
+        Number(runtime.getSetting("PIXEL_CHANGE_THRESHOLD")) ||
+        this.DEFAULT_CONFIG.pixelChangeThreshold,
       // Read through the same helper as face recognition so a boolean stored
       // in character settings counts the same as the env-file string.
       enableObjectDetection: getBooleanSetting(
         "ENABLE_OBJECT_DETECTION",
-        "VISION_ENABLE_OBJECT_DETECTION",
         false,
       ),
-      enablePoseDetection: getBooleanSetting(
-        "ENABLE_POSE_DETECTION",
-        "VISION_ENABLE_POSE_DETECTION",
-        false,
-      ),
+      enablePoseDetection: getBooleanSetting("ENABLE_POSE_DETECTION", false),
       enableFaceRecognition: getBooleanSetting(
         "ENABLE_FACE_RECOGNITION",
-        "VISION_ENABLE_FACE_RECOGNITION",
         false,
       ),
       tfUpdateInterval:
-        Number(
-          runtime.getSetting("TF_UPDATE_INTERVAL") ||
-            runtime.getSetting("VISION_TF_UPDATE_INTERVAL"),
-        ) || this.DEFAULT_CONFIG.tfUpdateInterval,
+        Number(runtime.getSetting("TF_UPDATE_INTERVAL")) ||
+        this.DEFAULT_CONFIG.tfUpdateInterval,
       vlmUpdateInterval:
-        Number(
-          runtime.getSetting("VLM_UPDATE_INTERVAL") ||
-            runtime.getSetting("VISION_VLM_UPDATE_INTERVAL"),
-        ) || this.DEFAULT_CONFIG.vlmUpdateInterval,
+        Number(runtime.getSetting("VLM_UPDATE_INTERVAL")) ||
+        this.DEFAULT_CONFIG.vlmUpdateInterval,
       tfChangeThreshold:
-        Number(
-          runtime.getSetting("TF_CHANGE_THRESHOLD") ||
-            runtime.getSetting("VISION_TF_CHANGE_THRESHOLD"),
-        ) || this.DEFAULT_CONFIG.tfChangeThreshold,
+        Number(runtime.getSetting("TF_CHANGE_THRESHOLD")) ||
+        this.DEFAULT_CONFIG.tfChangeThreshold,
       vlmChangeThreshold:
-        Number(
-          runtime.getSetting("VLM_CHANGE_THRESHOLD") ||
-            runtime.getSetting("VISION_VLM_CHANGE_THRESHOLD"),
-        ) || this.DEFAULT_CONFIG.vlmChangeThreshold,
+        Number(runtime.getSetting("VLM_CHANGE_THRESHOLD")) ||
+        this.DEFAULT_CONFIG.vlmChangeThreshold,
       visionMode:
         (getSettingString("VISION_MODE") as VisionMode) ||
         this.DEFAULT_CONFIG.visionMode,
-      // `||` (not `??`) preserves the existing alias precedence: an empty
-      // primary reaches the legacy alias, while a whitespace-only primary is
-      // truthy and therefore suppresses the alias exactly as before.
       screenCaptureInterval: resolveCaptureIntervalMs(
-        captureIntervalSetting,
+        getSettingString("SCREEN_CAPTURE_INTERVAL"),
         DEFAULT_SCREEN_CAPTURE_INTERVAL_MS,
-        captureIntervalSettingName,
+        "SCREEN_CAPTURE_INTERVAL",
       ),
       ocrEnabled: getBooleanSetting(
         "OCR_ENABLED",
-        "VISION_OCR_ENABLED",
         this.DEFAULT_CONFIG.ocrEnabled ?? true,
       ),
     };
@@ -530,7 +493,7 @@ export class VisionService extends Service {
       // mobile platform env ElizaAgentService sets; a no-op everywhere else.
       // Static imports (not dynamic) so the source is in the mobile agent
       // bundle — a code-split chunk can't be loaded there (no filesystem).
-      if (process.env.ELIZA_MOBILE_PLATFORM === "android") {
+      if (process.env.ELIZA_PLATFORM === "android") {
         registerMobileCameraSource(new FileBridgeCameraSource());
       }
 
@@ -1044,24 +1007,17 @@ export class VisionService extends Service {
       const currentTime = Date.now();
       const previousSceneDescription = this.lastSceneDescription;
 
-      // Test-input override: when ELIZA_VISION_TEST_INPUT=image, replace the
-      // captured frame with the fixture PNG so the rest of the pipeline runs
-      // unmodified. Returns null when no override is active.
-      const testImage = getTestImage();
-
       // Convert frame to base64 for VLM
       const sharp = await getSharp();
-      const jpegBuffer = testImage
-        ? await sharp(testImage).jpeg().toBuffer()
-        : await sharp(frame.data, {
-            raw: {
-              width: frame.width,
-              height: frame.height,
-              channels: 4,
-            },
-          })
-            .jpeg()
-            .toBuffer();
+      const jpegBuffer = await sharp(frame.data, {
+        raw: {
+          width: frame.width,
+          height: frame.height,
+          channels: 4,
+        },
+      })
+        .jpeg()
+        .toBuffer();
 
       const base64Image = jpegBuffer.toString("base64");
       const imageUrl = `data:image/jpeg;base64,${base64Image}`;
@@ -1260,27 +1216,26 @@ export class VisionService extends Service {
         // Prefer the change-gated per-tile describe on incremental updates: once
         // a prior scene description exists we only re-describe the tiles that
         // changed since the last frame (the rest reuse cached tile text), which
-        // avoids paying for a full-frame VLM pass every tick. The first frame,
-        // the test-image override, and any unavailable/empty result fall back to
-        // the full-frame describe below.
-        const incremental =
-          !testImage && this.lastSceneDescription
-            ? await this.describeSceneWithDirtyTiles(
-                await sharp(frame.data, {
-                  raw: {
-                    width: frame.width,
-                    height: frame.height,
-                    channels: 4,
-                  },
-                })
-                  .png()
-                  .toBuffer(),
-                frame.width,
-                frame.height,
-                detectedObjects,
-                recognizedFaces,
-              )
-            : null;
+        // avoids paying for a full-frame VLM pass every tick. The first frame
+        // and any unavailable/empty result fall back to the full-frame describe
+        // below.
+        const incremental = this.lastSceneDescription
+          ? await this.describeSceneWithDirtyTiles(
+              await sharp(frame.data, {
+                raw: {
+                  width: frame.width,
+                  height: frame.height,
+                  channels: 4,
+                },
+              })
+                .png()
+                .toBuffer(),
+              frame.width,
+              frame.height,
+              detectedObjects,
+              recognizedFaces,
+            )
+          : null;
         description =
           incremental ??
           (await this.describeSceneWithVLM(

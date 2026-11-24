@@ -16,6 +16,7 @@ import {
   HANDLE_RESPONSE_TOOL_NAME,
   isDiscoveryActionName,
   parseCompletionContextSelection,
+  parseJsonModelArray,
   parseJsonObject,
   stripJsonStructuralJunkReply,
 } from "@elizaos/core";
@@ -245,7 +246,11 @@ function keepsFullRequiredToolBudget(
 }
 
 function requireCompleteIntents(value: unknown): string[] {
-  const intents = readCompleteStringHints(value);
+  // Some tool providers serialize the array instead of returning it inline.
+  // Validate the complete list either way and reject an invalid serialization.
+  const decoded =
+    typeof value === "string" ? (parseJsonModelArray(value) ?? value) : value;
+  const intents = readCompleteStringHints(decoded);
   if (intents === null) {
     throw new ElizaError(
       "HANDLE_RESPONSE intents must be an array of strings",
@@ -698,7 +703,8 @@ export function messageHandlerFromFieldResult(
     candidateActions.length === 0 &&
     runnableCandidateActions.length === 0 &&
     replyTextRaw.trim().length > 0 &&
-    !looksLikeProgressOnlyReply(replyTextRaw);
+    // A declared answer's bare "Sure." is a yes, not an acknowledgement.
+    !looksLikeProgressOnlyReply(replyTextRaw, { bareAssent: false });
   const shouldPlan =
     !preemptDirect &&
     requestedPlanning &&

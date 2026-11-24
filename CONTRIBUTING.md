@@ -42,21 +42,37 @@ unclear or you cannot find the approved plan, ask maintainers before you start.
   concurrency, cancellation, retries, failure and recovery. State the safety
   invariants, progress obligations, fairness assumptions and finite bounds.
   Run `bun run test:quint` and checks that compare the model with the real
-  implementation. Keep the model current when behavior changes. List uncovered
+  implementation locally before you merge a PR. Hosted CI also runs all four
+  partitions for pull requests and merge-queue candidates into `main`, and for
+  pushes or manual validation on `main`. Other branches skip hosted Quint.
+  Production effects require the successful exact-source main Full manifest
+  and the existing staging tree certificate. Keep the model current when
+  behavior changes. List uncovered
   behavior explicitly. See [the state-correctness requirement](PRD.md#state-correctness)
   and [the model workflow](packages/scripts/quint/README.md).
 - **Prove a useful improvement.** Show a failure before the fix and a successful
   result after it, a gain in accuracy or another relevant score, or a demonstrated
   improvement to an approved capability. State the test conditions and results.
 - **Make the code simpler.** Remove unnecessary code. Combine duplicate types and
-  functions. Use existing work. Add a type or code only when the approved task
-  needs it. Explain why existing code cannot meet that need.
+  functions and clean up as you go. Use existing work. Add a script only when it
+  does something no existing script does. Add a type or code only when the
+  approved task needs it. Explain why existing code cannot meet that need.
+  Alpha imports the files in `packages/scripts/alphaphone-imports.manifest.json`
+  by path: do not move, delete or drop a listed export until Alpha no longer
+  uses it, then update the manifest.
+- **Change the existing code.** Do not patch over legacy behavior or add a new
+  version beside the old one. Do not add a flag to introduce a change: change
+  the underlying code to be the new thing. Add a conditional path only for a
+  strong reason, and state that reason in the change. Environment variables and
+  flags are only for values that are really configurable: secrets, machine
+  paths, and settings a person changes between runs.
 - **Explain the choice.** Show what you researched, the alternatives you examined,
   and why the selected implementation is the best fit. Keep the explanation
   proportional to the change.
 - **Test the real behavior.** Run the relevant end-to-end flow and provide the
   commands, setup, results, and evidence for the reviewed commit. Use existing
-  tests first. Avoid new unit tests, tests that only check mocks, and tests that
+  tests first. Add a test only when it tests a new feature or new functionality.
+  Avoid new unit tests, tests that only check mocks, and tests that
   repeat the implementation. A test count or a passing mock is not proof that
   the product works. Run the required package checks and repository checks.
   For documentation-only changes, check the text and links; do not add artificial
@@ -106,6 +122,51 @@ do not require a second authorization, a separate bypass actor, or an independen
 authorizer solely because hosted CI is unavailable. This includes repairs in
 GitHub temporary private security forks, where hosted checks do not run. Respect
 GitHub-enforced permissions and report any platform rejection directly.
+
+## Evidence
+
+Include an `## Evidence` section in every PR. Start each field on its own line
+with the exact name below. A Markdown bullet before the name is optional.
+Use `Change types:` with `docs` alone for documentation-only changes. For
+other work, list all applicable types from `non-ui`, `ui`, `performance`,
+and `hardware`, separated by commas.
+
+- `Test results:` Give the tested commit, environment, exact commands and
+  outcomes. Link the run or attach the relevant output. Identify failed,
+  skipped or blocked checks. For docs-only work, report the links and
+  instructions you checked.
+- `Proof of change:` Identify the affected supported workflow, why it matters
+  and how to reproduce it. For fixes, show the failure on the base and success
+  with the PR using the same inputs. For other changes, demonstrate the
+  approved outcome and link the supporting evidence.
+- `Runtime logs:` For runtime, CLI, cloud, plugin, API, and other non-UI
+  changes, attach redacted logs from the real caller and affected service.
+  Include a request or run ID and the observed failure and recovery. Include
+  the provider and exact model ID when inference affects the result.
+- `UI video:` Upload the MP4 walkthrough of the changed flow. Include the app
+  visual audit and reviewer test steps as described above.
+- `UI screenshots:` Attach the required desktop and mobile before-and-after
+  screenshots of the changed flow.
+- `Benchmarks:` For a performance claim, attach comparable base and PR runs
+  from the affected suite or a reproducible workload. Record hardware, input,
+  provider and model if applicable, iteration count, metric and units, and
+  the spread across runs. Include failures and quality changes.
+- `On-device testing:` For native, device, or hardware integration changes,
+  run the affected flow on each changed supported hardware target. Record
+  model, OS/build, app build, peripherals as applicable, steps, results and
+  device logs. Report simulator runs separately.
+
+Give exact commands and observed results inline or link to attachments,
+job runs, or repository permalinks that reviewers can open. Each applicable
+field requires substantive evidence. Blank fields, placeholders, and `N/A`
+do not count. Redact credentials and private data from every attachment.
+Update the evidence when changes to the PR head affect the result. Include
+the signature supplied by the Slop.cash workflow on its submissions.
+
+We close PRs that lack evidence of a useful change, including added complexity
+for a highly unlikely path without evidence that it occurs in supported use
+or threatens an existing requirement. For Slop.cash contributions, this also
+costs the contributor points under the applicable points policy.
 
 ## Contribution Provenance
 

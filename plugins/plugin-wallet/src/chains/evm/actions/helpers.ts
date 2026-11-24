@@ -5,16 +5,28 @@
  * assembling viem `SendTransactionParameters` from optional fields. See
  * `isConfirmed` for why LLM-supplied confirmation flags are never trusted.
  */
-import type {
-  Action,
-  ActionResult,
-  HandlerCallback,
-  IAgentRuntime,
-  Memory,
-  State,
+import {
+  type Action,
+  type ActionResult,
+  type HandlerCallback,
+  type IAgentRuntime,
+  logger,
+  type Memory,
+  type State,
 } from "@elizaos/core";
-import type { Address, Chain, Hex, SendTransactionParameters } from "viem";
+import {
+  type Address,
+  BaseError,
+  type Chain,
+  type Hash,
+  type Hex,
+  isHash,
+  keccak256,
+  type SendTransactionParameters,
+  type WalletClient,
+} from "viem";
 import type { Account } from "viem/accounts";
+import { sendTransaction } from "viem/actions";
 
 type ActionValidate = NonNullable<Action["validate"]>;
 
@@ -153,4 +165,49 @@ export function buildSendTxParams(params: {
   }
 
   return txParams as SendTransactionParameters;
+}
+
+export interface EvmSendOutcome {
+  readonly hash: Hash;
+  /** The RPC did not confirm that it accepted the transaction. */
+  readonly sendUncertain: boolean;
+}
+
+/**
+ * Signs locally, then sends the raw transaction. The hash of the signed bytes
+ * is known before the send. An RPC error can come from a gateway or a fallback
+ * after an upstream node accepted the same signed bytes. Return the local
+ * hash as uncertain unless the provider acknowledges those bytes. Errors
+ * before the send still throw.
+ */
+export async function sendEvmTransaction(
+  walletClient: WalletClient,
+  params: SendTransactionParameters
+): Promise<EvmSendOutcome> {
+  let sendUncertain = false;
+  const client: WalletClient = {
+    ...walletClient,
+    async sendRawTransaction(request) {
+      const hash = keccak256(request.serializedTransaction);
+      let failure = "RPC did not acknowledge the signed transaction hash";
+      try {
+        const acknowledged = await walletClient.sendRawTransaction(request);
+        if (
+          typeof acknowledged === "string" &&
+          isHash(acknowledged) &&
+          acknowledged.toLowerCase() === hash
+        ) {
+          return hash;
+        }
+      } catch (error) {
+        failure = error instanceof BaseError ? error.shortMessage : "Unknown RPC error";
+      }
+      // error-policy:J2 the signed transaction may be on the node; its outcome is unknown.
+      sendUncertain = true;
+      logger.warn({ hash, error: failure }, "[plugin-wallet] EVM send outcome unconfirmed");
+      return hash;
+    },
+  };
+  const hash = await sendTransaction(client, params);
+  return { hash, sendUncertain };
 }

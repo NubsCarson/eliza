@@ -93,7 +93,8 @@ export function createManagedCalendarMutationPort(
         p.notifyAttendees === true ||
         (p.action === "schedule_event" && (p.sourceNote || p.travelBuffer)) ||
         (p.action === "cancel_event" &&
-          p.cancellationMode === "decline_invitation")
+          p.cancellationMode === "decline_invitation") ||
+        (p.action === "modify_event" && p.invitationResponse)
       )
         throw new CalendarMutationPreflightError(
           "CALENDAR_MANAGED_EDITOR_REQUIRED",
@@ -194,6 +195,14 @@ export function createManagedCalendarMutationPort(
           !["not_accepted", "precondition_failed"].includes(String(f.outcome))
         )
           throw Error("Invalid Calendar rejection receipt");
+        // A failed precondition will fail the same way on retry, so it ends
+        // the approval; only a plain non-acceptance stays retryable.
+        if (f.outcome === "precondition_failed")
+          throw new CalendarMutationPreflightError(
+            f.code,
+            "The Calendar event changed or needs review in Calendar. Nothing was changed.",
+            { retryable: false },
+          );
         throw new CalendarMutationNotAcceptedError(
           f.code,
           "Calendar change was refused before acceptance.",

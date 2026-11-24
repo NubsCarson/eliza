@@ -1,9 +1,8 @@
 /** Speech-only Durable Object. The caller's agent, history and tools stay on its device. */
+
 import { createHash, timingSafeEqual } from "node:crypto";
-import { runWithDbCacheAsync } from "@elizaos/cloud-shared/db/client";
+import { getCloudDeployment } from "@elizaos/cloud-shared/lib/deployment/cloud-deployment";
 import { runWithCloudBindingsAsync } from "@elizaos/cloud-shared/lib/runtime/cloud-bindings";
-import { InsufficientCreditsError } from "@elizaos/cloud-shared/lib/services/credits";
-import { createDurableVoiceUsageStore } from "@elizaos/cloud-shared/lib/services/voice-usage-meter";
 import { logger } from "@elizaos/cloud-shared/lib/utils/logger";
 import { resolveVoiceUsageLimits } from "@elizaos/cloud-shared/lib/voice-session/config";
 import type { AppEnv } from "@elizaos/cloud-shared/types/cloud-worker-env";
@@ -19,6 +18,7 @@ import {
   parseSpeechRelayJson,
   readConfirmedSpeechRetirement,
 } from "@elizaos/host/voice/speech-relay-wire";
+import { v5 as uuidv5 } from "uuid";
 import {
   createWorkerCartesiaFactory,
   createWorkerCartesiaInkFactory,
@@ -26,8 +26,6 @@ import {
 import { parseCartesiaUsdPerCredit } from "../v1/voice/stt/cartesia-pricing";
 import { resolveCartesiaVoiceId } from "../v1/voice/tts/provider-selection";
 import type { GenerativeRouteCaller } from "./lib/generative-route-auth";
-import { reserveSpeechRelayAdmission } from "./speech-relay-admission";
-import { speechRelayInkFactory } from "./speech-relay-ink";
 import {
   beginSpeechRetirement,
   claimSpeechOpening,
@@ -60,6 +58,27 @@ type Ledger = SpeechRelayBootstrap & {
   phase: "prepared" | "minted" | "starting" | "active" | "retiring" | "closed";
   retirement?: RetirementState;
 };
+function renewalFailureCode(error: unknown): string | undefined {
+  if (!error) return undefined;
+  if (!(error instanceof Error)) return "unknown";
+  if (
+    /Cannot perform I\/O on behalf of a different request/i.test(error.message)
+  )
+    return "cross_request_io";
+  if (error.message === "Speech session is closed") return "session_closed";
+  if (error.message === "Speech revocation fence timed out")
+    return "fence_timeout";
+  if (error.message === "Speech revocation fence closed") return "fence_closed";
+  if (error.message === "Invalid speech revocation fence")
+    return "fence_invalid";
+  if (error.name === "AbortError") return "aborted";
+  const status =
+    /^Speech revocation subscription was refused \(([1-5][0-9]{2})\)$/.exec(
+      error.message,
+    );
+  return status ? `fence_http_${status[1]}` : "unknown";
+}
+
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 /** Default renewable windows for a client that accepts `extended` frames. */
 const DEFAULT_MAX_WINDOWS = 10;
@@ -105,6 +124,16 @@ export function speechSessionIdForConsent(
   const variant = ((Number.parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16);
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
+/** Stable recovery identity with a UUID version supported by existing speech clients. */
+export function preparedSpeechSessionIdForConsent(
+  userId: string,
+  consentNonce: string,
+): string {
+  return uuidv5(
+    `${getCloudDeployment().speechConsentOrigin}/voice/consent/${userId}/${consentNonce}`,
+    uuidv5.URL,
+  );
+}
 const response = (status: number, code: string) =>
   Response.json({ error: code }, { status });
 
@@ -142,11 +171,18 @@ export class SpeechRelayCoordinator {
   }
   private async update(
     change: (record: Ledger | undefined) => Ledger,
+    expiryAlarmAt?: number,
   ): Promise<Ledger> {
     const ledger = await this.state.storage.transaction(async (storage) => {
       const current = await storage.get<Ledger>("session");
       const next = change(current);
-      if (next !== current) await storage.put("session", next);
+      if (next !== current) {
+        await storage.put("session", next);
+        // Keep the published lease and its expiry alarm in one commit,
+        // including when a renewal moves the deadline.
+        if (expiryAlarmAt !== undefined)
+          await this.state.storage.setAlarm(expiryAlarmAt);
+      }
       return next;
     });
     this.ledger = ledger;
@@ -178,8 +214,11 @@ export class SpeechRelayCoordinator {
     this.closeFailed = false;
     const attempt = runWithCloudBindingsAsync(
       this.env as Record<string, unknown>,
-      () =>
-        runWithDbCacheAsync(async () => {
+      async () => {
+        const { runWithDbCacheAsync } = await import(
+          "@elizaos/cloud-shared/db/client"
+        );
+        return runWithDbCacheAsync(async () => {
           let admitted = true;
           const started = await this.update((record) => {
             if (!record) throw Error("Speech session missing");
@@ -313,7 +352,8 @@ export class SpeechRelayCoordinator {
             await this.state.storage.setAlarm(Date.now() + 1000);
           } else await this.state.storage.deleteAlarm();
           if (failure) throw failure;
-        }),
+        });
+      },
     );
     this.closeTask = attempt;
     void attempt.then(
@@ -336,7 +376,22 @@ export class SpeechRelayCoordinator {
     return attempt;
   }
   async alarm() {
-    await this.close(true, true);
+    const due = await this.state.storage.transaction(async (storage) => {
+      const ledger = await storage.get<Ledger>("session");
+      if (!ledger) return false;
+      // A callback queued for the previous deadline can race a renewal.
+      // Recheck the durable expiry before retirement can stop either socket.
+      if (
+        ledger.phase !== "retiring" &&
+        ledger.phase !== "closed" &&
+        Date.now() < ledger.expiresAt
+      ) {
+        await this.state.storage.setAlarm(ledger.expiresAt);
+        return false;
+      }
+      return true;
+    });
+    if (due) await this.close(true, true);
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -349,9 +404,12 @@ export class SpeechRelayCoordinator {
           !(url.pathname === "/revoke" && request.method === "POST")
         )
           return response(404, "speech_unavailable");
-        // Instantiates this object ahead of /initialize. It reads and stores nothing.
-        if (url.pathname === "/warm" && request.method === "POST")
+        // Warm speech code ahead of /initialize without reserving credits or
+        // opening a provider. Keep its billing graph out of Worker startup.
+        if (url.pathname === "/warm" && request.method === "POST") {
+          await import("./speech-relay-admission");
           return new Response(null, { status: 200 });
+        }
         if (
           (url.pathname === "/prepare" || url.pathname === "/initialize") &&
           request.method === "POST"
@@ -381,7 +439,6 @@ export class SpeechRelayCoordinator {
               !/^[0-9a-f]{64}$/.test(input.consentDigest))
           )
             return response(400, "invalid_preparation");
-          let alarmAt: number | undefined;
           try {
             await this.update((record) => {
               if (input.consentDigest !== undefined) {
@@ -396,7 +453,6 @@ export class SpeechRelayCoordinator {
                     input.caller.user.organization_id
                 )
                   throw Error("Speech preparation is absent or retired");
-                alarmAt = input.expiresAt;
                 return {
                   ...record,
                   phase: "minted",
@@ -407,7 +463,6 @@ export class SpeechRelayCoordinator {
               }
               if (record?.phase === "prepared" && !preparing)
                 throw Error("Prepared speech requires its original consent");
-              if (!record) alarmAt = input.expiresAt;
               return initializeSpeechRecord(
                 record,
                 {
@@ -422,11 +477,10 @@ export class SpeechRelayCoordinator {
                 },
                 Date.now(),
               );
-            });
+            }, input.expiresAt);
           } catch {
             return response(409, "session_exists");
           }
-          if (alarmAt !== undefined) await this.state.storage.setAlarm(alarmAt);
           return Response.json({ initialized: true });
         }
         const ledger = await this.load();
@@ -484,7 +538,11 @@ export class SpeechRelayCoordinator {
           request.headers.get("Upgrade")?.toLowerCase() !== "websocket"
         )
           return response(400, "websocket_required");
+        const { InsufficientCreditsError } = await import(
+          "@elizaos/cloud-shared/lib/services/credits"
+        );
         if (
+          this.stopped ||
           Date.now() >= ledger.expiresAt ||
           ledger.phase !== "minted" ||
           this.pendingSocket
@@ -512,6 +570,15 @@ export class SpeechRelayCoordinator {
           error?: unknown,
           code: "unavailable" | "unauthorized" = "unavailable",
         ) => {
+          if (error instanceof InsufficientCreditsError) {
+            logger.error("[SpeechRelay] credit admission refused", {
+              organizationId: ledger.caller.user.organization_id,
+              sessionId: ledger.sessionId,
+              requiredUsd: error.required,
+              availableUsd: error.available,
+              reason: error.reason,
+            });
+          }
           try {
             server.send(
               JSON.stringify({
@@ -566,7 +633,7 @@ export class SpeechRelayCoordinator {
               // a second socket can never reuse the consumed session capability.
               const task = this.open(ledger, {
                 reportTimings: hello.timings === true,
-                extendable: hello.extend === true && ledger.proofVersion !== 1,
+                extendable: hello.extend === true,
               });
               this.openingTask = task;
               void task.then(() => {
@@ -676,14 +743,14 @@ export class SpeechRelayCoordinator {
         if (!record) throw Error("Speech session missing");
         if (
           this.stopped ||
-          record.proofVersion === 1 ||
           record.sessionId !== ledger.sessionId ||
           record.expiresAt !== previousEnd ||
+          Date.now() >= record.expiresAt ||
           (record.phase !== "starting" && record.phase !== "active")
         )
           return record;
         return { ...record, expiresAt };
-      });
+      }, expiresAt);
     } catch (error) {
       unsubscribe();
       throw error;
@@ -695,7 +762,6 @@ export class SpeechRelayCoordinator {
     const previous = this.unsubscribeRevocation;
     this.unsubscribeRevocation = unsubscribe;
     previous?.();
-    await this.state.storage.setAlarm(expiresAt);
     this.windows++;
     return expiresAt;
   }
@@ -723,6 +789,18 @@ export class SpeechRelayCoordinator {
     this.openingOwner = openingOwner;
     try {
       phases.claimMs = elapsed(startedAt);
+      const [
+        { runWithDbCacheAsync },
+        { createDurableVoiceUsageStore },
+        { reserveSpeechRelayAdmission },
+        { InsufficientCreditsError },
+      ] = await Promise.all([
+        import("@elizaos/cloud-shared/db/client"),
+        import("@elizaos/cloud-shared/lib/services/voice-usage-meter"),
+        import("./speech-relay-admission"),
+        import("@elizaos/cloud-shared/lib/services/credits"),
+      ]);
+      this.current();
       await runWithCloudBindingsAsync(this.env as Record<string, unknown>, () =>
         runWithDbCacheAsync(async () => {
           const key = this.env.CARTESIA_API_KEY?.trim(),
@@ -740,10 +818,7 @@ export class SpeechRelayCoordinator {
             void this.close();
           };
           const retire = () => retireSpeech();
-          const maxWindows =
-            ledger.proofVersion !== 1 && extendable
-              ? speechRelayMaxWindows(this.env)
-              : 1;
+          const maxWindows = extendable ? speechRelayMaxWindows(this.env) : 1;
           // The revocation fence and paid admission are independent round trips.
           // Start the fence now and join it before any provider opens, so a
           // provider still never starts without a live revocation subscription.
@@ -809,6 +884,24 @@ export class SpeechRelayCoordinator {
               usageLimits: resolveVoiceUsageLimits(this.env),
               expiresAt: ledger.expiresAt,
               maxWindows,
+              onRenewal: ({ phase, result, error }) => {
+                // A credit refusal (including allowance exhaustion and billing
+                // holds) carries the amounts the gate compared.
+                const refusal =
+                  error instanceof InsufficientCreditsError ? error : undefined;
+                logger.warn("[SpeechRelay] renewal outcome", {
+                  phase,
+                  result,
+                  code: refusal
+                    ? "insufficient_credits"
+                    : renewalFailureCode(error),
+                  ...(refusal && {
+                    requiredUsd: refusal.required,
+                    availableUsd: refusal.available,
+                    reason: refusal.reason,
+                  }),
+                });
+              },
               ...(maxWindows > 1
                 ? {
                     extend: (_identity, expiresAt) =>
@@ -874,6 +967,7 @@ export class SpeechRelayCoordinator {
                                 record,
                                 kind,
                                 progress,
+                                budgetWindow,
                               );
                             }).then(() => {})
                         : undefined,
@@ -929,10 +1023,7 @@ export class SpeechRelayCoordinator {
               openStt: (onEvent) =>
                 createCartesiaInkRealtimeSession({
                   cartesiaApiKey: key,
-                  webSocketFactory: speechRelayInkFactory(
-                    createWorkerCartesiaInkFactory(),
-                    this.env.VOICE_SPEECH_END_TIMEOUT_MS,
-                  ),
+                  webSocketFactory: createWorkerCartesiaInkFactory(),
                   onEvent,
                 }),
               openTts: (id, callbacks) =>

@@ -197,6 +197,7 @@ async function mint() {
     token: string;
     wsUrl: string;
     expiresAt: number;
+    leaseRenewal?: true;
   }>;
 }
 async function connect(
@@ -212,6 +213,7 @@ async function connect(
       t: "hello",
       turnTerminal: true,
       token,
+      ...(ticket.leaseRenewal ? { leaseRenewal: true } : {}),
       protocol: 1,
       uplinkCodec: "pcm16",
       downlinkCodec: "pcm16",
@@ -478,7 +480,6 @@ it("the agent host rejects upgrades before invoking protocol extensions", async 
   vi.stubEnv("ELIZA_CONFIG_PATH", join(directory, "eliza.json"));
   vi.stubEnv("ELIZA_PERSIST_CONFIG_PATH", join(directory, "eliza.json"));
   vi.stubEnv("ELIZA_API_BIND", "127.0.0.1");
-  vi.stubEnv("ELIZA_API_BIND_HOST", "127.0.0.1");
   const { startApiServer } = await import("@elizaos/agent");
   const extension = vi.fn(async () => false);
   const api = await startApiServer({
@@ -812,8 +813,70 @@ it("only Cloud speech advertises the shared60second budget so canonical idle rot
   vi.stubEnv("ELIZAOS_CLOUD_BASE_URL", "https://api-staging.eliza.app/api/v1");
   const cloud = await mint();
   expect(cloud.expiresAt - clock).toBe(60000);
+  expect(cloud.leaseRenewal).toBe(true);
   expect(sessions).toHaveLength(0);
   expect(cloud.token).not.toBe(direct.token);
+});
+
+it("a paid Cloud renewal updates the active host lease without reopening speech", async () => {
+  vi.stubEnv("ELIZA_SELF_HOSTED_VOICE_CLOUD_RELAY_ENABLED", "1");
+  vi.stubEnv("ELIZAOS_CLOUD_API_KEY", "private-cloud-account");
+  vi.stubEnv("ELIZAOS_CLOUD_BASE_URL", "https://api-staging.eliza.app/api/v1");
+  let relayOptions:
+    | Parameters<
+        NonNullable<SelfHostedVoiceOptions["createCloudSpeechPorts"]>
+      >[0]
+    | undefined;
+  let opens = 0;
+  await host.close();
+  host = createSelfHostedVoice(state, {
+    ...hostOptions,
+    createCloudSpeechPorts: async (options) => {
+      relayOptions = options;
+      opens++;
+      return {
+        renewable: true,
+        sessionId: randomUUID(),
+        expiresAt: clock + 60000,
+        close: async () => {},
+        speechPorts: {
+          openStt: () => ({ sendAudioChunk() {}, close() {}, cancel() {} }),
+          tts: {
+            createStream() {
+              throw Error("No reply requested");
+            },
+            close() {},
+          },
+        },
+      };
+    },
+    buildSession: (config) => new VoiceSession({ ...config, now: () => clock }),
+  });
+  const ticket = await mint();
+  const { ws, frame } = await connect(ticket);
+  expect(frame.leaseExpiresAt).toBe(clock + 60000);
+  const relay = (() => {
+    if (!relayOptions) throw new Error("Cloud speech was not acquired");
+    return relayOptions;
+  })();
+  if (!relay.onLeaseExtended)
+    throw new Error("Cloud lease renewal was not negotiated");
+  const update = once(ws, "message");
+  relay.onLeaseExtended(clock + 110000);
+  expect(JSON.parse(String((await update)[0]))).toEqual({
+    t: "lease_extended",
+    sessionId: ticket.sessionId,
+    expiresAt: clock + 110000,
+  });
+  clock += 61000;
+  expect(() => relay.assertCurrent()).not.toThrow();
+  expect(opens).toBe(1);
+  const closed = once(ws, "close");
+  ws.send(JSON.stringify({ t: "bye" }));
+  await closed;
+  expect(() => relay.assertCurrent()).toThrow();
+  expect(() => relay.onLeaseExtended?.(clock + 60000)).toThrow();
+  expect(opens).toBe(1);
 });
 
 it("ReadAloud requires current owner auth, strict text and direct configuration before provider dispatch", async () => {
@@ -917,6 +980,7 @@ it("prefetched replacement waits for predecessor relay retirement before provide
   vi.stubEnv("ELIZA_SELF_HOSTED_VOICE_CLOUD_RELAY_ENABLED", "1");
   vi.stubEnv("ELIZAOS_CLOUD_API_KEY", "private-cloud-account");
   vi.stubEnv("ELIZAOS_CLOUD_BASE_URL", "https://api-staging.eliza.app/api/v1");
+  let prepared = 0;
   let opened = 0,
     active = 0,
     maxActive = 0,
@@ -927,7 +991,11 @@ it("prefetched replacement waits for predecessor relay retirement before provide
   host.close();
   host = createSelfHostedVoice(state, {
     ...hostOptions,
-    createCloudSpeechPorts: async () => {
+    createCloudSpeechPorts: async (options) => {
+      if (options.beforeProviderAdmission) prepared++;
+      await options.beforeProviderAdmission?.();
+      options.signal?.throwIfAborted();
+      options.assertCurrent();
       const index = ++opened;
       active++;
       maxActive = Math.max(maxActive, active);
@@ -966,6 +1034,7 @@ it("prefetched replacement waits for predecessor relay retirement before provide
   expect(response.status).toBe(200);
   const second = await response.json();
   expect(opened).toBe(1);
+  expect(prepared).toBe(1);
   const duplicate = await request("", {
     agentId,
     conversationId,
@@ -1011,7 +1080,10 @@ for (const fault of [
     host.close();
     host = createSelfHostedVoice(state, {
       ...hostOptions,
-      createCloudSpeechPorts: async () => {
+      createCloudSpeechPorts: async (options) => {
+        await options.beforeProviderAdmission?.();
+        options.signal?.throwIfAborted();
+        options.assertCurrent();
         opened++;
         return {
           sessionId: randomUUID(),
@@ -1382,7 +1454,10 @@ async function stopIntentHost() {
   await host.close();
   host = createSelfHostedVoice(state, {
     ...hostOptions,
-    createCloudSpeechPorts: async () => {
+    createCloudSpeechPorts: async (options) => {
+      await options.beforeProviderAdmission?.();
+      options.signal?.throwIfAborted();
+      options.assertCurrent();
       opened++;
       return {
         sessionId: randomUUID(),
@@ -1414,6 +1489,148 @@ async function stopIntentHost() {
   const second = await response.json();
   return { first, second, live, opened: () => opened };
 }
+for (const stage of ["upgrade", "hello"] as const) {
+  for (const changed of ["route", "credential", "origin"] as const) {
+    it(`prepared successor rejects ${changed} drift before ${stage}`, async () => {
+      const f = await stopIntentHost();
+      const drift = () => {
+        if (changed === "route")
+          vi.stubEnv("ELIZA_SELF_HOSTED_VOICE_CLOUD_RELAY_ENABLED", "");
+        if (changed === "credential")
+          vi.stubEnv("ELIZAOS_CLOUD_API_KEY", "different-account");
+        if (changed === "origin")
+          vi.stubEnv(
+            "ELIZAOS_CLOUD_BASE_URL",
+            "https://other.eliza.app/api/v1",
+          );
+      };
+      if (stage === "upgrade") drift();
+      const ws = new WebSocket(f.second.wsUrl);
+      if (stage === "upgrade") {
+        const status = await new Promise<number>((resolve) => {
+          ws.on("unexpected-response", (_req, res) => {
+            resolve(res.statusCode ?? 0);
+            res.resume();
+            ws.terminate();
+          });
+          ws.on("error", () => {});
+        });
+        expect(status).toBe(401);
+      } else {
+        await once(ws, "open");
+        drift();
+        const message = once(ws, "message");
+        ws.send(
+          JSON.stringify({
+            t: "hello",
+            turnTerminal: true,
+            token: f.second.token,
+            protocol: 1,
+            uplinkCodec: "pcm16",
+            downlinkCodec: "pcm16",
+            sampleRate: 16000,
+          }),
+        );
+        expect(JSON.parse(String((await message)[0])).t).toBe("error");
+        ws.close();
+      }
+      expect(f.opened()).toBe(1);
+      expect(sessions).toHaveLength(1);
+      expect(f.live.ws.readyState).toBe(WebSocket.OPEN);
+    });
+  }
+}
+
+it.each(["revoke", "socket"] as const)(
+  "%s cancellation releases only its predecessor link for explicit retry",
+  async (cancel) => {
+    const f = await stopIntentHost();
+    if (cancel === "revoke") {
+      expect((await request(`/${f.second.sessionId}/revoke`, {})).status).toBe(
+        200,
+      );
+    } else {
+      const ws = new WebSocket(f.second.wsUrl);
+      await once(ws, "open");
+      const closed = once(ws, "close");
+      ws.close();
+      await closed;
+    }
+    const prepare = async () =>
+      request("", {
+        agentId,
+        conversationId,
+        transport: "websocket",
+        turnTerminal: true,
+        consentNonce: await nonce(),
+        predecessorSessionId: f.first.sessionId,
+      });
+    const retry = await vi.waitFor(async () => {
+      const response = await prepare();
+      expect(response.status).toBe(200);
+      return response;
+    });
+    expect((await retry.json()).sessionId).not.toBe(f.second.sessionId);
+    expect((await request(`/${f.second.sessionId}/revoke`, {})).status).toBe(
+      404,
+    );
+    expect((await prepare()).status).toBe(403);
+    expect(f.opened()).toBe(1);
+    expect(f.live.ws.readyState).toBe(WebSocket.OPEN);
+  },
+);
+
+it("failed consent preparation permits explicit retry without retiring its predecessor", async () => {
+  vi.stubEnv("ELIZA_SELF_HOSTED_VOICE_CLOUD_RELAY_ENABLED", "1");
+  vi.stubEnv("ELIZAOS_CLOUD_API_KEY", "private-cloud-account");
+  vi.stubEnv("ELIZAOS_CLOUD_BASE_URL", "https://api-staging.eliza.app/api/v1");
+  let fail = true,
+    opened = 0;
+  await host.close();
+  host = createSelfHostedVoice(state, {
+    ...hostOptions,
+    createCloudSpeechPorts: async (options) => {
+      if (options.beforeProviderAdmission && fail) {
+        fail = false;
+        throw Error("consent unavailable");
+      }
+      await options.beforeProviderAdmission?.();
+      options.signal?.throwIfAborted();
+      options.assertCurrent();
+      opened++;
+      return {
+        sessionId: randomUUID(),
+        expiresAt: clock + 60000,
+        close: async () => {},
+        speechPorts: {
+          openStt: () => ({ sendAudioChunk() {}, close() {}, cancel() {} }),
+          tts: {
+            createStream() {
+              throw Error("No TTS expected");
+            },
+            close() {},
+          },
+        },
+      };
+    },
+  });
+  const first = await mint();
+  const live = await connect(first);
+  const prepare = async () =>
+    request("", {
+      agentId,
+      conversationId,
+      transport: "websocket",
+      turnTerminal: true,
+      consentNonce: await nonce(),
+      predecessorSessionId: first.sessionId,
+    });
+  expect((await prepare()).status).toBe(503);
+  expect((await prepare()).status).toBe(200);
+  expect(opened).toBe(1);
+  expect(live.ws.readyState).toBe(WebSocket.OPEN);
+});
+
 it("public normal Stop cancels its prepared successor", async () => {
   const f = await stopIntentHost();
   const closed = once(f.live.ws, "close");

@@ -37,6 +37,9 @@ export const CORS_ALLOW_HEADER_NAMES = [
   // migrate-anonymous). Must be allow-listed or the first-party SPA's
   // credentialed preflight fails. See lib/auth/browser-origin-policy.ts.
   "X-Eliza-CSRF",
+  // Proves a CLI-session poll comes from the client that created the session
+  // (GET /api/auth/cli-session/:id and the other CLI key-release polls).
+  "X-Cli-Session-Verifier",
   // Read by /api/v1/chat/completions for safe retries (idempotency-key) and
   // affiliate attribution (X-Affiliate-Code); must be in the allow-list or the
   // browser CORS preflight rejects requests that send them.
@@ -116,8 +119,7 @@ export const CORS_MAX_AGE = "86400";
  */
 export const APP_LOCAL_ORIGIN_RE =
   /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|\[0:0:0:0:0:0:0:1\])(:\d+)?$/i;
-export const APP_SCHEME_ORIGIN_RE =
-  /^(capacitor|capacitor-electron|app|tauri|file|electrobun):\/\/.*$/i;
+export const APP_SCHEME_ORIGIN_RE = /^(capacitor|capacitor-electron|app|tauri|file):\/\/.*$/i;
 
 /**
  * Exact Capacitor WebView origin (`iosScheme`/`androidScheme` = "https", no

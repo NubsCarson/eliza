@@ -1,8 +1,7 @@
 # @elizaos/capacitor-location
 
 A Capacitor plugin that provides geolocation services (current position, watch position,
-permissions) to Eliza agents running in browser, Electrobun desktop, iOS, and Android
-environments.
+permissions) to Eliza agents running in browser, iOS, and Android environments.
 
 See [bridge definitions](src/definitions.ts) for the native API. Native targets require their SDKs, registered bridge, and OS permissions.
 
@@ -20,5 +19,5 @@ use the monotonic clock. The emulator suite injects known coordinates and checks
 reads, watch cancellation, and timeouts without silently skipping missing fixes:
 
 ```bash
-node packages/app/scripts/android-native-plugins.ts --serial emulator-5554 --plugin plugin-native-location
+bun packages/app/scripts/android-native-plugins.ts --serial emulator-5554 --plugin plugin-native-location
 ```

@@ -27,6 +27,10 @@
  */
 
 import { logger } from "@elizaos/core";
+import {
+  isNonSpeechVoiceTranscript,
+  mayBecomeNonSpeechVoiceTranscript,
+} from "@elizaos/voice/turn";
 import type { VoiceUiContext } from "../protocol";
 import {
   CARTESIA_INK_TURN_END_TIMEOUT_MILLISECONDS,
@@ -180,6 +184,9 @@ interface VoiceSessionBaseConfig {
   conversationId: string;
   /** Unix-seconds expiry of the bootstrap token; the session self-severs at exp. */
   tokenExpSeconds: number;
+  /** Only a host with acknowledged paid-window renewal may extend this lease. */
+  renewableLease?: true;
+  leaseExpiresAt?: number;
 
   /**
    * Opt in only when the client has proven echo cancellation. The safe default
@@ -259,6 +266,11 @@ export interface VoiceSessionSpeechPorts {
   openStt(
     onEvent: (event: CartesiaInkRealtimeEvent) => void,
   ): Pick<CartesiaInkRealtimeSession, "sendAudioChunk" | "close" | "cancel">;
+  /**
+   * True only when `openStt` can be called again after a failed recognizer.
+   * Otherwise a lost STT transport ends the call instead of reconnecting.
+   */
+  sttReopenable?: boolean;
   tts: {
     createStream(
       options: { traceId: string; maxBufferDelayMs: number },
@@ -378,6 +390,31 @@ export class VoiceSession implements LiveVoiceSession, VoiceSessionLike {
   private continuousHandoffEnabled = false;
   private turnTerminalSupported = false;
 
+  private armLeaseExpiry(): void {
+    if (this.expiryTimer) clearTimeout(this.expiryTimer);
+    this.expiryTimer = setTimeout(
+      () => {
+        if (!this.closed) this.teardown("expired");
+      },
+      Math.max(0, this.leaseExpiresAt - this.now()),
+    );
+  }
+
+  renewLease(expiresAt: number): void {
+    if (
+      this.closed ||
+      !this.config.renewableLease ||
+      !Number.isSafeInteger(expiresAt) ||
+      expiresAt <= this.leaseExpiresAt ||
+      expiresAt > this.leaseExpiresAt + 60_000 ||
+      this.now() >= this.leaseExpiresAt
+    )
+      throw new Error("Voice lease renewal is invalid");
+    this.leaseExpiresAt = expiresAt;
+    this.armLeaseExpiry();
+    this.send({ t: "lease_extended", sessionId: this.sessionId, expiresAt });
+  }
+
   setTurnTerminalSupport(supported: true): void {
     if (this.started || this.closed)
       throw new Error("Voice capability negotiation is closed");
@@ -419,6 +456,7 @@ export class VoiceSession implements LiveVoiceSession, VoiceSessionLike {
   private revocationPollFailures = 0;
   private revocationPollInFlight = false;
   private expiryTimer: ReturnType<typeof setTimeout> | null = null;
+  private leaseExpiresAt: number;
   private isRevoked: ((jti: string) => Promise<boolean>) | null = null;
 
   constructor(config: VoiceSessionConfig) {
@@ -480,6 +518,8 @@ export class VoiceSession implements LiveVoiceSession, VoiceSessionLike {
       );
     }
     this.config = config;
+    this.leaseExpiresAt =
+      config.leaseExpiresAt ?? config.tokenExpSeconds * 1000;
     this.sessionId = config.sessionId;
     this.jti = config.jti;
     this.organizationId = config.organizationId;
@@ -590,18 +630,7 @@ export class VoiceSession implements LiveVoiceSession, VoiceSessionLike {
       }, REVOCATION_POLL_MS);
     }
 
-    // Enforce the bootstrap token's expiry as a hard session ceiling: once the
-    // 120s token (and its sessionId->jti directory entry) would expire, a
-    // revoke could no longer resolve/observe the jti, so the socket must not
-    // outlive it. Self-sever at exp.
-    const nowSeconds = Math.floor(this.now() / 1000);
-    const msUntilExp = Math.max(
-      0,
-      (this.config.tokenExpSeconds - nowSeconds) * 1000,
-    );
-    this.expiryTimer = setTimeout(() => {
-      if (!this.closed) this.teardown("expired");
-    }, msUntilExp);
+    this.armLeaseExpiry();
 
     this.state = "listening";
     // Read immutable tenancy from cache while the user is beginning to speak.
@@ -659,6 +688,9 @@ export class VoiceSession implements LiveVoiceSession, VoiceSessionLike {
       traceId: sessionTrace,
       uiContext: true,
       playbackCompletion: true,
+      ...(this.config.renewableLease
+        ? { leaseExpiresAt: this.leaseExpiresAt }
+        : {}),
       ...(this.turnTerminalSupported ? { turnTerminal: true as const } : {}),
     });
     if (this.config.openingPrompt?.trim()) {
@@ -695,7 +727,9 @@ export class VoiceSession implements LiveVoiceSession, VoiceSessionLike {
       this.config.allowContinuousHandoff === true &&
       capabilities.mode === "continuous_handoff" &&
       capabilities.echoCancellation &&
-      capabilities.referenceAwarePlayback;
+      capabilities.referenceAwarePlayback &&
+      // Fish never reports a flush, so phrase-boundary handoff cannot fire.
+      !this.fishAudioAdapter;
     logger.info(
       {
         sessionId: this.sessionId,
@@ -1238,7 +1272,9 @@ export class VoiceSession implements LiveVoiceSession, VoiceSessionLike {
         },
         "[voice-session] Ink connection timed out",
       );
-      this.send({ t: "error", code: "stt_reconnecting", retryable: true });
+      if (this.sttReopenable()) {
+        this.send({ t: "error", code: "stt_reconnecting", retryable: true });
+      }
       this.recoverSttTransport("connect_timeout", generation);
     }, timeoutMs);
     this.sttConnectTimer = timer;
@@ -1296,7 +1332,7 @@ export class VoiceSession implements LiveVoiceSession, VoiceSessionLike {
           const transcriptAt = this.now();
           this.sttFirstTranscriptAtMs ??= transcriptAt;
           this.sttLastTranscriptAtMs = transcriptAt;
-          if (this.interruptForConfirmedSpeech(event.transcript)) {
+          if (this.interruptForConfirmedSpeech(event.transcript, false)) {
             this.queueSttPartial(event.transcript);
           }
         }
@@ -1308,7 +1344,7 @@ export class VoiceSession implements LiveVoiceSession, VoiceSessionLike {
           this.sttFirstTranscriptAtMs ??= this.sttEagerEndAtMs;
           this.sttLastTranscriptAtMs = this.sttEagerEndAtMs;
         }
-        this.interruptForConfirmedSpeech(event.transcript);
+        this.interruptForConfirmedSpeech(event.transcript, false);
         if (this.sttTurnEchoOnly) break;
         this.flushSttPartial();
         this.send({
@@ -1355,7 +1391,7 @@ export class VoiceSession implements LiveVoiceSession, VoiceSessionLike {
           },
           "[voice-session] end-of-turn latency",
         );
-        this.interruptForConfirmedSpeech(event.transcript);
+        this.interruptForConfirmedSpeech(event.transcript, true);
         if (this.sttTurnEchoOnly) {
           this.activeSttTurn = false;
           this.resetSttPartialDelivery();
@@ -1413,7 +1449,9 @@ export class VoiceSession implements LiveVoiceSession, VoiceSessionLike {
           },
           "[voice-session] Ink transport closed",
         );
-        this.send({ t: "error", code: "stt_reconnecting", retryable: true });
+        if (this.sttReopenable()) {
+          this.send({ t: "error", code: "stt_reconnecting", retryable: true });
+        }
         this.recoverSttTransport(`close:${event.code}`, generation);
         break;
       }
@@ -1445,7 +1483,28 @@ export class VoiceSession implements LiveVoiceSession, VoiceSessionLike {
         // generation fence already prevents it from reaching session state.
       }
     }
+    if (!this.sttReopenable()) {
+      logger.warn(
+        { sessionId: this.sessionId, reason },
+        "[voice-session] injected STT lost and cannot reopen",
+      );
+      this.send({
+        t: "error",
+        code: "speech_relay_unavailable",
+        retryable: false,
+      });
+      this.teardown("error");
+      return;
+    }
     this.scheduleSttReconnect(reason);
+  }
+
+  /** An injected relay's recognizer opens once unless the host opts in. */
+  private sttReopenable(): boolean {
+    return (
+      this.config.speechProvider !== "injected" ||
+      this.config.speechPorts.sttReopenable === true
+    );
   }
 
   private clearSttConnectTimeout(): void {
@@ -1489,7 +1548,7 @@ export class VoiceSession implements LiveVoiceSession, VoiceSessionLike {
         this.openSttSession();
       } catch (error) {
         // error-policy:J4 a replacement transport that cannot be constructed
-        // stays visibly retrying, then fails the call closed at the bound.
+        // stays visibly retrying at capped backoff for the session lifetime.
         logger.warn(
           {
             sessionId: this.sessionId,
@@ -1504,9 +1563,19 @@ export class VoiceSession implements LiveVoiceSession, VoiceSessionLike {
     }, delay);
   }
 
-  /** Cancel an active response only after Ink has produced caller words. */
-  private interruptForConfirmedSpeech(transcript: string): boolean {
-    if (!SPOKEN_TRANSCRIPT_RE.test(transcript)) return false;
+  /** Cancel an active response only after Ink has produced caller words. An
+   * interim annotation such as `*Dramatic Mus` waits for its classified final. */
+  private interruptForConfirmedSpeech(
+    transcript: string,
+    final: boolean,
+  ): boolean {
+    if (
+      !SPOKEN_TRANSCRIPT_RE.test(transcript) ||
+      (final
+        ? isNonSpeechVoiceTranscript(transcript)
+        : mayBecomeNonSpeechVoiceTranscript(transcript))
+    )
+      return false;
     if (this.continuousHandoffEnabled && this.currentVoiceTurnId) {
       if (
         this.assistantPlaybackActive &&
@@ -1596,6 +1665,21 @@ export class VoiceSession implements LiveVoiceSession, VoiceSessionLike {
 
   /** Authoritative user turn: mint the turn trace, run the LLM+TTS legs. */
   private commitTurn(transcript: string): void {
+    if (isNonSpeechVoiceTranscript(transcript)) transcript = "";
+    if (
+      (this.currentVoiceTurnId || this.pendingOverlapTurn) &&
+      !SPOKEN_TRANSCRIPT_RE.test(transcript)
+    ) {
+      // A noise or empty final while a reply is active is not a new turn: it
+      // must not replace the active turn id or queue an overlap reply. Its
+      // metered STT stays on the active turn's usage frame.
+      this.state = this.currentVoiceTurnId
+        ? this.assistantPlaybackActive
+          ? "speaking"
+          : "thinking"
+        : "listening";
+      return;
+    }
     if (
       this.continuousHandoffEnabled &&
       (this.currentVoiceTurnId || this.pendingOverlapTurn) &&
@@ -1605,6 +1689,7 @@ export class VoiceSession implements LiveVoiceSession, VoiceSessionLike {
       return;
     }
     const traceId = this.mintTraceId("turn");
+    this.assertNoActiveVoiceTurn(traceId);
     this.currentTraceId = traceId;
     this.currentVoiceTurnId = traceId;
     // turnSttMs already holds the STT duration metered while this utterance's
@@ -1638,6 +1723,19 @@ export class VoiceSession implements LiveVoiceSession, VoiceSessionLike {
       // error-policy:J5 runResponseTurn reports failures through voice error
       // frames; the sequencing barrier must still release the next request.
       () => undefined,
+    );
+  }
+
+  /** Spoken finals interrupt the active turn first; anything else is a bug. */
+  private assertNoActiveVoiceTurn(nextTraceId: string): void {
+    if (this.currentVoiceTurnId === null) return;
+    logger.error(
+      {
+        sessionId: this.sessionId,
+        activeTraceId: this.currentVoiceTurnId,
+        nextTraceId,
+      },
+      "[voice-session] committing a turn over an active turn",
     );
   }
 
@@ -1696,6 +1794,10 @@ export class VoiceSession implements LiveVoiceSession, VoiceSessionLike {
           traceId: pending.traceId,
           signal: pending.abort.signal,
           fetchImpl: this.config.fetchImpl,
+          // Nothing is spoken until the reply completes, so take the rewrite.
+          onAuthoritativeReplace: (text) => {
+            if (this.pendingOverlapTurn === pending) replyText = text;
+          },
         },
         (delta) => {
           if (
@@ -2088,6 +2190,10 @@ export class VoiceSession implements LiveVoiceSession, VoiceSessionLike {
     this.phrase = phrase;
     let initialReplyBuffer = "";
     let streamingReplyStarted = false;
+    // Set once any reply (not progress) text has been submitted to TTS.
+    let replySpeechSubmitted = false;
+    // The authoritative reply rewrote text already spoken: stop feeding TTS.
+    let replyDiverged = false;
     // The bridge stops progress once reply text is authorized, so every cue
     // spoken this turn precedes the first reply delta.
     const spokenProgressCues: string[] = [];
@@ -2222,7 +2328,9 @@ export class VoiceSession implements LiveVoiceSession, VoiceSessionLike {
     const sendTtsPhrase = (
       stream: RealtimeTtsStream,
       input: RealtimeTtsPhraseInput,
+      reply = true,
     ): void => {
+      if (reply && input.text) replySpeechSubmitted = true;
       // Count every submitted phrase once, including progress spoken before
       // the final reply. Buffered phrases are not submitted until this point.
       firstTtsPhraseSubmittedAt ??= this.now();
@@ -2383,7 +2491,7 @@ export class VoiceSession implements LiveVoiceSession, VoiceSessionLike {
             });
             pendingPhrase = null;
           }
-          sendTtsPhrase(stream, { text, continueContext: true });
+          sendTtsPhrase(stream, { text, continueContext: true }, false);
           spokenProgressCues.push(text);
           logger.info(
             {
@@ -2400,9 +2508,24 @@ export class VoiceSession implements LiveVoiceSession, VoiceSessionLike {
           this.send({ t: "activity", label, traceId });
         },
         onReplyReady: finalizeTtsReply,
+        onAuthoritativeReplace: (text: string) => {
+          if (this.currentVoiceTurnId !== traceId) return;
+          if (replySpeechSubmitted || ttsReplyFinalized) {
+            // Re-speaking a rewritten reply would repeat audio. The held
+            // phrase still closes the context; the canonical text persists.
+            replyDiverged = true;
+            return;
+          }
+          phrase.reset();
+          pendingPhrase = null;
+          initialReplyBuffer = "";
+          streamingReplyStarted = false;
+          this.assistantReferenceText = "";
+          onDelta(text);
+        },
       };
       const onDelta = (delta: string) => {
-        if (this.currentVoiceTurnId !== traceId) return;
+        if (this.currentVoiceTurnId !== traceId || replyDiverged) return;
         this.noteLlmDelta(traceId);
         modelOutputChars += delta.length;
         this.assistantReferenceText += delta;

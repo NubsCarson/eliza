@@ -7,6 +7,7 @@ import type { LifeOpsCalendarEvent } from "@elizaos/contracts";
 import { InferenceTurnTimer, runWithInferenceTiming } from "@elizaos/core";
 import { describe, expect, it, vi } from "vitest";
 import {
+  applyStatedTimeToCreateRequest,
   dedupeCalendarQueries,
   isRedundantObservedClockQuery,
   normalizeCalendarDetails,
@@ -167,6 +168,50 @@ describe("verifyAppliedCalendarMutation create with a place", () => {
   });
 });
 
+describe("verifyAppliedCalendarMutation with a spoken range", () => {
+  it("matches the actual spoken range and refuses a different saved start", () => {
+    const request =
+      "Add an event called Taco Night tomorrow from one ten PM to one thirty PM with no guests.";
+    const event = {
+      ...seoulEvent("Taco Night", ""),
+      startAt: "2026-10-16T04:10:00.000Z",
+      endAt: "2026-10-16T04:30:00.000Z",
+    };
+    expect(createReceipt(request, event)).toContain("at 1:10pm");
+    expect(
+      createReceipt(request, {
+        ...event,
+        startAt: "2026-10-16T13:10:00.000Z",
+      }),
+    ).toBeNull();
+  });
+
+  it("uses the original range before writing even when extraction read one ten as ten ten", () => {
+    const timeZone = "America/Los_Angeles";
+    const now = new Date("2026-11-20T20:50:00Z");
+    const title = "Taco Night lab check";
+    const request = {
+      title,
+      startAt: "2026-11-22T06:10:00.000Z",
+      endAt: "2026-11-22T06:30:00.000Z",
+    };
+    const currentMessage =
+      "Add an event called Taco Night lab check tomorrow from one ten PM to one thirty PM on my built in Eliza calendar with no guests.";
+    expect(
+      applyStatedTimeToCreateRequest({
+        currentMessage,
+        intent: "Add Taco Night tomorrow at 10:10 PM",
+        title,
+        timeZone,
+        now,
+        request,
+      }),
+    ).toEqual({ corrected: true });
+    expect(request.startAt).toBe("2026-11-21T21:10:00.000Z");
+    expect(request.endAt).toBe("2026-11-21T21:30:00.000Z");
+  });
+});
+
 describe("normalizeCalendarDetails eventId screen", () => {
   it("drops a non-Latin title slugged into eventId", () => {
     expect(
@@ -241,6 +286,41 @@ describe("parseExplicitLocalDate Intl names", () => {
       month: 10,
       day: 23,
     });
+    for (const [text, year] of [
+      ["2027년 1월 5일", 2027],
+      ["내년 1월 5일", 2027],
+      ["올해 1월 5일", 2026],
+      ["请安排明年 1月 5日", 2027],
+      ["2027年 1月 5日", 2027],
+      ["今年 1月 5日", 2026],
+      ["12027년 1월 5일", 2026],
+      ["국내년 1월 5일", 2026],
+      ["내년 January 5, 2028", 2028],
+    ] as const) {
+      expect(parseExplicitLocalDate(text, ZONE, NOW), text).toEqual({
+        year,
+        month: 1,
+        day: 5,
+      });
+    }
+  });
+
+  it("keeps a year named before a slash or dash date in the stated date", () => {
+    for (const [text, year] of [
+      ["2027년 12/25", 2027],
+      ["내년 12/25", 2027],
+      ["明年 12/25", 2027],
+      ["今年 12/25", 2026],
+      ["12027년 12/25", 2026],
+      ["국내년 12/25", 2026],
+      ["내년 12-25", 2027],
+    ] as const) {
+      expect(parseExplicitLocalDate(text, ZONE, NOW), text).toEqual({
+        year,
+        month: 12,
+        day: 25,
+      });
+    }
   });
 
   it("resolves Korean and Chinese weekday names, including before particles", () => {

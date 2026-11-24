@@ -3,10 +3,14 @@
 import { randomBytes } from "node:crypto";
 import { requireUserOrApiKeyWithOrg } from "@elizaos/cloud-shared/auth";
 import {
+  CONSENT_NONCE_TTL_SECONDS,
   consumeConsentNonce,
   issueConsentNonce,
 } from "@elizaos/cloud-shared/lib/voice-session/consent-nonce";
-import type { AppEnv } from "@elizaos/cloud-shared/types/cloud-worker-env";
+import type {
+  AppContext,
+  AppEnv,
+} from "@elizaos/cloud-shared/types/cloud-worker-env";
 import {
   SPEECH_ADMISSION_OUTCOME_HEADER,
   SPEECH_MINT_INTENT_HEADER,
@@ -16,8 +20,12 @@ import {
   SPEECH_RETIREMENT_HEADER,
 } from "@elizaos/host/voice/speech-relay-wire";
 import { Hono } from "hono";
-import { requireGenerativeRouteCaller } from "../../../src/lib/generative-route-auth";
 import {
+  requireGenerativeRouteCaller,
+  timeSpeechPhase,
+} from "../../../src/lib/generative-route-auth";
+import {
+  preparedSpeechSessionIdForConsent,
   speechRelayMaxWindows,
   speechSessionIdForConsent,
   speechTokenDigest,
@@ -57,16 +65,20 @@ app.use("*", async (c, next) => {
   return next();
 });
 /**
- * Staging-only Server-Timing spans for the speech bootstrap. Workers clocks
- * advance only on I/O, so each span is the I/O wait of that step. Clients that
- * validate exact JSON bodies are unaffected because only headers change.
+ * Record speech bootstrap I/O phases in production logs. Staging supplies the
+ * same phases in Server-Timing headers for diagnostic clients.
  */
-function bootstrapTimer(c: { env: AppEnv["Bindings"] }) {
-  const enabled = c.env.ENVIRONMENT === "staging";
+function bootstrapTimer(c: AppContext) {
+  const staging = c.env.ENVIRONMENT === "staging";
   const spans: string[] = [];
   return {
-    async time<T>(name: string, run: () => Promise<T>): Promise<T> {
-      if (!enabled) return run();
+    async time<T>(
+      name: Parameters<typeof timeSpeechPhase>[1],
+      run: () => Promise<T>,
+    ): Promise<T> {
+      if (c.env.ENVIRONMENT === "production")
+        return timeSpeechPhase(c, name, run);
+      if (!staging) return run();
       const start = performance.now();
       try {
         return await run();
@@ -87,15 +99,46 @@ app.post("/consent", async (c) => {
     return c.json({ error: "speech_retirement_unavailable" }, 503);
   const timer = bootstrapTimer(c);
   const caller = await timer.time("speech_identity_rate", () =>
-    requireGenerativeRouteCaller(c, { rateLimitEndpoint: "standard" }),
+    requireGenerativeRouteCaller(c, {
+      rateLimitEndpoint: "standard",
+      retryCredentialCheckTimeout: true,
+    }),
   );
-  const consent = await timer.time("speech_consent_write", () =>
-    issueConsentNonce(caller.user.id),
-  );
+  const recovering = c.req.header(SPEECH_RECOVERY_HEADER) === "1";
+  // Prepared sessions already hold an atomic, expiring consent record. Their
+  // deterministic name also fences legacy mint routes against a second use.
+  const consent = recovering
+    ? {
+        nonce: crypto.randomUUID(),
+        expiresAt: new Date(
+          Date.now() + CONSENT_NONCE_TTL_SECONDS * 1000,
+        ).toISOString(),
+      }
+    : await timer.time("speech_consent_write", () =>
+        issueConsentNonce(caller.user.id, (nonce) => {
+          // Overlap cold object initialization with the consent-store write.
+          // /warm loads code only, and mint still consumes the persisted nonce.
+          const warm = c.env
+            .SPEECH_RELAY_SESSIONS!.getByName(
+              speechSessionIdForConsent(caller.user.id, nonce),
+            )
+            .fetch("https://speech-relay.internal/warm", { method: "POST" })
+            .then((response) => response.body?.cancel())
+            .catch(() => {});
+          try {
+            c.executionCtx.waitUntil(warm);
+          } catch {
+            // No execution context outside Workers; the promise still settles.
+          }
+        }),
+      );
   if (!consent) return c.json({ error: "speech_consent_unavailable" }, 503);
   let recoverySessionId: string | undefined;
-  if (c.req.header(SPEECH_RECOVERY_HEADER) === "1") {
-    recoverySessionId = crypto.randomUUID();
+  if (recovering) {
+    recoverySessionId = preparedSpeechSessionIdForConsent(
+      caller.user.id,
+      consent.nonce,
+    );
     const sessionId = recoverySessionId;
     const prepared = await timer.time("speech_recovery_prepare", () =>
       c.env
@@ -115,21 +158,6 @@ app.post("/consent", async (c) => {
     if (!prepared.ok)
       return c.json({ error: "speech_recovery_unavailable" }, 503);
     c.header("Cache-Control", "no-store");
-  } else {
-    // Start the new session object's first-touch wait now; /session reuses it.
-    // Never awaited: consent latency and its result do not depend on it.
-    const warm = c.env
-      .SPEECH_RELAY_SESSIONS!.getByName(
-        speechSessionIdForConsent(caller.user.id, consent.nonce),
-      )
-      .fetch("https://speech-relay.internal/warm", { method: "POST" })
-      .then((warmed) => warmed.body?.cancel())
-      .catch(() => {});
-    try {
-      c.executionCtx.waitUntil(warm);
-    } catch {
-      // No execution context outside Workers; the promise still settles.
-    }
   }
   return timer.apply(
     c.json({
@@ -189,9 +217,17 @@ app.post("/session", async (c) => {
         ? caller.credential.expiresAt
         : Number.POSITIVE_INFINITY,
     );
-  const consuming = timer.time("speech_consent_consume", () =>
-    consumeConsentNonce(caller.user.id, consentNonce),
-  );
+  const preparedConsent =
+    recovering &&
+    recoveryId ===
+      preparedSpeechSessionIdForConsent(caller.user.id, consentNonce);
+  // Old random recovery IDs keep their Redis precondition. A new deterministic
+  // ID can mint only by consuming its exact prepared Durable Object record.
+  const consuming = preparedConsent
+    ? Promise.resolve(true)
+    : timer.time("speech_consent_consume", () =>
+        consumeConsentNonce(caller.user.id, consentNonce),
+      );
   const initialize = () =>
     timer.time("speech_directory_write", () =>
       c.env
@@ -233,8 +269,8 @@ app.post("/session", async (c) => {
   url.pathname = "/api/v1/voice/speech/ws";
   url.search = `?sessionId=${sessionId}`;
   c.header("Cache-Control", "no-store");
-  // Retirement v1 attests one bounded window. Do not offer an unbound renewal.
-  if (!proofVersion && speechRelayMaxWindows(c.env) > 1)
+  // Every renewed window retains its own bounded admission and retirement receipt.
+  if (speechRelayMaxWindows(c.env) > 1)
     c.header(SPEECH_RELAY_EXTEND_HEADER, SPEECH_RELAY_EXTEND_OFFER);
   return timer.apply(
     c.json({

@@ -49,6 +49,7 @@ import {
 	type GenerateTextParams,
 	getModelFallbackChain,
 	MODEL_PROVIDER_ATTEMPTS,
+	MODEL_PROVIDER_RESENDS,
 	type ModelAttemptContext,
 	type ModelHandler,
 	type ModelParamsMap,
@@ -73,13 +74,16 @@ import type { JsonValue, UUID } from "../types/primitives.js";
 import type { IAgentRuntime } from "../types/runtime.js";
 import type { Service, ServiceTypeName } from "../types/service.js";
 import { BufferUtils } from "../utils/buffer";
+import { createHash } from "../utils/crypto-compat.js";
 import { resolveSetting } from "../utils/environment";
 import {
 	assertModelOutputComplete,
 	modelOutputIncompleteEvidence,
 	modelProviderErrorDetail,
+	modelProviderErrorStatus,
 } from "../utils/model-errors";
 import { captureModelLookupCaller } from "../utils/model-lookup-caller";
+import { providerResendCount } from "../utils/model-retry";
 import { ResponseSkeletonStreamExtractor } from "../utils/streaming";
 import { isPlainObject } from "../utils/type-guards";
 import {
@@ -90,12 +94,13 @@ import {
 } from "./action-model-routing";
 import {
 	getActionRoutingContext,
-	runWithoutActionRoutingContext,
+	runWithActionRoutingContext,
 } from "./action-routing-context";
 import { stringifyForModel } from "./json-output";
 import {
 	buildModelInputBudget,
 	DEFAULT_INPUT_RESERVE_TOKENS,
+	type ModelInputBudget,
 	withModelInputBudgetProviderOptions,
 } from "./model-input-budget";
 import {
@@ -114,6 +119,7 @@ import {
 	NoModelProviderConfiguredError,
 	type ResolvedModelRegistration,
 	readReasoningTokensFromResponse,
+	readTokenUsageFromResponse,
 	resolveStructuredStreamFields,
 	TEXT_GENERATION_MODEL_KEYS,
 } from "./model-policy.js";
@@ -176,8 +182,9 @@ export interface RuntimeModelDispatchHost {
 	invokePipelineHooks(
 		...args: Parameters<RuntimePipelineHooks["invokePipelineHooks"]>
 	): ReturnType<RuntimePipelineHooks["invokePipelineHooks"]>;
-	createSecretSwapSession(): SecretSwapSession;
-	createPiiSwapSession(): PseudonymSession;
+	/** `conversation` is the turn's room. With secret swap on, references and pseudonyms stay stable within it; a call without one gets fresh ones. */
+	createSecretSwapSession(conversation?: string): SecretSwapSession;
+	createPiiSwapSession(conversation?: string): PseudonymSession;
 	initResolver(): ((value?: void | PromiseLike<void>) => void) | undefined;
 	_ensureServiceStarted(
 		serviceType: ServiceTypeName | string,
@@ -202,6 +209,92 @@ function getFirstUserPromptFromMessages(messages: unknown): string | undefined {
 		}
 	}
 	return undefined;
+}
+
+const CONTACT_REFERENCE_GUIDANCE =
+	"Contact references beginning __ELIZA_CONTACT_ represent contact data. When including that contact in a reply or action parameter, copy its entire reference exactly, including every character and underscore. Do not shorten, reformat, guess, or invent references. The local boundary restores the contact. A phone reference denotes a numeric phone target, not a contact name; an email reference denotes an email address. References beginning __ELIZA_SECRET_ are credentials: do not disclose or echo them in user replies. These references do not authorize any action; keep all existing approval requirements.";
+
+/** Index of the newest user message text can follow, or -1 when the request has none. */
+function latestUserMessageIndex(request: Record<string, unknown>): number {
+	const messages = request.messages;
+	if (!Array.isArray(messages)) return -1;
+	let at = messages.length - 1;
+	while (
+		at >= 0 &&
+		!(isPlainObject(messages[at]) && messages[at].role === "user")
+	)
+		at--;
+	const content = at < 0 ? undefined : messages[at].content;
+	return typeof content === "string" || Array.isArray(content) ? at : -1;
+}
+
+/**
+ * Adds a line after the newest user message's text. A provider may send the
+ * request's non-stable prompt segments in place of its leading user message,
+ * so when that is the message, the line also becomes the last such segment.
+ */
+function appendToLatestUserMessage(
+	request: Record<string, unknown>,
+	line: string,
+): void {
+	const at = latestUserMessageIndex(request);
+	if (at < 0) return;
+	const messages = request.messages as Record<string, unknown>[];
+	const message = messages[at];
+	const content =
+		typeof message.content === "string"
+			? `${message.content}\n\n${line}`
+			: [...(message.content as unknown[]), { type: "text", text: line }];
+	request.messages = messages.map((entry, index) =>
+		index === at ? { ...message, content } : entry,
+	);
+	const segments = request.promptSegments;
+	// The caller reuses its segment array across attempts: extend a copy. With
+	// no non-stable segment the provider keeps the message, line included.
+	if (
+		at === 0 &&
+		Array.isArray(segments) &&
+		segments.some((segment) => isPlainObject(segment) && !segment.stable)
+	)
+		request.promptSegments = [
+			...segments,
+			{ content: `\n\n${line}`, stable: false },
+		];
+}
+
+/** Sizes of the request parts the logged prompt text omits. */
+function modelCallRequestSizes(request: unknown): {
+	tools?: { name: string; chars: number; hash: string }[];
+	maxTokens?: number;
+} {
+	if (!isPlainObject(request)) return {};
+	const tools = Array.isArray(request.tools)
+		? request.tools.flatMap((tool) => {
+				const name = isPlainObject(tool)
+					? (tool.name ??
+						(isPlainObject(tool.function) ? tool.function.name : undefined))
+					: undefined;
+				if (typeof name !== "string") return [];
+				// Order and exact bytes decide whether a provider's prefix cache
+				// can reuse the request: a digest shows when a definition changed.
+				const text = JSON.stringify(tool);
+				return [
+					{
+						name,
+						chars: text.length,
+						hash: createHash("sha256").update(text).digest("hex").slice(0, 12),
+					},
+				];
+			})
+		: [];
+	return {
+		// An empty list says the request sent no tools; a row without the field
+		// comes from a runtime that did not record them.
+		tools,
+		...(typeof request.maxTokens === "number" && request.omitMaxTokens !== true
+			? { maxTokens: request.maxTokens }
+			: {}),
+	};
 }
 
 /** Request fields shared by the successful and failed llm-call trajectory records. */
@@ -421,10 +514,10 @@ export class RuntimeModelDispatch {
 	}
 
 	/**
-	 * The runtime-selected text-model provider (`ELIZA_BRAIN_PROVIDER`), or
-	 * undefined to use the default (highest-priority) handler. It is read on
-	 * every call, so an owner action that changes the setting flips the chat
-	 * brain on the next model call with no restart.
+	 * The runtime-selected text-model provider from `ELIZA_BRAIN_PROVIDER`, read
+	 * on every call so an owner change applies with no restart. It is a strict
+	 * pin: a provider with no handler fails the call (see throwNoModelHandler)
+	 * and its failures never fall over to another provider.
 	 */
 	resolveTextProviderOverride(): string | undefined {
 		const raw = this.runtime.getSetting("ELIZA_BRAIN_PROVIDER");
@@ -533,7 +626,10 @@ export class RuntimeModelDispatch {
 		return isModelProviderFallbackError(error, modelType);
 	}
 
-	throwNoModelHandler(requestedModelKey: string): never {
+	throwNoModelHandler(
+		requestedModelKey: string,
+		pinnedProvider?: string,
+	): never {
 		// If the request is for a text-generation model AND no text-generation
 		// handler is registered for ANY of the text model types, this is the
 		// "no LLM provider configured at all" state — surface a typed error
@@ -548,6 +644,19 @@ export class RuntimeModelDispatch {
 			if (!hasAnyTextHandler) {
 				throw new NoModelProviderConfiguredError();
 			}
+		}
+		if (pinnedProvider !== undefined) {
+			throw new ElizaError(
+				`The selected model provider "${pinnedProvider}" has no ${requestedModelKey} handler. Load its plugin or clear ELIZA_BRAIN_PROVIDER.`,
+				{
+					code: "MODEL_PROVIDER_PIN_UNAVAILABLE",
+					context: {
+						provider: pinnedProvider,
+						modelType: requestedModelKey,
+						setting: "ELIZA_BRAIN_PROVIDER",
+					},
+				},
+			);
 		}
 		throw new Error(`No handler found for delegate type: ${requestedModelKey}`);
 	}
@@ -566,7 +675,23 @@ export class RuntimeModelDispatch {
 	rethrowModelFailoverError(
 		error: unknown,
 		failed?: { modelKey: string; provider: string },
+		attempts: readonly ModelProviderAttempt[] = [],
 	): never {
+		// A later registration's 429 can end a call an earlier provider adapter
+		// already re-sent. It carries that count, or the turn's re-send rule
+		// would start the adapter's whole budget again.
+		if (
+			typeof error === "object" &&
+			error !== null &&
+			modelProviderErrorStatus(error) === 429 &&
+			providerResendCount(error) === 0
+		) {
+			const resends = Math.max(
+				0,
+				...attempts.map((attempt) => providerResendCount(attempt.error)),
+			);
+			if (resends > 0) Reflect.set(error, MODEL_PROVIDER_RESENDS, resends);
+		}
 		if (error instanceof Error && error.message.trim().length > 0) {
 			throw error;
 		}
@@ -618,6 +743,10 @@ export class RuntimeModelDispatch {
 	 * 1. Model-specific settings (e.g., TEXT_SMALL_TEMPERATURE)
 	 * 2. Default settings (e.g., DEFAULT_TEMPERATURE)
 	 *
+	 * Output is never capped from settings: a `<model type>_MAX_TOKENS` or
+	 * `DEFAULT_MAX_TOKENS` setting is not read, so a call that names no cap
+	 * reaches the adapter without one and gets the model's own maximum.
+	 *
 	 * @param modelType The specific model type to get settings for
 	 * @returns Object containing model parameters if they exist, or null if no settings are configured
 	 */
@@ -627,7 +756,6 @@ export class RuntimeModelDispatch {
 		// Helper to get a setting value with fallback chain
 		const getSettingWithFallback = (
 			param:
-				| "MAX_TOKENS"
 				| "TEMPERATURE"
 				| "TOP_P"
 				| "TOP_K"
@@ -663,7 +791,6 @@ export class RuntimeModelDispatch {
 		};
 
 		// Get settings with proper fallback chain
-		const maxTokens = getSettingWithFallback("MAX_TOKENS");
 		const temperature = getSettingWithFallback("TEMPERATURE");
 		const topP = getSettingWithFallback("TOP_P");
 		const topK = getSettingWithFallback("TOP_K");
@@ -674,7 +801,6 @@ export class RuntimeModelDispatch {
 		const presencePenalty = getSettingWithFallback("PRESENCE_PENALTY");
 
 		// Add settings if they exist
-		if (maxTokens !== null) modelSettings.maxTokens = maxTokens;
 		if (temperature !== null) modelSettings.temperature = temperature;
 		if (topP !== null) modelSettings.topP = topP;
 		if (topK !== null) modelSettings.topK = topK;
@@ -724,9 +850,9 @@ export class RuntimeModelDispatch {
 
 	/**
 	 * Budget the exact text-generation request after runtime transforms and
-	 * pre-model hooks. UTF-8 bytes are a conservative token upper bound, so the
-	 * runtime can reject before a provider handler without silently rewriting
-	 * any model-facing field.
+	 * pre-model hooks. UTF-8 bytes are a conservative token upper bound. The
+	 * estimate is diagnostic: it never rejects a request or rewrites any
+	 * model-facing field.
 	 */
 	buildFinalModelInputBudget(
 		params: unknown,
@@ -792,6 +918,53 @@ export class RuntimeModelDispatch {
 			),
 			estimationMode: "utf8-upper-bound",
 		});
+	}
+
+	/**
+	 * Attach the final budget to `providerOptions.eliza.modelInputBudget` so the
+	 * estimate includes its own metadata. The request is serialized once, with a
+	 * placeholder budget of the same shape; the real budget differs only in the
+	 * digits of `estimatedInputTokens`, so its size is settled arithmetically.
+	 */
+	attachFinalModelInputBudget(
+		record: Record<string, unknown>,
+		metadata: ModelRegistrationMetadata | undefined,
+	): ModelInputBudget {
+		const providerOptions = isPlainObject(record.providerOptions)
+			? (record.providerOptions as Record<string, unknown>)
+			: {};
+		const attach = (budget: ModelInputBudget) => {
+			Object.assign(
+				providerOptions,
+				withModelInputBudgetProviderOptions(providerOptions, budget),
+			);
+			record.providerOptions = providerOptions;
+		};
+		const placeholder: ModelInputBudget = {
+			estimatedInputTokens: 0,
+			contextWindowTokens: 0,
+			reserveTokens: 0,
+			dispatchThresholdTokens: 0,
+			estimationMode: "utf8-upper-bound",
+		};
+		attach(placeholder);
+		const measured = this.buildFinalModelInputBudget(record, metadata);
+		const utf8Length = (value: unknown) =>
+			new TextEncoder().encode(JSON.stringify(value)).byteLength;
+		const base = measured.estimatedInputTokens - utf8Length(placeholder);
+		let budget = measured;
+		for (let pass = 0; pass < 4; pass += 1) {
+			const next = base + utf8Length(budget);
+			if (next === budget.estimatedInputTokens) {
+				attach(budget);
+				return budget;
+			}
+			budget = { ...measured, estimatedInputTokens: next };
+		}
+		throw new ElizaError(
+			"Final model-input budget metadata did not stabilize",
+			{ code: "MODEL_INPUT_BUDGET_UNSTABLE" },
+		);
 	}
 
 	/** Clone caller-owned request data before runtime transforms. Arrays and
@@ -861,6 +1034,7 @@ export class RuntimeModelDispatch {
 		elapsedTime: number,
 		provider: string | undefined,
 		response: unknown,
+		request?: unknown,
 	): void {
 		// Per-turn latency breakdown: attribute this model round-trip to the
 		// active inference timer (no-op when none is active). `elapsedTime` is the
@@ -913,6 +1087,11 @@ export class RuntimeModelDispatch {
 							executionTime: elapsedTime,
 							provider: resolvedProvider,
 							response: responseValue,
+							// The prompt above holds the messages only. These make the
+							// rest of the request and what the provider counted readable
+							// from the same row: tool schemas can outweigh the messages.
+							...modelCallRequestSizes(request),
+							usage: readTokenUsageFromResponse(response),
 						},
 						type: `useModel:${modelKey}`,
 					},
@@ -998,7 +1177,7 @@ export class RuntimeModelDispatch {
 			providerOverride ?? requestedProvider,
 		);
 		if (resolvedModels.length === 0) {
-			this.throwNoModelHandler(requestedModelKey);
+			this.throwNoModelHandler(requestedModelKey, providerOverride);
 		}
 
 		return {
@@ -1009,7 +1188,7 @@ export class RuntimeModelDispatch {
 		};
 	}
 
-	/** Resolve an action chain once; nested attempts clear the routing context. */
+	/** Resolve an action chain once; nested attempts clear only modelClass. */
 	private routeActionModel<T extends keyof ModelParamsMap, R>(
 		modelType: T,
 		params: ModelParamsMap[T],
@@ -1019,7 +1198,8 @@ export class RuntimeModelDispatch {
 		// originates inside an action handler that declared a `modelClass`, and
 		// the requested model type is a text-generation model, we resolve
 		// through a strategy chain instead of the default per-provider path.
-		// The chain implements cost-aware ascending fallback: LOCAL → SMALL → LARGE.
+		// The chain implements cost-aware ascending fallback (SMALL → LARGE);
+		// LOCAL stays on local handlers and never escalates to a cloud one.
 		// Lookup the strategy ourselves rather than recursing on the requested
 		// modelType so the routing decision is made once at the entry point,
 		// not on every nested call.
@@ -1049,19 +1229,28 @@ export class RuntimeModelDispatch {
 						"Per-action model routing applied",
 					);
 					// Execute the chain. Each step recurses into useModel with the
-					// resolved modelType + provider hint, but the action routing
-					// context is cleared so the inner call uses the default path.
+					// resolved modelType + provider hint. Only modelClass is cleared, so
+					// the inner call uses the default path and keeps host provenance.
+					const nestedCtx = { ...actionRoutingCtx, modelClass: undefined };
 					return executeChainWithFallback(
 						resolvedChain,
 						strategy.confidenceThreshold,
 						async (resolved) =>
-							runWithoutActionRoutingContext(() =>
+							runWithActionRoutingContext(nestedCtx, () =>
 								this.useModel<T, R>(
 									resolved.modelType as T,
 									params,
 									resolved.provider,
 								),
 							),
+					);
+				}
+				if (strategy.requireChainMatch) {
+					return Promise.reject(
+						new ElizaError(
+							`No ${actionRoutingCtx.modelClass} model handler is registered for action ${actionRoutingCtx.actionName}`,
+							{ code: "ACTION_MODEL_CLASS_UNAVAILABLE" },
+						),
 					);
 				}
 				this.runtime.logger.debug(
@@ -1220,6 +1409,32 @@ export class RuntimeModelDispatch {
 				const shouldSubstituteSecrets =
 					this.host.isSecretSwapEnabled() &&
 					!SECRET_SWAP_SKIP_MODEL_TYPES.has(resolvedModelKey);
+				// IMAGE requests can carry input images or URLs beside the text prompt;
+				// secrets are swapped in the prompt string only, never in those fields.
+				const secretSwapPromptOnly = resolvedModelKey === ModelType.IMAGE;
+				const substituteSecrets = (
+					session: SecretSwapSession,
+					value: ModelParamsMap[T],
+				): ModelParamsMap[T] => {
+					// Tool definitions and response schemas are authored, and the
+					// request carries copies of them: see `authoredFields`.
+					if (!secretSwapPromptOnly)
+						return session.substituteInValue(value, {
+							authoredFields: ["tools", "responseSchema"],
+							conversationFields: [
+								"messages",
+								"prompt",
+								"system",
+								"promptSegments",
+							],
+						});
+					if (!isPlainObject(value)) return value;
+					const record = value as Record<string, unknown>;
+					if (typeof record.prompt === "string") {
+						record.prompt = session.substituteText(record.prompt);
+					}
+					return value;
+				};
 				const shouldSubstitutePii =
 					this.host.isPiiSwapEnabled() &&
 					!PII_SWAP_SKIP_MODEL_TYPES.has(resolvedModelKey);
@@ -1232,7 +1447,7 @@ export class RuntimeModelDispatch {
 				}
 				let modelParams: ModelParamsMap[T];
 				const paramsClone = isPlainObject(params)
-					? shouldSubstituteSecrets
+					? shouldSubstituteSecrets && !secretSwapPromptOnly
 						? { ...(params as Record<string, unknown>) }
 						: this.cloneModelRequestGraph(params)
 					: params;
@@ -1572,11 +1787,13 @@ export class RuntimeModelDispatch {
 					const trajectoryCtx = getTrajectoryContext();
 					secretSwapSession =
 						trajectoryCtx?.secretSwapSession ??
-						this.host.createSecretSwapSession();
+						this.host.createSecretSwapSession(
+							trajectoryCtx?.roomId as string | undefined,
+						);
 					if (trajectoryCtx && !trajectoryCtx.secretSwapSession) {
 						trajectoryCtx.secretSwapSession = secretSwapSession;
 					}
-					modelParams = secretSwapSession.substituteInValue(modelParams);
+					modelParams = substituteSecrets(secretSwapSession, modelParams);
 					effectiveSystemPrompt =
 						effectiveSystemPrompt === undefined
 							? undefined
@@ -1584,32 +1801,39 @@ export class RuntimeModelDispatch {
 				}
 
 				// PII_SWAP_SKIP_MODEL_TYPES documents which slots stay on real text.
-				let piiIngressText = "";
+				let piiSubstitutedText = "";
 				if (shouldSubstitutePii) {
 					// Turn-scoped like the secret session (same mapping all turn), so the
 					// execution boundary can restore what this call swapped.
 					const trajectoryCtx = getTrajectoryContext();
 					piiSwapSession =
-						trajectoryCtx?.piiSwapSession ?? this.host.createPiiSwapSession();
+						trajectoryCtx?.piiSwapSession ??
+						this.host.createPiiSwapSession(
+							trajectoryCtx?.roomId as string | undefined,
+						);
 					if (trajectoryCtx && !trajectoryCtx.piiSwapSession) {
 						trajectoryCtx.piiSwapSession = piiSwapSession;
 					}
 					// The awaited detection step: learn every named entity in the assembled
 					// prompt (params + system prompt), then substitute synchronously. Ordered
-					// after the secret pass, so the NER model reads opaque
-					// `__ELIZA_SECRET_…__` placeholders, never a raw secret. The ONNX
+					// after the secret pass. Hide only own protocol references from local
+					// recognition so NER cannot learn them as names; model input retains them. The ONNX
 					// inference is offloaded to onnxruntime's threadpool, so it overlaps the
 					// event loop rather than blocking other turns.
-					piiIngressText = collectPiiPromptText(
-						modelParams,
-						effectiveSystemPrompt,
+					await piiSwapSession.learn(
+						secretSwapSession?.maskReferencesForPiiRecognition(
+							collectPiiPromptText(modelParams, effectiveSystemPrompt),
+						) ?? collectPiiPromptText(modelParams, effectiveSystemPrompt),
 					);
-					await piiSwapSession.learn(piiIngressText);
 					modelParams = piiSwapSession.substituteInValue(modelParams);
 					effectiveSystemPrompt =
 						effectiveSystemPrompt === undefined
 							? undefined
 							: piiSwapSession.substituteText(effectiveSystemPrompt);
+					piiSubstitutedText = collectPiiPromptText(
+						modelParams,
+						effectiveSystemPrompt,
+					);
 				}
 
 				await this.host.invokePipelineHooks(
@@ -1624,7 +1848,7 @@ export class RuntimeModelDispatch {
 					"Pre-model pipeline hook",
 				);
 				if (secretSwapSession) {
-					modelParams = secretSwapSession.substituteInValue(modelParams);
+					modelParams = substituteSecrets(secretSwapSession, modelParams);
 					const postHookSystemPrompt = resolveEffectiveSystemPrompt({
 						params: modelParams,
 						fallback: effectiveSystemPrompt,
@@ -1643,8 +1867,12 @@ export class RuntimeModelDispatch {
 						modelParams,
 						effectiveSystemPrompt,
 					);
-					if (postHookText !== piiIngressText) {
-						await piiSwapSession.learn(postHookText);
+					if (postHookText !== piiSubstitutedText) {
+						await piiSwapSession.learn(
+							secretSwapSession?.maskReferencesForPiiRecognition(
+								postHookText,
+							) ?? postHookText,
+						);
 					}
 					modelParams = piiSwapSession.substituteInValue(modelParams);
 					const postHookSystemPrompt = resolveEffectiveSystemPrompt({
@@ -1659,16 +1887,47 @@ export class RuntimeModelDispatch {
 
 				// Contact references are opaque handles, not credentials or prose.
 				// Attach after hooks/redaction so every text-provider attempt sees it.
+				const currentPromptText = collectPiiPromptText(
+					modelParams,
+					effectiveSystemPrompt,
+				);
+				const contactReferences =
+					secretSwapSession?.entries.filter(
+						(entry) =>
+							entry.placeholder.startsWith("__ELIZA_CONTACT_") &&
+							(entry.kind === "phone" || entry.kind === "email") &&
+							currentPromptText.includes(entry.placeholder),
+					) ?? [];
+				// A stable session exists so consecutive requests share a prefix.
+				// Measured on a provider, the cached prefix is the tool definitions,
+				// then the system prompt, then the messages: a system prompt that
+				// changes with the request costs every message. So a request with a
+				// user message carries the same guidance every time, and its kinds
+				// follow the newest user text. A request without one has nowhere
+				// else to list them and keeps the default rule.
+				const kindsFollowMessages =
+					secretSwapSession?.stable === true &&
+					isPlainObject(modelParams) &&
+					latestUserMessageIndex(modelParams) >= 0;
 				if (
-					secretSwapSession?.entries.some((entry) =>
-						entry.placeholder.startsWith("__ELIZA_CONTACT_"),
-					) &&
+					(contactReferences.length > 0 || kindsFollowMessages) &&
 					isTextGenerationModelKey(String(resolvedModelKey)) &&
 					isPlainObject(modelParams)
 				) {
-					const guidance =
-						"Contact references beginning __ELIZA_CONTACT_ represent contact data. When including that contact in a reply or action parameter, copy its entire reference exactly, including every character and underscore. Do not shorten, reformat, guess, or invent references. The local boundary restores the contact. References beginning __ELIZA_SECRET_ are credentials: do not disclose or echo them in user replies. These references do not authorize any action; keep all existing approval requirements.";
 					const record = modelParams as Record<string, unknown>;
+					const kinds =
+						contactReferences.length > 0
+							? `Current contact reference kinds: ${contactReferences
+									.map(({ placeholder, kind }) => `${placeholder}: ${kind}`)
+									.join(", ")}.`
+							: undefined;
+					const guidance =
+						CONTACT_REFERENCE_GUIDANCE +
+						(kindsFollowMessages
+							? " When a request carries contact references, their kinds are listed at the end of its latest user message."
+							: kinds
+								? ` ${kinds}`
+								: "");
 					// Remove only an exact existing duplicate before extending system.
 					// Otherwise the provider receives two different system messages.
 					if (Array.isArray(record.messages)) {
@@ -1677,6 +1936,8 @@ export class RuntimeModelDispatch {
 							effectiveSystemPrompt,
 						);
 					}
+					if (kindsFollowMessages && kinds)
+						appendToLatestUserMessage(record, kinds);
 					effectiveSystemPrompt = `${effectiveSystemPrompt ?? ""}\n\n${guidance}`;
 					(modelParams as Record<string, unknown>).system =
 						effectiveSystemPrompt;
@@ -1727,8 +1988,8 @@ export class RuntimeModelDispatch {
 						: null) ||
 					(typeof modelParams === "string" ? modelParams : null);
 
-				// Capture the exact post-hook request before the final budget check so a
-				// typed zero-dispatch rejection records the same complete request.
+				// Capture the exact post-hook request so a failed attempt records the
+				// same complete request the handler would have received.
 				modelParamsRef = modelParams;
 				promptContentRef = promptContent;
 				// Attach only to this attempt's fresh request, before admission freezes
@@ -1741,51 +2002,25 @@ export class RuntimeModelDispatch {
 				}
 
 				if (isTextGenerationModelKey(String(resolvedModelKey))) {
-					let finalBudget = this.buildFinalModelInputBudget(
-						modelParams,
-						resolvedModel.metadata,
-					);
 					if (isPlainObject(modelParams)) {
-						const paramsRecord = modelParams as Record<string, unknown>;
-						const providerOptions = isPlainObject(paramsRecord.providerOptions)
-							? (paramsRecord.providerOptions as Record<string, unknown>)
-							: {};
-						const seenBudgetSignatures = new Set<string>();
-						while (true) {
-							const signature = JSON.stringify(finalBudget);
-							if (seenBudgetSignatures.has(signature)) {
-								throw new ElizaError(
-									"Final model-input budget metadata did not stabilize",
-									{ code: "MODEL_INPUT_BUDGET_UNSTABLE" },
-								);
-							}
-							seenBudgetSignatures.add(signature);
-							Object.assign(
-								providerOptions,
-								withModelInputBudgetProviderOptions(
-									providerOptions,
-									finalBudget,
-								),
-							);
-							paramsRecord.providerOptions = providerOptions;
-							const measuredWithMetadata = this.buildFinalModelInputBudget(
-								modelParams,
-								resolvedModel.metadata,
-							);
-							if (
-								measuredWithMetadata.estimatedInputTokens ===
-								finalBudget.estimatedInputTokens
-							) {
-								finalBudget = measuredWithMetadata;
-								break;
-							}
-							finalBudget = measuredWithMetadata;
-						}
+						this.attachFinalModelInputBudget(
+							modelParams as Record<string, unknown>,
+							resolvedModel.metadata,
+						);
+					} else {
+						this.buildFinalModelInputBudget(
+							modelParams,
+							resolvedModel.metadata,
+						);
 					}
 					this.freezeAdmittedModelRequest(modelParams);
 				}
 
-				if (!SECRET_SWAP_SKIP_MODEL_TYPES.has(resolvedModelKey)) {
+				// IMAGE params can hold base64 input images; log only their size.
+				if (
+					!SECRET_SWAP_SKIP_MODEL_TYPES.has(resolvedModelKey) &&
+					resolvedModelKey !== ModelType.IMAGE
+				) {
 					this.runtime.logger.trace(
 						{
 							src: "agent",
@@ -2051,6 +2286,7 @@ export class RuntimeModelDispatch {
 						elapsedTime,
 						resolvedModel.provider,
 						resultRef.current,
+						modelParams,
 					);
 
 					if (String(modelType) !== ModelType.TEXT_EMBEDDING) {
@@ -2138,6 +2374,7 @@ export class RuntimeModelDispatch {
 					elapsedTime,
 					resolvedModel.provider,
 					resultRef.current,
+					modelParams,
 				);
 
 				if (
@@ -2372,7 +2609,11 @@ export class RuntimeModelDispatch {
 					if (requestedProvider !== undefined) throw error;
 					if (!nextAfterPreparation) {
 						if (rejectedLocalAdmission) {
-							this.rethrowModelFailoverError(lastModelError, lastFailedModel);
+							this.rethrowModelFailoverError(
+								lastModelError,
+								lastFailedModel,
+								providerAttempts,
+							);
 						}
 						throw error;
 					}
@@ -2456,7 +2697,11 @@ export class RuntimeModelDispatch {
 					providerAttemptStartedOutput ||
 					!this.shouldFailOverModelProvider(error, requestedModelKey)
 				) {
-					this.rethrowModelFailoverError(lastModelError, lastFailedModel);
+					this.rethrowModelFailoverError(
+						lastModelError,
+						lastFailedModel,
+						providerAttempts,
+					);
 				}
 				this.logModelProviderFailover({
 					requestedModelKey,
@@ -2474,6 +2719,7 @@ export class RuntimeModelDispatch {
 			lastModelError ??
 				new Error(`No handler found for delegate type: ${requestedModelKey}`),
 			lastFailedModel,
+			providerAttempts,
 		);
 	}
 

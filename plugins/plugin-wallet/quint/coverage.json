@@ -47,5 +47,55 @@
     "implementationTests": [
       "plugins/plugin-wallet/src/chains/__tests__/solana-transfer-confirmation.test.ts"
     ]
+  },
+  {
+    "id": "plugin-wallet.EvmBalanceRead",
+    "model": "plugins/plugin-wallet/quint/EvmBalanceRead.qnt",
+    "sources": ["plugins/plugin-wallet/src/analytics/evm-balances.ts"],
+    "invariants": [
+      "BoundedEndpoints",
+      "CompleteSuccess",
+      "NoGuessedDecimals",
+      "ZeroSkipsMetadata",
+      "ErrorHasNoHoldings",
+      "FailedReadNeverPublished"
+    ],
+    "status": "partial",
+    "limitations": [
+      "Two known token addresses and two RPC endpoints; balances abstract to zero, nonzero or invalid, with valid or invalid uint8 decimals.",
+      "Provider promises and their continuations must eventually settle for progress. No wall-clock latency bound is proven.",
+      "Price enrichment, Alchemy/Ankr paths, external provider correctness and caller cancellation are outside this direct-RPC model.",
+      "The real loopback implementation tests cover the modeled observations; this finite model and those cases are not a full TypeScript refinement proof."
+    ],
+    "implementationTests": [
+      "plugins/plugin-wallet/src/analytics/evm-balances-erc20-errors.test.ts"
+    ]
+  },
+  {
+    "id": "plugin-wallet.EvmTransactionSend",
+    "model": "plugins/plugin-wallet/quint/EvmTransactionSend.qnt",
+    "sources": [
+      "plugins/plugin-wallet/src/chains/evm/actions/helpers.ts",
+      "plugins/plugin-wallet/src/chains/evm/actions/transfer.ts",
+      "plugins/plugin-wallet/src/chains/evm/actions/swap.ts",
+      "plugins/plugin-wallet/src/chains/registry.ts",
+      "plugins/plugin-wallet/src/chains/wallet-action.ts"
+    ],
+    "invariants": [
+      "SignedBeforeSend",
+      "NoDoublePay",
+      "FailureOnlyWhenNothingLanded",
+      "UncertainKeepsHash",
+      "SubmittedLanded"
+    ],
+    "status": "partial",
+    "limitations": [
+      "One confirmed spend from one local-key account, abstract RPC answers (answered, refused, lost after or before the node took it, already known) and up to two retries after a reported failure.",
+      "A gateway that returns a JSON-RPC error for an upstream timeout is a refusal in the code; the model treats every refusal as nothing landed.",
+      "Token approvals, governance, LP and bridge sends, dApp signing routes and receipt waiting are outside this model."
+    ],
+    "implementationTests": [
+      "plugins/plugin-wallet/src/chains/evm/__tests__/send-outcome.anvil.test.ts"
+    ]
   }
 ]

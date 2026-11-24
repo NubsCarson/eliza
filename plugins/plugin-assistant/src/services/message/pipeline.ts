@@ -37,6 +37,7 @@ import {
   isObjectRecord as isRecord,
   isTrajectoryRecordingEnabled,
   looksLikeRawFieldTranscript,
+  normalizeContextId,
   promotedSubactionParent,
   type RecordedStage,
   readEnv,
@@ -46,10 +47,11 @@ import {
   type TrajectoryRecorder,
   TurnAbortedError,
   timeInferenceSpan,
-  withSemanticStageFanOut,
 } from "@elizaos/core";
 import { findViewActionHandoff } from "@elizaos/core/protocol";
+import { createTrajectoryRecorder } from "../../features/trajectories/recorded-trajectories.ts";
 import { runShouldRespondInjectionGate } from "../../features/trust/should-respond-risk-gate";
+import { deliveredAcknowledgmentInstruction } from "../../prompts/acknowledgment.ts";
 import { parentAliasesForCandidateAction } from "../../runtime/action-retrieval.ts";
 import {
   applyAddressedTo,
@@ -80,7 +82,6 @@ import {
   PROGRESS_ONLY_ANSWER_REJECT,
   runPlannerLoop,
 } from "../../runtime/planner-loop";
-import { createJsonFileTrajectoryRecorder } from "../../runtime/trajectory-recorder";
 import { deviceActionForCapabilities } from "../device-actions/action.ts";
 import { deviceOperationSupportedByCapabilities } from "../device-actions/contract.ts";
 import {
@@ -118,6 +119,10 @@ import { isProgressiveContextChannel } from "./channel-protocol.ts";
 import { createV5MessageContextObject } from "./context-assembly.js";
 import { listAvailableContextsForTurn } from "./context-catalog.js";
 import type { V5MessageRuntimeStage1Result } from "./contracts.js";
+import {
+  DETERMINISTIC_TOOL_ACKNOWLEDGMENT_DELAY_MS,
+  scheduleDelayedAcknowledgment,
+} from "./delayed-acknowledgment.ts";
 import { filterIntermediateCallbackContent } from "./delivery.js";
 import { normalizeActionIdentifier } from "./direct-action-heuristics";
 import {
@@ -173,6 +178,7 @@ import {
 import {
   replyClaimsInProgressWork,
   replyIsClaimSafeAcknowledgment,
+  requestIsInstruction,
 } from "./side-effect-claims.ts";
 import {
   getSourceReplyRendering,
@@ -327,28 +333,16 @@ export async function runV5MessageRuntimeStage1(
   const stage1PreprocessStartedAt = performance.now();
 
   // G10/G11: construct the per-trajectory recorder. No-op when disabled via
-  // ELIZA_TRAJECTORY_RECORDING=0. Failures inside the recorder must NEVER
+  // ELIZA_TRAJECTORY_LOGGING=0. Failures inside the recorder must NEVER
   // propagate up — the recorder is observability, not load-bearing.
   const recordingEnabled = isTrajectoryRecordingEnabled();
-  // Every stage emitted below also mirrors into the turn's database
-  // trajectory step (#17030) so the app viewer carries the same
-  // Stage-1/planner/tool/evaluation semantics as the file trajectory.
+  // The recorder stores the turn's stages in the trajectory store: on the
+  // turn's database trajectory step (#17030) so the app viewer carries the
+  // Stage-1/planner/tool/evaluation semantics, and in the per-file export.
+  // The runtime supplies the logger, reportError and (when implemented) the
+  // character-configured secret masking for the tool-diagnostic projection.
   const recorder: TrajectoryRecorder | undefined = recordingEnabled
-    ? withSemanticStageFanOut(
-        createJsonFileTrajectoryRecorder({
-          logger: args.runtime.logger as {
-            warn?: (context: unknown, message?: string) => void;
-          },
-          reportError: args.runtime.reportError.bind(args.runtime),
-          // Final-persistence tool-diagnostic projection: the recorder always
-          // runs the shared tool-shape pattern pass; this adds the runtime's
-          // character-configured secret masking on top. Optional-bound because
-          // lightweight/test runtimes may not implement redactSecrets — the
-          // pattern pass must keep running for them.
-          redactSecrets: args.runtime.redactSecrets?.bind(args.runtime),
-        }),
-        args.runtime,
-      )
+    ? createTrajectoryRecorder({ runtime: args.runtime })
     : undefined;
   const trajectoryId = recorder
     ? recorder.startTrajectory({
@@ -409,7 +403,7 @@ export async function runV5MessageRuntimeStage1(
       backgroundHistory,
       sourceReplyRendering,
       contextCatalogRead,
-      contextReadAcknowledgmentSent,
+      contextReadAcknowledgment,
     } = await generateStage1Decision(
       args,
       {
@@ -701,8 +695,11 @@ export async function runV5MessageRuntimeStage1(
           ...(responseHandlerEvaluation.contextSources ?? []),
         ],
       };
-      const { contextSources: _contextSources, ...evaluationTrace } =
-        responseHandlerEvaluation;
+      const {
+        contextSources: _contextSources,
+        requiredViewNavigation: _requiredViewNavigation,
+        ...evaluationTrace
+      } = responseHandlerEvaluation;
       return captureMessageReplyRecovery(
         args.runtime,
         args.message,
@@ -986,6 +983,7 @@ export async function runV5MessageRuntimeStage1(
     ];
     if (resumedPlanner && selectedContexts.length === 0)
       selectedContexts.push("general");
+    args.onStage1SelectedContexts?.(selectedContexts);
     if (resumedPlanner && !messageHandler.plan.intents?.length) {
       messageHandler.plan.intents = [
         ...(resumedPlanner.state.trajectory.outcomeIntents ?? []),
@@ -1086,30 +1084,48 @@ export async function runV5MessageRuntimeStage1(
       // A pending draft is not a read result. The transient acknowledgement
       // keeps the model's forward-looking wording; the durable early reply
       // stays whole-reply progress. Answer-like text (including progress plus
-      // an answer) waits for the normal grounded final path.
+      // an answer) waits for the normal grounded final path. Bare assent
+      // ("Sure.") agrees only to an instruction; on a question it would be
+      // heard as the answer.
       const visibleProgress = stageOnePendingReply(earlyReplyText);
       earlyReplyText = (
         args.onPlanningAcknowledgment
-          ? replyIsClaimSafeAcknowledgment
-          : replyClaimsInProgressWork
-      )(visibleProgress)
+          ? replyIsClaimSafeAcknowledgment(visibleProgress, {
+              assent: requestIsInstruction(getUserMessageText(args.message)),
+            })
+          : replyClaimsInProgressWork(visibleProgress)
+      )
         ? visibleProgress
         : "";
     }
+    // A directly routed read can still wait on I/O. Its validated cue follows
+    // the same playback preemption rules as a cue for a planned read.
     // Progress does not satisfy final delivery, persist an answer, or refresh history.
     getStreamingContext()?.abortSignal?.throwIfAborted();
+    // A deterministic tool call usually settles before an acknowledgement
+    // would read as anything but noise; it holds the eligible text and shows
+    // it only if the call is still running after a short delay.
+    let deterministicToolAcknowledgment: string | undefined;
+    let deterministicRawAcknowledgment: string | undefined;
+    let planningAcknowledgment = contextReadAcknowledgment;
     if (
       args.onPlanningAcknowledgment &&
-      !contextReadAcknowledgmentSent &&
+      !planningAcknowledgment &&
       !addressedToOtherParticipant &&
       messageHandler.processMessage === "RESPOND" &&
       prePatchStageOneReplyEffectStatus === "pending" &&
-      !messageHandler.plan.deterministicToolCall &&
       earlyReplyText.trim().length > 0
     ) {
-      await args.onPlanningAcknowledgment(
-        restorePiiInUserReplyText(earlyReplyText),
-      );
+      if (messageHandler.plan.deterministicToolCall) {
+        deterministicRawAcknowledgment = earlyReplyText;
+        deterministicToolAcknowledgment =
+          restorePiiInUserReplyText(earlyReplyText);
+      } else {
+        const delivered = await args.onPlanningAcknowledgment(
+          restorePiiInUserReplyText(earlyReplyText),
+        );
+        if (delivered !== false) planningAcknowledgment = earlyReplyText;
+      }
     }
     // The addressing gate above already terminal-routes addressed-to-other
     // turns to ignored, so a gated turn cannot normally reach this planning
@@ -1118,7 +1134,6 @@ export async function runV5MessageRuntimeStage1(
     // gated turn regardless of how routing evolves upstream.
     const earlyReplyEligible =
       !args.onPlanningAcknowledgment &&
-      !contextReadAcknowledgmentSent &&
       !addressedToOtherParticipant &&
       messageHandler.processMessage === "RESPOND" &&
       earlyReplyText.length > 0 &&
@@ -1372,23 +1387,82 @@ export async function runV5MessageRuntimeStage1(
     const verifyReplyWithoutActionHints =
       prePatchStageOneReplyIsUngroundedAppliedClaim &&
       stageOneCandidates.length === 0;
+    // The enrolled phone's proposal tool, when this turn offers it. The
+    // candidate collection already applied role, disclosure, connector and
+    // action-validation gates; do not bypass them.
+    const deviceProposal =
+      args.codingMode !== true &&
+      !deterministicPlanSelection &&
+      getDeviceActionTurn()?.runtime === args.runtime &&
+      (deviceOperationSupportedByCapabilities(
+        "open_view",
+        getDeviceActionTurn()?.credential.capabilities,
+      ) ||
+        stageOneCandidates.includes("PROPOSE_DEVICE_ACTION"))
+        ? plannerCandidateActions.find(
+            (action) => action.name === "PROPOSE_DEVICE_ACTION",
+          )
+        : undefined;
+    const bootstrapContexts = plannerDiscoveryContexts(
+      args.message,
+      selectedContexts,
+    );
+    // Beside the device tool, what retrieval guesses for the contexts that
+    // tool declares stays behind DISCOVER_ACTIONS. The device tool already
+    // carries the phone's own calls, texts, contacts, alarms and files, and the
+    // guesses beside it go unused: of 51 to 89 offered in each recorded 36-turn
+    // phone conversation the model called 3, all single-operation device tools
+    // that Stage 1 routes by name. Tool definitions lead a provider's cached
+    // prefix, so each new guess also makes the system prompt and the history
+    // behind it a cache miss. Operations Stage 1 named load regardless. So
+    // does the preload of a context Stage 1 selected that the device tool does
+    // not declare, and of the domain of a foreground view that scoped a general
+    // turn, each narrowed to the tools declaring it. "Text Sam and add it to my
+    // calendar" keeps its calendar tools: given the device tool alone the model
+    // proposed the text and did not go looking for the other half (5 of 6 live
+    // requests).
+    const deviceContexts = new Set(
+      deviceProposal
+        ? actionDiscoveryContexts(deviceProposal).map(normalizeContextId)
+        : [],
+    );
+    const preloadDomains = (contexts: readonly string[] | undefined) =>
+      deviceProposal
+        ? new Set(
+            (contexts ?? [])
+              .filter(
+                (context) =>
+                  !selectedContexts.includes(context) ||
+                  !deviceContexts.has(normalizeContextId(context)),
+              )
+              .map(normalizeContextId),
+          )
+        : undefined;
+    const bootstrapDomains = preloadDomains(bootstrapContexts);
+    const pendingDomains = preloadDomains(selectedContexts);
+    const declaresOneOf = (action: Action, domains: ReadonlySet<string>) =>
+      actionDiscoveryContexts(action).some((context) =>
+        domains.has(normalizeContextId(context)),
+      );
     let selectedActionFamilies =
       args.codingMode === true || deterministicPlanSelection
         ? []
         : stageOneCandidates.length === 0
-          ? retrieveContextualPlannerActions({
-              actions: plannerCandidateActions,
-              deferUnscopedBootstrap: true,
-              query: getUserMessageText(args.message),
-              message: args.message,
-              intents: messageHandler.plan.intents,
-              contexts: plannerDiscoveryContexts(
-                args.message,
-                selectedContexts,
-              ),
-              contextAliases: (context) =>
-                args.runtime.contexts?.get(context)?.aliases,
-            }).actions
+          ? bootstrapDomains?.size === 0
+            ? []
+            : retrieveContextualPlannerActions({
+                actions: plannerCandidateActions,
+                deferUnscopedBootstrap: true,
+                query: getUserMessageText(args.message),
+                message: args.message,
+                intents: messageHandler.plan.intents,
+                contexts: bootstrapContexts,
+                contextAliases: (context) =>
+                  args.runtime.contexts?.get(context)?.aliases,
+              }).actions.filter(
+                (action) =>
+                  !bootstrapDomains || declaresOneOf(action, bootstrapDomains),
+              )
           : collectBudgetedStageOneCandidateActions({
               actions: plannerCandidateActions,
               candidateActions: stageOneCandidates,
@@ -1400,44 +1474,36 @@ export async function runV5MessageRuntimeStage1(
     if (
       args.codingMode !== true &&
       !deterministicPlanSelection &&
+      pendingDomains?.size !== 0 &&
       stageOneCandidates.length > 0 &&
       messageHandler.plan.intents?.length
     ) {
       // Cost: one in-memory catalog retrieval, no additional model or I/O call.
       // Fill declared pending domains before paying a discovery/planner round.
+      const named = selectedActionFamilies;
       selectedActionFamilies = retrieveContextualPlannerActions({
         actions: plannerCandidateActions,
         query: getUserMessageText(args.message),
         intents: messageHandler.plan.intents,
         contexts: selectedContexts,
-        selectedActions: selectedActionFamilies,
+        selectedActions: named,
         directRouting: {
           rules: getDirectActionRoutingRules(args.runtime),
           message: args.message,
         },
         contextAliases: (context) =>
           args.runtime.contexts?.get(context)?.aliases,
-      }).actions;
+      }).actions.filter(
+        (action) =>
+          !pendingDomains ||
+          named.includes(action) ||
+          declaresOneOf(action, pendingDomains),
+      );
     }
     // Keep the actual enrolled-phone proposal tool visible even when Stage 1
-    // guessed a page family. The candidate collection already applied role,
-    // disclosure, connector and action-validation gates; do not bypass them.
-    if (
-      args.codingMode !== true &&
-      !deterministicPlanSelection &&
-      getDeviceActionTurn()?.runtime === args.runtime &&
-      (deviceOperationSupportedByCapabilities(
-        "open_view",
-        getDeviceActionTurn()?.credential.capabilities,
-      ) ||
-        stageOneCandidates.includes("PROPOSE_DEVICE_ACTION"))
-    ) {
-      const proposal = plannerCandidateActions.find(
-        (action) => action.name === "PROPOSE_DEVICE_ACTION",
-      );
-      if (proposal && !selectedActionFamilies.includes(proposal))
-        selectedActionFamilies.push(proposal);
-    }
+    // guessed a page family.
+    if (deviceProposal && !selectedActionFamilies.includes(deviceProposal))
+      selectedActionFamilies.push(deviceProposal);
     // Discovery is planner protocol, registered below rather than in
     // runtime.actions. An explicit request must keep it even when no domain
     // hint resolved, or when every admitted domain action was selected.
@@ -1635,6 +1701,13 @@ export async function runV5MessageRuntimeStage1(
       providerReview,
       historyReferenceEncoding: providerDiscoveryEnabled,
       loadedContextProviders,
+      ...(responseHandlerEvaluation.requiredViewNavigation
+        ? {
+            requiredViewNavigation: {
+              ...responseHandlerEvaluation.requiredViewNavigation,
+            },
+          }
+        : {}),
     };
     if (messageHandler.plan.completionContext) {
       plannerContext.metadata = {
@@ -1883,16 +1956,24 @@ export async function runV5MessageRuntimeStage1(
                 "Call at least one exposed non-terminal tool that can attempt the current request.",
         })
       : budgetedPlannerContextWithDecision;
-    const plannerContextAfterEarlyReply = earlyReplySent
+    let earlyReplyInstruction: string | undefined;
+    if (planningAcknowledgment) {
+      earlyReplyInstruction = deliveredAcknowledgmentInstruction(
+        planningAcknowledgment,
+      );
+    } else if (earlyReplySent) {
+      earlyReplyInstruction =
+        "The Stage 1 router already sent this visible reply to the user before planning: " +
+        JSON.stringify(earlyReplyText) +
+        ". Do not repeat it. Send only additional follow-up text if the planner or tool work adds something new.";
+    }
+    const plannerContextAfterEarlyReply = earlyReplyInstruction
       ? appendContextEvent(effectivePlannerContext, {
           id: `early-reply:${messageHandlerEndedAt}`,
           type: "instruction",
           source: "message-service",
           createdAt: Date.now(),
-          content:
-            "The Stage 1 router already sent this visible reply to the user before planning: " +
-            JSON.stringify(earlyReplyText) +
-            ". Do not repeat it. Send only additional follow-up text if the planner or tool work adds something new.",
+          content: earlyReplyInstruction,
         })
       : effectivePlannerContext;
     if (senderRole === "OWNER")
@@ -1984,11 +2065,21 @@ export async function runV5MessageRuntimeStage1(
         },
       };
     };
+    const finalReplyContextForAck = () =>
+      planningAcknowledgment && !earlyReplyInstruction
+        ? appendContextEvent(plannerContextAfterEarlyReply, {
+            id: `early-reply:${messageHandlerEndedAt}`,
+            type: "instruction",
+            source: "message-service",
+            createdAt: Date.now(),
+            content: deliveredAcknowledgmentInstruction(planningAcknowledgment),
+          })
+        : plannerContextAfterEarlyReply;
     args.onReplyRecoveryPrepared?.(async () => ({
       ...captureMessageReplyRecovery(
         args.runtime,
         args.message,
-        plannerContextAfterEarlyReply,
+        finalReplyContextForAck(),
       ),
       actionResults: [...callbackActionResults],
     }));
@@ -2009,11 +2100,43 @@ export async function runV5MessageRuntimeStage1(
           ...(selected.params ? { params: selected.params } : {}),
         };
         const startedAt = Date.now();
+        const onPlanningAcknowledgment = args.onPlanningAcknowledgment;
+        const acknowledgment = deterministicToolAcknowledgment;
+        // Nothing the turn delivers (a callback's text, the final reply, the
+        // terminal) may follow this acknowledgement: every such path settles
+        // it first, cancelling a pending one or awaiting one in flight.
+        const delayedAcknowledgment =
+          acknowledgment && onPlanningAcknowledgment
+            ? scheduleDelayedAcknowledgment({
+                delayMs: DETERMINISTIC_TOOL_ACKNOWLEDGMENT_DELAY_MS,
+                send: async () => {
+                  const delivered =
+                    await onPlanningAcknowledgment(acknowledgment);
+                  if (
+                    delivered !== false &&
+                    !planningAcknowledgment &&
+                    deterministicRawAcknowledgment
+                  )
+                    planningAcknowledgment = deterministicRawAcknowledgment;
+                },
+                abortSignal: getStreamingContext()?.abortSignal,
+                onError: (error) => {
+                  // error-policy:J7 Transient progress cannot change the
+                  // deterministic action that is already running.
+                  args.runtime.reportError(
+                    "MessageService.deterministicToolAcknowledgment",
+                    error,
+                    { roomId: args.message.roomId, tool: toolCall.name },
+                  );
+                },
+              })
+            : undefined;
         let callbackDelivered = false;
         const deterministicCallback: HandlerCallback | undefined =
           recordingCallback
             ? async (...callbackArgs) => {
                 callbackDelivered = true;
+                await delayedAcknowledgment?.settle();
                 return recordingCallback(...callbackArgs);
               }
             : undefined;
@@ -2065,6 +2188,10 @@ export async function runV5MessageRuntimeStage1(
               text: error instanceof Error ? error.message : String(error),
             },
           );
+        } finally {
+          // The settled call never acknowledges; one already sending lands
+          // before anything this turn delivers next.
+          await delayedAcknowledgment?.settle();
         }
         const endedAt = Date.now();
         if (recorder && trajectoryId) {
@@ -2218,7 +2345,7 @@ export async function runV5MessageRuntimeStage1(
             return {
               status: "finished",
               trajectory: {
-                context: plannerContextAfterEarlyReply,
+                context: finalReplyContextForAck(),
                 steps: [{ iteration: 0, toolCall, result }],
                 archivedSteps: [],
                 plannedQueue: [],
@@ -2242,7 +2369,7 @@ export async function runV5MessageRuntimeStage1(
               : {}),
             deferInternalReplyRecoveryToCaller: true,
             runtime: plannerRuntime,
-            context: plannerContextAfterEarlyReply,
+            context: finalReplyContextForAck(),
             config: args.plannerLoopConfig,
             postToolReplySeed: { toolCall, result },
             executeToolCall: () => {
@@ -2282,7 +2409,7 @@ export async function runV5MessageRuntimeStage1(
         return {
           status: "finished",
           trajectory: {
-            context: plannerContextAfterEarlyReply,
+            context: finalReplyContextForAck(),
             steps: [{ iteration: 0, toolCall, result }],
             archivedSteps: [],
             plannedQueue: [],
@@ -2313,11 +2440,11 @@ export async function runV5MessageRuntimeStage1(
               }
             : {}),
           deferInternalReplyRecoveryToCaller: true,
-          // Stage 1 judged requested navigation part of a larger request, so the
-          // loop may replan an uncovered follow-up after a prepared view
-          // (tj-a2dfaa98a8bc03).
-          ...(isRecord(fieldRunResult?.parsed.visualContinuation) &&
-          fieldRunResult?.parsed.visualContinuation.disposition === "planning"
+          // Continue independent work after a view is prepared. The host may
+          // have recovered compound navigation from a collapsed Stage 1 plan.
+          ...(responseHandlerEvaluation.requiredViewNavigation ||
+          (isRecord(fieldRunResult?.parsed.visualContinuation) &&
+            fieldRunResult.parsed.visualContinuation.disposition === "planning")
             ? { navigationWithFollowUp: true }
             : {}),
           runtime: plannerRuntime,
@@ -2921,6 +3048,7 @@ export async function runV5MessageRuntimeStage1(
             : (plannerResult.finalMessage ?? ""),
         actionResults: egressActionResults,
         evaluator: plannerResult.evaluator,
+        trajectory: plannerResult.trajectory,
         recovery: capturePlannerReplyRecovery(
           args.runtime,
           args.message,

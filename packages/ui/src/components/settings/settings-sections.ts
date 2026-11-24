@@ -19,7 +19,6 @@ import {
   Lock,
   type LucideIcon,
   Mic,
-  Monitor,
   Palette,
   RefreshCw,
   Server,
@@ -86,11 +85,6 @@ const AppsManagementSection = lazy(() =>
 );
 const ConnectorsSection = lazy(() =>
   import("./ConnectorsSection").then((m) => ({ default: m.ConnectorsSection })),
-);
-const DesktopIntegrationSection = lazy(() =>
-  import("./DesktopIntegrationSection").then((m) => ({
-    default: m.DesktopIntegrationSection,
-  })),
 );
 const RuntimeSettingsSection = lazy(() =>
   import("./RuntimeSettingsSection").then((m) => ({
@@ -374,18 +368,6 @@ const BUILTIN_SECTION_DEFINITIONS: readonly BuiltinSectionDefinition[] = [
     labelKey: "settings.sections.connectors.label",
     Component: ConnectorsSection,
   },
-  {
-    ...nonCatalogMeta("desktop-integration"),
-    catalog: false,
-    icon: Monitor,
-    tone: "neutral",
-    hue: "slate",
-    labelKey: "settings.sections.desktopIntegration.label",
-    defaultTitle: "Desktop app",
-    order: -1,
-    requires: ["desktop-bridge"],
-    Component: DesktopIntegrationSection,
-  },
   // System group order mirrors SETTINGS_SECTION_META: personalization first
   // (appearance, background), then infrastructure (runtime, wallet), then
   // maintenance (updates, backups) last.
@@ -588,7 +570,7 @@ const BUILTIN_SECTION_DEFINITIONS: readonly BuiltinSectionDefinition[] = [
     androidCloudOnly: true,
     Component: AndroidAccountLifecycleSection,
   },
-  // Devices & Runtimes — local / Cloud / relay / verified SSH management.
+  // Devices & Runtimes — local / Cloud / relay management.
   {
     ...nonCatalogMeta("my-runtimes"),
     catalog: false,

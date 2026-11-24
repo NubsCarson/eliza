@@ -18,12 +18,14 @@
 
 import crypto from "node:crypto";
 import type http from "node:http";
+import { isDeepStrictEqual } from "node:util";
 import {
   type ChatFailureKind,
   type ChatTerminalFailure,
   isChatFailureKind,
   PatchConversationRequestSchema,
   PostConversationCleanupEmptyRequestSchema,
+  PostConversationForkRequestSchema,
   PostConversationMessageHeardRequestSchema,
   PostConversationRequestSchema,
   PostConversationTruncateRequestSchema,
@@ -120,6 +122,7 @@ import {
   isLegacyUnavailableCheckin,
   projectLegacySystemNotice,
 } from "../runtime/legacy-system-notice.ts";
+import { conversationForkSnapshot } from "../services/conversation-fork.ts";
 import {
   deleteConversationMemories,
   deleteConversationMessage,
@@ -1251,6 +1254,7 @@ async function resolvePersistedAssistantTurn(
             assertCurrent?.();
             return runtime.updateMemory({
               ...generatedTurn,
+              embedding: undefined,
               content: persistedContent,
             });
           },
@@ -1433,10 +1437,14 @@ export async function ensureConversationRoom(
 async function syncConversationRoomState(
   state: ConversationRouteState,
   conv: ConversationMeta,
+  connection?: ConversationConnectionDescriptor,
 ): Promise<void> {
-  if (!state.runtime) return;
-  const runtime = state.runtime;
+  const runtime = connection?.runtime ?? state.runtime;
+  if (!runtime) return;
   const room = await runtime.getRoom(conv.roomId);
+  if (connection) {
+    assertConversationConnectionRuntime(state.runtime, connection);
+  }
   if (!room) return;
   const ownerId = ensureAdminEntityId(state);
   const nextMetadata = buildConversationRoomMetadata(
@@ -2311,6 +2319,7 @@ async function recoverDurableConversationChatOutcome(
       assertCurrent?.();
       return runtime.updateMemory({
         ...assistant,
+        embedding: undefined,
         content: {
           ...assistant.content,
           inReplyTo: userMessageId,
@@ -3002,6 +3011,11 @@ const conversationEndpoints = [
   },
   {
     method: "POST",
+    path: /^\/api\/conversations\/[^/]+\/fork$/,
+    handle: forkConversation,
+  },
+  {
+    method: "POST",
     path: /^\/api\/conversations\/[^/]+\/messages\/truncate$/,
     handle: truncateConversationMessagesRoute,
   },
@@ -3422,13 +3436,13 @@ async function createConversation(
   if (runtime) {
     try {
       prepareConversationConnectionRoom(runtime, conv.roomId);
-      await ensureConversationRoom(
+      const connection = await ensureConversationRoom(
         state,
         runtime,
         conv,
         resolveConversationCaller(req, state, trustedApiPrincipal, runtime),
       );
-      await syncConversationRoomState(state, conv);
+      await syncConversationRoomState(state, conv, connection);
       if (body.includeGreeting === true) {
         const storedGreeting = await ensureConversationGreetingStored(
           state,
@@ -3444,6 +3458,9 @@ async function createConversation(
           };
         }
       }
+      // Deletion or runtime replacement can win while metadata or the greeting
+      // is read. Revalidate the descriptor before reporting creation success.
+      assertConversationConnectionRuntime(state.runtime, connection);
     } catch (err) {
       // error-policy:J1 boundary translation — withdraw the registration
       // so the failed room setup leaves no listed conversation without a
@@ -3476,9 +3493,26 @@ const ownerConversationCreations = new WeakMap<
 export async function resolvePromptDeliveryRoom(
   state: ConversationRouteState & { activeConversationId?: string | null },
   runtime: IAgentRuntime,
+  requestedConversationId?: string,
 ): Promise<UUID> {
   if (runtime !== state.runtime) {
     throw new Error("Runtime changed before prompt automation creation");
+  }
+  // A client-selected conversation must resolve on this owner runtime. Never
+  // substitute a different window's most-recent conversation when it is gone.
+  if (requestedConversationId !== undefined) {
+    const id = validateUuid(requestedConversationId);
+    const conversation = id
+      ? await getConversationWithRestore(state, id)
+      : null;
+    if (
+      runtime !== state.runtime ||
+      !conversation ||
+      !isOwnerConversation(conversation)
+    ) {
+      throw new Error("Selected prompt delivery conversation is unavailable");
+    }
+    return conversation.roomId;
   }
   const conversation = await ensureOwnerConversation(state, state.runtime);
   if (runtime !== state.runtime) {
@@ -3525,13 +3559,14 @@ export async function ensureOwnerConversation(
     state.conversations.set(id, conv);
     try {
       prepareConversationConnectionRoom(runtime, conv.roomId);
-      await ensureConversationRoom(state, runtime, conv, {
+      const connection = await ensureConversationRoom(state, runtime, conv, {
         entityId: ensureAdminEntityIdForRuntime(state, runtime),
         role: "OWNER",
         userName: resolveAppUserName(state.config),
         grantSource: "owner",
       });
-      await syncConversationRoomState(state, conv);
+      await syncConversationRoomState(state, conv, connection);
+      assertConversationConnectionRuntime(state.runtime, connection);
     } catch (err) {
       // error-policy:J1 withdraw the registration so a failed room setup
       // leaves no listed conversation without a backing room; the caller
@@ -3776,6 +3811,16 @@ async function listConversationMessages(
               : undefined;
           return {
             id: m.id ?? "",
+            ...(typeof meta?.forkSourceMessageId === "string" &&
+            typeof meta?.forkSourceRoomId === "string"
+              ? {
+                  forkSourceMessageId: meta.forkSourceMessageId,
+                  forkSourceRoomId: meta.forkSourceRoomId,
+                  forkAttachmentMessageId: meta.forkAttachmentMessageId,
+                  forkAttachmentConversationId:
+                    meta.forkAttachmentConversationId,
+                }
+              : {}),
             role,
             text,
             ...(userTextFormat ? { userTextFormat } : {}),
@@ -4465,6 +4510,201 @@ async function importConversation(
     await historyLease.release();
   }
 }
+async function forkConversation(
+  ctx: ConversationHandlerContext,
+): Promise<boolean> {
+  const { req, res, state, readJsonBody, error, json, trustedApiPrincipal } =
+    ctx;
+  const sourceId = decodePathComponent(
+    ctx.pathname.split("/")[3],
+    res,
+    "conversation id",
+  );
+  if (sourceId === null) return true;
+  const source = await getConversationWithRestore(state, sourceId),
+    runtime = state.runtime;
+  if (!source || !runtime) {
+    error(res, "Conversation not found", 404);
+    return true;
+  }
+  if (
+    rejectWaifuConversationAccessIfNeeded(req, source, error, res) ||
+    rejectWaifuNonAdminMutationIfNeeded(req, error, res)
+  )
+    return true;
+  const parsed = PostConversationForkRequestSchema.safeParse(
+    await readJsonBody(req, res),
+  );
+  if (!parsed.success) {
+    error(res, "A message and request UUID are required", 400);
+    return true;
+  }
+  const { messageId, requestId, expectedText } = parsed.data;
+  const caller = resolveConversationCaller(
+    req,
+    state,
+    trustedApiPrincipal,
+    runtime,
+  );
+  const id = stringToUuid(
+    `conversation-fork:${runtime.agentId}:${caller.entityId}:${source.id}:${requestId}`,
+  );
+  const roomId = stringToUuid(`web-conv-${id}`);
+  const tracker = createRequestDisconnectAbortTracker({
+    req,
+    res,
+    operation: "Conversation branch admission",
+  });
+  let lease: RoomHandlerLease;
+  try {
+    lease = await runtime.roomHandlerQueue.acquire(
+      source.roomId,
+      tracker.signal,
+    );
+  } catch (cause) {
+    tracker.dispose();
+    if (!tracker.isAborted()) error(res, getErrorMessage(cause), 409);
+    return true;
+  }
+  tracker.markCompleted();
+  tracker.dispose();
+  try {
+    if (
+      state.runtime !== runtime ||
+      state.deletedConversationIds.has(source.id) ||
+      state.conversations.get(source.id) !== source
+    )
+      throw Error("Conversation changed");
+    const previous = await runtime.getRoom(roomId);
+    const prior = previous?.metadata?.conversationFork as
+      | {
+          sourceId?: string;
+          messageId?: string;
+          requestId?: string;
+          fingerprint?: string;
+          expectedTextSha256?: string;
+        }
+      | undefined;
+    const expectedTextSha256 = crypto
+      .createHash("sha256")
+      .update(expectedText)
+      .digest("hex");
+    if (
+      prior &&
+      (prior.sourceId !== source.id ||
+        prior.messageId !== messageId ||
+        prior.requestId !== requestId ||
+        prior.expectedTextSha256 !== expectedTextSha256)
+    )
+      throw Error("Branch request changed");
+    if (previous && previous.metadata?.conversationForkPending === false) {
+      const completed = await getConversationWithRestore(state, id);
+      if (!completed) throw Error("Branch is unavailable");
+      json(res, { conversation: completed });
+      return true;
+    }
+    const snapshot = await conversationForkSnapshot(
+      runtime,
+      source.roomId,
+      messageId,
+      roomId,
+      source.id,
+      expectedText,
+    );
+    const metadata = {
+      ...source.metadata,
+      sourceConversationId: source.id,
+      forkMessageId: messageId,
+      forkRequestId: requestId,
+    };
+    const marker = {
+      sourceId: source.id,
+      messageId,
+      requestId,
+      fingerprint: snapshot.fingerprint,
+      expectedTextSha256,
+    };
+    if (previous && !isDeepStrictEqual(prior, marker))
+      throw Error("The original conversation changed. Start a new edit.");
+    const now = new Date().toISOString();
+    const branch: ConversationMeta = {
+      id,
+      roomId,
+      title: `${source.title} · edit`,
+      createdAt: now,
+      updatedAt: now,
+      metadata,
+    };
+    if (!previous) {
+      const originalRoom = await runtime.getRoom(source.roomId);
+      if (!originalRoom) throw Error("Conversation room not found");
+      await runtime.createRoom({
+        ...originalRoom,
+        id: roomId,
+        source: "conversation_fork_pending",
+        channelId: `web-conv-${id}`,
+        metadata: {
+          ...buildConversationRoomMetadata(branch, ensureAdminEntityId(state)),
+          conversationFork: marker,
+          conversationForkPending: true,
+        },
+      });
+    }
+    const absent: Array<{ memory: Memory; tableName: string }> = [];
+    for (const entry of snapshot.copies) {
+      const [existing] = await runtime.getMemoriesByIds(
+        [entry.memory.id!],
+        entry.tableName,
+      );
+      if (!existing) absent.push(entry);
+      else if (
+        existing.roomId !== roomId ||
+        !isDeepStrictEqual(existing.content, entry.memory.content) ||
+        !isDeepStrictEqual(existing.metadata, entry.memory.metadata)
+      )
+        throw Error("Branch content changed");
+    }
+    if (
+      state.runtime !== runtime ||
+      state.deletedConversationIds.has(source.id)
+    )
+      throw Error("Conversation changed");
+    if (absent.length) await runtime.createMemories(absent);
+    if (
+      state.runtime !== runtime ||
+      state.deletedConversationIds.has(source.id) ||
+      state.deletedConversationIds.has(id)
+    )
+      throw Error("Conversation changed");
+    const connection = await ensureConversationRoom(
+      state,
+      runtime,
+      branch,
+      caller,
+    );
+    await syncConversationRoomState(state, branch, connection);
+    const room = await runtime.getRoom(roomId);
+    if (!room) throw Error("Branch room not found");
+    await runtime.updateRoom({
+      ...room,
+      metadata: {
+        ...room.metadata,
+        conversationFork: marker,
+        conversationForkPending: false,
+      },
+    });
+    assertConversationConnectionRuntime(state.runtime, connection);
+    state.conversations.set(id, branch);
+    state.broadcastWs?.({ type: "conversation-updated", conversation: branch });
+    json(res, { conversation: branch });
+  } catch (cause) {
+    error(res, getErrorMessage(cause), 409);
+  } finally {
+    await lease.release();
+  }
+  return true;
+}
+
 async function truncateConversationMessagesRoute(
   ctx: ConversationHandlerContext,
 ): Promise<boolean> {
@@ -6394,6 +6634,7 @@ async function streamConversationMessage(
                       assertLocalVoiceTurnFence();
                       await runtime.updateMemory({
                         ...exactPersistedResponse,
+                        embedding: undefined,
                         content: buildPersistedAssistantContent(
                           generationResolvedText,
                           generationResult,

@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
+import { createSecureServer } from "node:http2";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { testOutputPath } from "../../../scripts/lib/test-output.ts";
+import { microphonePlatform } from "./speech-pipeline/local-microphone-platform.mjs";
 
 // Shared native speech pipeline (ai.eliza.voice): bounded streamed playback, audio focus, VAD
 // segmentation, capture admission/ownership, latency trials and the serial speech owner. Host-JVM
@@ -23,24 +28,228 @@ const fixtures = path.join(here, "speech-pipeline");
 const java = (name) =>
   process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, "bin", name) : name;
 
-// org.json for the JSON-carrying classes: ELIZA_JSON_JAR, else the Gradle cache's pinned jar.
-// A missing jar skips locally and fails on CI.
-const jsonCache = path.join(
-  os.homedir(),
-  ".gradle/caches/modules-2/files-2.1/org.json/json/20250517",
+test("speech bootstrap and WebSocket reuse one TLS connection with the production client", async () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "speech-http-reuse-"));
+  const servers = [];
+  const sockets = new Set();
+  const run = promisify(execFile);
+  try {
+    const certificate = path.join(folder, "certificate.pem");
+    const key = path.join(folder, "key.pem");
+    execFileSync(
+      "openssl",
+      [
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-keyout",
+        key,
+        "-out",
+        certificate,
+        "-days",
+        "1",
+        "-subj",
+        "/CN=127.0.0.1",
+        "-addext",
+        "subjectAltName=IP:127.0.0.1",
+      ],
+      { stdio: "pipe" },
+    );
+    const source = fs.readFileSync(
+      path.join(bridge, "SpeechStreamBridgePlugin.java"),
+      "utf8",
+    );
+    const prefix = "private final OkHttpClient http=";
+    const begin = source.indexOf(prefix);
+    assert.ok(begin >= 0);
+    const initializer = source.slice(
+      begin + prefix.length,
+      source.indexOf(";", begin),
+    );
+    const harness = fs
+      .readFileSync(path.join(fixtures, "SpeechHttpReuseTest.java.in"), "utf8")
+      .replace("__PRODUCTION_CLIENT__", initializer);
+    const javaFile = path.join(folder, "SpeechHttpReuseTest.java");
+    fs.writeFileSync(javaFile, harness);
+    const okhttp = await dependency("okhttpJvm");
+    const classpath = [
+      folder,
+      okhttp,
+      await dependency("okio"),
+      await dependency("kotlin"),
+    ].join(path.delimiter);
+    execFileSync(
+      java("javac"),
+      ["--release", "21", "-cp", classpath, "-d", folder, javaFile],
+      { timeout: 30000 },
+    );
+    const observations = [];
+    for (const mode of ["before", "production", "production-closed"]) {
+      const calls = [];
+      const server = createSecureServer({
+        key: fs.readFileSync(key),
+        cert: fs.readFileSync(certificate),
+        allowHTTP1: true,
+      });
+      servers.push(server);
+      server.on("connection", (socket) => {
+        sockets.add(socket);
+        socket.on("close", () => sockets.delete(socket));
+      });
+      server.on("request", (request, response) => {
+        calls.push({
+          path: request.url,
+          version: request.httpVersion,
+          port: request.socket.remotePort,
+        });
+        assert.equal(request.headers.authorization, "Bearer synthetic-owner");
+        request.resume();
+        response.writeHead(200, {
+          "content-type": "application/json",
+          ...(mode === "production-closed" ? { connection: "close" } : {}),
+        });
+        response.end("{}");
+      });
+      server.on("upgrade", (request, socket) => {
+        calls.push({
+          path: request.url,
+          version: request.httpVersion,
+          port: socket.remotePort,
+        });
+        const accept = createHash("sha1")
+          .update(
+            `${request.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`,
+          )
+          .digest("base64");
+        socket.write(
+          `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+        );
+        socket.write(Buffer.from([0x81, 5, ...Buffer.from("ready")]));
+      });
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const address = server.address();
+      assert.ok(address && typeof address === "object");
+      const result = await run(
+        java("java"),
+        [
+          "-cp",
+          classpath,
+          "SpeechHttpReuseTest",
+          `https://127.0.0.1:${address.port}`,
+          certificate,
+          mode,
+        ],
+        { timeout: 20000 },
+      );
+      assert.match(result.stdout, /^PASS /);
+      assert.deepEqual(
+        calls.map((call) => call.path),
+        [
+          "/api/v1/voice/speech/consent",
+          "/api/v1/voice/speech/session",
+          "/api/v1/voice/speech/ws?sessionId=synthetic",
+        ],
+      );
+      assert.deepEqual(
+        calls.map((call) => call.version),
+        mode === "before" ? ["2.0", "2.0", "1.1"] : ["1.1", "1.1", "1.1"],
+      );
+      const connections = new Set(calls.map((call) => call.port)).size;
+      assert.equal(
+        connections,
+        mode === "before" ? 2 : mode === "production" ? 1 : 3,
+      );
+      observations.push({
+        mode,
+        tlsConnections: connections,
+        protocols: calls.map((call) => call.version),
+      });
+    }
+    const output = testOutputPath("speech-http-reuse");
+    fs.mkdirSync(output, { recursive: true });
+    fs.writeFileSync(
+      path.join(output, "connections.json"),
+      `${JSON.stringify(observations, null, 2)}\n`,
+    );
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    await Promise.all(
+      servers.map((server) => new Promise((resolve) => server.close(resolve))),
+    );
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+// Resolve only the declared compile artifacts. Cold shards need no ambient Gradle cache.
+const dependencyManifest = JSON.parse(
+  fs.readFileSync(
+    new URL("./speech-compile-dependencies.json", import.meta.url),
+    "utf8",
+  ),
 );
-const jsonJar =
-  process.env.ELIZA_JSON_JAR ||
-  (fs.existsSync(jsonCache)
-    ? fs
-        .readdirSync(jsonCache)
-        .map((hash) => path.join(jsonCache, hash, "json-20250517.jar"))
-        .find((jar) => fs.existsSync(jar))
-    : undefined);
-const skipUnlessJsonJarInstalled =
-  jsonJar || process.env.CI
-    ? false
-    : "Set ELIZA_JSON_JAR or install the pinned Gradle org.json dependency";
+const dependencyDirectory = path.resolve(
+  process.env.ELIZA_SPEECH_COMPILE_DEPS_DIR ??
+    testOutputPath("speech-pipeline-dependencies"),
+);
+const artifact = (id) => {
+  const entry = dependencyManifest.artifacts.find(
+    (candidate) => candidate.id === id,
+  );
+  assert.ok(entry, `Undeclared speech compile dependency: ${id}`);
+  return entry;
+};
+function verifyDependency(entry, bytes) {
+  assert.equal(
+    bytes.length,
+    entry.bytes,
+    `${entry.file}: compile dependency size mismatch`,
+  );
+  assert.equal(
+    createHash("sha256").update(bytes).digest("hex"),
+    entry.sha256,
+    `${entry.file}: compile dependency SHA-256 mismatch`,
+  );
+}
+async function dependency(id) {
+  const entry = artifact(id);
+  const destination = path.join(dependencyDirectory, entry.file);
+  if (fs.existsSync(destination)) {
+    verifyDependency(entry, fs.readFileSync(destination));
+    return destination;
+  }
+  fs.mkdirSync(dependencyDirectory, { recursive: true });
+  let bytes;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const response = await fetch(
+        new URL(entry.path, dependencyManifest.repository),
+        { redirect: "error", signal: AbortSignal.timeout(30000) },
+      );
+      assert.ok(
+        response.ok,
+        `${entry.file}: dependency download HTTP ${response.status}`,
+      );
+      bytes = Buffer.from(await response.arrayBuffer());
+      verifyDependency(entry, bytes);
+      break;
+    } catch (error) {
+      if (attempt === 3) throw error;
+    }
+  }
+  const temporary = `${destination}.${randomUUID()}.partial`;
+  try {
+    fs.writeFileSync(temporary, bytes, { flag: "wx" });
+    fs.renameSync(temporary, destination);
+  } finally {
+    fs.rmSync(temporary, { force: true });
+  }
+  return destination;
+}
+// The explicit CI jar uses the same pin; otherwise resolve it into this test's cache.
+const jsonJar = process.env.ELIZA_JSON_JAR ?? (await dependency("json"));
+verifyDependency(artifact("json"), fs.readFileSync(jsonJar));
 
 // Host-JVM doubles of the Android types OnDeviceRecognizer uses (speech-pipeline/android-api).
 const androidApi = path.join(fixtures, "android-api");
@@ -112,7 +321,7 @@ test("capture source keeps recognition audio unless echo cancellation is availab
   ));
 test("capture resource serializes stop with release", () =>
   run(
-    ["LiveCaptureResource"],
+    ["LiveCaptureResource", "LocalMicrophoneLease"],
     "LiveCaptureResourceTest",
     /^PASS live capture resource/,
   ));
@@ -122,25 +331,17 @@ test("capture admission fences permission, blocked start, pause and stale stop",
     "LiveCaptureAdmissionTest",
     /^PASS live capture admission/,
   ));
-test(
-  "live segment pipe bounds queued audio and fences cutoff, cancellation and re-enrollment",
-  { skip: skipUnlessJsonJarInstalled },
-  () =>
-    run(["LiveSegmentPipe"], "LiveSegmentPipeTest", /^PASS live segment pipe/, {
-      json: true,
-    }),
-);
-test(
-  "buffered stream exchange has its own deadline, response bound and enrollment fence",
-  { skip: skipUnlessJsonJarInstalled },
-  () =>
-    run(
-      ["BufferedStreamExchange"],
-      "BufferedStreamExchangeTest",
-      /^PASS buffered stream exchange/,
-      { json: true },
-    ),
-);
+test("live segment pipe bounds queued audio and fences cutoff, cancellation and re-enrollment", () =>
+  run(["LiveSegmentPipe"], "LiveSegmentPipeTest", /^PASS live segment pipe/, {
+    json: true,
+  }));
+test("buffered stream exchange has its own deadline, response bound and enrollment fence", () =>
+  run(
+    ["BufferedStreamExchange"],
+    "BufferedStreamExchangeTest",
+    /^PASS buffered stream exchange/,
+    { json: true },
+  ));
 test("speech request gate admits one request, drains cancellation and refuses after destroy", () =>
   run(
     ["SpeechRequestGate"],
@@ -234,9 +435,7 @@ test("validated speech over the shared session: bounds, silence, streamed chunks
   }
 });
 
-test("live capture controller orders the agent session, microphone, cancellation and teardown", {
-  skip: skipUnlessJsonJarInstalled,
-}, () => {
+test("live capture controller orders the agent session, microphone, cancellation and teardown", () => {
   const sdk = path.join(
     process.env.ANDROID_HOME ?? path.join(os.homedir(), "Android/Sdk"),
     "platforms/android-36/android.jar",
@@ -275,6 +474,86 @@ test("live capture controller orders the agent session, microphone, cancellation
       { encoding: "utf8", timeout: 60000 },
     );
     assert.match(output, /^PASS live capture controller/);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("local microphone owners compete before native source acquisition", async (t) => {
+  const sdk = path.join(
+    process.env.ANDROID_HOME ?? path.join(os.homedir(), "Android/Sdk"),
+    "platforms/android-36/android.jar",
+  );
+  assert.ok(fs.existsSync(sdk), "Android 36 platform required");
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "local-microphone-"));
+  try {
+    const android = `${jsonJar}${path.delimiter}${sdk}`;
+    execFileSync(
+      java("javac"),
+      [
+        "--release",
+        "21",
+        "-cp",
+        android,
+        "-d",
+        temp,
+        ...javaFiles(voice),
+        path.join(fixtures, "LiveCaptureControllerTest.java"),
+      ],
+      { timeout: 120_000 },
+    );
+    // Compile production against Android's signatures first. Replace only the runtime ports.
+    const ports = Object.entries(microphonePlatform).map(([name, contents]) => {
+      const destination = path.join(temp, "platform", name);
+      fs.mkdirSync(path.dirname(destination), { recursive: true });
+      fs.writeFileSync(destination, contents);
+      return destination;
+    });
+    const classpath = `${temp}${path.delimiter}${android}`;
+    execFileSync(
+      java("javac"),
+      [
+        "--release",
+        "21",
+        "-cp",
+        classpath,
+        "-d",
+        temp,
+        ...ports,
+        path.join(fixtures, "ProcessLocalMicrophoneTest.java"),
+      ],
+      { timeout: 120_000 },
+    );
+    for (const scenario of [
+      "two-live-hosts",
+      "draft-then-live",
+      "live-then-draft",
+      "cancel-while-opening",
+      "live-close-unconfirmed",
+      "native-open-failed",
+      "native-open-release-unconfirmed",
+      "clock-setup-failed",
+      "draft-release-retry",
+      "draft-open-failed",
+      "draft-stop-error",
+    ]) {
+      await t.test(scenario, () => {
+        const cache = path.join(temp, scenario);
+        fs.mkdirSync(cache);
+        const result = execFileSync(
+          java("java"),
+          [
+            "-cp",
+            classpath,
+            "ai.eliza.voice.ProcessLocalMicrophoneTest",
+            scenario,
+            cache,
+          ],
+          { encoding: "utf8", timeout: 20_000 },
+        );
+        assert.equal(result.trim(), `PASS ${scenario}`);
+      });
+    }
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
@@ -445,7 +724,77 @@ test("live capture uses the shared session's VAD and never a platform recognizer
   );
 });
 
-test("the product-subclassable speech bridge compiles with the library against Android 36", () => {
+// The cloud-only module stages a subset of the library and the bridge. Compile exactly the file
+// list its build.gradle stages, so a new import in a shared class cannot silently break it.
+test("the cloud-only speech bridge compiles from exactly cloud-speech-bridge/build.gradle's file list against Android 36", async () => {
+  const sdk = path.join(
+    process.env.ANDROID_HOME ?? path.join(os.homedir(), "Android/Sdk"),
+    "platforms/android-36/android.jar",
+  );
+  assert.ok(fs.existsSync(sdk), "Android 36 platform required");
+  const cloudModule = path.resolve(
+    here,
+    "../../../../plugins/plugin-local-inference/native/android/cloud-speech-bridge",
+  );
+  const gradle = fs.readFileSync(
+    path.join(cloudModule, "build.gradle"),
+    "utf8",
+  );
+  const staged = [];
+  for (const [, from, body] of gradle.matchAll(
+    /from\(file\('([^']+)'\)\)\s*\{([^}]*)\}/g,
+  )) {
+    const includes = [...body.matchAll(/'([^']+\.java)'/g)].map(
+      ([, file]) => file,
+    );
+    assert.ok(includes.length > 0, `includes for ${from}`);
+    for (const file of includes)
+      staged.push(path.resolve(cloudModule, from, file));
+  }
+  const names = staged.map((file) => path.basename(file, ".java")).sort();
+  assert.deepEqual(names, [
+    "AudioTrackSpeechOutput",
+    "CloudSpeechWire",
+    "SpeechAudioFocus",
+    "SpeechAudioFocusPolicy",
+    "SpeechPcmQueue",
+    "SpeechStreamBridgePlugin",
+    "StreamingSpeechPlayback",
+    "VoiceLatencyTrials",
+  ]);
+  for (const file of staged) assert.ok(fs.existsSync(file), file);
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "cloud-speech-bridge-"));
+  try {
+    const okhttp = path.join(temp, "okhttp.jar");
+    fs.writeFileSync(
+      okhttp,
+      execFileSync("unzip", ["-p", await dependency("okhttp"), "classes.jar"]),
+    );
+    execFileSync(
+      java("javac"),
+      [
+        "--release",
+        "21",
+        "-cp",
+        [
+          sdk,
+          okhttp,
+          await dependency("okio"),
+          await dependency("kotlin"),
+        ].join(path.delimiter),
+        "-d",
+        temp,
+        ...staged,
+        ...javaFiles(path.join(fixtures, "capacitor-api")),
+      ],
+      { stdio: "pipe", timeout: 120000 },
+    );
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("the product-subclassable speech bridge compiles with the library against Android 36", async () => {
   const sdk = path.join(
     process.env.ANDROID_HOME ?? path.join(os.homedir(), "Android/Sdk"),
     "platforms/android-36/android.jar",
@@ -455,13 +804,35 @@ test("the product-subclassable speech bridge compiles with the library against A
   const capacitor = path.join(fixtures, "capacitor-api");
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "speech-bridge-"));
   try {
+    // Refuse pin drift from the actual native consumer, then resolve its compile closure.
+    const consumer = fs.readFileSync(
+      path.resolve(here, "../../../..", dependencyManifest.consumer),
+      "utf8",
+    );
+    assert.ok(
+      consumer.includes(
+        `implementation '${dependencyManifest.consumerDependency}'`,
+      ),
+      "Update speech compile pins with consumer.gradle",
+    );
+    const okhttp = path.join(temp, "okhttp.jar");
+    fs.writeFileSync(
+      okhttp,
+      execFileSync("unzip", ["-p", await dependency("okhttp"), "classes.jar"]),
+    );
+    const dependencies = [
+      sdk,
+      okhttp,
+      await dependency("okio"),
+      await dependency("kotlin"),
+    ].join(path.delimiter);
     execFileSync(
       java("javac"),
       [
         "--release",
         "21",
         "-cp",
-        sdk,
+        dependencies,
         "-d",
         temp,
         ...javaFiles(voice),
@@ -514,6 +885,17 @@ test("the product-subclassable speech bridge compiles with the library against A
   assert.match(
     source,
     /LiveCaptureController\.Route route=Boolean\.TRUE\.equals\(call\.getBoolean\("nativeAsr",false\)\)\?residentRoute\(owner\):null;/,
+  );
+  // Compile the actual bridge, then qualify its ownership wiring with the real
+  // controller JVM lifecycle above. Platform MediaRecorder remains a device boundary.
+  assert.match(source, /live\.interruptAndDrain\(CAPTURE_REPLACED,\(\)->\{/);
+  assert.match(
+    source,
+    /public void beforeCapture\(long admitted,boolean reopen\)\{\s*if\(!reopen&&capture!=null\)capture\.finishBeforeCapture\(\);/,
+  );
+  assert.doesNotMatch(
+    source,
+    /JSONObject started=capture\.start\(limit\);\s*live\.interrupt/,
   );
   // Recognition reads only the selected private draft; no URL, path or provider reaches it.
   assert.match(

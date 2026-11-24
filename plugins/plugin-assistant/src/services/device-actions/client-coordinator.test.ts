@@ -1,14 +1,16 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   actionScope,
   type CurrentDeviceActionRequest,
   type DeviceActionClientProfile,
   DeviceActionCoordinator,
   type DeviceActionJournal,
+  DeviceActionNotStarted,
   type DeviceContextEnvelope,
   type DeviceExecutionResult,
   type DeviceExecutor,
   type DeviceJournalEntry,
+  type DeviceOperation,
   type DeviceOperationReceipt,
   proposalContextNotice,
   publishCommittedDeviceChanges,
@@ -90,6 +92,8 @@ function fixtureServer(
     providerReceipt: undefined as unknown,
     claims: 0,
     receiptOutage: false,
+    decisionOutage: false,
+    claimOutage: false,
   };
   const proposal = () => ({
     id,
@@ -110,6 +114,9 @@ function fixtureServer(
     execution: server.attemptId
       ? {
           attemptId: server.attemptId,
+          ...(operation.type === "sms_send" || operation.type === "sms_compose"
+            ? { providerIdempotencyKey: id }
+            : {}),
           ...(server.providerReceipt === undefined
             ? {}
             : { providerReceipt: server.providerReceipt }),
@@ -121,9 +128,23 @@ function fixtureServer(
     if (body === undefined) return { proposals: [proposal()] };
     const data = body as Record<string, unknown>;
     expect(data.digest).toBe(digest);
-    if (path.endsWith("/decision"))
-      server.state = data.decision === "approve" ? "approved" : "rejected";
+    if (path.endsWith("/decision")) {
+      if (server.decisionOutage) throw Error("Synthetic outage");
+      const target = data.decision === "approve" ? "approved" : "rejected";
+      const unclaimedApproval =
+        target === "rejected" &&
+        server.state === "approved" &&
+        !server.attemptId;
+      if (
+        server.state !== target &&
+        server.state !== "pending" &&
+        !unclaimedApproval
+      )
+        throw Error("Proposal is no longer pending");
+      server.state = target;
+    }
     if (path.endsWith("/claim")) {
+      if (server.claimOutage) throw Error("Synthetic outage");
       server.claims++;
       expect(server.state).toBe("approved");
       server.state = "executing";
@@ -146,11 +167,15 @@ function fixtureServer(
       }
       if (server.state !== "executing")
         throw Error(`Invalid transition ${server.state} -> receipt`);
-      const receipt = data.receipt as { outcome: string };
+      const receipt = data.receipt as { outcome: string; code?: string };
       server.receipts.push(data);
       server.providerReceipt = data.receipt;
+      // A receipt the phone marks as never dispatched settles without review.
       server.state =
-        receipt.outcome === "applied" ? "done" : "reconciliation_required";
+        receipt.outcome === "applied" ||
+        receipt.code === "DEVICE_NOT_DISPATCHED"
+          ? "done"
+          : "reconciliation_required";
     }
     if (path.endsWith("/reconciliation")) {
       if (data.attemptId !== server.attemptId)
@@ -158,6 +183,15 @@ function fixtureServer(
       if (server.state !== "reconciliation_required")
         throw Error(`Invalid transition ${server.state} -> reconciliation`);
       const resolution = data.resolution as { outcome: string };
+      if (resolution.outcome === "unresolved") {
+        // Closed by the owner; the stored receipt keeps its uncertain outcome.
+        expect(Object.keys(resolution).sort()).toEqual([
+          "confirmed",
+          "outcome",
+        ]);
+        server.state = "done";
+        return { proposal: proposal(), digest };
+      }
       server.providerReceipt = resolution;
       server.state = resolution.outcome === "applied" ? "done" : "retryable";
     }
@@ -300,6 +334,81 @@ describe("DeviceActionCoordinator", () => {
     expect(effects).toBe(1);
   });
 
+  it("closes an executor refusal before any effect as failed with its reason", async () => {
+    // Display copy never upgrades an ordinary failed result into a no-effect receipt.
+    for (const [summary, omitMarker] of [
+      ["Not started. Nothing was sent. Ordinary executor display text.", false],
+      ["Not started. Nothing was sent.", false],
+      ["Not started. Nothing was sent. Unmarked display text.", true],
+    ] as const) {
+      const { server, request } = fixtureServer(note);
+      const { entries, journal } = memoryJournal();
+      const attempts: unknown[] = [];
+      const transport = async (path: string, body: unknown, s: AbortSignal) => {
+        if (path.endsWith("/receipt"))
+          attempts.push(
+            structuredClone((body as { receipt: unknown }).receipt),
+          );
+        return request(path, body, s);
+      };
+      let executions = 0;
+      const actions = coordinator(transport, journal, async () => {
+        executions++;
+        return { status: "failed", summary, dispatch: "not_started" };
+      });
+      await actions.pending(notesContext, signal());
+      server.receiptOutage = true;
+      expect(
+        (await actions.approve("proposal", notesContext, signal())).status,
+      ).toBe("failed");
+      expect(attempts).toHaveLength(1);
+      expect(attempts[0]).toEqual({
+        outcome: "failed",
+        operationId: entries.get("proposal")?.operationId,
+      });
+      expect(entries.get("proposal")?.result?.dispatch).toBe("attempted");
+      if (omitMarker) delete entries.get("proposal")?.result?.dispatch;
+      server.receiptOutage = false;
+      await actions.syncReceipts(signal());
+      expect(attempts).toHaveLength(2);
+      expect(attempts[1]).toEqual(attempts[0]);
+      await actions.syncReceipts(signal());
+      expect(executions).toBe(1);
+      expect(server.claims).toBe(1);
+    }
+    const { server, request } = fixtureServer(note);
+    const { entries, journal } = memoryJournal();
+    const actions = coordinator(request, journal, async () => {
+      throw new DeviceActionNotStarted("The screen changed.");
+    });
+    await actions.pending(notesContext, signal());
+    server.receiptOutage = true;
+    const receipt = await actions.approve("proposal", notesContext, signal());
+    expect(receipt).toMatchObject({
+      status: "failed",
+      summary:
+        "Not started. Nothing was sent. The screen changed. Not synced yet; open action history to retry.",
+    });
+    expect(entries.get("proposal")).toMatchObject({
+      phase: "terminal",
+      status: "failed",
+      summary: "Not started. Nothing was sent. The screen changed.",
+      result: {
+        operationId: entries.get("proposal")?.operationId,
+        dispatch: "not_started",
+      },
+    });
+    // The journaled refusal still settles the server claim after the outage.
+    server.receiptOutage = false;
+    await actions.syncReceipts(signal());
+    expect(server.receipts.at(-1)?.receipt).toEqual({
+      outcome: "failed",
+      operationId: entries.get("proposal")?.operationId,
+      code: "DEVICE_NOT_DISPATCHED",
+    });
+    expect(server.state).toBe("done");
+  });
+
   it("recovers a journaled result after a receipt outage without re-executing", async () => {
     const { server, request } = fixtureServer(note);
     const { entries, journal } = memoryJournal();
@@ -312,7 +421,9 @@ describe("DeviceActionCoordinator", () => {
     await first.pending(notesContext, signal());
     server.receiptOutage = true;
     const receipt = await first.approve("proposal", notesContext, signal());
-    expect(receipt.summary).toMatch(/Server receipt is pending/);
+    expect(receipt.summary).toBe(
+      "Saved fixture note Not synced yet; open action history to retry.",
+    );
     expect(server.state).toBe("executing");
     // A fresh coordinator (app restart) replays only the exact journal entry.
     server.receiptOutage = false;
@@ -456,7 +567,338 @@ describe("DeviceActionCoordinator", () => {
     );
     expect(review).toHaveLength(1);
     expect(review[0].proposal).toBeNull();
-    expect(review[0].notice).toMatch(/Camera capture was not negotiated/);
+    expect(review[0].notice).toBe("This action isn't available on this phone.");
+    // The reason stays in the diagnostics a caller can read.
+    await expect(
+      actions.pending(
+        { view: "camera", revision: 1, sensitive: false },
+        signal(),
+      ),
+    ).rejects.toThrow(/Camera capture was not negotiated/);
+  });
+
+  it("sends the photo's library id only to an agent that negotiated it", async () => {
+    const camera = { view: "camera", revision: 1, sensitive: false };
+    for (const negotiated of [false, true]) {
+      const { server, request } = fixtureServer({
+        type: "camera_capture_photo",
+      });
+      const { journal } = memoryJournal();
+      const actions = new DeviceActionCoordinator({
+        session,
+        credential: {
+          ...credential,
+          capabilities: [
+            "camera.capture-photo.v1",
+            ...(negotiated ? ["camera.capture-library-id.v1"] : []),
+          ],
+        },
+        scope,
+        request,
+        journal,
+        execute: async (_op, operationId) => ({
+          status: "succeeded",
+          summary: "Photo saved",
+          cameraResult: {
+            version: 1,
+            kind: "camera_capture_photo",
+            operationId,
+            mediaId: "42",
+            libraryId: "lib:i:42:1700000000000",
+            width: 4000,
+            height: 3000,
+            mime: "image/jpeg",
+          },
+        }),
+        profile,
+      });
+      await actions.pending(camera, signal());
+      expect((await actions.approve("proposal", camera, signal())).status).toBe(
+        "succeeded",
+      );
+      const sent = server.receipts[0].receipt as {
+        result: Record<string, unknown>;
+      };
+      expect(sent.result.mediaId).toBe("42");
+      expect(sent.result.libraryId).toBe(
+        negotiated ? "lib:i:42:1700000000000" : undefined,
+      );
+    }
+  });
+
+  it("closes an attempt that never dispatched as failed with nothing sent", async () => {
+    for (const legacy of [false, true]) {
+      const { server, request } = fixtureServer(note);
+      const { entries, journal } = memoryJournal();
+      const controller = new AbortController();
+      let effects = 0;
+      // Cancelled after the claim and before dispatch.
+      const actions = coordinator(
+        request,
+        {
+          ...journal,
+          async markApplying(input) {
+            await journal.markApplying(input);
+            controller.abort();
+          },
+        },
+        async () => {
+          effects++;
+          return { status: "succeeded", summary: "Saved" };
+        },
+      );
+      await actions.pending(notesContext, signal());
+      const receipt = await actions.approve(
+        "proposal",
+        notesContext,
+        controller.signal,
+      );
+      expect(receipt).toMatchObject({
+        status: "failed",
+        summary:
+          "Not started. Nothing was sent. Not synced yet; open action history to retry.",
+      });
+      expect(effects).toBe(0);
+      expect(entries.get("proposal")).toMatchObject({
+        phase: "terminal",
+        status: "failed",
+        summary: "Not started. Nothing was sent.",
+        result: {
+          operationId: entries.get("proposal")?.operationId,
+          dispatch: "not_started",
+        },
+      });
+      expect(server.state).toBe("executing");
+      // Prior coordinator versions stored this exact no-call receipt without a marker.
+      if (legacy) delete entries.get("proposal")?.result?.dispatch;
+      await actions.syncReceipts(signal());
+      expect(server.receipts.at(-1)?.receipt).toEqual({
+        outcome: "failed",
+        operationId: entries.get("proposal")?.operationId,
+        code: "DEVICE_NOT_DISPATCHED",
+      });
+      expect(server.state).toBe("done");
+      expect(effects).toBe(0);
+    }
+    // Resuming after an asynchronous binding hash must recheck the stored expiry.
+    {
+      const now = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const digest = crypto.subtle.digest.bind(crypto.subtle);
+      const hash = vi
+        .spyOn(crypto.subtle, "digest")
+        .mockImplementation(async (algorithm, data) => {
+          if (new TextDecoder().decode(data).startsWith(`["${scope}",`)) {
+            entered.resolve();
+            await release.promise;
+          }
+          return digest(algorithm, data);
+        });
+      try {
+        const { server, request } = fixtureServer(note);
+        const { entries, journal } = memoryJournal();
+        let effects = 0;
+        const actions = coordinator(request, journal, async () => {
+          effects++;
+          return { status: "succeeded", summary: "Saved" };
+        });
+        await actions.pending(notesContext, signal());
+        const approval = actions.approve("proposal", notesContext, signal());
+        await entered.promise;
+        clock.mockReturnValue(now + 600_001);
+        release.resolve();
+        const receipt = await approval;
+        expect(effects).toBe(0);
+        expect(receipt.status).toBe("failed");
+        expect(entries.get("proposal")?.result?.dispatch).toBe("not_started");
+        expect(server.receipts.at(-1)?.receipt.code).toBe(
+          "DEVICE_NOT_DISPATCHED",
+        );
+      } finally {
+        release.resolve();
+        hash.mockRestore();
+        clock.mockRestore();
+      }
+    }
+    // An accepted effect still owns its result when the clock later passes expiry.
+    {
+      const now = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<DeviceExecutionResult>();
+      try {
+        const { server, request } = fixtureServer(note);
+        const { entries, journal } = memoryJournal();
+        let effects = 0;
+        const actions = coordinator(request, journal, async () => {
+          effects++;
+          entered.resolve();
+          return release.promise;
+        });
+        await actions.pending(notesContext, signal());
+        const approval = actions.approve("proposal", notesContext, signal());
+        await entered.promise;
+        clock.mockReturnValue(now + 600_001);
+        release.resolve({ status: "succeeded", summary: "Saved" });
+        expect((await approval).status).toBe("succeeded");
+        expect(effects).toBe(1);
+        expect(entries.get("proposal")?.status).toBe("succeeded");
+        expect(server.receipts.at(-1)?.receipt.outcome).toBe("applied");
+      } finally {
+        release.resolve({ status: "unknown", summary: "Test cleanup" });
+        clock.mockRestore();
+      }
+    }
+  });
+
+  it("closes a claimed reservation left by a restart as not dispatched", async () => {
+    const { server, request } = fixtureServer(note);
+    const { entries, journal } = memoryJournal();
+    let effects = 0;
+    const execute: DeviceExecutor = async () => {
+      effects++;
+      return { status: "succeeded", summary: "Saved" };
+    };
+    // The process stopped between the claim and markApplying.
+    const first = coordinator(
+      request,
+      {
+        ...journal,
+        async markApplying() {
+          throw Error("Process stopped");
+        },
+      },
+      execute,
+    );
+    await first.pending(notesContext, signal());
+    expect(
+      (await first.approve("proposal", notesContext, signal())).status,
+    ).toBe("unknown");
+    expect(entries.get("proposal")?.phase).toBe("reserved");
+    expect(server.state).toBe("executing");
+    await coordinator(request, journal, execute).syncReceipts(signal());
+    expect(entries.get("proposal")).toMatchObject({
+      phase: "terminal",
+      status: "failed",
+      attemptId: "attempt",
+      result: { dispatch: "not_started" },
+    });
+    expect(server.receipts.at(-1)?.receipt).toMatchObject({
+      outcome: "failed",
+      code: "DEVICE_NOT_DISPATCHED",
+    });
+    expect(server.state).toBe("done");
+    expect(effects).toBe(0);
+  });
+
+  it("closes an entry left applying by a restart as unknown", async () => {
+    const { server, request } = fixtureServer(note);
+    const { entries, journal } = memoryJournal();
+    let effects = 0;
+    const execute: DeviceExecutor = async () => {
+      effects++;
+      return { status: "succeeded", summary: "Saved" };
+    };
+    // The effect ran but the process stopped before it was journaled.
+    const first = coordinator(
+      request,
+      {
+        ...journal,
+        async finish() {
+          throw Error("Process stopped");
+        },
+      },
+      execute,
+    );
+    await first.pending(notesContext, signal());
+    await first.approve("proposal", notesContext, signal());
+    expect(entries.get("proposal")?.phase).toBe("applying");
+    await coordinator(request, journal, execute).syncReceipts(signal());
+    expect(entries.get("proposal")).toMatchObject({
+      phase: "terminal",
+      status: "unknown",
+    });
+    expect(server.receipts.at(-1)?.receipt).toEqual({
+      outcome: "unknown",
+      operationId: entries.get("proposal")?.operationId,
+    });
+    expect(server.state).toBe("reconciliation_required");
+    expect(effects).toBe(1);
+  });
+
+  it("never settles the attempt this instance is executing", async () => {
+    const { server, request } = fixtureServer(note);
+    const { entries, journal } = memoryJournal();
+    let release = () => {};
+    let started = () => {};
+    const running = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const actions = coordinator(request, journal, async () => {
+      started();
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return { status: "succeeded", summary: "Saved" };
+    });
+    await actions.pending(notesContext, signal());
+    const approval = actions.approve("proposal", notesContext, signal());
+    await running;
+    await actions.syncReceipts(signal());
+    expect(entries.get("proposal")?.phase).toBe("applying");
+    expect(server.receipts).toHaveLength(0);
+    release();
+    expect((await approval).status).toBe("succeeded");
+    expect(server.state).toBe("done");
+  });
+
+  it("reuses the reservation after a failed decision and re-cards a claimless approval", async () => {
+    for (const outage of ["decisionOutage", "claimOutage"] as const) {
+      const { server, request } = fixtureServer(note);
+      const { entries, journal } = memoryJournal();
+      let effects = 0;
+      const actions = coordinator(request, journal, async () => {
+        effects++;
+        return { status: "succeeded", summary: "Saved" };
+      });
+      await actions.pending(notesContext, signal());
+      server[outage] = true;
+      expect(
+        (await actions.approve("proposal", notesContext, signal())).status,
+      ).toBe("unknown");
+      const reserved = entries.get("proposal") as DeviceJournalEntry;
+      expect(reserved.phase).toBe("reserved");
+      expect(server.state).toBe(
+        outage === "decisionOutage" ? "pending" : "approved",
+      );
+      server[outage] = false;
+      const [card] = await actions.pending(notesContext, signal());
+      expect(card?.id).toBe("proposal");
+      expect(
+        (await actions.approve("proposal", notesContext, signal())).status,
+      ).toBe("succeeded");
+      expect(entries.get("proposal")?.operationId).toBe(reserved.operationId);
+      expect(server.state).toBe("done");
+      expect(effects).toBe(1);
+    }
+  });
+
+  it("rejects a re-shown approval whose claim never arrived", async () => {
+    const { server, request } = fixtureServer(note);
+    const actions = coordinator(request, memoryJournal().journal, async () => ({
+      status: "succeeded",
+      summary: "Saved",
+    }));
+    await actions.pending(notesContext, signal());
+    server.claimOutage = true;
+    await actions.approve("proposal", notesContext, signal());
+    expect(server.state).toBe("approved");
+    const [card] = await actions.pending(notesContext, signal());
+    expect(card?.id).toBe("proposal");
+    await actions.reject("proposal", signal());
+    expect(server.state).toBe("rejected");
   });
 
   it("applies the product view admission policy", () => {
@@ -466,6 +908,20 @@ describe("DeviceActionCoordinator", () => {
         profile.operations,
       ),
     ).toEqual({ type: "open_view", view: "notes" });
+    for (const view of ["phone", "messages", "contacts"]) {
+      expect(
+        validateDeviceOperation(
+          { type: "open_view", view },
+          profile.operations,
+        ),
+      ).toEqual({ type: "open_view", view });
+      expect(() =>
+        validateDeviceOperation(
+          { type: "open_view", view },
+          { ...profile.operations, admitView: () => false },
+        ),
+      ).toThrow(/Unsupported/);
+    }
     expect(() =>
       validateDeviceOperation(
         { type: "open_view", view: "files" },
@@ -478,6 +934,19 @@ describe("DeviceActionCoordinator", () => {
         profile.operations,
       ),
     ).toThrow(/browser destination/);
+    expect(
+      validateDeviceOperation(
+        { type: "create_note", title: "Groceries", body: "Milk" },
+        profile.operations,
+      ),
+    ).toEqual({ type: "create_note", title: "Groceries", body: "Milk" });
+    // The server refuses unexpected note fields; the device must not drop them silently.
+    expect(() =>
+      validateDeviceOperation(
+        { type: "create_note", title: "Groceries", body: "Milk", pinned: true },
+        profile.operations,
+      ),
+    ).toThrow(/Invalid note/);
     expect(
       proposalContextNotice(
         { type: "camera_capture_photo" } as never,
@@ -1211,6 +1680,92 @@ describe("shared phone and reminder-read parity", () => {
     ).toMatch(/Unlock/);
     expect(effects).toBe(0);
   });
+  const messages = {
+    view: "messages",
+    revision: 4,
+    sensitive: false,
+    selectedObject: { kind: "sms-subscription", id: "3" },
+  };
+  it("uses short review copy for dial and SMS", async () => {
+    const sms = {
+      type: "sms_send",
+      recipients: ["+15555550123"],
+      body: "Running late",
+      subscriptionId: 3,
+    };
+    const { request } = fixtureServer(dial);
+    const [card] = await make(request, memoryJournal().journal, async () => ({
+      status: "unknown",
+      summary: "",
+    })).pending(home, signal());
+    expect(card.description).toBe(
+      "Number: +15551234567\n\nOpens your phone app with this number. You place the call there.",
+    );
+    for (const simLabel of [undefined, () => "Work"]) {
+      const actions = new DeviceActionCoordinator({
+        session,
+        credential: { ...credential, capabilities: ["sms.send.v1"] },
+        scope,
+        request: fixtureServer(sms).request,
+        journal: memoryJournal().journal,
+        execute: async () => ({ status: "unknown", summary: "" }),
+        profile: { ...profile, simLabel },
+      });
+      const [review] = await actions.pending(messages, signal());
+      expect(review.description).toBe(
+        simLabel
+          ? "To: +15555550123\nFrom: Work\n\nRunning late\n\nConfirm again in Android."
+          : "To: +15555550123\n\nRunning late\n\nConfirm again in Android.",
+      );
+    }
+  });
+  it("leaves an SMS with unknown evidence unresolved without calling it sent or not", async () => {
+    const sms = {
+      type: "sms_send",
+      recipients: ["+15555550123"],
+      body: "Running late",
+      subscriptionId: 3,
+    };
+    const { server, request } = fixtureServer(sms);
+    const { journal } = memoryJournal();
+    let effects = 0;
+    const actions = make(
+      request,
+      journal,
+      async () => {
+        effects++;
+        throw Error("lost result");
+      },
+      ["sms.send.v1"],
+    );
+    await actions.pending(messages, signal());
+    expect((await actions.approve("proposal", messages, signal())).status).toBe(
+      "unknown",
+    );
+    expect(server.state).toBe("reconciliation_required");
+    const [row] = await actions.history(signal());
+    expect(row.resolutions).toEqual(["unresolved"]);
+    for (const outcome of ["applied", "not_applied"] as const)
+      await expect(
+        actions.reconcile("proposal", outcome, signal()),
+      ).rejects.toThrow(/exact saved evidence/);
+    await actions.reconcile("proposal", "unresolved", signal());
+    expect(server.state).toBe("done");
+    expect(server.providerReceipt).toMatchObject({ outcome: "unknown" });
+    expect(effects).toBe(1);
+  });
+  it("does not leave a note write unresolved", async () => {
+    const { server, request } = fixtureServer(note);
+    const actions = coordinator(request, memoryJournal().journal, async () => {
+      throw Error("lost result");
+    });
+    await actions.pending(notesContext, signal());
+    await actions.approve("proposal", notesContext, signal());
+    await expect(
+      actions.reconcile("proposal", "unresolved", signal()),
+    ).rejects.toThrow(/Only an SMS, dial or Clock/);
+    expect(server.state).toBe("reconciliation_required");
+  });
   it("does not reconcile an unknown dial handoff from the owner's guess", async () => {
     const { request } = fixtureServer(dial);
     const { journal } = memoryJournal();
@@ -1229,6 +1784,627 @@ describe("shared phone and reminder-read parity", () => {
     await expect(
       actions.reconcile("proposal", "not_applied", signal()),
     ).rejects.toThrow(/exact saved handoff/);
+    expect(effects).toBe(1);
+  });
+  const call = {
+    type: "phone_call",
+    target: { kind: "contact", query: "Ada" },
+  } as const;
+  const telephonyCases = [
+    [
+      call,
+      "phone.call.v1",
+      { kind: "phone-call", status: "placed", contact: true },
+      "Place call",
+    ],
+    [
+      {
+        type: "contact_create",
+        contact: {
+          displayName: "Ada Lovelace",
+          phoneNumbers: ["+15555550123"],
+          emailAddresses: [],
+        },
+      },
+      "contacts.write.v1",
+      { kind: "contact-write", status: "saved" },
+      "Add contact",
+    ],
+    [
+      {
+        type: "contact_update",
+        query: "Ada",
+        set: { phoneNumbers: ["+15555550199"] },
+      },
+      "contacts.write.v1",
+      { kind: "contact-write", status: "saved" },
+      "Change contact",
+    ],
+    [
+      { type: "contact_delete", query: "Ada" },
+      "contacts.write.v1",
+      { kind: "contact-write", status: "deleted" },
+      "Delete contact",
+    ],
+    [
+      { type: "sms_compose", query: "Ada", body: "Running late" },
+      "sms.compose.v1",
+      { kind: "sms-compose", status: "submitted" },
+      "Review SMS",
+    ],
+    [
+      { type: "sms_reply_selected", body: "On my way" },
+      "sms.compose.v1",
+      { kind: "sms-reply", status: "drafted" },
+      "Draft reply",
+    ],
+    [
+      { type: "messages_read_selected" },
+      "messages.read.v1",
+      {
+        kind: "messages-read",
+        status: "read",
+        participant: "Ada Lovelace",
+        messages: [{ direction: "in", date: 1000, body: "Lunch?" }],
+        truncated: false,
+      },
+      "Share open messages",
+    ],
+    [
+      { type: "voicemail_read_selected" },
+      "voicemail.read.v1",
+      {
+        kind: "voicemail-read",
+        status: "read",
+        caller: null,
+        date: 1000,
+        durationSeconds: 9,
+        transcriptState: "pending",
+        engine: null,
+        transcript: null,
+      },
+      "Share open voicemail",
+    ],
+    [
+      { type: "voicemail_delete_selected" },
+      "voicemail.delete.v1",
+      { kind: "voicemail-delete", status: "deleted" },
+      "Delete voicemail",
+    ],
+    [
+      { type: "contact_show", query: "Ada" },
+      "contacts.show.v1",
+      { kind: "contact-show", status: "shown" },
+      "Show contact",
+    ],
+    [
+      { type: "contact_read_selected" },
+      "contacts.read.v1",
+      {
+        kind: "contact-read",
+        status: "read",
+        contact: {
+          displayName: "Ada Lovelace",
+          phoneNumbers: ["(555) 555-0123"],
+          emailAddresses: [],
+        },
+      },
+      "Share open contact",
+    ],
+  ] as const;
+  it.each(telephonyCases)(
+    "negotiates %o and journals/replays its exact result without acting twice",
+    async (operation, capability, telephonyResult, title) => {
+      const { server, request } = fixtureServer(operation);
+      const { journal, entries } = memoryJournal();
+      let effects = 0;
+      const execute: DeviceExecutor = async () => {
+        effects++;
+        expect(entries.get("proposal")?.phase).toBe("applying");
+        return { status: "succeeded", summary: "Done", telephonyResult };
+      };
+      // Another telephony capability never admits this operation.
+      await expect(
+        make(
+          request,
+          journal,
+          execute,
+          telephonyCases
+            .map(([, other]) => other)
+            .filter((other) => other !== capability),
+        ).pending(home, signal()),
+      ).rejects.toThrow(/negotiated/);
+      for (const hidden of [
+        proposalContextNotice(operation, { ...home, sensitive: true }, profile),
+        proposalContextNotice(operation, home, {
+          ...profile,
+          foregroundHidden: () => true,
+        }),
+      ])
+        expect(hidden).toMatch(/Unlock the phone and keep it open/);
+      expect(proposalContextNotice(operation, home, profile)).toBeUndefined();
+      const actions = make(request, journal, execute, [capability]);
+      const [card] = await actions.pending(home, signal());
+      expect(card.title).toBe(title);
+      server.receiptOutage = true;
+      expect((await actions.approve("proposal", home, signal())).status).toBe(
+        "succeeded",
+      );
+      expect(entries.get("proposal")?.result?.telephonyResult).toEqual(
+        telephonyResult,
+      );
+      if (operation.type === "sms_compose")
+        expect(entries.get("proposal")?.operationId).toBe("proposal");
+      server.receiptOutage = false;
+      await make(request, journal, execute, [capability]).syncReceipts(
+        signal(),
+      );
+      expect(server.receipts[0].receipt).toMatchObject({
+        outcome: "applied",
+        result: telephonyResult,
+      });
+      expect(server.state).toBe("done");
+      expect(effects).toBe(1);
+    },
+  );
+  it("admits a contact update that adds or removes values only with contacts.write.v2", async () => {
+    const { request } = fixtureServer({
+      type: "contact_update",
+      query: "Ada",
+      add: { emailAddresses: ["ada@work.example"] },
+      remove: { phoneNumbers: ["+15555550123"] },
+    });
+    const { journal } = memoryJournal();
+    let effects = 0;
+    const execute: DeviceExecutor = async () => {
+      effects++;
+      return {
+        status: "succeeded",
+        summary: "Done",
+        telephonyResult: { kind: "contact-write", status: "saved" },
+      };
+    };
+    await expect(
+      make(request, journal, execute, ["contacts.write.v1"]).pending(
+        home,
+        signal(),
+      ),
+    ).rejects.toThrow(/negotiated/);
+    const actions = make(request, journal, execute, [
+      "contacts.write.v1",
+      "contacts.write.v2",
+    ]);
+    const [card] = await actions.pending(home, signal());
+    expect(card.description).toBe(
+      "Contact: Ada\nAdd: ada@work.example\nRemove: +15555550123\n\nAdds or removes only these values after you confirm. The contact's other details stay. Nothing else is shared with the agent.",
+    );
+    expect((await actions.approve("proposal", home, signal())).status).toBe(
+      "succeeded",
+    );
+    expect(effects).toBe(1);
+  });
+  it("refuses a telephony result that contradicts the reviewed operation or its status", async () => {
+    for (const [operation, capability, result] of [
+      // A call can never report more than a started call.
+      [call, "phone.call.v1", { status: "succeeded", summary: "Connected" }],
+      [
+        call,
+        "phone.call.v1",
+        {
+          status: "succeeded",
+          summary: "Connected",
+          telephonyResult: {
+            kind: "phone-call",
+            status: "connected",
+            contact: true,
+          },
+        },
+      ],
+      [
+        call,
+        "phone.call.v1",
+        {
+          status: "succeeded",
+          summary: "Busy",
+          telephonyResult: {
+            kind: "phone-call",
+            status: "busy",
+            contact: false,
+          },
+        },
+      ],
+      [
+        call,
+        "phone.call.v1",
+        {
+          status: "succeeded",
+          summary: "Wrong kind",
+          dialResult: {
+            kind: "phone-dial",
+            status: "handed-off",
+            handler: null,
+            contact: false,
+          },
+        },
+      ],
+      [
+        { type: "contact_create", contact: telephonyCases[1][0].contact },
+        "contacts.write.v1",
+        {
+          status: "succeeded",
+          summary: "Deleted",
+          telephonyResult: { kind: "contact-write", status: "deleted" },
+        },
+      ],
+      [
+        { type: "sms_compose", query: "Ada", body: "Running late" },
+        "sms.compose.v1",
+        {
+          status: "failed",
+          summary: "Unknown is not a failure",
+          telephonyResult: { kind: "sms-compose", status: "unknown" },
+        },
+      ],
+      [
+        { type: "voicemail_read_selected" },
+        "voicemail.read.v1",
+        {
+          status: "succeeded",
+          summary: "Nothing open",
+          telephonyResult: { kind: "voicemail-read", status: "none-selected" },
+        },
+      ],
+      // A reply draft is never a send, and an untouched field is not a draft.
+      [
+        { type: "sms_reply_selected", body: "On my way" },
+        "sms.compose.v1",
+        {
+          status: "succeeded",
+          summary: "Sent",
+          telephonyResult: { kind: "sms-compose", status: "sent" },
+        },
+      ],
+      [
+        { type: "sms_reply_selected", body: "On my way" },
+        "sms.compose.v1",
+        {
+          status: "succeeded",
+          summary: "Owner was typing",
+          telephonyResult: { kind: "sms-reply", status: "occupied" },
+        },
+      ],
+      [
+        { type: "sms_compose", query: "Ada", body: "Running late" },
+        "sms.compose.v1",
+        {
+          status: "failed",
+          summary: "A placed draft is not a failure",
+          telephonyResult: { kind: "sms-compose", status: "drafted" },
+        },
+      ],
+    ] as const) {
+      const { server, request } = fixtureServer(operation);
+      const { journal, entries } = memoryJournal();
+      const actions = make(
+        request,
+        journal,
+        async () => result as DeviceExecutionResult,
+        [capability],
+      );
+      await actions.pending(home, signal());
+      expect((await actions.approve("proposal", home, signal())).status).toBe(
+        "unknown",
+      );
+      expect(entries.get("proposal")?.result?.telephonyResult).toBeUndefined();
+      // The contradicted result is never uploaded as an applied effect.
+      expect(server.state).not.toBe("done");
+      expect(
+        server.receipts.some(
+          (item) => (item.receipt as { outcome: string }).outcome === "applied",
+        ),
+      ).toBe(false);
+    }
+  });
+  it("uploads a settled telephony refusal with its typed result", async () => {
+    const { server, request } = fixtureServer({
+      type: "voicemail_read_selected",
+    });
+    const telephonyResult = {
+      kind: "voicemail-read",
+      status: "none-selected",
+    } as const;
+    const actions = make(
+      request,
+      memoryJournal().journal,
+      async () => ({
+        status: "failed",
+        summary: "Nothing open",
+        telephonyResult,
+      }),
+      ["voicemail.read.v1"],
+    );
+    await actions.pending(home, signal());
+    expect((await actions.approve("proposal", home, signal())).status).toBe(
+      "failed",
+    );
+    expect(server.receipts[0].receipt).toMatchObject({
+      outcome: "failed",
+      result: telephonyResult,
+    });
+  });
+  it("places a reply draft without a review only for the requesting message", async () => {
+    const bound = (operation: Record<string, unknown>) => {
+      const fixture = fixtureServer(operation);
+      const request = async (path: string, body: unknown, s: AbortSignal) => {
+        const response = await fixture.request(path, body, s);
+        for (const item of response.proposals ?? [response.proposal])
+          if (item)
+            Object.assign(item.payload, { requestMessageId: "message" });
+        return response;
+      };
+      return { server: fixture.server, request };
+    };
+    const reply = { type: "sms_reply_selected", body: "On my way" };
+    for (const [telephonyResult, status, outcome] of [
+      [{ kind: "sms-reply", status: "drafted" }, "succeeded", "applied"],
+      [{ kind: "sms-reply", status: "occupied" }, "failed", "failed"],
+      [{ kind: "sms-reply", status: "none-selected" }, "failed", "failed"],
+    ] as const) {
+      const { server, request } = bound(reply);
+      let effects = 0;
+      const actions = make(
+        request,
+        memoryJournal().journal,
+        async () => {
+          effects++;
+          return { status, summary: "Done", telephonyResult };
+        },
+        ["sms.compose.v1"],
+      );
+      await actions.pending(home, signal());
+      expect(
+        await actions.performRequested(
+          "other-message",
+          home,
+          signal(),
+          async () => true,
+        ),
+      ).toEqual([]);
+      expect(effects).toBe(0);
+      expect(
+        await actions.performRequested(
+          "message",
+          home,
+          signal(),
+          async () => true,
+        ),
+      ).toMatchObject([{ status }]);
+      expect(effects).toBe(1);
+      expect(server.receipts[0].receipt).toMatchObject({
+        outcome,
+        result: telephonyResult,
+      });
+    }
+    // A contact SMS and a call keep their review even when bound to the message.
+    for (const [operation, capability] of [
+      [telephonyCases[4][0], "sms.compose.v1"],
+      [call, "phone.call.v1"],
+    ] as const) {
+      const { server, request } = bound(operation);
+      let effects = 0;
+      const actions = make(
+        request,
+        memoryJournal().journal,
+        async () => {
+          effects++;
+          return { status: "succeeded", summary: "Done" };
+        },
+        [capability],
+      );
+      await actions.pending(home, signal());
+      expect(
+        await actions.performRequested(
+          "message",
+          home,
+          signal(),
+          async () => true,
+        ),
+      ).toEqual([]);
+      expect(effects).toBe(0);
+      expect(server.state).toBe("pending");
+    }
+  });
+  it("opens the keypad without a review only for the requesting message and never calls", async () => {
+    for (const keypad of [
+      { type: "phone_keypad" },
+      { type: "phone_keypad", number: "4155550100" },
+    ]) {
+      const fixture = fixtureServer(keypad);
+      const request = async (path: string, body: unknown, s: AbortSignal) => {
+        const response = await fixture.request(path, body, s);
+        for (const item of response.proposals ?? [response.proposal])
+          if (item)
+            Object.assign(item.payload, { requestMessageId: "message" });
+        return response;
+      };
+      const ran: unknown[] = [];
+      const telephonyResult = { kind: "phone-keypad", status: "opened" };
+      const actions = make(
+        request,
+        memoryJournal().journal,
+        async (operation: unknown) => {
+          ran.push(operation);
+          return { status: "succeeded", summary: "Opened", telephonyResult };
+        },
+        ["phone.keypad.v1"],
+      );
+      await actions.pending(home, signal());
+      expect(
+        await actions.performRequested(
+          "other-message",
+          home,
+          signal(),
+          async () => true,
+        ),
+      ).toEqual([]);
+      expect(ran).toEqual([]);
+      const proof = (text: string): CurrentDeviceActionRequest => ({
+        messageId: "message",
+        text,
+        current() {},
+      });
+      if (keypad.number) {
+        // A number the owner did not type in this message (one read from an
+        // email or a page earlier in the turn) keeps its review card.
+        for (const current of [
+          undefined,
+          proof("open the keypad with the number from that email"),
+          proof("open the keypad with 415-555-0199"),
+        ])
+          expect(
+            await actions.performRequested(
+              "message",
+              home,
+              signal(),
+              async () => true,
+              undefined,
+              current,
+            ),
+          ).toEqual([]);
+        expect(ran).toEqual([]);
+      }
+      expect(
+        await actions.performRequested(
+          "message",
+          home,
+          signal(),
+          async () => true,
+          undefined,
+          keypad.number
+            ? proof("open the keypad with (415) 555-0100")
+            : undefined,
+        ),
+      ).toMatchObject([{ status: "succeeded" }]);
+      expect(ran).toEqual([keypad]);
+      expect(fixture.server.receipts[0].receipt).toMatchObject({
+        outcome: "applied",
+        result: telephonyResult,
+      });
+    }
+  });
+  it("leaves a contact SMS with an unknown outcome unresolved and never sends it again", async () => {
+    const { server, request } = fixtureServer({
+      type: "sms_compose",
+      query: "Ada",
+      body: "Running late",
+    });
+    const { journal } = memoryJournal();
+    let effects = 0;
+    const telephonyResult = { kind: "sms-compose", status: "unknown" } as const;
+    const execute: DeviceExecutor = async () => {
+      effects++;
+      return { status: "unknown", summary: "Unconfirmed", telephonyResult };
+    };
+    const actions = make(request, journal, execute, ["sms.compose.v1"]);
+    await actions.pending(home, signal());
+    expect((await actions.approve("proposal", home, signal())).status).toBe(
+      "unknown",
+    );
+    expect(server.state).toBe("reconciliation_required");
+    expect(server.providerReceipt).toMatchObject({
+      outcome: "unknown",
+      result: telephonyResult,
+    });
+    const restarted = make(request, journal, execute, ["sms.compose.v1"]);
+    await restarted.syncReceipts(signal());
+    expect((await restarted.pending(home, signal())).length).toBe(0);
+    const [row] = await restarted.history(signal());
+    expect(row.resolutions).toEqual(["unresolved"]);
+    for (const outcome of ["applied", "not_applied"] as const)
+      await expect(
+        restarted.reconcile("proposal", outcome, signal()),
+      ).rejects.toThrow(/exact saved evidence/);
+    await restarted.reconcile("proposal", "unresolved", signal());
+    expect(server.state).toBe("done");
+    expect(server.providerReceipt).toMatchObject({ outcome: "unknown" });
+    expect(effects).toBe(1);
+  });
+  it("retains uncertain contact writes across receipt recovery without repeating or guessing", async () => {
+    for (const operation of [
+      telephonyCases[1][0],
+      telephonyCases[2][0],
+      telephonyCases[3][0],
+    ]) {
+      const { server, request } = fixtureServer(operation);
+      const { journal, entries } = memoryJournal();
+      let effects = 0;
+      const telephonyResult = {
+        kind: "contact-write",
+        status: "unknown",
+      } as const;
+      const execute: DeviceExecutor = async () => {
+        effects++;
+        return { status: "unknown", summary: "Unconfirmed", telephonyResult };
+      };
+      const actions = make(request, journal, execute, ["contacts.write.v1"]);
+      await actions.pending(home, signal());
+      server.receiptOutage = true;
+      expect((await actions.approve("proposal", home, signal())).status).toBe(
+        "unknown",
+      );
+      expect(entries.get("proposal")).toMatchObject({
+        phase: "terminal",
+        status: "unknown",
+        result: { telephonyResult },
+      });
+      expect(server.state).toBe("executing");
+      server.receiptOutage = false;
+      const restarted = make(request, journal, execute, ["contacts.write.v1"]);
+      await restarted.syncReceipts(signal());
+      expect(server.providerReceipt).toMatchObject({
+        outcome: "unknown",
+        result: telephonyResult,
+      });
+      expect(server.state).toBe("reconciliation_required");
+      expect(await restarted.pending(home, signal())).toEqual([]);
+      expect((await restarted.history(signal()))[0].resolutions).toEqual([
+        "unresolved",
+      ]);
+      for (const outcome of ["applied", "not_applied"] as const)
+        await expect(
+          restarted.reconcile("proposal", outcome, signal()),
+        ).rejects.toThrow(/exact saved evidence/);
+      await restarted.reconcile("proposal", "unresolved", signal());
+      expect(server.providerReceipt).toMatchObject({ outcome: "unknown" });
+      await restarted.syncReceipts(signal());
+      expect(effects).toBe(1);
+      expect(server.claims).toBe(1);
+    }
+  });
+  it("does not reconcile a lost call result from the owner's guess", async () => {
+    const { server, request } = fixtureServer(call);
+    let effects = 0;
+    const actions = make(
+      request,
+      memoryJournal().journal,
+      async () => {
+        effects++;
+        throw Error("lost result");
+      },
+      ["phone.call.v1"],
+    );
+    await actions.pending(home, signal());
+    expect((await actions.approve("proposal", home, signal())).status).toBe(
+      "unknown",
+    );
+    for (const outcome of ["applied", "not_applied"] as const)
+      await expect(
+        actions.reconcile("proposal", outcome, signal()),
+      ).rejects.toThrow(/exact saved evidence/);
+    expect((await actions.history(signal()))[0].resolutions).toEqual([
+      "unresolved",
+    ]);
+    expect(server.state).toBe("reconciliation_required");
     expect(effects).toBe(1);
   });
   it("requires a workflow and validates/replays selected reminder reads without rereading", async () => {
@@ -1366,13 +2542,34 @@ describe("notes organize operations", () => {
     return { ...fixture, actions, effects: () => effects };
   }
 
+  it("records a voice note with only the recording capability", async () => {
+    const f = organizeFixture({ type: "notes_record", action: "start" }, [
+      "notes.record.v1",
+    ]);
+    await f.actions.pending(notesContext, signal());
+    expect(
+      await f.actions.performRequested(
+        "message",
+        notesContext,
+        signal(),
+        async () => true,
+      ),
+    ).toMatchObject([{ status: "succeeded", committedChanges: [] }]);
+    expect(f.effects()).toBe(1);
+    const folder = organizeFixture({ type: "notes_folder_create", name: "A" }, [
+      "notes.record.v1",
+    ]);
+    const review = await folder.actions.pendingReview(notesContext, signal());
+    expect(review[0].proposal).toBeNull();
+  });
+
   it("refuses organize proposals the phone did not negotiate", async () => {
     const f = organizeFixture({ type: "notes_filter", kind: "voice" }, [
       "notes.local-record.v1",
     ]);
     const review = await f.actions.pendingReview(notesContext, signal());
     expect(review[0].proposal).toBeNull();
-    expect(review[0].notice).toMatch(/Notes folders were not negotiated/);
+    expect(review[0].notice).toBe("This action isn't available on this phone.");
   });
 
   it("reviews a move and reports a committed Notes change", async () => {
@@ -1420,6 +2617,49 @@ describe("notes organize operations", () => {
       ).toMatchObject([{ status: "succeeded", committedChanges: [] }]);
       expect(f.effects()).toBe(1);
     }
+    const canonical = {
+      ...notesContext,
+      selectedObject: {
+        kind: "canonical-note-source",
+        id: "notes",
+        revision: "1",
+      },
+    };
+    const op = { type: "notes_list_filter", kind: "list" };
+    const f = organizeFixture(op, ["notes.list-filter.v1"]);
+    expect(
+      (await f.actions.pendingReview(notesContext, signal()))[0].proposal,
+    ).toBeNull();
+    expect((await f.actions.pending(canonical, signal()))[0].title).toBe(
+      "Show notes",
+    );
+    expect(
+      await f.actions.performRequested(
+        "other-message",
+        canonical,
+        signal(),
+        async () => true,
+      ),
+    ).toEqual([]);
+    expect(
+      await f.actions.performRequested(
+        "message",
+        canonical,
+        signal(),
+        async () => true,
+      ),
+    ).toMatchObject([{ status: "succeeded", committedChanges: [] }]);
+    expect(f.effects()).toBe(1);
+    const stale = organizeFixture(op, ["notes.list-filter.v1"]);
+    await stale.actions.pending(canonical, signal());
+    await expect(
+      stale.actions.approve(
+        "proposal",
+        { ...canonical, revision: canonical.revision + 1 },
+        signal(),
+      ),
+    ).rejects.toThrow();
+    expect(stale.effects()).toBe(0);
   });
 
   it("records only while Notes is open and reviews elsewhere only from Home or Notes", () => {
@@ -1500,7 +2740,9 @@ describe("photos view operations", () => {
       );
       const review = await f.actions.pendingReview(photosContext, signal());
       expect(review[0].proposal).toBeNull();
-      expect(review[0].notice).toMatch(/Photos actions were not negotiated/);
+      expect(review[0].notice).toBe(
+        "This action isn't available on this phone.",
+      );
     }
   });
 
@@ -1602,4 +2844,645 @@ describe("photos view operations", () => {
       proposalContextNotice(op, { ...photosContext, sensitive: true }, profile),
     ).toBe("Unlock the phone to review this action.");
   });
+});
+
+describe("browser control operations", () => {
+  const homeContext: DeviceContextEnvelope = {
+    view: "home",
+    revision: 4,
+    sensitive: false,
+  };
+  const capabilities = [
+    "browser.search.v1",
+    "browser.tabs.v1",
+    "browser.find.v1",
+    "browser.history.v1",
+  ];
+  function browserControlFixture(
+    operation: Record<string, unknown>,
+    negotiated = capabilities,
+    policy = false,
+    browserTabsClosing?: (
+      proposalId: string,
+    ) => { title: string; host?: string; private?: boolean }[] | null,
+  ) {
+    const fixture = fixtureServer(operation);
+    const request = async (path: string, body: unknown, s: AbortSignal) => {
+      const response = await fixture.request(path, body, s);
+      for (const item of response.proposals ?? [response.proposal])
+        if (item) Object.assign(item.payload, { requestMessageId: "message" });
+      return response;
+    };
+    const { journal } = memoryJournal();
+    let effects = 0,
+      presented = 0;
+    const actions = new DeviceActionCoordinator(
+      {
+        session,
+        credential: { ...credential, capabilities: negotiated },
+        scope,
+        request,
+        journal,
+        execute: async () => {
+          effects++;
+          return {
+            status: "succeeded",
+            summary: "Switched to BBC News - Home",
+            presentBrowser: () => {
+              presented++;
+            },
+          };
+        },
+        profile: { ...profile, assistantName: "Alpha" },
+      },
+      { currentRequestBrowserPolicy: policy, browserTabsClosing },
+    );
+    return {
+      ...fixture,
+      actions,
+      effects: () => effects,
+      presented: () => presented,
+    };
+  }
+  const run = (f: ReturnType<typeof browserControlFixture>, proof?: unknown) =>
+    f.actions.performRequested(
+      "message",
+      homeContext,
+      signal(),
+      async () => true,
+      undefined,
+      proof as CurrentDeviceActionRequest | undefined,
+    );
+
+  it("refuses a Browser control the phone did not negotiate", async () => {
+    for (const [operation, negotiated] of [
+      [{ type: "browser_search", query: "cats" }, ["browser.tabs.v1"]],
+      [{ type: "browser_tab_new" }, ["browser.search.v1"]],
+      [{ type: "browser_find", text: "refund" }, ["browser.history.v1"]],
+      [{ type: "browser_history", action: "back" }, ["browser.find.v1"]],
+    ] as const) {
+      const f = browserControlFixture(operation, [...negotiated]);
+      const review = await f.actions.pendingReview(homeContext, signal());
+      expect(review[0].proposal).toBeNull();
+      expect(review[0].notice).toBe(
+        "This action isn't available on this phone.",
+      );
+    }
+  });
+
+  it("runs search, tab, find and history controls directly for the requesting message and shows Browser", async () => {
+    for (const [operation, title] of [
+      [{ type: "browser_search", query: "best pizza" }, "Search the web"],
+      [{ type: "browser_tab_new", private: true }, "Open a private tab"],
+      [{ type: "browser_tab_switch", target: "bbc" }, "Switch tab"],
+      [{ type: "browser_find", text: "refund" }, "Find in page"],
+      [{ type: "browser_history", action: "stop" }, "Stop loading"],
+    ] as const) {
+      const f = browserControlFixture(operation);
+      const [card] = await f.actions.pending(homeContext, signal());
+      expect(card).toMatchObject({ title });
+      expect(await run(f)).toMatchObject([{ status: "succeeded" }]);
+      expect(f.effects()).toBe(1);
+      expect(f.presented()).toBe(1);
+      // The agent learns only that it ran: no tab title, address or page text.
+      expect(Object.keys(f.server.providerReceipt as object).sort()).toEqual([
+        "operationId",
+        "outcome",
+      ]);
+    }
+  });
+
+  // Review finding: the new-tab card told the owner about browser_navigate and
+  // newTab. Tool guidance belongs in the model's tool text, never on a card.
+  it("describes a new tab to the owner without tool names", async () => {
+    for (const [operation, description] of [
+      [{ type: "browser_tab_new" }, "Opens an empty tab in Browser."],
+      [
+        { type: "browser_tab_new", private: true },
+        "Opens an empty private tab in Browser.",
+      ],
+    ] as const) {
+      const f = browserControlFixture(operation);
+      const [card] = await f.actions.pending(homeContext, signal());
+      expect(card).toMatchObject({ description });
+      expect(JSON.stringify(card)).not.toMatch(/browser_navigate|newTab/);
+    }
+  });
+
+  it("always reviews closing a tab", async () => {
+    for (const operation of [
+      { type: "browser_tab_close" },
+      { type: "browser_tab_close", target: "bbc" },
+    ]) {
+      const f = browserControlFixture(operation);
+      const [card] = await f.actions.pending(homeContext, signal());
+      expect(card).toMatchObject({ title: "Close tab" });
+      expect(await run(f)).toEqual([]);
+      expect(f.effects()).toBe(0);
+      expect(
+        await f.actions.approve("proposal", homeContext, signal()),
+      ).toMatchObject({ status: "succeeded" });
+      expect(f.effects()).toBe(1);
+    }
+  });
+
+  // v620 (Pixel, 8 tabs open): "close all the browser tabs" showed "Close tab —
+  // Closes the tab that is showing in Browser." Closing every tab is one card
+  // that lists, from the phone, exactly what will close; the agent never sees it.
+  it("lists every tab a close-all card will close, on one reviewed card", async () => {
+    const operation = { type: "browser_tab_close", all: true };
+    const asked: string[] = [];
+    const f = browserControlFixture(
+      operation,
+      [...capabilities, "browser.tabs.close-all.v1"],
+      false,
+      (proposalId) => {
+        asked.push(proposalId);
+        return [
+          { title: "BBC News - Home", host: "www.bbc.com" },
+          { title: "Example Domain", host: "example.com" },
+          { title: "Bank", host: "bank.example", private: true },
+        ];
+      },
+    );
+    const [card] = await f.actions.pending(homeContext, signal());
+    expect(card).toMatchObject({
+      title: "Close 3 tabs",
+      description:
+        "• BBC News - Home (www.bbc.com)\n• Example Domain (example.com)\n• 1 private tab\n\nCloses every tab listed here. The agent does not see your tabs.",
+    });
+    expect(JSON.stringify(card)).not.toContain("Bank");
+    // The phone binds the list it shows to this proposal.
+    expect(new Set(asked)).toEqual(new Set(["proposal"]));
+    expect(await run(f)).toEqual([]);
+    expect(f.effects()).toBe(0);
+    expect(
+      await f.actions.approve("proposal", homeContext, signal()),
+    ).toMatchObject({ status: "succeeded" });
+    expect(f.effects()).toBe(1);
+  });
+
+  // Adversarial review: a card that cannot say which tabs close, or a list
+  // that no longer holds when the owner approves, closes nothing.
+  it("never offers or approves a close-all card without the phone's list", async () => {
+    const operation = { type: "browser_tab_close", all: true };
+    const negotiated = [...capabilities, "browser.tabs.close-all.v1"];
+    for (const [lister, notice] of [
+      [
+        undefined,
+        "Close all tabs: Browser couldn't list its open tabs for this request, or they changed after they were listed. Nothing was closed. Ask again.",
+      ],
+      [
+        () => null,
+        "Close all tabs: Browser couldn't list its open tabs for this request, or they changed after they were listed. Nothing was closed. Ask again.",
+      ],
+      [
+        () => [],
+        "Close all tabs: No tabs are open to close. Nothing was closed.",
+      ],
+    ] as const) {
+      const f = browserControlFixture(operation, negotiated, false, lister);
+      const review = await f.actions.pendingReview(homeContext, signal());
+      expect(review).toEqual([
+        { proposalId: "proposal", proposal: null, notice },
+      ]);
+      await expect(
+        f.actions.approve("proposal", homeContext, signal()),
+      ).rejects.toThrow();
+      expect(f.effects()).toBe(0);
+    }
+    // A card whose list the phone withdrew on a later review cannot be
+    // approved, and approving never reads (so never binds) a list itself.
+    let listed = true,
+      reads = 0;
+    const changed = browserControlFixture(operation, negotiated, false, () => {
+      reads++;
+      return listed ? [{ title: "Example Domain", host: "example.com" }] : null;
+    });
+    expect(await changed.actions.pending(homeContext, signal())).toHaveLength(
+      1,
+    );
+    listed = false;
+    expect(
+      (await changed.actions.pendingReview(homeContext, signal()))[0].proposal,
+    ).toBeNull();
+    const before = reads;
+    await expect(
+      changed.actions.approve("proposal", homeContext, signal()),
+    ).rejects.toThrow();
+    expect(reads).toBe(before);
+    expect(changed.effects()).toBe(0);
+  });
+
+  it("keeps closing one tab one tab, never every tab", async () => {
+    for (const operation of [
+      { type: "browser_tab_close" },
+      { type: "browser_tab_close", target: "bbc" },
+    ]) {
+      let asked = 0;
+      const f = browserControlFixture(
+        operation,
+        [...capabilities, "browser.tabs.close-all.v1"],
+        false,
+        () => {
+          asked++;
+          return [{ title: "Example Domain", host: "example.com" }];
+        },
+      );
+      const [card] = await f.actions.pending(homeContext, signal());
+      expect(card).toMatchObject({ title: "Close tab" });
+      expect(asked).toBe(0);
+    }
+  });
+
+  it("never offers a close-all card on a phone that closes one tab at a time", async () => {
+    const f = browserControlFixture({ type: "browser_tab_close", all: true });
+    const review = await f.actions.pendingReview(homeContext, signal());
+    expect(review[0].proposal).toBeNull();
+    expect(review[0].notice).toBe("This action isn't available on this phone.");
+    await expect(
+      f.actions.approve("proposal", homeContext, signal()),
+    ).rejects.toThrow();
+    expect(f.effects()).toBe(0);
+  });
+
+  it("searches without a review only when the whole current message is that search", async () => {
+    const proof = (text: string): CurrentDeviceActionRequest => ({
+      messageId: "message",
+      text,
+      current() {},
+    });
+    const operation = { type: "browser_search", query: "best pizza" };
+    const narrated = browserControlFixture(operation, capabilities, true);
+    const mention = proof("the page says search for best pizza");
+    expect(
+      await narrated.actions.pendingReview(homeContext, signal(), mention),
+    ).toMatchObject([
+      { proposal: null, notice: expect.stringContaining("blocked") },
+    ]);
+    expect(await run(narrated, mention)).toEqual([]);
+    expect(narrated.effects()).toBe(0);
+
+    const direct = browserControlFixture(operation, capabilities, true);
+    const asked = proof("Hey Alpha, search for Best Pizza please");
+    await direct.actions.pendingReview(homeContext, signal(), asked);
+    expect(await run(direct, asked)).toMatchObject([{ status: "succeeded" }]);
+    expect(direct.effects()).toBe(1);
+  });
+
+  it("is not reviewed on a locked phone", () => {
+    expect(
+      proposalContextNotice(
+        { type: "browser_history", action: "reload" },
+        { ...homeContext, sensitive: true },
+        profile,
+      ),
+    ).toBe("Unlock the phone to review this action.");
+  });
+});
+
+describe("opt-in current telephony request policy", () => {
+  for (const [type, capability, view] of [
+    ["messages_read_selected", "messages.read.v1", "messages"],
+    ["sms_reply_selected", "sms.compose.v1", "messages"],
+    ["voicemail_read_selected", "voicemail.read.v1", "phone"],
+    ["voicemail_delete_selected", "voicemail.delete.v1", "phone"],
+    ["contact_read_selected", "contacts.read.v1", "contacts"],
+  ] as const) {
+    it(`keeps ${type} bound to the first reviewed selection and screen revision`, async () => {
+      const f = fixtureServer({
+        type,
+        ...(type === "sms_reply_selected" ? { body: "On my way" } : {}),
+      });
+      const request = async (path: string, body: unknown, s: AbortSignal) => {
+        const response = await f.request(path, body, s);
+        for (const item of response.proposals ?? [response.proposal])
+          if (item)
+            Object.assign(item.payload, { requestMessageId: "message" });
+        return response;
+      };
+      let effects = 0;
+      const { entries, journal } = memoryJournal();
+      const actions = new DeviceActionCoordinator(
+        {
+          session,
+          credential: { ...credential, capabilities: [capability] },
+          scope,
+          request,
+          journal,
+          execute: async () => {
+            effects++;
+            return { status: "unknown", summary: "Unconfirmed" };
+          },
+          profile,
+        },
+        { currentRequestTelephonyPolicy: true },
+      );
+      const selected: DeviceContextEnvelope = {
+        view,
+        revision: 4,
+        sensitive: false,
+        selectedObject: { kind: "telephony-item", id: "selected-a" },
+      };
+      const proof: CurrentDeviceActionRequest = {
+        messageId: "message",
+        text: "Use this open item",
+        current() {},
+      };
+      // Queue restoration alone cannot bind a fresh owner-selected item.
+      expect(await actions.pendingReview(selected, signal())).toMatchObject([
+        { proposal: null, notice: expect.stringContaining("Ask again") },
+      ]);
+      expect(
+        await actions.pendingReview(selected, signal(), proof),
+      ).toMatchObject([{ proposal: { id: "proposal" } }]);
+      await expect(
+        actions.approve(
+          "proposal",
+          { ...selected, revision: selected.revision + 1 },
+          signal(),
+        ),
+      ).rejects.toThrow("Review this action again from the current screen");
+      const replacement = {
+        ...selected,
+        selectedObject: { kind: "telephony-item", id: "selected-b" },
+      };
+      // Re-polling the same request cannot attach it to a replacement item.
+      expect(
+        await actions.pendingReview(replacement, signal(), proof),
+      ).toMatchObject([
+        { proposal: null, notice: expect.stringContaining("Ask again") },
+      ]);
+      await expect(
+        actions.approve("proposal", replacement, signal()),
+      ).rejects.toThrow("Review this action again from the current screen");
+      expect(effects).toBe(0);
+      expect(f.server.claims).toBe(0);
+      expect(f.server.receipts).toEqual([]);
+      expect(f.server.state).toBe("pending");
+      expect(entries.size).toBe(0);
+    });
+  }
+});
+
+describe("files shown targets", () => {
+  const filesContext: DeviceContextEnvelope = {
+    view: "files",
+    revision: 3,
+    sensitive: false,
+  };
+  const identity = "a".repeat(43);
+  function shownFixture(
+    operation: Record<string, unknown>,
+    options: {
+      capabilities?: string[];
+      shownPaths?: (shown: number[]) => Promise<string[]>;
+    } = {},
+  ) {
+    const fixture = fixtureServer(operation);
+    const { journal } = memoryJournal();
+    const executed: DeviceOperation[] = [];
+    const shownCalls: number[][] = [];
+    const actions = new DeviceActionCoordinator({
+      session,
+      credential: {
+        ...credential,
+        capabilities: options.capabilities ?? [
+          "files.browser.v1",
+          "files.shown-target.v1",
+        ],
+      },
+      scope,
+      request: fixture.request,
+      journal,
+      execute: async (op) => {
+        executed.push(op);
+        return { status: "succeeded", summary: "Done" };
+      },
+      ...(options.shownPaths
+        ? {
+            filesShownPaths: async (shown: number[]) => {
+              shownCalls.push(shown);
+              return options.shownPaths?.(shown) ?? [];
+            },
+          }
+        : {}),
+      filesIdentity: async (paths) => paths.map(() => identity),
+      profile: {
+        ...profile,
+        operations: { ...profile.operations, admitView: () => true },
+      },
+    });
+    return { ...fixture, actions, executed, shownCalls };
+  }
+
+  it("shows the owner the files a shown position names and acts on those paths", async () => {
+    let paths = ["Download/old.pdf"];
+    const f = shownFixture(
+      { type: "files_trash", shown: [2] },
+      { shownPaths: async () => paths },
+    );
+    const [item] = await f.actions.pendingReview(filesContext, signal());
+    expect(item.proposal).toMatchObject({
+      title: "Move 1 item to Trash",
+      description: "old.pdf",
+    });
+    // A refresh keeps the files the card first showed.
+    paths = ["Download/new.pdf"];
+    const [again] = await f.actions.pendingReview(filesContext, signal());
+    expect(again.proposal).toMatchObject({ description: "old.pdf" });
+    expect(f.shownCalls).toEqual([[2]]);
+    expect(
+      (await f.actions.approve("proposal", filesContext, signal())).status,
+    ).toBe("succeeded");
+    expect(f.executed).toEqual([
+      {
+        type: "files_trash",
+        paths: ["Download/old.pdf"],
+        reviewed: [identity],
+      },
+    ]);
+  });
+
+  it("shares shown items without binding identities", async () => {
+    const f = shownFixture(
+      { type: "files_share", shown: [1, 2] },
+      { shownPaths: async () => ["Download/a.pdf", "Download/b.pdf"] },
+    );
+    const [item] = await f.actions.pendingReview(filesContext, signal());
+    expect(item.proposal).toMatchObject({
+      title: "Share 2 items",
+      description: "a.pdf, b.pdf",
+    });
+    await f.actions.approve("proposal", filesContext, signal());
+    expect(f.executed).toEqual([
+      { type: "files_share", paths: ["Download/a.pdf", "Download/b.pdf"] },
+    ]);
+  });
+
+  it("offers no card when the phone cannot resolve the positions", async () => {
+    for (const shownPaths of [
+      undefined,
+      async () => ["Download/a.pdf"],
+      async () => {
+        throw Error("Files does not show that item");
+      },
+    ]) {
+      const f = shownFixture(
+        { type: "files_move", shown: [1, 2], dest: "Documents" },
+        { shownPaths },
+      );
+      const [item] = await f.actions.pendingReview(filesContext, signal());
+      expect(item.proposal).toBeNull();
+      expect(item.notice).toBe("Move 2 items: These files are not in Files.");
+      await expect(
+        f.actions.approve("proposal", filesContext, signal()),
+      ).rejects.toThrow();
+      expect(f.executed).toEqual([]);
+    }
+  });
+
+  it("refuses shown items the agent did not negotiate", async () => {
+    const f = shownFixture(
+      { type: "files_share", shown: [1] },
+      {
+        capabilities: ["files.browser.v1"],
+        shownPaths: async () => ["Download/a.pdf"],
+      },
+    );
+    const review = await f.actions.pendingReview(filesContext, signal());
+    expect(review.every((item) => item.proposal === null)).toBe(true);
+    expect(f.shownCalls).toEqual([]);
+  });
+});
+
+// Fable review (camera 1 and 3): the phone ran any bound camera capture with
+// no check of the owner's words, and two bound captures were two photos.
+describe("a requested photo on the phone", () => {
+  const camera: DeviceContextEnvelope = {
+    view: "camera",
+    revision: 1,
+    sensitive: false,
+  };
+  function cameraFixture(ids: string[]) {
+    const servers = ids.map((id) => ({
+      id,
+      ...fixtureServer({ type: "camera_capture_photo" }, id),
+    }));
+    const bind = (proposal: Record<string, unknown>) =>
+      Object.assign(proposal.payload as object, {
+        requestMessageId: "message",
+      });
+    const request = async (path: string, body: unknown, s: AbortSignal) => {
+      if (body === undefined) {
+        const lists = await Promise.all(
+          servers.map((f) => f.request(path, body, s)),
+        );
+        const proposals = lists.flatMap(
+          (r) => (r as { proposals: Record<string, unknown>[] }).proposals,
+        );
+        for (const p of proposals) bind(p);
+        return { proposals };
+      }
+      const target = servers.find((f) => path.includes(`/${f.id}/`));
+      if (!target) throw Error(`Unknown proposal path ${path}`);
+      const response = (await target.request(path, body, s)) as {
+        proposal: Record<string, unknown>;
+      };
+      bind(response.proposal);
+      return response;
+    };
+    const calls: string[] = [];
+    const actions = new DeviceActionCoordinator({
+      session,
+      credential: { ...credential, capabilities: ["camera.capture-photo.v1"] },
+      scope,
+      request,
+      journal: memoryJournal().journal,
+      execute: async (_operation, operationId) => {
+        calls.push(operationId);
+        return {
+          status: "succeeded",
+          summary: "Saved the photo.",
+          cameraResult: {
+            version: 1,
+            kind: "camera_capture_photo",
+            operationId,
+            mediaId: String(calls.length),
+            width: 640,
+            height: 480,
+            mime: "image/jpeg",
+          },
+        };
+      },
+      profile,
+    });
+    return { actions, calls, servers };
+  }
+  const proof = (text: string): CurrentDeviceActionRequest => ({
+    messageId: "message",
+    text,
+    current() {},
+  });
+  it.each([
+    "don't take a photo",
+    "summarize the page I have open",
+    "did you take a photo?",
+  ])("keeps the card for a capture %j never asked for", async (text) => {
+    const f = cameraFixture(["cam"]);
+    await f.actions.pendingReview(camera, signal(), proof(text));
+    expect(
+      await f.actions.performRequested(
+        "message",
+        camera,
+        signal(),
+        async () => true,
+        undefined,
+        proof(text),
+      ),
+    ).toEqual([]);
+    expect(f.calls).toEqual([]);
+    expect(f.servers[0].server.state).toBe("pending");
+  });
+  it("keeps the card when the host passes no proof of the owner's words", async () => {
+    const f = cameraFixture(["cam"]);
+    await f.actions.pendingReview(camera, signal());
+    await f.actions.performRequested(
+      "message",
+      camera,
+      signal(),
+      async () => true,
+      "camera_capture_photo",
+    );
+    expect(f.calls).toEqual([]);
+  });
+  it.each(["take a photo", "can you take a selfie?"])(
+    "takes one photo for %j however many captures were bound",
+    async (text) => {
+      const f = cameraFixture(["cam1", "cam2"]);
+      await f.actions.pendingReview(camera, signal(), proof(text));
+      const results = await f.actions.performRequested(
+        "message",
+        camera,
+        signal(),
+        async () => true,
+        undefined,
+        proof(text),
+      );
+      expect(results.map((r) => r.status)).toEqual(["succeeded"]);
+      expect(f.calls).toHaveLength(1);
+      expect(f.servers.map((f) => f.server.state)).toEqual(["done", "pending"]);
+      // A later pass for the same message takes no second photo either.
+      await f.actions.performRequested(
+        "message",
+        camera,
+        signal(),
+        async () => true,
+        undefined,
+        proof(text),
+      );
+      expect(f.calls).toHaveLength(1);
+      expect(f.servers[1].server.state).toBe("pending");
+    },
+  );
 });

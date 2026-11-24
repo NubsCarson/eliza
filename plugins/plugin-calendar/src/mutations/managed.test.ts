@@ -170,6 +170,23 @@ it("unsupported notification options fail before a provider call", async () => {
   ).rejects.toThrow("editor");
   expect(state.call).not.toHaveBeenCalled();
 });
+it("sends an invitation response to the Calendar editor before a provider call", async () => {
+  await expect(
+    make().port.preflight({
+      payload: {
+        action: "modify_event",
+        side: "owner",
+        grantId: source,
+        calendarId: "calendar",
+        eventId: "event-1",
+        expectedProviderVersion: '"v1"',
+        invitationResponse: "accepted",
+        patch: {},
+      },
+    } as never),
+  ).rejects.toThrow("editor");
+  expect(state.call).not.toHaveBeenCalled();
+});
 describe("managed Calendar deletion gate", () => {
   const cancel = {
     payload: {
@@ -252,4 +269,34 @@ it("treats a capability failure before dispatch as not accepted, not unknown", a
       ([input]) => input.operation !== "write-execute",
     ),
   ).toBe(true);
+});
+describe("managed Calendar refusal receipts", () => {
+  const refuse = (outcome: string) => {
+    state.call.mockResolvedValueOnce(caps).mockResolvedValueOnce({
+      calendarFailure: {
+        grantId: source,
+        calendarId: "calendar",
+        accountId: "account",
+        code: "CALENDAR_SYNC_PRECONDITION",
+        outcome,
+      },
+    });
+    return make().port.execute(approval, {
+      sourceId: source,
+      calendarId: "calendar",
+      managedAccountId: "account",
+    } as never);
+  };
+  it("ends the approval when a precondition failed", async () => {
+    await expect(refuse("precondition_failed")).rejects.toMatchObject({
+      name: "CalendarMutationPreflightError",
+      failure: { code: "CALENDAR_SYNC_PRECONDITION", retryable: false },
+    });
+  });
+  it("keeps a plain non-acceptance retryable", async () => {
+    await expect(refuse("not_accepted")).rejects.toMatchObject({
+      name: "CalendarMutationNotAcceptedError",
+      failure: { code: "CALENDAR_SYNC_PRECONDITION", retryable: true },
+    });
+  });
 });

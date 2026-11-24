@@ -163,7 +163,6 @@ beforeEach(() => {
   vi.stubEnv("OPENAI_BASE_URL", baseUrl);
   vi.stubEnv("OPENAI_API_KEY", "loopback-only-key");
   vi.stubEnv("CEREBRAS_API_KEY", undefined);
-  vi.stubEnv("ELIZA_MOCK_OPENAI_BASE", undefined);
   vi.stubEnv("ELIZA_PLANNER_FULL_ACTION_SURFACE", undefined);
   vi.stubEnv("ELIZA_TRAJECTORY_STRICT", undefined);
 });
@@ -1245,8 +1244,10 @@ it.each([12, 551] as const)(
     vi.stubEnv("ELIZA_PROVIDER", "cerebras");
     const { contract, tools } = actualBuiltinReadTools(count);
     assertNativeContextReadToolBudget(tools);
-    const sourceSetId = contract.history.sourceSetId;
-    const selector = { kind: "history-all", sourceSetId };
+    // The tool definition is the same on every turn: it carries no source-set
+    // id, and the host binds a read to the set it prepared for the turn.
+    expect(contract.history.sourceSetId).toMatch(/^[0-9a-f]{64}$/);
+    const selector = { kind: "history-all" };
     const argumentsValue = { reads: [selector], acknowledgment: "" };
     replyToolCall = {
       id: "paired-native-read",

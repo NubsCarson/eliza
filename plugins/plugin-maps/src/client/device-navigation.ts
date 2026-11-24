@@ -12,7 +12,7 @@ import {
   NAVIGATION_FIX_LIMITS,
   usableNavigationFix,
 } from "./navigation-fix.ts";
-import type { MapsState } from "./state.ts";
+import type { MapsState, RoutePlanReceipt } from "./state.ts";
 
 /*
  * The phone side of the plugin-maps `MapsDeviceNavigation` contract (../navigation.ts).
@@ -26,10 +26,17 @@ export type MapsDeviceNavigationState =
   | "stopped"
   | "awaiting-location"
   | "awaiting-confirmation";
+/** Length and time of the route the phone planned; never the phone's position. */
+export interface MapsDeviceRouteSummary {
+  durationSeconds: number;
+  distanceMeters: number;
+  traffic: "none" | "approximated" | "live";
+}
 export interface MapsDeviceNavigationStatus {
   state: MapsDeviceNavigationState;
   placeName?: string;
   travelMode?: TravelMode;
+  route?: MapsDeviceRouteSummary;
 }
 /** The agent's provider-neutral place (plugin-maps `PlaceRef`). */
 export type AgentPlaceRef = Readonly<{
@@ -67,7 +74,9 @@ export type DeviceNavigationMapsCode =
   | "MAPS_AUTH_EXPIRED"
   | "MAPS_NOT_ENTITLED"
   | "MAPS_PROVIDER_CHANGED"
+  | "MAPS_PROVIDER_REJECTED"
   | "MAPS_RATE_LIMITED"
+  | "MAPS_BUDGET_EXHAUSTED"
   | "MAPS_PROVIDER_UNAVAILABLE"
   | "MAPS_PROVIDER_NETWORK"
   | "MAPS_PROVIDER_TIMEOUT"
@@ -91,6 +100,7 @@ export class DeviceNavigationFailure extends Error {
  * It lasts from Start to End, including while a new route is planned and after arrival.
  */
 export type ActiveGuidance = Readonly<{
+  session: number;
   routeId: string;
   placeName: string;
   travelMode: TravelMode;
@@ -118,8 +128,8 @@ export interface MapsNavigationSurface {
   /** Plans the shown route from this device coordinate; resolves when planning settles. */
   planFrom(origin: Coordinate): Promise<void>;
   guidance(): ActiveGuidance | null;
-  /** The screen's own "Reroute from here"; resolves when the replacement route settles. */
-  reroute(from: Coordinate): Promise<void>;
+  /** The screen's own "Reroute from here"; reports only that guidance's exact route publication. */
+  reroute(from: Coordinate): Promise<RoutePlanReceipt | undefined>;
   /** Ends guidance and its location watch (the screen's End). */
   stop(): Promise<void>;
   /** Called when Maps is left or released; in-flight agent work is cancelled. */
@@ -158,17 +168,27 @@ export function deviceNavigationFailure(
   switch (error.code) {
     case "cancelled":
       return unavailable("The Maps request was cancelled on the phone.");
+    // Cloud's 402 (balance or plan) and 403 (subscription, refusal) are not
+    // an expired sign-in: signing in again would not help.
     case "unauthorized":
       return new DeviceNavigationFailure(
-        /subscription/i.test(error.message)
+        /subscription|balance|choose a plan/i.test(error.message)
           ? "MAPS_NOT_ENTITLED"
           : /account changed/i.test(error.message)
             ? "MAPS_PROVIDER_CHANGED"
-            : "MAPS_AUTH_EXPIRED",
+            : /refused/i.test(error.message)
+              ? "MAPS_PROVIDER_REJECTED"
+              : "MAPS_AUTH_EXPIRED",
         error.message,
       );
+    // A used-up allowance resets with the period; retrying soon does not help.
     case "rate-limited":
-      return new DeviceNavigationFailure("MAPS_RATE_LIMITED", error.message);
+      return new DeviceNavigationFailure(
+        /allowance/i.test(error.message)
+          ? "MAPS_BUDGET_EXHAUSTED"
+          : "MAPS_RATE_LIMITED",
+        error.message,
+      );
     case "unsupported":
       return new DeviceNavigationFailure(
         /no route/i.test(error.message)
@@ -451,7 +471,15 @@ export class DeviceMapsNavigation implements MapsDeviceNavigation {
         value.to.longitude !== destination.coordinate.longitude
       )
         throw unavailable("The route could not be planned on the phone.");
-      return { state: "awaiting-confirmation", ...status };
+      return {
+        state: "awaiting-confirmation",
+        ...status,
+        route: {
+          durationSeconds: Math.round(value.durationSeconds),
+          distanceMeters: Math.round(value.distanceMeters),
+          traffic: value.traffic,
+        },
+      };
     } catch (error) {
       throw deviceNavigationFailure(error);
     } finally {
@@ -488,18 +516,19 @@ export class DeviceMapsNavigation implements MapsDeviceNavigation {
         placeName: active.placeName,
         travelMode: active.travelMode,
       };
-      await this.surface.reroute(active.fix.coordinate);
+      const reply = await this.surface.reroute(active.fix.coordinate);
       run.check();
       const next = this.surface.guidance();
-      if (!next) {
-        const route = this.surface.snapshot()?.route;
-        throw route?.phase === "error" && route.error
-          ? deviceNavigationFailure(route.error)
-          : unavailable(
-              "Navigation ended on the phone before the new route was ready.",
-            );
-      }
-      if (next.rerouting || next.routeId === active.routeId)
+      if (next && next.session !== active.session)
+        throw unavailable(
+          "Navigation ended on the phone before the new route was ready.",
+        );
+      if (reply?.error) throw deviceNavigationFailure(reply.error);
+      if (!next)
+        throw unavailable(
+          "Navigation ended on the phone before the new route was ready.",
+        );
+      if (!reply || next.rerouting)
         throw unavailable("The phone kept the previous route.");
       return { state: "navigating", ...status };
     } catch (error) {

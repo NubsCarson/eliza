@@ -9,10 +9,10 @@ import {
   isWildcardBindHost,
   logger,
   stripOptionalHostPort,
+  tokenMatches,
 } from "@elizaos/core";
 import {
   isNullOriginAllowed,
-  readAliasedEnv,
   resolveAllowedHosts,
   resolveAllowedOrigins,
   resolveApiBindHost,
@@ -33,10 +33,9 @@ import { sweepExpiredEntries } from "./memory-bounds.ts";
 // ---------------------------------------------------------------------------
 const LOCAL_ORIGIN_RE =
   /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|\[0:0:0:0:0:0:0:1\])(:\d+)?$/i;
-const APP_ORIGIN_RE =
-  /^(capacitor|capacitor-electron|app|tauri|file|electrobun):\/\/.*$/i;
+const APP_ORIGIN_RE = /^(capacitor|capacitor-electron|app|tauri|file):\/\/.*$/i;
 const CREDENTIALED_APP_ORIGIN_RE =
-  /^(capacitor|capacitor-electron|app|tauri|electrobun):\/\/.*$/i;
+  /^(capacitor|capacitor-electron|app|tauri):\/\/.*$/i;
 export const CORS_ALLOWED_HEADERS = [
   "Content-Type",
   "Authorization",
@@ -114,7 +113,7 @@ export function resolveCorsOrigin(origin?: string): string | null {
   if (!trimmed) return null;
   // Cloud-provisioned containers default to allowing all origins so the
   // browser web UI can reach the agent API without extra config.
-  if (readAliasedEnv("ELIZA_CLOUD_PROVISIONED") === "1") {
+  if (process.env.ELIZA_CLOUD_PROVISIONED?.trim() === "1") {
     return trimmed;
   }
   // When bound to a wildcard address, allow any origin. Non-loopback binds still
@@ -213,32 +212,7 @@ export function applyCors(
 // ---------------------------------------------------------------------------
 // Auth token
 // ---------------------------------------------------------------------------
-/**
- * Timing-safe token equality for every agent API credential comparison. Both
- * values are padded to one length so the comparison time does not reveal the
- * expected token's length.
- */
-export function tokenMatches(expected: string, provided: string): boolean {
-  const a = Buffer.from(expected, "utf8");
-  const b = Buffer.from(provided, "utf8");
-  const length = Math.max(a.length, b.length);
-  const paddedA = Buffer.alloc(length);
-  const paddedB = Buffer.alloc(length);
-  a.copy(paddedA);
-  b.copy(paddedB);
-  const contentMatches = crypto.timingSafeEqual(paddedA, paddedB);
-  return a.length === b.length && contentMatches;
-}
 export function getConfiguredApiToken(): string | undefined {
-  // Deliberately NOT resolveSelfApiCredential: this helper backs isAuthorized,
-  // isWebSocketAuthorized, resolveWebSocketUpgradeRejection, pairingEnabled,
-  // ensureApiTokenForBindHost and resolveTerminalRunRejection. Accepting the
-  // plugin-level compat key ELIZA_API_AUTH_TOKEN here would promote it into the
-  // inbound credential for every remote client, flip apiTokenEnabled under a
-  // legacy-only config (403-ing loopback terminal runs), and satisfy
-  // ensureApiTokenForBindHost's early return so the #12228 wildcard-bind
-  // hardening never mints its 32-byte token. resolveSelfApiCredential stays a
-  // caller-side resolver for requests this process makes back to its own API.
   return resolveApiToken(process.env) ?? undefined;
 }
 /**
@@ -256,7 +230,7 @@ export function getConfiguredApiToken(): string | undefined {
  * `getConfiguredApiToken()` — same crypto.timingSafeEqual path as Bearer.
  */
 function extractSseQueryToken(req: http.IncomingMessage): string | null {
-  if (readAliasedEnv("ELIZA_ALLOW_WS_QUERY_TOKEN") !== "1") return null;
+  if (process.env.ELIZA_ALLOW_WS_QUERY_TOKEN?.trim() !== "1") return null;
   if ((req.method ?? "GET").toUpperCase() !== "GET") return null;
   const accept = firstHeaderValue(req.headers.accept) ?? "";
   if (!accept.toLowerCase().includes("text/event-stream")) return null;
@@ -480,7 +454,7 @@ const pairingAttempts = new Map<
 export function pairingEnabled(): boolean {
   return (
     Boolean(getConfiguredApiToken()) &&
-    readAliasedEnv("ELIZA_PAIRING_DISABLED") !== "1"
+    process.env.ELIZA_PAIRING_DISABLED?.trim() !== "1"
   );
 }
 export function normalizePairingCode(code: string): string {
@@ -576,7 +550,7 @@ export function resolveTerminalRunRejection(
   req: http.IncomingMessage,
   body: TerminalRunRequestBody,
 ): TerminalRunRejection | null {
-  const expected = readAliasedEnv("ELIZA_TERMINAL_RUN_TOKEN");
+  const expected = process.env.ELIZA_TERMINAL_RUN_TOKEN?.trim();
   const apiTokenEnabled = Boolean(getConfiguredApiToken());
   // Compatibility mode: local loopback sessions without API token keep
   // existing behavior unless an explicit terminal token is configured.
@@ -616,7 +590,8 @@ export function resolveTerminalRunRejection(
 // WebSocket upgrade
 // ---------------------------------------------------------------------------
 function extractWsQueryToken(url: URL): string | null {
-  const allowQueryToken = readAliasedEnv("ELIZA_ALLOW_WS_QUERY_TOKEN") === "1";
+  const allowQueryToken =
+    process.env.ELIZA_ALLOW_WS_QUERY_TOKEN?.trim() === "1";
   if (!allowQueryToken) return null;
   const token =
     url.searchParams.get("token") ??

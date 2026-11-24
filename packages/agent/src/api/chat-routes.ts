@@ -11,9 +11,9 @@ import {
   type ChatTerminalFailure,
   type ChatToolCallEvent,
   type ChatTurnStatus,
+  chatTerminalFailureFromRuntime,
   type LinkedAccountProviderId,
   parseChatFailureKind,
-  parseChatTerminalFailure,
 } from "@elizaos/contracts";
 import {
   type ActionReplyFailure,
@@ -39,10 +39,10 @@ import {
   InferenceTurnTimer,
   inheritIncomingMessagePersistence,
   isInsufficientCreditsError,
-  isInsufficientCreditsMessage,
   isRateLimitError,
   isTextGenerationModelType,
   type AgentLogEntry as LogEntry,
+  type Logger,
   MESSAGE_SOURCE_CLIENT_CHAT,
   type Media,
   type Memory,
@@ -81,12 +81,13 @@ import {
   isLinkedAccountProviderId,
   type ReadJsonBodyOptions,
   type RouteRequestContext,
-  readAliasedEnv,
 } from "@elizaos/host/protocol";
 import {
   bindDeviceRequestedActionPolicy,
   persistInferenceTimingSummary,
+  resolveTrajectoryGrouping,
   shouldSkipResponseMemoryPersistence,
+  startTrajectoryStepInDatabase,
 } from "@elizaos/plugin-assistant";
 import { agentIdentityName } from "../runtime/build-character-config.ts";
 import type { AgentHttpRequestAuthorization } from "../runtime/host-bridge.ts";
@@ -95,8 +96,6 @@ import {
   estimateTokenCount,
   withModelUsageCapture,
 } from "../runtime/prompt-optimization.ts";
-import { resolveTrajectoryGrouping } from "../runtime/trajectory-internals.ts";
-import { startTrajectoryStepInDatabase } from "../runtime/trajectory-storage.ts";
 import { syncCharacterIntoConfig } from "../services/character-persistence.ts";
 import {
   type ChatIdempotencyAdmission,
@@ -154,6 +153,7 @@ import {
   isServerTokenAuthorized,
 } from "./server-helpers-auth.ts";
 import { readUiLanguageHeader } from "./server-helpers-config.ts";
+import { findRecentInsufficientCreditsLog } from "./server-state.ts";
 import { listViews } from "./views-registry.ts";
 import { updateWorldMetadataWithRetry } from "./world-metadata-retry.ts";
 
@@ -1398,20 +1398,6 @@ function resolveFinalTranscriptVisibility(
 function pickInsufficientCreditsChatReply(): string {
   return INSUFFICIENT_CREDITS_CHAT_REPLY;
 }
-function findRecentInsufficientCreditsLog(
-  logBuffer: LogEntry[],
-  lookbackMs = 60000,
-): LogEntry | null {
-  const now = Date.now();
-  for (let i = logBuffer.length - 1; i >= 0; i--) {
-    const entry = logBuffer[i];
-    if (now - entry.timestamp > lookbackMs) break;
-    if (isInsufficientCreditsMessage(entry.message)) {
-      return entry;
-    }
-  }
-  return null;
-}
 export function resolveNoResponseFallback(
   logBuffer: LogEntry[],
   _runtime?: AgentRuntime | null,
@@ -1430,19 +1416,45 @@ export function isChatGenerationTimeoutError(err: unknown): boolean {
     err instanceof Error ? err.message : typeof err === "string" ? err : "";
   return CHAT_GENERATION_TIMEOUT_PATTERN.test(msg);
 }
-function isRemoteOllamaEndpointConfigured(): boolean {
-  const raw =
-    readAliasedEnv("OLLAMA_BASE_URL") ?? readAliasedEnv("OLLAMA_API_ENDPOINT");
-  if (!raw?.trim()) return false;
+const reportedUnparsableOllamaEndpoints = new Set<string>();
+/** Test-only: clear the reported unparsable-endpoint set between cases so a
+ *  reused fixture value cannot silently suppress the warning. */
+export function __resetOllamaEndpointReportCacheForTests(): void {
+  reportedUnparsableOllamaEndpoints.clear();
+}
+function isRemoteOllamaEndpointConfigured(
+  logger?: Pick<Logger, "warn">,
+): boolean {
+  const envVar = process.env.OLLAMA_BASE_URL?.trim()
+    ? "OLLAMA_BASE_URL"
+    : "OLLAMA_API_ENDPOINT";
+  const raw = process.env[envVar]?.trim();
+  if (!raw) return false;
   try {
-    const normalized = raw.trim().replace(/\/api\/?$/i, "");
+    const normalized = raw.replace(/\/api\/?$/i, "");
     const host = new URL(normalized).hostname.toLowerCase();
     return host !== "localhost" && host !== "127.0.0.1" && host !== "::1";
   } catch {
+    // error-policy:J3 an operator-supplied endpoint that cannot be parsed is
+    // broken configuration, not "no remote endpoint configured". Swallowing it
+    // dropped the generation timeout to the local default, so the failure read
+    // as "Chat generation timed out after 180000ms" instead of naming the typo.
+    // A typo must not fail chat, so the local fallback stays; the bad value is
+    // reported once instead of looking identical to an unset variable.
+    if (logger && !reportedUnparsableOllamaEndpoints.has(raw)) {
+      reportedUnparsableOllamaEndpoints.add(raw);
+      logger.warn(
+        { src: "eliza-api", envVar },
+        "Ollama endpoint is not a parsable URL; using the local chat generation timeout",
+      );
+    }
     return false;
   }
 }
-function resolveChatGenerationTimeoutMs(explicit?: number): number {
+export function resolveChatGenerationTimeoutMs(
+  logger?: Pick<Logger, "warn">,
+  explicit?: number,
+): number {
   if (
     typeof explicit === "number" &&
     Number.isFinite(explicit) &&
@@ -1450,7 +1462,7 @@ function resolveChatGenerationTimeoutMs(explicit?: number): number {
   ) {
     return Math.max(1, Math.floor(explicit));
   }
-  const fromEnv = readAliasedEnv("ELIZA_CHAT_GENERATION_TIMEOUT_MS");
+  const fromEnv = process.env.ELIZA_CHAT_GENERATION_TIMEOUT_MS?.trim();
   if (fromEnv) {
     // Number.parseInt stops at the first non-digit, so "60000junk" parsed to
     // a finite 60000 and was accepted as a deliberate setting instead of
@@ -1462,7 +1474,7 @@ function resolveChatGenerationTimeoutMs(explicit?: number): number {
       return Math.max(1000, parsed);
     }
   }
-  if (isRemoteOllamaEndpointConfigured()) {
+  if (isRemoteOllamaEndpointConfigured(logger)) {
     return REMOTE_CHAT_GENERATION_TIMEOUT_MS;
   }
   return DEFAULT_CHAT_GENERATION_TIMEOUT_MS;
@@ -2931,7 +2943,7 @@ async function generateChatResponseWithTiming(
                             planningAcknowledgment ||
                             generationAbortController.signal.aborted
                           )
-                            return;
+                            return false;
                           // One transient label survives tool phases without entering
                           // response text or durable terminal persistence.
                           planningAcknowledgment = text;
@@ -3040,7 +3052,7 @@ async function generateChatResponseWithTiming(
             result?.responseContent?.actions?.includes("PRIVACY_DENIED") ||
               asRecord(result?.responseContent?.data)?.privacyDenied === true,
           );
-          terminalFailure = parseChatTerminalFailure(
+          terminalFailure = chatTerminalFailureFromRuntime(
             !privacyDenied && result?.outcome.status === "failed"
               ? result.outcome.error
               : undefined,
@@ -3616,7 +3628,7 @@ async function generateOwnedChatResponse(
   agentName: string,
   opts?: ChatGenerateOptions,
 ): Promise<ChatGenerationResult> {
-  const timeoutMs = resolveChatGenerationTimeoutMs();
+  const timeoutMs = resolveChatGenerationTimeoutMs(runtime.logger);
   const existingTimer = getInferenceTimer();
   if (existingTimer) {
     const result = await runWithGenerationTimeout(

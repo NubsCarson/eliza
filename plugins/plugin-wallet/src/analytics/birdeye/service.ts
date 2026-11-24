@@ -12,6 +12,7 @@
  */
 import { type RouteSpec, resolveCloudRoute } from "@elizaos/cloud-routing";
 import {
+  ElizaError,
   type IAgentRuntime,
   Service,
   type ServiceTypeName,
@@ -514,6 +515,14 @@ export class BirdeyeService extends Service {
         `${this.birdeyeUrl("defi/v3/token/trade-data/single")}?address=${tokenAddress}&frames=${frames}`,
         this.getBirdeyeFetchOptions(chain),
       );
+      if (!resp.ok) {
+        // A 401/429/5xx body (`{ success: false, message }`) is an error, not
+        // token data. Parsing and caching it made a transient failure look like
+        // a real answer for the whole TTL.
+        throw new Error(
+          `Birdeye API error ${resp.status}: ${(await resp.text()) || resp.statusText}`,
+        );
+      }
       const data = (await resp.json()) as TokenTradeDataSingleResponse;
       if (data) {
         this.setCacheTimed(key, data, tsInMs);
@@ -708,6 +717,13 @@ export class BirdeyeService extends Service {
         `${this.birdeyeUrl("defi/token_security")}?address=${tokenAddress}`,
         this.getBirdeyeFetchOptions(chain),
       );
+      if (!resp.ok) {
+        // Same as the trade-data lookup: an error body must not be cached as
+        // security data for the 30-minute TTL.
+        throw new Error(
+          `Birdeye API error ${resp.status}: ${(await resp.text()) || resp.statusText}`,
+        );
+      }
       const data = (await resp.json()) as TokenSecurityResponse;
       if (data) {
         this.setCacheTimed(key, data, tsInMs);
@@ -880,11 +896,42 @@ export class BirdeyeService extends Service {
       `${this.birdeyeUrl("v1/wallet/tx_list")}?wallet=${publicKey}&limit=100`,
       birdeyeFetchOptions,
     );
-    const resp = (await res.json()) as WalletTransactionHistoryResponse;
-    const data = resp.data[chain] || [];
-    if (data) {
-      this.setCacheTimed(key, data, tsInMs);
+    const failure = (detail: string, cause?: unknown) =>
+      new ElizaError(
+        `Birdeye wallet transaction history failed (${res.status}): ${detail}`,
+        {
+          code: "BIRDEYE_WALLET_HISTORY_FAILED",
+          context: { status: res.status, chain },
+          cause,
+        },
+      );
+    let response: unknown;
+    try {
+      response = await res.json();
+    } catch (error) {
+      if (error instanceof SyntaxError)
+        throw failure("invalid JSON response", error);
+      throw error;
     }
+    const resp =
+      response && typeof response === "object" && !Array.isArray(response)
+        ? (response as Record<string, unknown>)
+        : undefined;
+    if (
+      !res.ok ||
+      resp?.success !== true ||
+      !resp.data ||
+      typeof resp.data !== "object" ||
+      Array.isArray(resp.data)
+    ) {
+      throw failure(
+        typeof resp?.message === "string" ? resp.message : "invalid response",
+      );
+    }
+    const history = (resp.data as Record<string, unknown>)[chain];
+    const data = history === undefined ? [] : history;
+    if (!Array.isArray(data)) throw failure("invalid transaction list");
+    this.setCacheTimed(key, data, tsInMs);
     return data;
   }
 

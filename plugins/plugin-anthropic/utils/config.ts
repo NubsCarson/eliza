@@ -43,27 +43,13 @@ export function getApiKeyOptional(runtime: IAgentRuntime): ValidatedApiKey | nul
 /** Provides setting values to the pure endpoint resolver. */
 export type EndpointSettingReader = (key: string) => string | undefined;
 
-/**
- * Pure endpoint policy shared by inference and diagnostic surfaces. The
- * scenario runner's `ELIZA_MOCK_ANTHROPIC_BASE` remains authoritative.
- */
-export function resolveAnthropicBaseURL(
-  readSetting: EndpointSettingReader,
-  options: { mockBaseURL?: string } = {}
-): string {
-  const read = (key: string): string | undefined => {
-    const value = readSetting(key)?.trim();
-    return value ? value : undefined;
-  };
-  const mockBaseURL = options.mockBaseURL?.trim();
-  if (mockBaseURL) return mockBaseURL;
-  return read("ANTHROPIC_BASE_URL") ?? DEFAULT_BASE_URL;
+/** Pure endpoint policy shared by inference and diagnostic surfaces. */
+export function resolveAnthropicBaseURL(readSetting: EndpointSettingReader): string {
+  return readSetting("ANTHROPIC_BASE_URL")?.trim() || DEFAULT_BASE_URL;
 }
 
 export function getBaseURL(runtime: IAgentRuntime): string {
-  return resolveAnthropicBaseURL((key) => getRawSetting(runtime, key), {
-    mockBaseURL: getEnvValue("ELIZA_MOCK_ANTHROPIC_BASE"),
-  });
+  return resolveAnthropicBaseURL((key) => getRawSetting(runtime, key));
 }
 
 export function getSmallModel(runtime: IAgentRuntime): ModelName {
@@ -255,10 +241,14 @@ export function isTemperatureLockedModel(runtime: IAgentRuntime, modelName: Mode
 }
 
 /**
- * ANTHROPIC_MAX_OUTPUT_TOKENS accepts comma-separated `model-id:tokens` pairs
- * and/or a bare token count that applies to models without a per-model entry
- * (e.g. "claude-unknown-test-9:32000" or "16000"). Returns the output-token cap
- * for `modelName`, or undefined to use the built-in heuristic.
+ * ANTHROPIC_MAX_OUTPUT_TOKENS declares a model's output capacity, for ids the
+ * built-in table does not know or whose limit changed. It is not a way to cap
+ * output: Anthropic requires max_tokens, so a request that names no cap sends
+ * this capacity, and an explicit request above it is rejected before dispatch.
+ * Accepts comma-separated `model-id:tokens` pairs and/or a bare token count
+ * that applies to models without a per-model entry (e.g.
+ * "claude-unknown-test-9:32000" or "16000"). Returns the declared capacity for
+ * `modelName`, or undefined to use the built-in heuristic.
  */
 export function getMaxOutputTokensOverride(
   runtime: IAgentRuntime,

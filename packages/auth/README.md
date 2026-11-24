@@ -184,7 +184,7 @@ hosts still need to wire it to their private process protocol and lifecycle.
 `android/` is a Gradle library (`ai.eliza.auth.cloud`) for apps that sign in on
 their own native screens: email and SMS codes, the Android Google account picker,
 MFA, the mobile App Auth connect/token/ack tail, acknowledgement resume, best-effort
-replaced-key revocation and per-method readiness. A host subclasses
+replaced-key revocation, per-method readiness and silent key renewal with rotation. A host subclasses
 `CloudSignInPlugin`, declares its Capacitor name and returns a `CloudSignInConfig`
 (App Auth client id, device and product names, Steward app client for native Google,
 admitted deployments and its installed storage names) plus its protected
@@ -208,17 +208,231 @@ Old callers can still use unscoped cancellation. A queued scoped cleanup also ke
 the original intent guard, so it cannot erase a newer attempt's pending record.
 Cancellation
 acknowledgement suppresses later delivery for that interaction; it does not roll
-back a key already committed. An old browser pending record without a live intent
-requires a fresh native sign-in. Existing saved-key acknowledgement recovery stays
-separate from interactive completion.
+back a key already committed. Saved-key acknowledgement recovery on the next start
+creates no interactive attempt and reserves no intent; it settles the key with the
+same outcomes as the in-process retries (below).
+
+`GET /auth/providers?tenantId=…&clientId=…` reports `nativeGoogleApp` with
+the requested client ID and its native Google eligibility. Use that exact
+client result for app-specific availability. The `googleNative` field
+describes the tenant as a whole. Discovery does not issue a challenge.
+
+### Google sign-in with Gmail, and sign-out
+
+- Native Google mode makes one Cloud call. The plugin gets a Steward challenge,
+  opens the Android account picker for an id_token, then asks Google for exactly
+  the scopes the host names with `CloudSignInConfig.Builder.googleScope(...)`, for
+  the same account. The host shows the same list in its disclosure: `status()`
+  reports it as `googleScopes`, read with `nativeSignInGoogleScopes`, which throws
+  `unavailable` for a malformed list and returns an empty one only when the plugin
+  predates the field. A non-empty list must include an identity scope (`email` or
+  `userinfo.email`): Cloud reads the account's address with the granted token. Cloud's own
+  default scope list (`GET /api/v1/app-auth/mobile/google`) is not used; only its
+  `serverClientId` is read. After the Android authorization dialog, the plugin posts
+  the challenge proof, the id_token and Google's `serverAuthCode` to
+  `POST /api/v1/app-auth/mobile/google`. Cloud verifies the identity, mints the key
+  and stores the Google connection. The acknowledgement tail is unchanged.
+- With no `googleScope`, Google sign-in asks for no permission and reports no
+  `google` field.
+- With scopes, an authenticated outcome that has a `requestId` carries
+  `google: {connected: true, email, scopes}` (the scopes Google granted) or
+  `google: {connected: false, reason}`. The reason is Cloud's code (for example
+  `google_account_mismatch`) or a local one (`google_declined`,
+  `google_not_configured` when Cloud's `GET` answers that code,
+  `google_unavailable`, also for a connected answer whose scope list or address
+  is malformed). A Gmail failure never fails the sign-in.
+- An account with a second factor completes the code step first. The unused Google
+  code stays in memory. After Cloud confirms the new key, the plugin sends the code
+  to `POST /api/v1/eliza/google/connect/native` with that key. A key Cloud has not
+  confirmed connects nothing; the code is dropped and the outcome reports
+  `google_unavailable`.
+- Browser Google mode connects no Google account and reports no `google` field;
+  `CloudSignInConfig` refuses Google scopes with it.
+- The account picker, Google's permission sheet and the Android authorization
+  dialog each appear once, in that order.
+- `signOut({environment})` reserves a credential intent and ends a sign-in in
+  progress. It stores the duty to revoke the saved key in the retiring slot, removes
+  the key's receipt, then the key and the pending browser record, and asks Cloud to end the
+  key. An unanswered request is retried twice in memory and on later starts until
+  Cloud answers 2xx or 401; the duty lapses with the key. A duty still owed from an
+  earlier sign-out or renewal is kept beneath the new one (`earlier`), and later
+  starts settle them newest first. While such a duty waits, a renewal of a newer
+  key stays `deferred` after Cloud confirmed its successor, until Cloud answers for
+  the older key or that key lapses. A damaged saved record is removed with nothing
+  owed. It clears the Google picker state and answers `{environment, status: "signed-out",
+  revocation?: "revoked" | "unconfirmed"}`. The renderer parses the answer with
+  `nativeSignOut`.
+
+### Readiness, acknowledgement and code steps
+
+- `status()` reports each method once Cloud is ready for the app. A ready method is
+  cached for six hours. A fresh cached answer is always returned at once. When a
+  method in it is not ready and 30 seconds have passed, the plugin measures again
+  behind that answer and announces a change with the unretained
+  `signInReadinessChanged` event, so a sign-in screen must listen for it. A call
+  waits for a measurement only when there is no fresh answer, or on an explicit
+  retry (`refreshNegative`) of an incomplete one.
+- In browser mode, Google also requires a compatible external Android browser.
+  The AOSP WebView Shell cannot complete Google authorization. A full browser
+  can open the authorization URL even if it has no Custom Tabs service.
+- A method is measured not ready only by an answer that says so. A request that
+  gets no usable answer (no connection, a timeout, a 5xx, 408 or 429 from the
+  registration, providers or browser Google reads, a 5xx from the email route)
+  measures nothing. When it is the registration or the providers read, the whole
+  fresh answer is kept; when it is the email route or a browser Google read, that
+  one method keeps what the fresh answer said and the others are the ones just
+  measured. Nothing is announced, the answer keeps its expiry, and only the next
+  measurement is put off. A method becomes "not ready" this way only when no fresh
+  answer exists.
+- Resume measures only while a sign-in screen called `status()` in the last ten
+  minutes or an attempt is in progress, and then with a growing wait while the
+  answer stays the same (30 seconds, 2 minutes, 10 minutes, then hourly). A
+  launcher host that is resumed on every Home press therefore sends nothing while
+  the owner is signed in.
+- In browser Google mode a return link Android has not verified yet is watched with
+  local checks for up to about four minutes; readiness is measured once it is
+  verified.
+- A browser Google page opens in the browser's own task on a Home (launcher) host.
+  Pressing Home does not end that attempt: it ends by its return, a cancel or the
+  pending record's ten-minute expiry. On every other host the page is in the host's
+  task, and coming back to the host without a return ends the attempt as
+  `browser-closed` after a short grace, as before.
+- A stored key Cloud did not confirm ends its sign-in step as `activation-pending`
+  and `status()` reports `activationPending`. Cloud is asked again in this process
+  until its deadline, with one request just after it. A late confirmation arrives
+  as the retained `signInCompleted`. A key Cloud refused or never confirmed is
+  removed with its receipt, revoked best effort and reported as
+  `activation-expired` (a rejection in the sign-in step, the retained
+  `signInIncomplete` afterwards).
+- The next start settles a receipt the same way. Before the deadline it
+  acknowledges at once and then continues the background rounds. After the
+  deadline it sends the one request that tells a lost confirmation from a dead
+  key. A confirmed key is announced with `signInCompleted` (four fields,
+  `accountCreated: null`); a refused or never-confirmed key is removed, only while
+  it is still the exact saved key, and reported with `signInIncomplete`. A
+  never-activated key is not left saved as a sign-in that cannot work.
+- Code sends share a local minimum of 30 seconds across email and SMS. A longer wait
+  from Cloud (`resendAt` or `Retry-After`, honoured up to one day) applies to the
+  method that was asked: an SMS limit does not hold back an email code. A
+  `cooldown` rejection and a send Cloud refused carry `data.resendAt`, which
+  `NativeCloudSignInError.from` preserves as `resendAt`.
+- A wrong code, a request with no answer and a 408, 429 or 5xx answer keep the code
+  step. Their rejection carries `data.attemptKept === true`, which
+  `NativeCloudSignInError.from` preserves as `attemptKept`. Only a wrong code uses
+  the five-code budget.
+
+### Silent key renewal
+
+A saved key is due with less than ten days left, or in the last third of its life
+when its issue time is known. The plugin checks on load/resume (at most hourly per
+process) and on `renewSignIn({environment})`. It sends at most one request per key
+in 24 hours and pauses for an active sign-in.
+
+Renewal requires `observeCredentialCommit()`, `credentialGeneration()` and
+`adoptCredentialCommit(generation)`. The default host returns `unavailable` before
+network work; the current Eliza host does not enable these optional hooks. A
+participating host must provide durable, authoritative encrypted
+slot reads/writes and exact compare-and-exchange under the original credential
+intent. Credential-slot comparisons must run the normal provider/agent retirement
+path. A newer sign-out or sign-in fences every stage, including after restart.
+
+1. Claim the existing encrypted receipt slot with an exact renewal request record
+   bound to the selected predecessor and original durable generation. Recheck both
+   after claiming it, commit the daily preference marker synchronously, then send
+   `POST /api/v1/app-auth/mobile/renew` with the selected key in `Authorization`
+   and `X-API-Key` and a fresh mobile PKCE binding. Two host instances cannot send
+   the same predecessor while either holds this claim.
+2. Exchange the code through `/api/v1/app-auth/mobile/token`. Replace the exact
+   request claim with an encrypted successor receipt and read it back **before**
+   `/api/v1/app-auth/mobile/ack`. The receipt retains the successor secret, stable
+   proposed local identity, server credential ID, PKCE proof, original generation,
+   predecessor and deadline. The working predecessor stays selected.
+3. An exact successful ACK activates the successor. Commit that confirmation to
+   the receipt, then persist/read back the old-key retirement duty in
+   `CloudSignInConfig.retiringSlot` as `{token, expiresAt, successor}`. Publish and
+   read back the successor through the host's credential replacement path. A
+   partial selected-slot write can be repaired from the confirmed receipt under
+   its original generation; it cannot overwrite a newer owner's selection.
+4. Remove only the exact receipt, call `savedKeyRenewed(environment, credentialId)`
+   as an optional best-effort host notification, then retire the predecessor with
+   `DELETE /api/v1/api-keys/current` and
+   `X-Renewed-Credential-Id: <successor server credential ID>`. Always send that
+   header: an unnamed delete can end the entire sign-in. The retained
+   `signInRenewed` event tells the renderer to read the selected sign-in again.
+   An unanswered retirement keeps its exact duty for retry on later starts. `renewed`
+   confirms the acknowledged, durably selected credential; it does not confirm that
+   a resident agent started. Hook failure leaves that renewal result unchanged.
+
+A full successor receipt resumes the same ACK and installation after restart,
+even after the original ACK deadline: a landed ACK can be replayed with the same
+proof and secret. An ambiguous or refused ACK retains custody and blocks another
+renewal of the predecessor, because an earlier in-flight ACK may still commit.
+An exchange-state `authorization_complete` response is not an activation receipt.
+The client never sends a bare successor revocation while preserving its predecessor.
+
+A pre-secret request claim is never stolen or cleared on timeout. A paused live
+owner could still send its request, and a response can outlive the local caller.
+Once dispatched, a failed exchange or process loss therefore preserves the claim
+and working key. Checks return `deferred`, then `sign-in-required` after 24 hours;
+a fresh interactive sign-in replaces the unresolved claim. Only a request whose
+owner sent nothing can be cleared by that exact owner. Plain preference records
+limit requests and preserve older `confirming` markers; they are not secret custody.
+
+`renewSignIn` returns
+`{environment, status, expiryWarning, expiresAt?, credentialId?, keyRefused?}`
+without a secret. Status is `current`, `renewed`, `deferred`, `sign-in-required`,
+`unavailable` or `signed-out`. A renewal-route 401 means the selected key itself is
+refused and returns `keyRefused: true` with an immediate expiry warning, including
+later checks. A 403/409 requires sign-in while retaining the selected key. Other
+failures retain their request or successor receipt. The expiry warning otherwise
+appears only within the final three days when renewal has failed or is unavailable.
+A pending browser sign-in also delays fresh renewal.
+
+`test:native-android` executes the exact Java renewal and recovery methods with
+real JSON round trips, controlled crashes/storage faults, shared-instance claims
+and synthetic Cloud rules. It also checks the actual resident-store replacement
+and host compare-and-exchange paths. It runs on a plain JVM; Android device
+execution and real Cloud delivery remain separate checks.
+
+### Browser Google return in a new process
+
+Android can end the host while the browser is in front. The return then starts a
+new process that has no attempt and no credential intent, and by default it
+completes nothing (`signInIncomplete` with `app-link-unverified`).
+
+A host can opt in with a durable credential generation. `CredentialIntentFence`
+(`plugins/plugin-native-secure-store`) takes a `Ledger` through `attach`: every
+reservation then records a fresh generation. The host returns it from
+`credentialGeneration()`, and the plugin stores it in the pending record (format
+`v2`; a record without one stays `v1`). In the new process
+`adoptCredentialCommit(generation)` returns a check bound to the current intent
+only while that generation is still the recorded one (`fence.adopt`), which means
+no sign-out, sign-in, provider change or reset was reserved since the record was
+written, in any process. Adoption reserves nothing. The return then follows the
+live path: the record is consumed under that check, the Android authorization
+dialog precedes the key, and the result arrives as the retained `signInCompleted`
+or `signInIncomplete`. A second factor is refused as `mfa-browser`.
+
+A record without a generation, an expired record, a sign-in already in progress
+and a host without a ledger are refused as before. A reservation whose generation
+cannot be written is tried once more and then clears the recorded value
+(`Ledger.clear`), so a later process finds nothing to adopt; `Ledger.write` must be
+an atomic replacement. One window remains: storage that accepts neither the write
+nor the clear until the process dies leaves the earlier generation recorded until
+the pending record expires (ten minutes). A host closes it by removing the pending
+slot in the same sign-out or reset that reserves the intent. No host in this
+repository attaches a ledger yet.
 
 The renderer half is `@elizaos/auth/auth/native-cloud-sign-in`
 (`src/auth/native-cloud-sign-in.ts`, dependency-free): the plugin methods as a
 `NativeCloudSignInPort`, strict parsers for every answer (`nativeSignInAuthenticated`,
 `nativeSignInCodeStarted`, `nativeSignInVerified`, `nativeSignInGoogleOutcome`,
-`nativeSignInReadiness`), the failure codes the plugin rejects with and owner-facing copy
-that takes the app's and the deployment's names. An answer with an extra key, another
-deployment or a malformed time is refused as `unavailable`.
+`nativeSignInReadiness`, `nativeSignInActivationPending`, `nativeSignInGoogleScopes`,
+`nativeSignInRenewal`, `nativeSignOut`) and
+event (`nativeSignInReadinessChanged`, `nativeSignInRenewed`), the failure codes the
+plugin rejects with and owner-facing copy that takes the app's and the deployment's
+names. An answer with an extra key, another deployment or a malformed time is refused
+as `unavailable`; a readiness event that does not fit is ignored.
 
 ## Optional Blooio phone-code delivery
 

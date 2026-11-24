@@ -115,8 +115,12 @@ export {
   AGENT_SELF_VOICE_THRESHOLD,
   BYSTANDER_SUPPRESS_CONFIDENCE,
   buildVoiceTurnSignal,
+  ECHO_FALLBACK_WINDOW_MS,
   ECHO_OVERLAP_THRESHOLD,
+  ECHO_TAIL_MS,
   ECHO_WINDOW_MS,
+  isNonSpeechVoiceTranscript,
+  mayBecomeNonSpeechVoiceTranscript,
   SERVER_EOT_SUPPRESS_THRESHOLD,
   shouldRespondToVoiceTurn,
 } from "./respond-gate.js";

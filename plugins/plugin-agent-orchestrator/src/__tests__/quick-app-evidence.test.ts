@@ -33,6 +33,42 @@ describe("mineCandidatePaths", () => {
     expect(mined).toContain("data/apps/echo-fade/style.css");
     expect(mined.join(" ")).not.toContain("v1.2");
   });
+
+  it.each([
+    [
+      "a period that ends the reply",
+      "I created data/apps/echo-fade/index.html.",
+    ],
+    [
+      "a period before the next sentence",
+      "Done: data/apps/echo-fade/index.html. Open it.",
+    ],
+    [
+      "a colon before a line count",
+      "Wrote data/apps/echo-fade/index.html: 120 lines",
+    ],
+    ["a semicolon", "Wrote data/apps/echo-fade/index.html; styles are inline"],
+    ["an exclamation mark", "It lives at data/apps/echo-fade/index.html!"],
+    ["a question mark", "Should I keep data/apps/echo-fade/index.html?"],
+    ["an ellipsis", "Still polishing data/apps/echo-fade/index.html..."],
+    [
+      "a period inside a parenthesis",
+      "Done (see data/apps/echo-fade/index.html.)",
+    ],
+  ])("mines a path followed by %s", (_label, text) => {
+    expect(mineCandidatePaths([text])).toEqual([
+      "data/apps/echo-fade/index.html",
+    ]);
+  });
+
+  it("does not cut a longer name or a line reference down to the file", () => {
+    expect(
+      mineCandidatePaths([
+        "Kept data/apps/echo-fade/index.html.bak as a backup",
+        "See data/apps/echo-fade/index.html:12 for the handler",
+      ]),
+    ).toEqual(["data/apps/echo-fade/index.html.bak"]);
+  });
 });
 
 describe("collectFsObservedFiles", () => {
@@ -60,6 +96,35 @@ describe("collectFsObservedFiles", () => {
         sessionStartedAt: Date.now() - 60_000,
       });
       expect(observed).toEqual(["data/apps/echo-fade/index.html"]);
+    } finally {
+      fs.rmSync(workdir, { recursive: true, force: true });
+    }
+  });
+
+  it("returns paths that the route URL mapping matches, from an absolute claim", () => {
+    const workdir = fs.mkdtempSync(path.join(os.tmpdir(), "qa-evidence-"));
+    try {
+      const appDir = path.join(workdir, "data", "apps", "dawn-mesa");
+      fs.mkdirSync(appDir, { recursive: true });
+      const file = path.join(appDir, "index.html");
+      fs.writeFileSync(file, "<html></html>");
+
+      const observed = collectFsObservedFiles({
+        workdir,
+        candidatePaths: [file],
+        sessionStartedAt: Date.now() - 60_000,
+      });
+      expect(
+        deriveRouteMappedUrls(observed, [
+          { urlPrefix: "https://nubilio.org/apps", localPath: "data/apps" },
+        ]).sort(),
+      ).toEqual([
+        "https://nubilio.org/apps/dawn-mesa/",
+        "https://nubilio.org/apps/dawn-mesa/index.html",
+      ]);
+      expect(
+        readFsVerifiedContents(workdir, observed).map((entry) => entry.path),
+      ).toEqual(["data/apps/dawn-mesa/index.html"]);
     } finally {
       fs.rmSync(workdir, { recursive: true, force: true });
     }

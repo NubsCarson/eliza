@@ -224,10 +224,11 @@ test.each([403, 429, 503])(
       ).rejects.toBeInstanceOf(Error);
       await expect(retirement.close()).resolves.toBeUndefined();
     } finally {
-      server.closeAllConnections();
-      await new Promise<void>((resolve, reject) =>
+      const closed = new Promise<void>((resolve, reject) =>
         server.close((error) => (error ? reject(error) : resolve())),
       );
+      server.closeAllConnections();
+      await closed;
     }
   },
 );
@@ -238,7 +239,7 @@ test("restart uses its journal to retire the exact prior session before a new mi
   const origin = "https://api.eliza.app";
   const conversation = "conversation";
   const previous = crypto.randomUUID();
-  const prepared = crypto.randomUUID();
+  const prepared = "55555555-5555-5555-8555-555555555555";
   const events: string[] = [];
   const journal = cloudSpeechRecoveryJournal(root, owner, origin, conversation);
   try {
@@ -333,3 +334,143 @@ test("restart uses its journal to retire the exact prior session before a new mi
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test.each(["admit", "cancel", "owner-change", "retirement-unknown", "expired"])(
+  "successor consent prewarms without provider admission: %s",
+  async (outcome) => {
+    const previous = crypto.randomUUID();
+    const prepared = "55555555-5555-5555-8555-555555555555";
+    const pending = new Set([previous]);
+    const events: string[] = [];
+    const diagnostics: Record<string, unknown>[] = [];
+    const controller = new AbortController();
+    let current = true;
+    let release!: () => void;
+    let signalPrepared!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const ready = new Promise<void>((resolve) => {
+      signalPrepared = resolve;
+    });
+    const start = createCloudSpeechRelayPorts({
+      enabled: true,
+      origin: "https://api.eliza.app",
+      credential: async () => "current-owner-key",
+      signal: controller.signal,
+      logger: {
+        warn(fields) {
+          diagnostics.push(fields as Record<string, unknown>);
+        },
+      },
+      assertCurrent() {
+        if (!current) throw Error("owner changed");
+      },
+      recoveryJournal: {
+        async pending() {
+          return [...pending];
+        },
+        async record(id) {
+          pending.add(id);
+        },
+        async clear(id) {
+          pending.delete(id);
+        },
+      },
+      async beforeProviderAdmission() {
+        signalPrepared();
+        await gate;
+      },
+      fetch: (async (url) => {
+        const path = new URL(String(url)).pathname;
+        if (path.endsWith("/consent")) {
+          events.push("consent");
+          return Response.json({
+            consentNonce: nonce,
+            expiresAt: new Date(
+              Date.now() + (outcome === "expired" ? 20 : 60000),
+            ).toISOString(),
+            retirementProofVersion: 1,
+            recoverySessionId: prepared,
+          });
+        }
+        if (path.endsWith("/revoke")) {
+          const id = path.split("/").at(-2);
+          if (!id) throw Error("Missing retirement ID");
+          events.push(`revoke:${id}`);
+          if (id === previous && outcome === "retirement-unknown")
+            return Response.json({}, { status: 503 });
+          return Response.json({
+            revoked: true,
+            retirement: {
+              version: 1,
+              sessionId: id,
+              state: "confirmed",
+              mode: "never_started",
+              stt: "not_dispatched",
+              tts: "not_dispatched",
+              accounting: "not_started",
+              completedAt: new Date().toISOString(),
+            },
+          });
+        }
+        events.push("mint");
+        throw Error("mint response lost");
+      }) as typeof fetch,
+      websocket() {
+        throw Error("No provider socket expected");
+      },
+    });
+    // Observe rejection immediately; the barrier deliberately keeps startup pending.
+    const result = start.then(
+      () => null,
+      (error: unknown) => error,
+    );
+    await ready;
+    expect(events).toEqual(["consent"]);
+    expect([...pending]).toEqual([previous, prepared]);
+    if (outcome === "cancel") controller.abort();
+    if (outcome === "owner-change") current = false;
+    if (outcome === "expired")
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    release();
+    expect(await result).toBeInstanceOf(Error);
+    expect(events.includes("mint")).toBe(outcome === "admit");
+    expect(events.at(-1)).toBe(`revoke:${prepared}`);
+    expect(pending.has(prepared)).toBe(false);
+    expect(pending.has(previous)).toBe(
+      ["cancel", "owner-change", "retirement-unknown"].includes(outcome),
+    );
+    if (outcome === "admit") {
+      const phases = diagnostics.filter(({ stage }) =>
+        [
+          "recovery_journal_write",
+          "provider_admission_wait",
+          "prior_session_retirement",
+        ].includes(String(stage)),
+      );
+      expect(phases.map(({ stage }) => stage)).toEqual([
+        "recovery_journal_write",
+        "provider_admission_wait",
+        "prior_session_retirement",
+      ]);
+      expect(
+        phases.every(
+          ({ durationMs, outcome }) =>
+            typeof durationMs === "number" &&
+            durationMs >= 0 &&
+            outcome === "returned",
+        ),
+      ).toBe(true);
+      const recorded = JSON.stringify(phases);
+      for (const value of [previous, prepared, nonce, "current-owner-key"])
+        expect(recorded).not.toContain(value);
+      expect(events).toEqual([
+        "consent",
+        `revoke:${previous}`,
+        "mint",
+        `revoke:${prepared}`,
+      ]);
+    }
+  },
+);

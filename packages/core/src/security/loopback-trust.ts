@@ -2,14 +2,10 @@
 import type http from "node:http";
 import { BlockList, isIP } from "node:net";
 import { isLoopbackBindHost } from "./bind-host.js";
+import { firstHeaderValue } from "./request-token.js";
 export interface LocalRequestTrustPolicy {
 	localAuthRequired: boolean;
 	cloudProvisioned: boolean;
-}
-function firstHeaderValue(value: string | string[] | undefined): string | null {
-	if (typeof value === "string") return value;
-	if (Array.isArray(value) && typeof value[0] === "string") return value[0];
-	return null;
 }
 
 const CLIENT_IP_PROXY_HEADERS = new Set([
@@ -64,12 +60,13 @@ function extractProxyClientAddressCandidates(
 		return extractForwardedForCandidates(raw);
 	}
 
-	const forwardedCandidates = raw.toLowerCase().includes("for=")
-		? extractForwardedForCandidates(raw)
-		: [];
-	if (forwardedCandidates.length > 0) return forwardedCandidates;
-
-	return raw.split(",");
+	// Judge each comma element on its own. A proxy appends the address it saw as
+	// a plain element after anything the client sent, so a `for=` element must
+	// not hide the plain elements next to it.
+	return raw.split(",").flatMap((element) => {
+		const forwardedCandidates = extractForwardedForCandidates(element);
+		return forwardedCandidates.length > 0 ? forwardedCandidates : [element];
+	});
 }
 
 function stripMatchingQuotes(value: string): string {
@@ -250,7 +247,6 @@ const LOCAL_APP_PROTOCOLS = new Set([
 	"tauri:",
 	"capacitor:",
 	"capacitor-electron:",
-	"electrobun:",
 ]);
 
 type LocalHttpAuthority = {

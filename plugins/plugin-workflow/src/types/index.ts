@@ -166,6 +166,8 @@ export interface WorkflowExecution {
   status: WorkflowExecutionStatus;
   finished: boolean;
   startedAt: string;
+  /** Server-owned time for Calendar day ranges, independent of caller input. */
+  calendarAnchorAt?: string;
   stoppedAt?: string | null;
   input: Record<string, unknown>;
   output?: unknown;
@@ -187,7 +189,11 @@ export interface WorkflowExecution {
   nextRunId?: string;
   events?: WorkflowRunEvent[];
   approvals?: WorkflowApproval[];
+  /** Progress events trimmed from `events` to keep the stored run bounded. */
+  eventsDropped?: number;
   idempotencyKey?: string;
+  /** The dispatcher's key when admission bound the run to its own occurrence key. */
+  dispatchIdempotencyKey?: string;
   /** Internal ancestry carried across native workflow-trigger executions. */
   triggerChainDepth?: number;
   /**
@@ -238,6 +244,12 @@ export const WORKFLOW_RUN_EVENT = 'workflow_run_event';
 export interface WorkflowRunEventPayload extends EventPayload {
   event: WorkflowRunEvent;
 }
+
+/**
+ * A definition the service refused while checking it, before any row was
+ * written (a bad schedule, source or name). The caller may correct it and retry.
+ */
+export const WORKFLOW_DEFINITION_NOT_APPLIED = 'WORKFLOW_DEFINITION_NOT_APPLIED';
 
 export class WorkflowApiError extends Error {
   constructor(

@@ -256,6 +256,8 @@ export type ApprovalPayload =
       seriesMaster?: CalendarSeriesMasterBinding | null;
       notifyAttendees?: boolean;
       editorRequestSha256?: string;
+      /** Invitee RSVP; `patch` is empty when set. */
+      invitationResponse?: "accepted" | "tentative" | null;
       patch: {
         title: string | null;
         startsAtMs: number | null;
@@ -568,6 +570,14 @@ export interface ApprovalExecutionCapability {
    * Executing and uncertain deliveries require reconciliation, not expiry.
    */
   markExpired(id: string, subjectUserId: string): Promise<ApprovalRequest>;
+  /**
+   * Return an `approved` row that never claimed an execution attempt to
+   * `pending`, for a pre-dispatch check that failed after the owner's approve.
+   */
+  revertApprovedToPending(
+    id: string,
+    subjectUserId: string,
+  ): Promise<ApprovalRequest>;
   removePending(id: string, subjectUserId: string): Promise<void>;
   purgeExpired(now: Date): Promise<ReadonlyArray<string>>;
 }

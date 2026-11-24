@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { NOTES_LIST_FILTER_CAPABILITY } from "@elizaos/contracts";
 import { describe, expect, it } from "vitest";
 import {
   deviceOperationSupportedByCapabilities,
@@ -10,6 +11,7 @@ import {
   NOTES_ORGANIZE_CAPABILITY,
   NOTES_ORGANIZE_DIRECT_TYPES,
   NOTES_ORGANIZE_TYPES,
+  NOTES_RECORD_CAPABILITY,
   notesFolderName,
   notesOrganizeContextAllowed,
   validateNotesOrganizeOperation,
@@ -36,6 +38,7 @@ describe("notes organize contract", () => {
   it("recognises exactly the organise operation types", () => {
     expect([...NOTES_ORGANIZE_TYPES]).toEqual([
       "notes_filter",
+      "notes_list_filter",
       "notes_move",
       "notes_folder_create",
       "notes_restore",
@@ -43,6 +46,7 @@ describe("notes organize contract", () => {
     ]);
     expect([...NOTES_ORGANIZE_DIRECT_TYPES]).toEqual([
       "notes_filter",
+      "notes_list_filter",
       "notes_record",
     ]);
     for (const type of NOTES_ORGANIZE_TYPES)
@@ -95,6 +99,28 @@ describe("notes organize contract", () => {
     expect(invalid({ type: "notes_filter", text: "a", limit: 5 })).toThrow(
       "Unexpected Notes field",
     );
+  });
+
+  it("admits only text and kind on the canonical list capability", () => {
+    expect(
+      valid({ type: "notes_list_filter", text: " milk ", kind: "list" }),
+    ).toEqual({
+      type: "notes_list_filter",
+      text: "milk",
+      kind: "list",
+    });
+    for (const operation of [
+      { type: "notes_list_filter" },
+      { type: "notes_list_filter", folder: "Work", kind: "list" },
+      { type: "notes_list_filter", kind: "list", noteId: "n-1" },
+    ])
+      expect(invalid(operation)).toThrow();
+    for (const type of NOTES_ORGANIZE_TYPES)
+      expect(
+        deviceOperationSupportedByCapabilities(type, [
+          NOTES_LIST_FILTER_CAPABILITY,
+        ]),
+      ).toBe(type === "notes_list_filter");
   });
 
   it("validates folder names without truncating", () => {
@@ -206,7 +232,9 @@ describe("notes organize contract", () => {
     expect(NOTES_ORGANIZE_CAPABILITY).toBe("notes.organize.v1");
     const full = ["notes.local-record.v1", NOTES_ORGANIZE_CAPABILITY];
     for (const type of NOTES_ORGANIZE_TYPES) {
-      expect(deviceOperationSupportedByCapabilities(type, full)).toBe(true);
+      expect(deviceOperationSupportedByCapabilities(type, full)).toBe(
+        type !== "notes_list_filter",
+      );
       expect(
         deviceOperationSupportedByCapabilities(type, ["notes.local-record.v1"]),
       ).toBe(false);
@@ -224,6 +252,15 @@ describe("notes organize contract", () => {
     expect(deviceOperationSupportedByCapabilities("notes_query", full)).toBe(
       false,
     );
+  });
+
+  it("offers voice recording alone with notes.record.v1", () => {
+    expect(NOTES_RECORD_CAPABILITY).toBe("notes.record.v1");
+    // A phone whose Notes are the agent's own has no local record and no folders.
+    for (const type of NOTES_ORGANIZE_TYPES)
+      expect(
+        deviceOperationSupportedByCapabilities(type, [NOTES_RECORD_CAPABILITY]),
+      ).toBe(type === "notes_record");
   });
 
   it("describes each change for the review card", () => {

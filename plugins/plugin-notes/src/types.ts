@@ -36,6 +36,24 @@ export interface TrashedNote {
   note: StickyNote;
   deletedAt: string;
 }
+
+/** One owner-confirmed permanent erase, bound to the Notes revision the owner saw. */
+export type NotesTrashErase =
+  | { scope: "all"; expectedRevision: number }
+  | {
+      scope: "entry";
+      expectedRevision: number;
+      id: string;
+      deletedAt: string;
+    };
+
+/** A committed Trash deletion whose device recording still needs cleanup. */
+export interface NotesTrashRecordingCleanup {
+  operationId: string;
+  noteId: string;
+  audioId: string;
+  deletedAt: string;
+}
 export interface StickyNote {
   id: string;
   title: string;
@@ -55,6 +73,13 @@ export interface NotesSnapshot {
 export interface NotesDocument extends NotesSnapshot {
   schemaVersion: typeof NOTES_SCHEMA_VERSION;
   persistedAt: string;
+  /** Private mutation order. Public snapshots omit it; legacy documents may lack it. */
+  noteRevisions?: Record<string, number>;
+  /** Private client creation ids mapped to the note each one created. An entry
+   * retires when its note is permanently erased. */
+  noteCreations?: Record<string, string>;
+  /** Private cleanup work. The ordinary Notes snapshot does not expose it. */
+  trashRecordingCleanup?: NotesTrashRecordingCleanup[];
 }
 
 export type NotesStorePhase =
@@ -82,6 +107,9 @@ export interface CreateNoteInput {
   /** Owner-UI drafts set this so a new note keeps its own id when its first
    * saved text matches another note. Agent creates omit it and still replay. */
   forceNew?: boolean;
+  /** A client's own id for this creation. A repeat with the same id returns the
+   * note it created and never adds a second one; a new id always creates. */
+  creationId?: string;
 }
 
 /** Append carries only the exact suffix; old content stays inside the transaction. */

@@ -31,8 +31,10 @@ export type ResolvedMessageOptions = {
   continueAfterActions: boolean;
   keepExistingResponses: boolean;
   onStreamChunk?: StreamChunkCallback;
-  onPlanningAcknowledgment?: (text: string) => void | Promise<void>;
+  onPlanningAcknowledgment?: MessageProcessingOptions["onPlanningAcknowledgment"];
   onResponseDecision?: () => void;
+  /** Records the contexts Stage 1 selected; only names this turn's activity status. */
+  onStage1SelectedContexts?: (contexts: readonly string[]) => void;
   shouldRespondModel: ShouldRespondModelType;
   /**
    * Per-turn abort signal threaded into the streaming context so
@@ -80,7 +82,9 @@ export type FailureReplyAttempt =
   | { kind: "creditsExhausted"; rateLimit?: ProviderRateLimit }
   | { kind: "rateLimited"; rateLimit?: ProviderRateLimit }
   | { kind: "authFailed" }
-  | { kind: "schemaRejected" };
+  | { kind: "connectionFailed" }
+  | { kind: "schemaRejected" }
+  | { kind: "providerUnavailable" };
 
 export type V5MessageRuntimeStage1Result =
   | {

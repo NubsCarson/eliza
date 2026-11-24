@@ -82,6 +82,7 @@ import { getChannelRegistry } from "../channels/index.js";
 import type { DispatchResult } from "../connectors/contract.js";
 import { decideDispatchPolicy } from "../connectors/dispatch-policy.js";
 import { getConnectorRegistry } from "../connectors/registry.js";
+import { isValidTimeZone, resolveConfiguredTimeZone } from "../defaults.js";
 import { FAMILY_BACKUP_CLEANUP_OPERATION } from "../family-workflows/backup-cleanup-schedule.js";
 import {
   FAMILY_MONTHLY_SYSTEM_OPERATION,
@@ -354,19 +355,19 @@ function makeRepositoryBackedStores(
 
 function defaultOwnerFactsProvider(
   runtime: IAgentRuntime,
+  now: () => Date = () => new Date(),
 ): () => Promise<OwnerFactsView> {
   return async () => {
-    // `now` drives the derived `travelActive` — the view reflects whether the
-    // owner is inside a booked/declared travel window at this instant, which
-    // is exactly what the `during_travel` gate needs each tick.
-    const now = new Date();
+    const instant = now();
     const facts = await resolveOwnerFactStore(runtime).read();
-    const view = ownerFactsToView(facts, now);
-    // With no owner timezone on file, owner_local triggers use the zone saved
-    // in the scheduling plugin settings instead of UTC.
-    view.timezone ??= configuredDefaultTimeZone(runtime);
+    // Travel and baseline freshness use the same clock as the runner's tick.
+    const view = ownerFactsToView(facts, instant);
+    // An unset owner zone follows the scheduling setting, runtime setting,
+    // then the host zone before owner-local cron is evaluated.
+    view.timezone ??=
+      configuredDefaultTimeZone(runtime) ?? resolveConfiguredTimeZone(runtime);
     // The schedule writers key the merged state by the owner zone.
-    const timezone = ownerTimeZoneAt(runtime, facts, now);
+    const timezone = ownerTimeZoneAt(runtime, facts, instant);
     try {
       const repo = new LifeOpsRepository(runtime);
       const [local, cloud] = await Promise.all([
@@ -374,7 +375,7 @@ function defaultOwnerFactsProvider(
         repo.getScheduleMergedState(runtime.agentId, "cloud", timezone),
       ]);
       const effective = preferEffectiveMergedState({
-        now,
+        now: instant,
         local,
         cloud,
       });
@@ -610,7 +611,10 @@ export async function composeOwnerFacingScheduledTaskText(
     const now = new Date(record.firedAtIso);
     const { LifeOpsService } = await import("../service.js");
     const assembled = await assembleMorningBrief(runtime, {
-      timezone: await resolveOwnerTimeZone(runtime, now),
+      timezone:
+        record.timezone && isValidTimeZone(record.timezone)
+          ? record.timezone
+          : await resolveOwnerTimeZone(runtime, now),
       now,
       sources: new LifeOpsService(runtime),
     });
@@ -1493,7 +1497,8 @@ function buildLifeOpsRunnerDeps(
     opts.subjectStore ??
     makeRuntimeSubjectStoreView(opts.runtime, opts.agentId);
 
-  const ownerFacts = opts.ownerFacts ?? defaultOwnerFactsProvider(opts.runtime);
+  const ownerFacts =
+    opts.ownerFacts ?? defaultOwnerFactsProvider(opts.runtime, opts.now);
 
   return {
     store: stores.store,
@@ -1609,8 +1614,8 @@ export function createRuntimeScheduledTaskRunner(
 export function registerLifeOpsScheduledTaskRunnerDeps(
   runtime: IAgentRuntime,
 ): void {
-  registerScheduledTaskRunnerDeps(runtime, (rt, agentId) =>
-    buildLifeOpsRunnerDeps({ runtime: rt, agentId }),
+  registerScheduledTaskRunnerDeps(runtime, (rt, agentId, now) =>
+    buildLifeOpsRunnerDeps({ runtime: rt, agentId, ...(now ? { now } : {}) }),
   );
 }
 

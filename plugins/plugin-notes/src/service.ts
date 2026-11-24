@@ -1,6 +1,15 @@
 import { authoredNoteText } from "./note-authored.js";
 import { applyNotePatch } from "./note-patch.js";
 import { assertNotesServiceMutation } from "./request-effect-gate.js";
+import {
+  NOTES_RECORDING_CLEANUP_VERIFIER_SERVICE,
+  NOTES_TRASH_CLEANUP_LIMIT,
+  NOTES_TRASH_RETENTION_SETTING,
+  type NotesRecordingCleanupVerifier,
+  notesTrashExpired,
+  notesTrashRecordingId,
+  notesTrashRecordingReferences,
+} from "./trash-retention.js";
 import { reconstructNoteContent } from "./types.js";
 /**
  * Server-owned Notes domain service. It is the only layer allowed to mutate
@@ -19,11 +28,20 @@ import {
   truncateWellFormed,
 } from "@elizaos/core";
 import { type EncryptedNotesDocumentPort, NotesStore } from "./store.js";
-import type { NotesSnapshot, NotesStoreStatus, StickyNote } from "./types.js";
+import type {
+  NotesDocument,
+  NotesSnapshot,
+  NotesStoreStatus,
+  NotesTrashRecordingCleanup,
+  StickyNote,
+  TrashedNote,
+} from "./types.js";
 import {
   parseCreateNoteInput,
   parseEntityId,
   parseNoteEditRevision,
+  parseNotesTrashErase,
+  parseNotesTrashRecordingCleanup,
   parseUpdateNoteInput,
 } from "./validation.js";
 
@@ -148,14 +166,34 @@ function noteContentKey(note: StickyNote): string {
 
 /** Show one note per content key: the copy edited last, so a note the owner
  * just edited to match another note stays visible in its editor. */
-function distinctNotes(notes: readonly StickyNote[]): StickyNote[] {
+function distinctNotes(
+  notes: readonly StickyNote[],
+  noteRevisions: Record<string, number> = {},
+): StickyNote[] {
+  const revisionOf = (note: StickyNote) =>
+    Object.hasOwn(noteRevisions, note.id) ? noteRevisions[note.id] : 0;
   const shown = new Map<string, StickyNote>();
   for (const note of notes) {
     const key = noteContentKey(note);
     const current = shown.get(key);
-    if (!current || note.updatedAt > current.updatedAt) shown.set(key, note);
+    if (
+      !current ||
+      revisionOf(note) > revisionOf(current) ||
+      (revisionOf(note) === revisionOf(current) &&
+        note.updatedAt > current.updatedAt)
+    ) {
+      shown.set(key, note);
+    }
   }
   return notes.filter((note) => shown.get(noteContentKey(note)) === note);
+}
+
+function projectNotesSnapshot(document: NotesDocument): NotesSnapshot {
+  return {
+    revision: document.revision,
+    notes: distinctNotes(document.notes, document.noteRevisions),
+    trash: document.trash ?? [],
+  };
 }
 
 function resolveNoteIndex(
@@ -200,14 +238,12 @@ function resolveNoteIndex(
   return candidate.index;
 }
 
-/** Runs after the target resolves so every rejection names the note to reread. */
+/** Note edits call this after the target resolves so a conflict names the note. */
 function assertEditRevision(
   current: number,
-  expectedRevision: unknown,
-  required: boolean,
-  noteId: string,
+  expected: number | undefined,
+  noteId?: string,
 ): void {
-  const expected = parseNoteEditRevision(expectedRevision, required, noteId);
   if (expected !== undefined && current !== expected)
     throw new ElizaError(
       "The notes changed since this edit was prepared. Read the note again and reconcile the requested edit; nothing changed.",
@@ -223,6 +259,66 @@ function assertEditRevision(
     );
 }
 
+function eraseTrashEntries(
+  draft: NotesDocument,
+  selected: ReadonlySet<string>,
+  explicit: boolean,
+): { erased: number; recordingCleanup: NotesTrashRecordingCleanup[] } {
+  const trash = draft.trash ?? [];
+  const references = new Map<string, number>();
+  for (const note of [...draft.notes, ...trash.map((entry) => entry.note)]) {
+    for (const audioId of notesTrashRecordingReferences(note)) {
+      references.set(audioId, (references.get(audioId) ?? 0) + 1);
+    }
+  }
+  const pending = [...(draft.trashRecordingCleanup ?? [])];
+  const pendingBefore = pending.length;
+  const kept: TrashedNote[] = [];
+  for (const entry of trash) {
+    if (!selected.has(entry.note.id)) {
+      kept.push(entry);
+      continue;
+    }
+    const audioId = notesTrashRecordingId(entry.note);
+    if (
+      audioId === null ||
+      (audioId &&
+        (references.get(audioId) !== 1 ||
+          pending.length >= NOTES_TRASH_CLEANUP_LIMIT))
+    ) {
+      if (explicit)
+        throw new ElizaError(
+          "This recording needs review before erasing the note.",
+          {
+            code: "NOTES_TRASH_RECORDING_UNAVAILABLE",
+            severity: "ephemeral",
+          },
+        );
+      kept.push(entry);
+      continue;
+    }
+    if (audioId) {
+      pending.push({
+        operationId: randomUUID(),
+        noteId: entry.note.id,
+        audioId,
+        deletedAt: entry.deletedAt,
+      });
+    }
+  }
+  const erased = trash.length - kept.length;
+  if (erased) {
+    draft.trash = kept;
+    if (pending.length) draft.trashRecordingCleanup = pending;
+  }
+  return { erased, recordingCleanup: pending.slice(pendingBefore) };
+}
+
+type VerifyRecordingCleanup = (
+  receipt: NotesTrashRecordingCleanup,
+  signal?: AbortSignal,
+) => Promise<boolean>;
+
 export class NotesService extends Service {
   static override readonly serviceType = NOTES_SERVICE_TYPE;
 
@@ -234,6 +330,8 @@ export class NotesService extends Service {
   private readonly now: () => Date;
   private readonly createId: () => string;
   private readonly eventRuntime: IAgentRuntime | undefined;
+  private readonly threeDayTrash: boolean;
+  private readonly verifyRecordingCleanup?: VerifyRecordingCleanup;
 
   constructor(
     runtime?: IAgentRuntime,
@@ -243,10 +341,14 @@ export class NotesService extends Service {
       stateDir?: string;
       now?: () => Date;
       createId?: () => string;
+      threeDayTrash?: boolean;
+      verifyRecordingCleanup?: VerifyRecordingCleanup;
     } = {},
   ) {
     super(runtime);
     this.eventRuntime = runtime;
+    this.threeDayTrash = options.threeDayTrash === true;
+    this.verifyRecordingCleanup = options.verifyRecordingCleanup;
     this.store = options.store
       ? options.store
       : new NotesStore({
@@ -261,7 +363,10 @@ export class NotesService extends Service {
   }
 
   static override async start(runtime: IAgentRuntime): Promise<NotesService> {
-    const service = new NotesService(runtime);
+    const retention = runtime.getSetting(NOTES_TRASH_RETENTION_SETTING);
+    const service = new NotesService(runtime, {
+      threeDayTrash: retention === "3" || retention === 3,
+    });
     await service.initialize();
     logger.info(
       {
@@ -275,6 +380,7 @@ export class NotesService extends Service {
 
   async initialize(): Promise<void> {
     await this.store.initialize();
+    await this.sweepExpiredTrash();
   }
 
   override async stop(): Promise<void> {
@@ -287,8 +393,139 @@ export class NotesService extends Service {
   }
 
   snapshot(): NotesSnapshot {
-    const snapshot = this.store.snapshot();
-    return { ...snapshot, notes: distinctNotes(snapshot.notes) };
+    return this.store.snapshot(projectNotesSnapshot);
+  }
+
+  async readSnapshot(signal?: AbortSignal): Promise<NotesSnapshot> {
+    signal?.throwIfAborted();
+    const view = this.snapshot();
+    if (!this.threeDayTrash) return view;
+    const now = this.now().getTime();
+    if (!view.trash?.some((entry) => notesTrashExpired(entry, now))) {
+      return view;
+    }
+    const committed = await this.sweepExpiredTrash(signal);
+    if (committed) await this.emitStateUpdated(committed, "trash:expired");
+    return this.snapshot();
+  }
+
+  private requireTrashRetention(): void {
+    if (!this.threeDayTrash)
+      throw new ElizaError(
+        "Permanent Notes Trash erase is disabled for this host.",
+        {
+          code: "NOTES_TRASH_RETENTION_DISABLED",
+          severity: "ephemeral",
+        },
+      );
+  }
+
+  private async sweepExpiredTrash(
+    signal?: AbortSignal,
+  ): Promise<NotesSnapshot | undefined> {
+    signal?.throwIfAborted();
+    if (!this.threeDayTrash) return;
+    const { value, snapshot } = await this.store.transact((draft) => {
+      signal?.throwIfAborted();
+      const now = this.now().getTime();
+      const due = new Set(
+        (draft.trash ?? [])
+          .filter((entry) => notesTrashExpired(entry, now))
+          .map((entry) => entry.note.id),
+      );
+      return due.size ? eraseTrashEntries(draft, due, false).erased : 0;
+    }, projectNotesSnapshot);
+    return value ? snapshot : undefined;
+  }
+
+  /** Accept only the collection revision and deletion selected by the owner. */
+  async eraseTrash(
+    input: unknown,
+    signal?: AbortSignal,
+  ): Promise<{
+    value: { erased: number; recordingCleanup: NotesTrashRecordingCleanup[] };
+    snapshot: NotesSnapshot;
+  }> {
+    this.requireTrashRetention();
+    assertNotesServiceMutation(this.runtime, "delete");
+    const review = parseNotesTrashErase(input);
+    const transaction = await this.store.transact((draft) => {
+      signal?.throwIfAborted();
+      assertEditRevision(draft.revision, review.expectedRevision);
+      const trash = draft.trash ?? [];
+      if (
+        review.scope === "entry" &&
+        !trash.some(
+          (entry) =>
+            entry.note.id === review.id && entry.deletedAt === review.deletedAt,
+        )
+      )
+        throw notFound(review.id);
+      const selected = new Set(
+        review.scope === "all"
+          ? trash.map((entry) => entry.note.id)
+          : [review.id],
+      );
+      return eraseTrashEntries(draft, selected, true);
+    }, projectNotesSnapshot);
+    if (transaction.value.erased)
+      await this.emitStateUpdated(transaction.snapshot, "trash:erased");
+    return transaction;
+  }
+
+  async readTrashRecordingCleanup(
+    signal?: AbortSignal,
+  ): Promise<NotesTrashRecordingCleanup[]> {
+    this.requireTrashRetention();
+    const { value } = await this.store.transact((draft) => {
+      signal?.throwIfAborted();
+      return draft.trashRecordingCleanup ?? [];
+    });
+    return value;
+  }
+
+  /** A cleanup acknowledgement requires independent proof from the trusted host. */
+  async acknowledgeTrashRecordingCleanup(
+    input: unknown,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    this.requireTrashRetention();
+    const receipt = parseNotesTrashRecordingCleanup(input);
+    const matches = (entry: NotesTrashRecordingCleanup) =>
+      entry.operationId === receipt.operationId &&
+      entry.noteId === receipt.noteId &&
+      entry.audioId === receipt.audioId &&
+      entry.deletedAt === receipt.deletedAt;
+    const pending = await this.readTrashRecordingCleanup(signal);
+    if (!pending.some(matches)) return false;
+    // Only a literal true proves the erase; a host service is typed loosely at runtime.
+    if ((await this.recordingCleanupVerifier()?.(receipt, signal)) !== true)
+      throw new ElizaError("The device has not confirmed recording erase.", {
+        code: "NOTES_TRASH_RECORDING_UNAVAILABLE",
+        severity: "ephemeral",
+      });
+    const { value } = await this.store.transact((draft) => {
+      signal?.throwIfAborted();
+      const pending = draft.trashRecordingCleanup ?? [];
+      const match = pending.findIndex(matches);
+      if (match < 0) return false;
+      pending.splice(match, 1);
+      if (!pending.length) delete draft.trashRecordingCleanup;
+      return true;
+    });
+    return value;
+  }
+
+  /** The constructor verifier, else the host's registered verifier service, else none. */
+  private recordingCleanupVerifier(): VerifyRecordingCleanup | undefined {
+    if (this.verifyRecordingCleanup) return this.verifyRecordingCleanup;
+    const runtime = this.eventRuntime;
+    if (typeof runtime?.getService !== "function") return undefined;
+    const host = runtime.getService(
+      NOTES_RECORDING_CLEANUP_VERIFIER_SERVICE,
+    ) as Partial<NotesRecordingCleanupVerifier> | null;
+    const verify = host?.verifyRecordingCleanup;
+    return typeof verify === "function" ? verify.bind(host) : undefined;
   }
 
   listNotes(): StickyNote[] {
@@ -415,12 +652,21 @@ export class NotesService extends Service {
       // logical note (replay). The Notes editor sets forceNew on each new
       // draft so the first keystroke that matches another note does not bind
       // that draft to the other note's id.
-      const existing =
-        input.forceNew || input.format
+      // A client creation id is the creation's identity: its repeat returns the
+      // note it made (still live or in Trash); a new id never binds by content.
+      const createdId =
+        input.creationId === undefined
           ? undefined
-          : draft.notes.find(
-              (note) => !note.format && noteContentKey(note) === requestedKey,
-            );
+          : draft.noteCreations?.[input.creationId];
+      const existing =
+        createdId !== undefined
+          ? (draft.notes.find((note) => note.id === createdId) ??
+            draft.trash?.find((entry) => entry.note.id === createdId)?.note)
+          : input.forceNew || input.format || input.creationId !== undefined
+            ? undefined
+            : distinctNotes(draft.notes, draft.noteRevisions).find(
+                (note) => !note.format && noteContentKey(note) === requestedKey,
+              );
       if (existing) return { note: existing, replayed: true };
       if (draft.notes.some((note) => note.id === id)) {
         throw new ElizaError(`Notes generated duplicate note id "${id}".`, {
@@ -439,17 +685,23 @@ export class NotesService extends Service {
         updatedAt: now,
       };
       draft.notes.unshift(note);
+      draft.noteRevisions = {
+        ...draft.noteRevisions,
+        [id]: draft.revision + 1,
+      };
+      if (input.creationId !== undefined)
+        draft.noteCreations = {
+          ...draft.noteCreations,
+          [input.creationId]: id,
+        };
       return { note, replayed: false };
-    });
+    }, projectNotesSnapshot);
     if (!transaction.value.replayed) {
       await this.emitStateUpdated(transaction.snapshot, "note:created");
     }
     return {
       value: transaction.value.note,
-      snapshot: {
-        ...transaction.snapshot,
-        notes: distinctNotes(transaction.snapshot.notes),
-      },
+      snapshot: transaction.snapshot,
       replayed: transaction.value.replayed,
     };
   }
@@ -481,21 +733,24 @@ export class NotesService extends Service {
       if (index < 0 || !existing) throw notFound(id);
       assertEditRevision(
         draft.revision,
-        expectedRevision,
-        !patch.textEdit || patch.textEdit.action === "append",
+        parseNoteEditRevision(
+          expectedRevision,
+          !patch.textEdit || patch.textEdit.action === "append",
+          existing.id,
+        ),
         existing.id,
       );
       const updated = applyNotePatch(existing, patch, updatedAt);
       draft.notes[index] = updated;
+      draft.noteRevisions = {
+        ...draft.noteRevisions,
+        [id]: draft.revision + 1,
+      };
       return updated;
-    });
+    }, projectNotesSnapshot);
     await this.emitStateUpdated(transaction.snapshot, "note:updated");
     return {
       ...transaction,
-      snapshot: {
-        ...transaction.snapshot,
-        notes: distinctNotes(transaction.snapshot.notes),
-      },
       consolidatedIds,
     };
   }
@@ -536,8 +791,11 @@ export class NotesService extends Service {
       }
       assertEditRevision(
         draft.revision,
-        expectedRevision,
-        !patch.textEdit || patch.textEdit.action === "append",
+        parseNoteEditRevision(
+          expectedRevision,
+          !patch.textEdit || patch.textEdit.action === "append",
+          existing.id,
+        ),
         existing.id,
       );
       const updated = applyNotePatch(existing, patch, updatedAt);
@@ -563,15 +821,15 @@ export class NotesService extends Service {
         }
       }
       draft.notes = next;
+      draft.noteRevisions = {
+        ...draft.noteRevisions,
+        [updated.id]: draft.revision + 1,
+      };
       return updated;
-    });
+    }, projectNotesSnapshot);
     await this.emitStateUpdated(transaction.snapshot, "note:updated");
     return {
       ...transaction,
-      snapshot: {
-        ...transaction.snapshot,
-        notes: distinctNotes(transaction.snapshot.notes),
-      },
       consolidatedCount: consolidatedIds.length,
       consolidatedIds,
     };
@@ -605,14 +863,10 @@ export class NotesService extends Service {
       ];
       draft.notes = draft.notes.filter((note) => !removedIds.includes(note.id));
       return existing;
-    });
+    }, projectNotesSnapshot);
     await this.emitStateUpdated(transaction.snapshot, "note:deleted");
     return {
       ...transaction,
-      snapshot: {
-        ...transaction.snapshot,
-        notes: distinctNotes(transaction.snapshot.notes),
-      },
       removedIds,
     };
   }
@@ -622,7 +876,7 @@ export class NotesService extends Service {
     idValue: unknown,
     expectedRevision: unknown,
   ): Promise<{ value: StickyNote; snapshot: NotesSnapshot }> {
-    assertNotesServiceMutation(this.runtime, "update");
+    assertNotesServiceMutation(this.runtime, "restore");
     const id = parseEntityId(idValue);
     const transaction = await this.store.transact((draft) => {
       const trash = draft.trash ?? [];
@@ -630,7 +884,16 @@ export class NotesService extends Service {
       const entry = trash[index];
       if (!entry || draft.notes.some((note) => note.id === id))
         throw notFound(id);
-      assertEditRevision(draft.revision, expectedRevision, true, id);
+      assertEditRevision(
+        draft.revision,
+        parseNoteEditRevision(expectedRevision, true, id),
+        id,
+      );
+      if (this.threeDayTrash && notesTrashExpired(entry, this.now().getTime()))
+        throw new ElizaError("This note is past the Trash retention period.", {
+          code: "NOTES_TRASH_EXPIRED",
+          severity: "ephemeral",
+        });
       draft.notes.unshift(structuredClone(entry.note));
       trash.splice(index, 1);
       return entry.note;
@@ -666,9 +929,10 @@ export class NotesService extends Service {
       }
       // Bind a planner-selected title to a complete phrase in the owner's
       // current wording; substring collisions must not authorize deletion.
+      // A caller that passes the wording, even blank, requires the title in
+      // it; only a caller with no owner wording at all leaves it out.
       if (
         typeof options?.requireTitleInText === "string" &&
-        options.requireTitleInText.trim().length > 0 &&
         !titleAppearsAsNamedPhrase(options.requireTitleInText, existing.title)
       ) {
         throw lookupError("NOTES_DELETE_NAME_MISMATCH", selector, value, [
@@ -694,14 +958,10 @@ export class NotesService extends Service {
       ];
       draft.notes = kept;
       return existing;
-    });
+    }, projectNotesSnapshot);
     await this.emitStateUpdated(transaction.snapshot, "note:deleted");
     return {
       ...transaction,
-      snapshot: {
-        ...transaction.snapshot,
-        notes: distinctNotes(transaction.snapshot.notes),
-      },
       removedCount: removedIds.length,
       removedIds,
     };
@@ -747,7 +1007,7 @@ export class NotesService extends Service {
       ];
       draft.notes = [];
       return count;
-    });
+    }, projectNotesSnapshot);
     await this.emitStateUpdated(transaction.snapshot, "notes:cleared");
     return transaction;
   }

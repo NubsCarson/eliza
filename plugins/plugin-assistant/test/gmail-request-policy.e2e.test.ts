@@ -4,8 +4,11 @@ import {
   type ContextObject,
   conversationClientUserMemoryId,
   type Memory,
+  type MessageHandlerResult,
+  runResponseHandlerEvaluators,
   runWithStreamingContext,
   setTurnActionConstraint,
+  type UUID,
 } from "@elizaos/core";
 import { expect, test, vi } from "vitest";
 import { createRealTestRuntime } from "../../../packages/app/test/helpers/real-runtime.ts";
@@ -13,15 +16,28 @@ import {
   requireSendConsent,
   sendConsentDigest,
 } from "../src/features/messaging/triage/send-consent.ts";
+import { routeMessageHandlerOutput } from "../src/runtime/message-handler.ts";
 import {
   bindDeviceRequestedActionPolicy,
   DeviceActionService,
   setDeviceReadReplyContext,
   setDeviceReadReplyConversation,
 } from "../src/services/device-actions/service.ts";
-import { withOwnerDeviceActionTurn } from "./device-owner-turn.ts";
+import { BUILTIN_RESPONSE_HANDLER_EVALUATORS } from "../src/services/message/stage1-evaluators.ts";
+import { withOwnerDeviceActionTurn as ownerTurn } from "./device-owner-turn.ts";
 
-async function setup() {
+/** Production subjects are auth identities (`gateway:<principal>`), distinct
+ * from the mapped owner entity that the conversation messages carry. */
+function withOwnerDeviceActionTurn<T>(
+  ...[runtime, credential, fn, options]: Parameters<typeof ownerTurn<T>>
+): Promise<T> {
+  return ownerTurn(runtime, credential, fn, {
+    ownerEntityId: credential.subjectUserId.replace(/^gateway:/, "") as UUID,
+    ...options,
+  });
+}
+
+async function setup(localCompose = false) {
   const fixture = await createRealTestRuntime({
     characterName: "GmailEffectAuthority",
     withLLM: false,
@@ -30,10 +46,13 @@ async function setup() {
     owner = randomUUID(),
     device = new DeviceActionService(runtime);
   const credential = {
-    subjectUserId: owner,
+    subjectUserId: `gateway:${owner}`,
     installationId: randomUUID(),
     deviceKey: "a".repeat(64),
-    capabilities: ["gmail.request-policy.v1"],
+    capabilities: [
+      "gmail.request-policy.v1",
+      ...(localCompose ? ["gmail.local-compose.v1"] : []),
+    ],
   };
   await device.register(credential, "Effect authority fixture");
   const turn = async <T>(
@@ -61,6 +80,8 @@ async function setup() {
           createdAt: Math.max(options.createdAt ?? 0, Date.now()),
           content: {
             text,
+            source: "client_chat",
+            channelType: "DM",
             chatIdempotency: {
               version: 1,
               scope,
@@ -87,6 +108,273 @@ async function setup() {
   };
   return { ...fixture, runtime, owner, device, credential, turn };
 }
+
+test("an explicit owner email draft survives a terminal Stage 1 misclassification", async () => {
+  const f = await setup(true);
+  const drafts = [
+    "Draft an email to myself with subject Alpha draft lifecycle review and body I have the tripod plate for tomorrow. Do not send it.",
+    "Could you prepare an email draft to the crew saying hello?",
+  ];
+  const otherRequests = [
+    "Show me the latest email draft.",
+    "Don't draft an email to me.",
+    'Explain the sentence "Draft an email to me."',
+    "Draft an email to me if the meeting moves.",
+    "If the meeting moves, draft an email to me.",
+    "Draft an email to me and send it.",
+    "Draft an email reply to the latest message.",
+  ];
+  try {
+    for (const text of [...drafts, ...otherRequests]) {
+      await f.turn(text, async (message) => {
+        const stageOne: MessageHandlerResult = {
+          processMessage: "RESPOND",
+          thought: "",
+          plan: {
+            contexts: ["simple"],
+            intents: [],
+            replyEffectStatus: "non_applied",
+            reply: "Let me set that up.",
+          },
+        };
+        await runResponseHandlerEvaluators({
+          runtime: f.runtime,
+          message,
+          state: { text: "", values: {}, data: {} },
+          messageHandler: stageOne,
+          availableContexts: f.runtime.contexts.list(),
+          userRoles: ["OWNER"],
+          evaluators: BUILTIN_RESPONSE_HANDLER_EVALUATORS.filter(
+            ({ name }) => name === "core.direct_registered_capability_request",
+          ),
+        });
+        if (!drafts.includes(text)) {
+          expect(stageOne.plan.candidateActions).toBeUndefined();
+          expect(stageOne.plan.reply).toBe("Let me set that up.");
+          return;
+        }
+        expect(routeMessageHandlerOutput(stageOne).type).toBe(
+          "planning_needed",
+        );
+        expect(stageOne.plan.candidateActions).toEqual([
+          "MESSAGE_DRAFT_FOLLOWUP",
+        ]);
+        expect(stageOne.plan.reply).toBeUndefined();
+        if (text !== drafts[0]) return;
+
+        const action = f.runtime.actions.find(
+          ({ name }) => name === stageOne.plan.candidateActions?.[0],
+        );
+        const stored = vi
+          .spyOn(f.runtime, "getMemoryById")
+          .mockResolvedValue(message);
+        try {
+          const result = await action?.handler(f.runtime, message, undefined, {
+            parameters: {
+              source: "gmail",
+              to: ["self"],
+              subject: "Alpha draft lifecycle review",
+              body: "I have the tripod plate for tomorrow.",
+            },
+          });
+          expect(result).toMatchObject({
+            success: true,
+            values: {
+              mode: "local-compose",
+              emailDraft: {
+                requestMessageId: message.id,
+                to: ["self"],
+                subject: "Alpha draft lifecycle review",
+                body: "I have the tripod plate for tomorrow.",
+              },
+            },
+          });
+          expect(
+            await f.runtime.getCache(
+              `message-consent:${message.entityId}:${message.roomId}`,
+            ),
+          ).toBeFalsy();
+        } finally {
+          stored.mockRestore();
+        }
+      });
+    }
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("the owner phone can request a local Gmail draft without a send broker or an armed confirmation", async () => {
+  const f = await setup(true);
+  try {
+    await f.turn("Draft a new email for tomorrow's shoot", async (message) => {
+      const stored = vi
+        .spyOn(f.runtime, "getMemoryById")
+        .mockResolvedValue(message);
+      try {
+        const { sendDraftAction } = await import(
+          "../src/features/messaging/triage/actions/sendDraft.ts"
+        );
+        const result = await sendDraftAction.handler(
+          f.runtime,
+          message,
+          undefined,
+          {
+            parameters: {
+              source: "gmail",
+              to: ["crew@example.invalid"],
+              subject: "Tomorrow's shoot",
+              body: "Please bring the tripod.",
+            },
+          },
+        );
+        expect(result).toMatchObject({
+          success: true,
+          turnComplete: true,
+          values: {
+            mode: "local-compose",
+            targetId: "inbox",
+            emailDraft: {
+              requestMessageId: message.id,
+              to: ["crew@example.invalid"],
+              subject: "Tomorrow's shoot",
+              body: "Please bring the tripod.",
+            },
+          },
+        });
+        const { messageAction } = await import(
+          "../src/features/advanced-capabilities/actions/message.ts"
+        );
+        const direct = {
+          parameters: {
+            action: "send",
+            platform: "email",
+            recipient: "crew@example.invalid",
+            subject: "Tomorrow's shoot",
+            message: "Please bring the tripod.",
+          },
+        };
+        expect(
+          await messageAction.validate(f.runtime, message, undefined, direct),
+        ).toBe(true);
+        const routed = await messageAction.handler(
+          f.runtime,
+          message,
+          undefined,
+          direct,
+        );
+        expect(routed).toMatchObject({
+          success: true,
+          values: {
+            mode: "local-compose",
+            emailDraft: {
+              requestMessageId: message.id,
+              to: ["crew@example.invalid"],
+              subject: "Tomorrow's shoot",
+              body: "Please bring the tripod.",
+            },
+          },
+          data: { actionName: "MESSAGE" },
+        });
+        f.runtime.registerMessageConnector({
+          source: "gmail",
+          label: "Gmail",
+          contexts: ["email"],
+          capabilities: ["send_message"],
+          supportedTargetKinds: ["user"],
+          resolveTargets: async () => [
+            {
+              target: { source: "gmail", entityId: f.owner },
+              label: "crew@example.invalid",
+              kind: "user",
+            },
+          ],
+          sendHandler: async () => {
+            throw new Error("The phone editor owns dispatch");
+          },
+        });
+        const inferred = await messageAction.handler(
+          f.runtime,
+          message,
+          undefined,
+          {
+            parameters: {
+              action: "send",
+              target: "crew@example.invalid",
+              targetKind: "user",
+              message: "Please bring the tripod.",
+              subject: "Tomorrow's shoot",
+            },
+          },
+        );
+        expect(inferred).toMatchObject({
+          success: true,
+          values: {
+            mode: "local-compose",
+            emailDraft: {
+              requestMessageId: message.id,
+              to: ["crew@example.invalid"],
+            },
+          },
+        });
+        const scoped = await messageAction.handler(
+          f.runtime,
+          message,
+          undefined,
+          { parameters: { ...direct.parameters, accountId: "other-account" } },
+        );
+        expect(scoped).toMatchObject({ success: false });
+        expect(scoped).not.toHaveProperty("values.emailDraft");
+        const scheduled = await messageAction.handler(
+          f.runtime,
+          message,
+          undefined,
+          {
+            parameters: { ...direct.parameters, sendAtMs: Date.now() + 60_000 },
+          },
+        );
+        expect(scheduled).toMatchObject({ success: false });
+        expect(scheduled).not.toHaveProperty("values.emailDraft");
+        expect(
+          await f.runtime.getCache(
+            `message-consent:${message.entityId}:${message.roomId}`,
+          ),
+        ).toBeFalsy();
+        await expect(
+          sendDraftAction.handler(
+            f.runtime,
+            { ...message, entityId: randomUUID() },
+            undefined,
+            {
+              parameters: {
+                source: "gmail",
+                to: ["crew@example.invalid"],
+                subject: "Tomorrow's shoot",
+                body: "Please bring the tripod.",
+              },
+            },
+          ),
+        ).rejects.toThrow("Reopen this email request");
+      } finally {
+        stored.mockRestore();
+      }
+    });
+    const gate = Promise.withResolvers<void>();
+    const delayed = await f.turn("Prepare a second email", async (message) => ({
+      result: gate.promise.then(async () => {
+        const { currentGmailComposeOrigin } = await import(
+          "../src/services/device-actions/service.ts"
+        );
+        return currentGmailComposeOrigin(f.runtime, message);
+      }),
+    }));
+    gate.resolve();
+    await expect(delayed.result).rejects.toThrow("Reopen this email request");
+  } finally {
+    await f.cleanup();
+  }
+});
+
 const digest = sendConsentDigest({
   source: "gmail",
   to: "qa@example.invalid",
@@ -383,7 +671,7 @@ test("the final Gmail reauthorization cannot send an edited or deleted draft", a
   const runtime = fixture.runtime,
     owner = randomUUID();
   const credential = {
-    subjectUserId: owner,
+    subjectUserId: `gateway:${owner}`,
     installationId: randomUUID(),
     deviceKey: "d".repeat(64),
     capabilities: ["gmail.request-policy.v1"],
@@ -545,7 +833,7 @@ test("copied metadata, stale or replaced context and other connectors retain rev
     owner = randomUUID(),
     service = new DeviceActionService(runtime),
     credential = {
-      subjectUserId: owner,
+      subjectUserId: `gateway:${owner}`,
       installationId: randomUUID(),
       deviceKey: "f".repeat(64),
       capabilities: ["gmail.request-policy.v1"],
@@ -668,7 +956,7 @@ test("the HTTP payload command requires an authenticated foreground scope and ne
     owner = randomUUID(),
     service = new DeviceActionService(runtime),
     credential = {
-      subjectUserId: owner,
+      subjectUserId: `gateway:${owner}`,
       installationId: randomUUID(),
       deviceKey: "b".repeat(64),
       capabilities: ["gmail.request-policy.v1"],
@@ -755,7 +1043,7 @@ test("retired asynchronous scopes and revoked devices cannot authorize a later s
     owner = randomUUID(),
     service = new DeviceActionService(runtime),
     credential = {
-      subjectUserId: owner,
+      subjectUserId: `gateway:${owner}`,
       installationId: randomUUID(),
       deviceKey: "c".repeat(64),
       capabilities: ["gmail.request-policy.v1"],

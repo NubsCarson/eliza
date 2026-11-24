@@ -9,8 +9,8 @@ import {
   type Memory,
   readTaskExtractionUserSources,
   type State,
-  unwrapUserMessageText,
 } from "@elizaos/core";
+import { messageText } from "../internal/detail.js";
 import { basicEmailValid } from "../internal/email.js";
 import { CalendarServiceError } from "../internal/errors.js";
 
@@ -21,7 +21,7 @@ export function calendarCreateUserSources(
 ): readonly CalendarUserSource[] {
   return [
     ...(readTaskExtractionUserSources(state, message) ?? []),
-    { id: `current:${message.id}`, text: unwrapUserMessageText(message) },
+    { id: `current:${message.id}`, text: messageText(message) },
   ];
 }
 const evidenceSchema = {
@@ -37,7 +37,7 @@ const stateSchema = {
   type: "string",
   enum: ["none", "requested", "unresolved"],
 } satisfies JSONSchema;
-export const calendarCreateAuthorityProperties = {
+const authorityProperties = {
   guestIntent: {
     type: "object",
     properties: {
@@ -86,6 +86,49 @@ export const calendarCreateAuthorityProperties = {
     additionalProperties: false,
   },
 } satisfies Record<string, JSONSchema>;
+
+/** Bind absent optional effects to the same complete source the validator requires. */
+export function calendarCreateAuthorityProperties(current: CalendarUserSource) {
+  const absentEvidence: JSONSchema = {
+    type: "array",
+    minItems: 1,
+    maxItems: 1,
+    items: {
+      type: "object",
+      properties: {
+        sourceId: { type: "string", enum: [current.id] },
+        quote: { type: "string", enum: [current.text] },
+      },
+      required: ["sourceId", "quote"],
+      additionalProperties: false,
+    },
+  };
+  const intent = (
+    schema: (typeof authorityProperties)[keyof typeof authorityProperties],
+  ): JSONSchema => ({
+    anyOf: [
+      {
+        ...schema,
+        properties: {
+          ...schema.properties,
+          state: { type: "string", enum: ["none"] },
+          evidence: absentEvidence,
+        },
+      },
+      {
+        ...schema,
+        properties: {
+          ...schema.properties,
+          state: { type: "string", enum: ["requested", "unresolved"] },
+        },
+      },
+    ],
+  });
+  return {
+    guestIntent: intent(authorityProperties.guestIntent),
+    noteIntent: intent(authorityProperties.noteIntent),
+  };
+}
 const object = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value);
 function clarify(

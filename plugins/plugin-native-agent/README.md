@@ -23,7 +23,14 @@ update journaling, qualified-clock projection and cancellable job ownership.
 Hosts supply the inventory format, durability/clock adapters and release policy;
 these APIs neither authorize an installation nor expose renderer capabilities.
 `ResidentCredentialStore` shares provider admission, conditional removal and
-credential ownership over the host's protected slots. It composes the generic
+credential ownership over the host's protected slots. `NativeProviderSlot` keeps saved Text and Voice
+keys in that same encrypted slot while the selected route changes. Missing edit fields preserve
+keys; only per-key removal deletes them. Status exposes presence, mode and an opaque credential-
+authority revision. A mode selection requires the current revision and native intent. Cloud
+account rotation preserves local key ownership and retires old requests; it does not choose a
+mode. Unbinding keeps keys but disables routing until explicit selection. Hosts must restrict
+management to their foreground, unlocked owner surface and reveal only through a protected native
+surface, never a credential-bearing bridge response. Cloud service credentials remain separate. It composes the generic
 mutation conductor in `plugin-native-secure-store`. `CredentialShutdownLease`
 retains the service start fence after exact stop acknowledgement until its owner
 releases it after commit or proven pre-commit cancellation. Failed stop or uncertain
@@ -87,6 +94,76 @@ using the same bounded, non-redirecting, non-retrying loopback transport. Pendin
 operations address only the separate enrollment journal; the host retains token,
 encrypted-store identity and revocation policy.
 
+## Embedded cloud agent
+
+`EmbeddedAgentService` runs the embedded agent with Eliza Cloud inference only, and
+`EmbeddedAgentPlugin` (`EmbeddedAgent` in `src/embedded.ts`) is the page's bridge to
+it. Both are Java. Text and embeddings are routed to Eliza Cloud, and the agent is
+launched with `ELIZA_DEPLOYMENT_RUNTIME=cloud` and `ELIZA_DISABLE_LOCAL_EMBEDDINGS=1`,
+so it registers no local model handler and fetches no model. A consumer may not
+override these settings. A consumer supplies three data files, each at most 256 KB,
+packaged as assets by the consumer host's `embeddedAgent` profile entry:
+
+- `host`: `schema` 1, the `service` class, `notification` words (`channel`,
+  `title`, `text`), `cloud` (`baseUrl`, an https origin, and optional
+  `smallModel` and `largeModel`), the `routes` the page may call (`method`, a
+  `path` whose `{name}` segments match one id, and `stream` for server-sent
+  events), extra agent `environment`, and `persistMemory` (default false: the
+  agent's database is in memory).
+- `character`: the agent's character, with `name` and `system`.
+- `policy`: `schema` 1, `actions.allowed` and `actions.refused` (name to reason),
+  and `plugins.denied`.
+
+A host binds the signed-in Cloud credential by overriding `cloudCredential()` in a
+subclass named as `service`, and registers `EmbeddedAgentPlugin` with its Capacitor
+bridge; the generator writes no plugin registration.
+
+The service runs the agent alone; the bridge is its only client. The bridge
+refuses a route that is not listed, or a body that is not an object, before any
+I/O. It talks to the agent over its loopback socket, so the page needs no
+cleartext access and never holds a token.
+
+`requestStream` sends each event's data as `streamData` and ends with `streamEnd`.
+`abort` closes the request, which ends the agent's turn and sets `aborted`. A
+stream cut any other way, such as by an agent crash, ends with an `error`.
+
+`status` events follow each lifecycle change. A failed status names its
+`failure`: `payload`, `storage`, `config`, `credential`, `agent`, `crashed` or
+`runtime`. An `unavailable` status (no runtime payload in the build, or data the
+bridge cannot read) names `payload` or `config`. An agent that exits before it is
+ready, or cannot be spawned, fails with `agent`; a running agent that exits is
+restarted twice, 3 and 6 seconds apart, then fails with `crashed`
+(`quint/EmbeddedAgentLifecycle.qnt`). Private files that cannot be prepared fail
+with `runtime`.
+
+A start fails only on what it can check, the payload and the credential among
+them; it does not ask Eliza Cloud whether it accepts the key. A turn's stream
+answers HTTP 200 once the agent has validated the request. A refused key or an
+unfunded account then ends the turn with a `done` event whose `failureKind` is
+`provider_issue` or `insufficient_credits`, and any other failure with an `error`
+event (`type`, `message`, optional `code`).
+
+Each start uses `RuntimeBundleStore.prepareInstalledApkFromAsset` to prepare the
+installed APK's payload. It first removes obsolete releases, their seals and
+abandoned staging trees from the private release root. The Android update stops
+the process using the old release, so the new version can reclaim that space
+before it checks whether the new payload fits.
+
+The service returns `START_STICKY` so that Android may restart it after its
+process is killed; that has not been observed on a device, and a restart Android
+refuses to bring to the foreground stops the service.
+
+`native-host/embedded-agent.mjs` exports `embeddedAgentDevelopment`, a Vite plugin
+that starts the agent from the Eliza checkout at `source` with the same data files,
+that checkout's `private-runtime-launch.mjs` and the same lifecycle, and serves the
+bridge's web fallback under `/__eliza-embedded-agent`. The agent's home is the
+given `stateDirectory`, and it is stopped when the dev server closes or the
+process exits. It answers only a
+loopback, IP-literal or Vite-allowed host, and takes a command only as JSON from
+the dev server's own origin, so another site in the browser cannot reach the
+agent. Both readers of the data
+files refuse the cases in `test/embedded/embedded-agent-data.json`.
+
 `LocalRuntimeHttp` supplies bounded JSON HTTP exchange with an absolute socket
 deadline and injected monotonic clock. It only connects to loopback; the host
 must authorize its route and provide its private token and response-size limit.
@@ -99,7 +176,8 @@ The transport's own headers (`Host`, `Authorization`, `Content-Type`,
 rejected header fails before any connection. The instrumented contract
 also covers this client with real fixed-length, chunked, close-delimited,
 oversized, truncated and delayed responses, and with accepted and rejected
-request headers.
+request headers. `stream` reads a server-sent event response over a socket the caller
+owns, so closing that socket aborts the request.
 
 `AndroidRuntimeDirectories` supplies the Android durability adapter for runtime
 bundle publication and secures an app-owned parent directory to mode 0700.
@@ -112,7 +190,10 @@ inventory from an explicit agent asset directory and native library directory.
 Archive blobs preserve gzip bytes through aapt and install beside the immutable
 bundle for PGlite. Hosts supply exact directory exclusions and an optional
 inventory `format` (default `eliza-runtime-v1`), and package the returned
-`assets/agent-runtime.inventory` plus assets. Hosts using ota-trust declare the same
+`assets/agent-runtime.inventory` plus assets. The agent bundle is always
+required; the gateway entrypoints are required unless the host passes
+`gateway: false`, as a host of `EmbeddedAgentService` does, since it runs the
+agent alone. Hosts using ota-trust declare the same
 format and exclusions in their host policy. This does not sign or authorize a release.
 The native host suite consumes a Node-produced inventory with the actual Java
 extractor and checks restart reuse, archive bytes and tamper rejection.
@@ -303,14 +384,25 @@ identity. It selects no provider, routes or credentials and never retries reques
 Its portable contract covers replacement during a request and paired startup
 failure; Android service, real runtime and device qualification remain host tests.
 
-`EmbeddedRuntimeGroup` orders agent readiness, private token/binding publication,
-credential-broker attachment and gateway readiness inside one existing session
-scope. Hosts supply commands, readiness probes, a private publisher and broker
-custody. The publisher receives the standard agent-token, gateway-token and
-credential-binding.json names; hosts retain storage layout and binding schema.
-Endpoints alone do not prove readiness: requests still need session fencing.
-Portable tests use real authenticated loopback child processes and verify broker
-cleanup and cancellation between startup stages.
+`EmbeddedRuntimeGroup` publishes the private token/binding files, starts the agent,
+attaches the credential broker and starts the gateway inside one existing session
+scope, then awaits agent readiness and gateway readiness in that order; the session
+reports RUNNING only after both. The two children boot together, so the gateway's
+boot no longer follows the agent's. Hosts supply commands, readiness probes, a
+private publisher and broker custody. The publisher receives the standard
+agent-token, gateway-token and credential-binding.json names before either child
+exists; hosts retain storage layout and binding schema. A gateway must therefore
+start without a live agent (`startLocalGateway` reads only the published files; its
+proxied routes answer "unavailable" until the agent does). The gateway's startup
+must not mutate the agent's state while the agent boots: a host that must change
+agent state at launch (for example wiping a revoked account's data) does that
+before calling `launch`, never in the gateway's startup. A child that exits while
+another is being awaited fails the launch at once. Every launch secret is
+redacted from both children's output. Endpoints alone do not prove readiness:
+requests still need session fencing. `NativeRuntimeSession.Scope.start` and
+`awaitReady` are the spawn and readiness halves of `startReady`. Portable tests use
+real authenticated loopback child processes and verify overlap, ordering, broker
+cleanup, redaction and cancellation between startup stages.
 
 `RuntimeAssets` supplies bounded, closing asset reads and presence-only checks.
 `RuntimeBundleStore.prepareFromAsset` bounds inventory reads before invoking the
@@ -473,7 +565,19 @@ duplicate query keys and oversized paths before any route is consulted.
 `CloudConnectionPolicy` is the reviewed Eliza Cloud API route set with the
 product's deployment hosts injected: a flag-off build reaches only the
 production API origin, and opens only the production web/services hosts and the
-declared external providers. `ConnectionTransport` bounds URLs, JSON, bodies,
+declared external providers. Its managed-service set includes device billing with
+the device's own sign-in key: `GET /api/v1/subscriptions/plans` (no query, no
+body) and body-only `POST /api/v1/subscriptions/checkout` and
+`/api/v1/subscriptions/checkout/confirm`. Cloud authorizes both POSTs for an
+owner/admin's acknowledged mobile credential only when the checkout body asks
+for `presentation: "mobile"`; any other presentation is refused with that key,
+and the package's node test fails if those routes go back to session-only
+authorization. A checkout answers a hosted payment
+page on `CloudConnectionPolicy.SUBSCRIPTION_CHECKOUT_HOST`; a host that offers
+checkout must declare that host among its external providers or the page cannot
+be opened. No sign-in route is admitted here: key renewal
+(`/api/v1/app-auth/mobile/renew`) mints an authorization code and stays on the
+native sign-in client. `ConnectionTransport` bounds URLs, JSON, bodies,
 header values and Retry-After; `DelegationCallback` admits a product's Cloud
 delegation return link; `SecureSlotPolicy` keeps native-owned slot namespaces
 out of renderer storage and limits compare-and-exchange to declared draft
@@ -504,6 +608,16 @@ speech keys with compare-and-exchange readback, clears the slot with readback,
 and composes the launch environment in one order: provider admission (or an
 unbound launch), then the native runtime profile's embedding route, so a native
 profile bound to Eliza Cloud keeps on-device BGE embeddings.
+`NativeProviderSlot.clearProviderSlotIfBound` is the intent-free conditional
+clear for an automatic unbound (re)start only: when the slot is empty or already
+retired it writes nothing and reserves no credential intent, so a sign-in
+waiting to bind and its acknowledgement retries are not superseded; when a
+binding is present it reserves and clears exactly as `clearProviderSlot` does.
+Owner-initiated clears (sign-out, provider change) must keep the unconditional
+reserve followed by `clearProviderSlot`, or an in-flight bind would complete
+after the owner signed out. It is a primitive: nothing in this package calls it,
+and the product's unbound-start path must be switched to it for the behaviour to
+change.
 `runtime/ResidentAttachment` decides whether a surface may attach to the running
 resident, including the no-provider generation. Products supply hosts, slot
 namespaces, the plugin name and the packaged route table; `test:native-host`

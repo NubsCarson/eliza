@@ -279,6 +279,48 @@ describe("createCameraSession controls and captures", () => {
     expect(h.session.controlBusy).toBe(false);
   });
 
+  it("runs only zoom and torch while a recording runs", async () => {
+    const h = harness();
+    await h.session.start();
+    expect(await h.session.startRecording()).toBe("recording");
+    // An unnamed control (flash, switch, focus) still waits for the recording to stop.
+    expect(await h.session.control(async () => {})).toBe("skipped");
+    const gate = deferred();
+    const zoom = h.session.control(() => gate.promise, "zoom");
+    expect(h.session.controlBusy).toBe(true);
+    // One control at a time, and no capture or second recording start meanwhile.
+    expect(await h.session.control(async () => {}, "torch")).toBe("skipped");
+    expect(await h.session.exclusive(async () => "photo")).toEqual({
+      status: "busy",
+    });
+    expect(await h.session.startRecording()).toBe("skipped");
+    gate.resolve();
+    expect(await zoom).toBe("done");
+    expect(await h.session.control(async () => {}, "torch")).toBe("done");
+    expect(
+      await h.session.control(async () => {
+        throw new Error("no torch");
+      }, "torch"),
+    ).toBe("failed");
+    expect(h.session.recording).toBe(true);
+    // A finalizing recording refuses every control.
+    const finish = h.session.finishRecording();
+    expect(await h.session.control(async () => {}, "zoom")).toBe("skipped");
+    expect(await finish).toBe("saved");
+    // Ready again: every control runs.
+    expect(await h.session.control(async () => {})).toBe("done");
+  });
+
+  it("refuses a recording control while the recording is starting", async () => {
+    const gate = deferred();
+    const h = harness({ startRecording: () => gate.promise });
+    await h.session.start();
+    const started = h.session.startRecording();
+    expect(await h.session.control(async () => {}, "zoom")).toBe("skipped");
+    gate.resolve();
+    expect(await started).toBe("recording");
+  });
+
   it("a control that finishes after the surface closed is stale", async () => {
     const h = harness();
     await h.session.start();
@@ -376,6 +418,21 @@ describe("createCameraSession recording", () => {
     expect(await h.session.finishRecording()).toBe("saved");
   });
 
+  it("a bridge that throws synchronously on stop never leaves the session busy", async () => {
+    const h = harness();
+    h.camera.stopRecording.mockImplementationOnce(() => {
+      throw new Error("plugin missing");
+    });
+    await h.session.start();
+    await h.session.startRecording();
+    expect(await h.session.finishRecording()).toBe("failed");
+    expect(h.hooks.recordingFailed).toHaveBeenCalledTimes(1);
+    expect(h.session.finalizing).toBe(false);
+    expect(h.session.busy).toBe(false);
+    expect(await h.session.startRecording()).toBe("recording");
+    expect(await h.session.finishRecording()).toBe("saved");
+  });
+
   it("classifies a microphone denial", async () => {
     const h = harness({
       startRecording: async () => {
@@ -398,6 +455,27 @@ describe("createCameraSession recording", () => {
     await g.session.start();
     expect(await g.session.startRecording()).toBe("failed");
     expect(g.session.denied).toBeUndefined();
+  });
+
+  it("a recording start that lost the preview moves the session to error", async () => {
+    const h = harness({
+      startRecording: async () => {
+        throw { code: "PREVIEW_STOPPED" };
+      },
+    });
+    await h.session.start();
+    expect(await h.session.startRecording()).toBe("failed");
+    expect(h.session.phase).toBe("error");
+    expect(await h.session.start()).toEqual({ status: "skipped" });
+    expect(await h.session.start(true)).toEqual({ status: "ready" });
+    const g = harness({
+      startRecording: async () => {
+        throw { code: "RECORDING_ERROR" };
+      },
+    });
+    await g.session.start();
+    expect(await g.session.startRecording()).toBe("failed");
+    expect(g.session.phase).toBe("ready");
   });
 
   it("stopping the surface finishes an active recording before releasing the preview", async () => {

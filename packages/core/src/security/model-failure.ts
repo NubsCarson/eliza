@@ -13,12 +13,20 @@ import { TrajectoryLimitExceeded } from "../runtime/limits.ts";
 import { readActionFailureProvenance } from "../types/action-failure.ts";
 import { ModelType } from "../types/model.ts";
 import {
+	hasModelErrorCode,
+	isModelCancellationError,
 	isModelFundingAuthorityError,
 	isModelOutputLimitFinishReason,
 	isProviderContextOverflowFailure,
 	modelOutputIncompleteEvidence,
 	modelProviderErrorStatus,
 } from "../utils/model-errors.ts";
+import {
+	isPermanentQuotaError,
+	providerAlreadyResent,
+	providerRateLimitRetryAt,
+	readProviderRateLimit,
+} from "../utils/model-retry.ts";
 import {
 	findNextCloseTag,
 	REASONING_TAG_ALTERNATION,
@@ -227,6 +235,41 @@ export function isInsufficientCreditsError(error: unknown): boolean {
 	return hasHttpStatus(error, [429]) && BILLING_KEYWORDS_RE.test(message);
 }
 
+/** Longest wait before a turn's re-send. Buckets refill continuously; a
+ * longer wait would stall the visible turn. */
+export const TURN_RATE_LIMIT_RESEND_MAX_WAIT_MS = 5_000;
+
+/**
+ * Wait before the one re-send a chat turn's Stage 1, planner, evaluator or
+ * extractor makes of a call refused with a structural 429: the provider's
+ * hint, capped, or the cap when it carries none. Spent credit, permanent
+ * quota, a used-up period allowance and a rate limit named only in prose get
+ * none. Neither does a refusal the provider adapter already re-sent
+ * (`MODEL_PROVIDER_RESENDS`): the turn's re-send would start a fresh
+ * adapter budget, and one call Cerebras kept refusing with no wait hint went
+ * out 8 times on plugin-openai's generate lane and 12 on its stream lanes.
+ */
+export function turnRateLimitResendWaitMs(
+	error: unknown,
+	now = Date.now(),
+): number | undefined {
+	if (
+		modelProviderErrorStatus(error) !== 429 ||
+		isInsufficientCreditsError(error) ||
+		isPermanentQuotaError(error) ||
+		providerAlreadyResent(error)
+	)
+		return undefined;
+	const reported = readProviderRateLimit(error);
+	if (reported?.scope === "period") return undefined;
+	const retryAt = providerRateLimitRetryAt(error, now);
+	const hintMs = retryAt === undefined ? reported?.retryAfterMs : retryAt - now;
+	return Math.min(
+		Math.ceil(hintMs ?? TURN_RATE_LIMIT_RESEND_MAX_WAIT_MS),
+		TURN_RATE_LIMIT_RESEND_MAX_WAIT_MS,
+	);
+}
+
 /**
  * Detect provider auth failures (401/403 — invalid/expired/unauthorized API key)
  * so the user-facing failure reply can say "my cloud key isn't authorized — check
@@ -253,7 +296,9 @@ export function isAuthError(error: unknown): boolean {
 	);
 }
 
-/** Socket-level error codes that mean the provider was unreachable, not wrong. */
+/** Socket-level error codes that mean the provider was unreachable, not wrong.
+ * Bun's fetch reports the same failures as ConnectionRefused / ConnectionClosed /
+ * FailedToOpenSocket. */
 const TRANSIENT_NETWORK_ERROR_CODES: ReadonlySet<string> = new Set([
 	"ECONNREFUSED",
 	"ECONNRESET",
@@ -261,6 +306,9 @@ const TRANSIENT_NETWORK_ERROR_CODES: ReadonlySet<string> = new Set([
 	"EHOSTUNREACH",
 	"EAI_AGAIN",
 	"ETIMEDOUT",
+	"ConnectionRefused",
+	"ConnectionClosed",
+	"FailedToOpenSocket",
 ]);
 
 /**
@@ -289,15 +337,7 @@ export function isModelProviderFallbackError(
 	const unwrapped = unwrapRetryError(error);
 	// Cancellation is authoritative even if an SDK wrapper carries a stale
 	// retryable HTTP status or a message containing "timeout".
-	if (
-		[error, unwrapped].some((value) => {
-			const candidate = asErrorObject(value);
-			return (
-				candidate?.name === "AbortError" || candidate?.code === "ABORT_ERR"
-			);
-		})
-	)
-		return false;
+	if (isModelCancellationError(error)) return false;
 	if (isModelProviderRetryBudgetExhaustedError(unwrapped)) {
 		return true;
 	}
@@ -307,11 +347,9 @@ export function isModelProviderFallbackError(
 	// envelope also carries input/output validation failures, which must remain
 	// terminal even when another provider could return a plausible response.
 	const localFailure = asErrorObject(unwrapped);
-	if (
-		typeof localFailure?.code === "string" &&
-		TRANSIENT_NETWORK_ERROR_CODES.has(localFailure.code)
-	)
-		return true;
+	// The AI SDK wraps a refused connection in an APICallError ("Cannot connect
+	// to API") and keeps the socket error, with its code, on `.cause`.
+	if (hasModelErrorCode(unwrapped, TRANSIENT_NETWORK_ERROR_CODES)) return true;
 	if (localFailure?.code === "LOCAL_INFERENCE_UNAVAILABLE") {
 		return (
 			localFailure.reason === "backend_unavailable" ||
@@ -459,7 +497,8 @@ const FAILURE_PROMPT_CAUSE_RETRY_RULE: Record<StructuredFailureCause, string> =
 			"- Acknowledge that you could not finish the request and suggest a retry.",
 		context_overflow:
 			"- Tell the user plainly that this needed more context than you can take in one go, and suggest retrying with a smaller range or a narrower request. Do NOT claim it was done, and do not suggest retrying the identical request.",
-		transient: "- Acknowledge that something went wrong and suggest a retry.",
+		transient:
+			"- Acknowledge that something went wrong and suggest a retry. You do not know which step failed: do not name an app, a list or data (such as contacts, a calendar, notes, messages or a website) as what failed, and do not promise that a retry will work.",
 	};
 
 export function buildFailureReplyPrompt(

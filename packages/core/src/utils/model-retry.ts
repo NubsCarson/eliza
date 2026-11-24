@@ -9,6 +9,7 @@
  * graph as the model-error classifiers, and never a message substring.
  */
 
+import { MODEL_PROVIDER_RESENDS } from "../types/model.js";
 import { readHttpStatus } from "./model-errors.js";
 
 /**
@@ -153,6 +154,27 @@ export function providerRateLimitRetryAt(
 }
 
 /**
+ * How many times the provider adapter re-sent the request this error ended:
+ * the largest {@link MODEL_PROVIDER_RESENDS} on any node of the wrapped error
+ * graph, or 0.
+ */
+export function providerResendCount(error: unknown): number {
+	let count = 0;
+	for (const node of retryEvidenceNodes(error)) {
+		const resends = (node as { [MODEL_PROVIDER_RESENDS]?: unknown })[
+			MODEL_PROVIDER_RESENDS
+		];
+		if (typeof resends === "number" && resends > count) count = resends;
+	}
+	return count;
+}
+
+/** True when the provider adapter already re-sent the request this error ended. */
+export function providerAlreadyResent(error: unknown): boolean {
+	return providerResendCount(error) > 0;
+}
+
+/**
  * Provider limits a typed 429 may name: the plan's burst and sustained
  * request buckets, or the plan's period allowance.
  */
@@ -252,7 +274,8 @@ export function parseProviderResetAt(value: unknown): string | undefined {
 /**
  * Read the typed rate limit a provider attached to its 429 (`rateLimit` on the
  * error node), through SDK and failover wrappers. Prose is never parsed. It is
- * a report for the client, not a retry signal: no caller waits on it.
+ * a report for the client. The only caller that waits on it is a chat turn's
+ * single re-send, which treats `retryAfterMs` as a hint capped at a few seconds.
  *
  * A used-up period allowance (`scope: "period"`) is reported from any status,
  * including a permanent-quota 402, so the client can show when the allowance

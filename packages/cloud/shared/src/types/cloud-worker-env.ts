@@ -29,8 +29,6 @@ export interface Bindings {
   /** Bounded speech-only sockets; agents and conversation storage remain on the client. */
   VOICE_SPEECH_RELAY_ENABLED?: string;
   VOICE_SPEECH_RETIREMENT_PROOF_ENABLED?: string;
-  /** Speech-only Ink final timeout, clamped to 640..5000 ms; default 1280 ms. */
-  VOICE_SPEECH_END_TIMEOUT_MS?: string;
   /** Renewable 60 s speech windows per session for extending clients, 1..120; default 10. */
   VOICE_SPEECH_RELAY_MAX_WINDOWS?: string;
   SPEECH_RELAY_SESSIONS?: RuntimeDurableObjectNamespace;
@@ -98,14 +96,26 @@ export interface Bindings {
   STAGING_SESSION_EXCHANGE_ALLOWED_USER_IDS?: string;
   /** Exact Cloud organization UUIDs eligible for the staging QA session bridge. */
   STAGING_SESSION_EXCHANGE_ALLOWED_ORGANIZATION_IDS?: string;
+  STAGING_SESSION_EXCHANGE_FIXTURE_SUBJECT?: string;
+  STAGING_SESSION_EXCHANGE_GRANT_READ_KEY?: string;
   /**
    * Secondary kill switch for durable auto-top-up claims. Only the exact
    * string "true" permits new claims; recovery and signed reconciliation run
    * while it is absent or false, subject to the primary database control.
    */
   AUTO_TOP_UP_DURABLE_ENABLED?: string;
-  /** Registered active and approved `apps.id` for the native Cloud client. */
-  ELIZA_MOBILE_APP_AUTH_APP_ID?: string;
+  /**
+   * Cloud deployment identity (see lib/deployment/cloud-deployment.ts). Unset
+   * or "eliza" is the eliza.app deployment. Any other id is a product Cloud
+   * whose origins, tenant, hosts, sender and billing page must all be set.
+   */
+  CLOUD_DEPLOYMENT_ID?: string;
+  /** Public site origin of a product Cloud. */
+  CLOUD_WEB_ORIGIN?: string;
+  /** Optional comma-separated extra first-party web origins of a product Cloud. */
+  CLOUD_FIRST_PARTY_ORIGINS?: string;
+  /** Billing page of a product Cloud, returned when credits run out. */
+  CLOUD_BILLING_URL?: string;
   /** Public deployment name and plain-text Terms/Privacy documents; never a secret. */
   CLOUD_PUBLIC_SERVICE_JSON?: string;
   /** Split deployment-owned public text; each binding fits the Worker limit. */
@@ -114,14 +124,6 @@ export interface Bindings {
   CLOUD_PUBLIC_SERVICE_PRIVACY_JSON?: string;
   /** Global mobile app-auth lifecycle kill switch; only "true" enables it. */
   ELIZA_MOBILE_APP_AUTH_ENABLED?: string;
-  /** Server-owned registrations for independently branded native clients. */
-  ELIZA_MOBILE_APP_AUTH_CLIENTS_JSON?: string;
-  /**
-   * Digital Asset Links statements served at `/.well-known/assetlinks.json`:
-   * a JSON array of `{ package_name, sha256_cert_fingerprints[], relations? }`.
-   * Malformed config is served as `[]`.
-   */
-  ELIZA_ANDROID_ASSET_LINKS_JSON?: string;
 
   // ---- Database (Railway Postgres via the Hyperdrive binding in cloud, PGlite locally) ----
   DATABASE_URL: string;
@@ -209,6 +211,7 @@ export interface Bindings {
 
   // ---- ElevenLabs ----
   ELEVENLABS_API_KEY?: string;
+  ELEVENLABS_VOICE_ID?: string;
 
   // ---- Cartesia ----
   /**
@@ -724,6 +727,13 @@ export interface Variables {
    * server-side only, so retries of one sign-in get the same answer.
    */
   stewardAccountCreated?: true;
+  /**
+   * Why a verified Steward session could not be resolved to a Cloud account
+   * during first-sign-in provisioning. `requireUser` reports `unavailable` as
+   * a retryable `account_not_ready` 503 and `conflict` as an
+   * `identity_conflict` 409; an unclassified failure sets nothing and stays 401.
+   */
+  stewardAccountSyncFailure?: "conflict" | "unavailable";
 }
 
 export type AppEnv = {

@@ -6,7 +6,6 @@
  */
 
 import {
-  readAliasedEnv,
   resolveAllowedOrigins,
   resolveRuntimePorts,
 } from "@elizaos/host/protocol";
@@ -33,27 +32,16 @@ export const CORS_ALLOWED_HEADERS = [
 /**
  * Build the set of localhost ports allowed for CORS.
  * Reads from env vars at call time so tests can override.
- *
- * Ports resolve through the alias-aware readers so a branded deployment's
- * `<PREFIX>_API_PORT` / `<PREFIX>_UI_PORT` / `<PREFIX>_PORT` /
- * `<PREFIX>_GATEWAY_PORT` / `<PREFIX>_HOME_PORT` are honoured from the alias
- * table, with the canonical `ELIZA_*` key still winning when present and nothing
- * written back to `process.env` (#13423).
  */
 export function buildCorsAllowedPorts(): Set<string> {
   const runtimePorts = resolveRuntimePorts(process.env);
-  const ports = new Set([
+  return new Set([
     String(runtimePorts.desktopApiPort),
     String(runtimePorts.desktopUiPort),
     String(runtimePorts.serverOnlyPort),
-    String(readAliasedEnv("ELIZA_GATEWAY_PORT") ?? "18789"),
-    String(readAliasedEnv("ELIZA_HOME_PORT") ?? "2142"),
+    String(process.env.ELIZA_GATEWAY_PORT?.trim() || "18789"),
+    String(process.env.ELIZA_HOME_PORT?.trim() || "2142"),
   ]);
-  // Electrobun renderer static server picks a free port in the 5174–5200
-  // range. Allow the full range so cross-origin fetches from WKWebView
-  // to the local API succeed.
-  for (let p = 5174; p <= 5200; p++) ports.add(String(p));
-  return ports;
 }
 /**
  * Comma-separated explicit origins allowed by the operator (e.g. a
@@ -62,9 +50,8 @@ export function buildCorsAllowedPorts(): Set<string> {
  * way to allow non-loopback hosts.
  */
 export function getAllowedRemoteOrigins(): Set<string> {
-  // `resolveAllowedOrigins` reads `ELIZA_ALLOWED_ORIGINS` (and the `CORS_ORIGINS`
-  // fallback) alias-aware, already split/trimmed/filtered, so a branded
-  // `<PREFIX>_ALLOWED_ORIGINS` resolves without the mirror mutation (#13422).
+  // `resolveAllowedOrigins` reads `ELIZA_ALLOWED_ORIGINS`, already
+  // split/trimmed/filtered.
   return new Set(
     resolveAllowedOrigins(process.env).map((origin) => {
       try {
@@ -115,13 +102,11 @@ const CAPACITOR_WEBVIEW_ORIGINS: ReadonlySet<string> = new Set([
  * these origins; they are used by packaged/native app shells.
  */
 const NATIVE_WEBVIEW_PROTOCOLS: ReadonlySet<string> = new Set([
-  "views:",
   "capacitor:",
   "capacitor-electron:",
   "ionic:",
   "app:",
   "tauri:",
-  "electrobun:",
 ]);
 /**
  * URL.origin returns the literal string "null" for non-special schemes

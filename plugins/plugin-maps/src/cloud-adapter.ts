@@ -13,6 +13,7 @@ import * as z from "zod";
 import type { MapsProviderAdapter } from "./adapter.js";
 import { MapsError, type MapsErrorCode } from "./errors.js";
 import {
+  MANAGED_PROVIDER_MAX_RESPONSE_BYTES,
   ManagedProviderError,
   type ManagedProviderErrorCode,
   ManagedProviderHttpClient,
@@ -37,6 +38,12 @@ export const ELIZA_CLOUD_MAPS_CONNECTION_ID = "conn_eliza_cloud_maps_api";
 export const ELIZA_CLOUD_MAPS_ATTRIBUTION =
   "© OpenStreetMap contributors (ODbL). Search: Nominatim. Routing: GraphHopper.";
 export const ELIZA_CLOUD_DEFAULT_API_ORIGIN = "https://api.eliza.app";
+/**
+ * Default request deadline: Cloud's own 10 s upstream timeout plus
+ * authentication and admission, so Cloud's typed failure reaches the agent
+ * before the agent gives up.
+ */
+export const ELIZA_CLOUD_MAPS_TIMEOUT_MS = 20_000;
 
 const coordinate = z
   .object({
@@ -45,6 +52,23 @@ const coordinate = z
   })
   .strip();
 
+// Category labels are informational, like coverage facts: an unusable label is
+// dropped and a malformed list reads as none, so neither refuses the place.
+const PLACE_CATEGORY_LIMIT = 32;
+const cloudCategories = z
+  .array(z.unknown())
+  .optional()
+  .catch(undefined)
+  .transform((value) => {
+    const kept: string[] = [];
+    for (const item of value ?? []) {
+      if (kept.length >= PLACE_CATEGORY_LIMIT) break;
+      const label = z.string().trim().min(1).max(80).safeParse(item);
+      if (label.success && !kept.includes(label.data)) kept.push(label.data);
+    }
+    return kept;
+  });
+
 const cloudPlace = z
   .object({
     providerId: z.string().min(1).max(80),
@@ -52,6 +76,7 @@ const cloudPlace = z
     name: z.string().trim().min(1).max(300),
     coordinate,
     address: z.string().trim().min(1).max(1_000).optional(),
+    categories: cloudCategories,
     attribution: z.string().min(1).max(2_000),
   })
   .strip();
@@ -136,6 +161,7 @@ const capabilitiesResponse = z
           .min(1)
           .max(4),
         reverseGeocode: z.boolean().optional(),
+        distanceRank: z.boolean().optional().catch(undefined),
         alternatives: z.boolean().optional().catch(undefined),
         traffic: z.string().max(40).optional().catch(undefined),
         transit: z.string().max(40).optional().catch(undefined),
@@ -176,6 +202,9 @@ export interface ElizaCloudMapsAdapterOptions {
 }
 
 const CODE_BY_CLOUD_CODE: Record<string, MapsErrorCode> = {
+  authentication_required: "MAPS_AUTH_EXPIRED",
+  access_denied: "MAPS_AUTH_REVOKED",
+  maps_access_denied: "MAPS_AUTH_REVOKED",
   invalid_request: "MAPS_INVALID_INPUT",
   maps_request_id_required: "MAPS_INVALID_INPUT",
   maps_allowance_unconfigured: "MAPS_ALLOWANCE_UNCONFIGURED",
@@ -214,11 +243,17 @@ const MESSAGE_BY_CODE: Partial<Record<MapsErrorCode, string>> = {
   MAPS_PROVIDER_FAILURE:
     "Eliza Cloud Maps is temporarily unavailable. Try again later.",
   MAPS_RATE_LIMITED: "Maps request limit reached. Try again later.",
+  MAPS_PROVIDER_TIMEOUT: "Eliza Cloud Maps did not answer in time. Try again.",
+  // The planner reads this text; the raw SDK message named internal transport.
+  MAPS_PROVIDER_NETWORK:
+    "Eliza Cloud Maps could not be reached from this device. Try again.",
+  MAPS_MALFORMED_RESPONSE:
+    "Eliza Cloud Maps returned an answer that could not be used.",
+  MAPS_INVALID_INPUT: "Eliza Cloud Maps could not use this request.",
 };
 
 const SDK_CODE: Record<ManagedProviderErrorCode, MapsErrorCode> = {
   INVALID_INPUT: "MAPS_INVALID_INPUT",
-  CONNECTION_UNAVAILABLE: "MAPS_PROVIDER_UNAVAILABLE",
   AUTH_EXPIRED: "MAPS_AUTH_EXPIRED",
   AUTH_REVOKED: "MAPS_AUTH_REVOKED",
   RATE_LIMITED: "MAPS_RATE_LIMITED",
@@ -229,7 +264,6 @@ const SDK_CODE: Record<ManagedProviderErrorCode, MapsErrorCode> = {
   ENDPOINT_BLOCKED: "MAPS_ENDPOINT_BLOCKED",
   RESPONSE_TOO_LARGE: "MAPS_RESPONSE_TOO_LARGE",
   MALFORMED_RESPONSE: "MAPS_MALFORMED_RESPONSE",
-  PAGINATION_OVERFLOW: "MAPS_MALFORMED_RESPONSE",
 };
 
 function toMapsError(error: unknown): MapsError {
@@ -240,9 +274,11 @@ function toMapsError(error: unknown): MapsError {
       (typeof cloudCode === "string"
         ? CODE_BY_CLOUD_CODE[cloudCode]
         : undefined) ?? SDK_CODE[error.code];
+    // The SDK's transport wording ("The provider failed.") is never the
+    // message: the planner and the owner read it.
     return new MapsError(
       MESSAGE_BY_CODE[code] ??
-        `Eliza Cloud Maps request failed: ${error.message}`,
+        "Eliza Cloud Maps could not complete this request.",
       {
         code,
         retryAfterMs: error.retryAfterMs,
@@ -288,14 +324,15 @@ export class ElizaCloudMapsAdapter implements MapsProviderAdapter {
     try {
       this.client = new ManagedProviderHttpClient({
         connection: resolveProviderConnection({
-          mode: "local",
           providerId: this.id,
           connectionId: this.connectionId,
           baseUrl: apiOrigin(options.baseUrl),
           credential: options.apiKey.trim(),
         }),
         connectionIdHeader: "x-maps-connection-id",
-        timeoutMs: options.timeoutMs,
+        timeoutMs: options.timeoutMs ?? ELIZA_CLOUD_MAPS_TIMEOUT_MS,
+        // Alternatives multiply the route body; the agent drops geometry.
+        responseByteLimit: MANAGED_PROVIDER_MAX_RESPONSE_BYTES,
         testTransport: options.testTransport,
         allowPrivateNetworkForTests: options.allowPrivateNetworkForTests,
       });
@@ -417,19 +454,24 @@ export class ElizaCloudMapsAdapter implements MapsProviderAdapter {
         },
       );
     }
-    const { query, near, limit } = parsed.data;
-    if (query.length > 300 || (limit !== undefined && limit > 20)) {
-      throw new MapsError(
-        "Cloud Maps supports queries up to 300 characters and limits up to 20.",
-        {
-          code: "MAPS_INVALID_INPUT",
-        },
-      );
+    const { query, near, rank, limit } = parsed.data;
+    if (query.length > 300) {
+      throw new MapsError("Cloud Maps supports queries up to 300 characters.", {
+        code: "MAPS_INVALID_INPUT",
+      });
     }
+    // An older Cloud refuses the unknown field, so it is sent only when
+    // Cloud says it ranks by distance.
+    const ranked =
+      near !== undefined &&
+      rank === "distance" &&
+      (await this.capabilities()).capabilities.distanceRank === true;
     const body = await this.post("/api/v1/maps/places/search", placesResponse, {
       query,
       ...(near ? { near } : {}),
-      limit: limit ?? 10,
+      ...(ranked ? { rank } : {}),
+      // Cloud returns at most 20 places; a larger limit asks for that many.
+      limit: Math.min(limit ?? 10, 20),
     });
     return {
       places: body.places.map((place) => this.placeRef(place)),
@@ -523,7 +565,7 @@ export class ElizaCloudMapsAdapter implements MapsProviderAdapter {
       name: place.name,
       coordinates: { ...place.coordinate },
       ...(place.address ? { formattedAddress: place.address } : {}),
-      categories: [],
+      categories: [...place.categories],
     };
   }
 

@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 /**
  * Eliza image launcher staging: the nonprivileged-launcher profile for
- * Eliza's own AOSP products (Cuttlefish, GSI and grizzly), the same
+ * Eliza's own AOSP products (Cuttlefish and GSI), the same
  * least-privilege composition the Pixel 10a Eliza product uses.
  *
  * The signed Eliza APK is staged as an additive, hash- and certificate-pinned
  * product launcher (stage-launcher-overlay.ts) with the reviewed first-boot
  * runtime grants from android/products/eliza-images.json, the default HOME,
- * assistant role and Autofill offer (launcher-provisioning.mjs), the image
+ * assistant role (unless the brand config sets assistantRole false) and
+ * Autofill offer (launcher-provisioning.mjs), the image
  * capability feature (image-capability.mjs) and the system Clock requirement.
  * No privapp allowlist, platform certificate, priv-app placement, role-app
  * override or dialer/SMS preassignment is produced, and stock apps stay
@@ -21,12 +22,11 @@
  * The output is staging evidence only. It is not an image build, an image
  * boot, or proof that Android applied the defaults.
  *
- *   node scripts/android/image-launcher.ts [--brand-config PATH] --apk SIGNED_APK
+ *   bun scripts/android/image-launcher.ts [--brand-config PATH] --apk SIGNED_APK
  *     (--descriptor REVIEWED_JSON | --development) [--output NEW_DIR]
  *     [--source-commit COMMIT] [--runtime-source ELIZA_ROOT] [--bun-target linux-musl|android]
  *     [--aapt PATH] [--apksigner PATH]
  */
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -43,10 +43,6 @@ import {
   stagedImageFeature,
   writeImageCapability,
 } from "./image-capability.mjs";
-import {
-  provisioningComponents,
-  writeProvisioningOverlay,
-} from "./launcher-provisioning.mjs";
 import {
   createDevelopmentLauncherDescriptor,
   renderOverlay,
@@ -212,6 +208,8 @@ export function reviewDescriptor(
     );
   if (descriptor.companions !== undefined)
     throw new Error("Eliza image launchers stage no companions");
+  if (descriptor.privilegedPermissions !== undefined)
+    throw new Error("Eliza image launchers carry no privileged permissions");
   return descriptor;
 }
 
@@ -227,7 +225,12 @@ const NATIVE_BLUEPRINT_HEADER =
 const NATIVE_CONFIG = `\n# Exact executable modes for the admitted resident runtime JNI.\nimage_launcher_dir := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))\nTARGET_FS_CONFIG_GEN += $(image_launcher_dir)/config.fs\n`;
 
 export interface StageOptions {
-  brand: { productName: string; packageName: string; appName: string };
+  brand: {
+    productName: string;
+    packageName: string;
+    appName: string;
+    assistantRole?: boolean;
+  };
   policy?: ImagesPolicy;
   apk: string;
   descriptor?: string | null;
@@ -290,7 +293,7 @@ export function stageImageLauncher(options: StageOptions) {
       `${JSON.stringify(descriptor, null, 2)}\n`,
     );
     const staged = path.join(temporary, LAUNCHER_DIRECTORY);
-    stageLauncher({
+    const { provisioning } = stageLauncher({
       descriptor: descriptorFile,
       apk: options.apk,
       output: staged,
@@ -298,14 +301,9 @@ export function stageImageLauncher(options: StageOptions) {
       apksigner: options.apksigner,
       development: options.development,
       env: options.env,
+      provisioning: { assistant: options.brand.assistantRole !== false },
     });
     const launcherApk = path.join(staged, "Launcher.apk");
-    const xml = execFileSync(
-      options.aapt,
-      ["dump", "xmltree", launcherApk, "AndroidManifest.xml"],
-      { encoding: "utf8", env: options.env, maxBuffer: 64 << 20 },
-    );
-    const components = provisioningComponents(xml, descriptor.packageName);
     let native = null;
     if (product.nativeTarget) {
       native = stageAndroidNative({
@@ -326,7 +324,6 @@ export function stageImageLauncher(options: StageOptions) {
           `${product.productName} requires the admitted resident runtime`,
         );
     }
-    writeProvisioningOverlay(staged, descriptor.packageName, components);
     writeImageCapability(staged, descriptor.packageName);
     const productMakefile = path.join(staged, "product.mk");
     fs.writeFileSync(
@@ -344,7 +341,7 @@ export function stageImageLauncher(options: StageOptions) {
       apkSha256: descriptor.apkSha256,
       certificateSha256: descriptor.certificateSha256,
       defaultPermissions: descriptor.defaultPermissions ?? [],
-      provisioning: components,
+      provisioning,
       imageFeature: stagedImageFeature(staged, descriptor.packageName),
       nativeTarget: product.nativeTarget,
       nativeLibrariesStaged: native !== null,
@@ -391,7 +388,12 @@ function walk(directory: string, out: string[] = []) {
  */
 export function verifyStagedLauncher(
   directory: string,
-  brand: { productName: string; packageName: string; appName: string },
+  brand: {
+    productName: string;
+    packageName: string;
+    appName: string;
+    assistantRole?: boolean;
+  },
   policy = loadImagesPolicy(),
 ) {
   const at = (name: string) => path.join(directory, name);
@@ -478,13 +480,21 @@ export function verifyStagedLauncher(
     at("provisioning/overlay/frameworks/base/core/res/res/values/config.xml"),
     "utf8",
   );
+  const assistantRole = brand.assistantRole !== false;
   if (
-    !assistant.includes(
-      `<string name="config_defaultAssistant" translatable="false">${descriptor.packageName}</string>`,
-    ) ||
+    (assistantRole
+      ? !assistant.includes(
+          `<string name="config_defaultAssistant" translatable="false">${descriptor.packageName}</string>`,
+        )
+      : /config_defaultAssistant/.test(assistant)) ||
     /config_default(Dialer|Sms)/.test(assistant)
   )
-    fail(directory, "provisioning must assign only the assistant and Autofill");
+    fail(
+      directory,
+      assistantRole
+        ? "provisioning must assign only the assistant and Autofill"
+        : "provisioning must assign only Autofill",
+    );
   const home = fs.readFileSync(
     at("provisioning/preferred-apps/launcher-home.xml"),
     "utf8",
@@ -528,7 +538,7 @@ export function main(argv = process.argv.slice(2)) {
     }
     if (flag === "-h" || flag === "--help") {
       console.log(
-        "Usage: node scripts/android/image-launcher.ts [--brand-config PATH] --apk SIGNED_APK (--descriptor REVIEWED_JSON | --development) [--output NEW_DIR] [--source-commit COMMIT] [--runtime-source ELIZA_ROOT] [--bun-target linux-musl|android] [--aapt PATH] [--apksigner PATH]",
+        "Usage: bun scripts/android/image-launcher.ts [--brand-config PATH] --apk SIGNED_APK (--descriptor REVIEWED_JSON | --development) [--output NEW_DIR] [--source-commit COMMIT] [--runtime-source ELIZA_ROOT] [--bun-target linux-musl|android] [--aapt PATH] [--apksigner PATH]",
       );
       return null;
     }

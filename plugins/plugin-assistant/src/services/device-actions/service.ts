@@ -3,9 +3,17 @@ import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   CALENDAR_AVAILABILITY_CAPABILITY,
   CALENDAR_NAMED_READ_CAPABILITY,
+  type ClientBrowserPageWithheldReason,
+  canonicalNotesListContextAllowed,
   NAMED_TARGET_CAPABILITY,
+  NOTES_LIST_FILTER_CAPABILITY,
   NOTES_SEARCH_CAPABILITY,
+  PHONE_WORKFLOW_CALENDAR_ANCHOR_PROTOCOL,
   PHONE_WORKFLOW_DEVICE_PROTOCOL,
+  readClientBrowserPage,
+  resolvePhoneCalendarRange,
+  validatePhoneCalendarRange,
+  workflowCalendarReadMatches,
   workflowReminderDayIsCurrent,
 } from "@elizaos/contracts";
 import type { NativeNotesDeferredRead } from "@elizaos/contracts/native-notes-query";
@@ -28,7 +36,9 @@ import {
   conversationClientUserMemoryId,
   extractUserText,
   getStreamingContext,
+  getTrajectoryContext,
   getTurnActionConstraint,
+  isObjectRecord,
   readDurableConversationChatMarker,
   registerDirectActionRoutingRule,
   stableStringify,
@@ -50,9 +60,30 @@ import type {
   ApprovalEnqueueResult,
   ApprovalRequest,
 } from "../approval/types.ts";
+import { hostAuthoredText } from "./authored-text.ts";
 import {
+  BROWSER_CONTROL_TYPES,
+  BROWSER_FIND_CAPABILITY,
+  BROWSER_HISTORY_CAPABILITY,
+  BROWSER_OPEN_NEW_TAB_CAPABILITY,
+  BROWSER_SEARCH_CAPABILITY,
+  BROWSER_TABS_CAPABILITY,
+  BROWSER_TABS_CLOSE_ALL_CAPABILITY,
+  BROWSER_TABS_SHOW_CAPABILITY,
+  isBrowserControl,
+} from "./browser-contract.ts";
+import {
+  browserDestinationMatches,
+  browserSearchQueryMatches,
   DeviceBrowserNotRequestedError,
+  DeviceBrowserPageWithheldError,
+  directBrowserDestination,
+  directBrowserOpen,
+  directBrowserSearchQuery,
   groundBrowserDestination,
+  groundBrowserSearchQuery,
+  spokenBrowserOpen,
+  withheldBrowserPageReloadRefusal,
 } from "./browser-request-grounding.ts";
 import type { CalendarFields } from "./calendar-contract.ts";
 import {
@@ -75,9 +106,12 @@ import {
 } from "./calendar-update-continuation.ts";
 import {
   CAMERA_CAPTURE_CAPABILITY,
+  CAMERA_LENS_CAPABILITY,
+  CAMERA_LIBRARY_ID_CAPABILITY,
   isCameraCapture,
   validateCameraCaptureResult,
 } from "./camera-contract.ts";
+import { requestedCameraCapture } from "./camera-request.ts";
 import {
   assertClockObservation,
   CLOCK_ALARMS_CAPABILITY,
@@ -90,16 +124,25 @@ import {
 import {
   DeviceActionError,
   type DeviceActionPayload,
+  deviceOperationFormSupported,
   deviceOperationSupportedByCapabilities,
+  deviceViewsForCapabilities,
   exactKeys,
   identifier,
   object,
+  PROFILE_ONLY_DEVICE_VIEWS,
+  TELEPHONY_VIEWS_CAPABILITY,
   text,
   validateDeviceOperation,
   validateDevicePayload,
 } from "./contract.ts";
 import { deviceActionEffectReceipts } from "./effect-receipts.ts";
-import { FILES_OPERATION_TYPES } from "./files-browser-contract.ts";
+import {
+  FILES_CAPABILITY,
+  FILES_OPERATION_TYPES,
+  FILES_SHOWN_TARGET_CAPABILITY,
+  isFilesOperation,
+} from "./files-browser-contract.ts";
 import {
   FOREGROUND_REVIEW_TYPES,
   foregroundReviewOperationAvailable,
@@ -127,6 +170,7 @@ import {
   isNotesOrganizeOperation,
   NOTES_ORGANIZE_CAPABILITY,
   NOTES_ORGANIZE_TYPES,
+  NOTES_RECORD_CAPABILITY,
 } from "./notes-organize-contract.ts";
 import { validateNotesQueryResult } from "./notes-query-result.ts";
 import { notesUpdateAfterReadPlan } from "./notes-update-continuation.ts";
@@ -138,9 +182,15 @@ import {
   phoneDialReceiptOutcome,
   validatePhoneDialResult,
 } from "./phone-dial-contract.ts";
-import { PHOTO_LIBRARY_CAPABILITY } from "./photo-library-contract.ts";
+import {
+  isLibraryOperation,
+  LIBRARY_OPERATION_TYPES,
+  PHOTO_LIBRARY_CAPABILITY,
+  validateLibraryResult,
+} from "./photo-library-contract.ts";
 import {
   isPhotosViewOperation,
+  PHOTOS_SELECTED_CAPABILITY,
   PHOTOS_VIEW_CAPABILITY,
   PHOTOS_VIEW_TYPES,
   photosViewCapabilityAvailable,
@@ -185,6 +235,41 @@ import {
   smsReceiptOutcome,
   validateSmsResult,
 } from "./sms-contract.ts";
+import {
+  CONTACT_READ_CAPABILITY,
+  CONTACT_SHOW_CAPABILITY,
+  CONTACT_UPDATE_VALUES_CAPABILITY,
+  CONTACT_WRITE_CAPABILITY,
+  isSmsCompose,
+  isSmsReply,
+  isTelephonyAction,
+  MESSAGES_READ_CAPABILITY,
+  PHONE_CALL_CAPABILITY,
+  PHONE_KEYPAD_CAPABILITY,
+  requestedSmsDraftRecipient,
+  SMS_COMPOSE_CAPABILITY,
+  SMS_COMPOSE_TARGET_CAPABILITY,
+  SMS_LATEST_SENDER_CAPABILITY,
+  SMS_SENDER_ADDRESS_CAPABILITY,
+  selectedTelephonyView,
+  smsComposeNotSubmitted,
+  smsDraftRequestAlsoSends,
+  smsReplyNotDrafted,
+  smsSenderDisclosure,
+  TELEPHONY_ACTION_OPERATION_TYPES,
+  telephonyActionCapabilityAvailable,
+  telephonyActionReceiptOutcome,
+  VOICEMAIL_DELETE_CAPABILITY,
+  VOICEMAIL_READ_CAPABILITY,
+  validateTelephonyActionResult,
+} from "./telephony-actions-contract.ts";
+import {
+  DeviceTelephonyTargetNotRequestedError,
+  groundTelephonyTarget,
+  namesTelephonyTarget,
+  proposesRequestedRecipient,
+  swappedPhoneReferences,
+} from "./telephony-target-grounding.ts";
 import { requireTurnObservation, turnObservation } from "./turn-observation.ts";
 import {
   type DeviceViewProfile,
@@ -266,13 +351,29 @@ export function deviceActionToolGuidance(
   const canonicalCalendar = runtime.actions.some(
     (action) => action.name === "CALENDAR",
   );
+  const admitted = (type: string) =>
+    currentTurn?.runtime === runtime &&
+    deviceAppRecordOperationAvailable(currentTurn.runtime, { type }, message);
+  const phoneReview = (domain: "notes" | "calendar") =>
+    Object.entries(DEVICE_RECORD_ADMISSION).some(
+      ([type, rule]) =>
+        rule.domain === domain &&
+        rule.selection === "none" &&
+        deviceOperationSupportedByCapabilities(type, capabilities) &&
+        admitted(type),
+    );
+  // One rule: phone-native records use device reviews; the canonical store owns only its own selection.
   const canonicalCalendarGuidance =
     canonicalCalendar && calendarRecords === "runtime"
-      ? " Ordinary app Calendar requests use the canonical CALENDAR service, runtime store and conversation context. Enrolled Calendar capabilities do not redirect app records into a device proposal. "
+      ? phoneReview("calendar")
+        ? " Phone-native Calendar data uses the device Calendar reviews. Other Calendar requests, and a selected canonical Calendar record, use the canonical CALENDAR service. "
+        : " Ordinary app Calendar requests use the canonical CALENDAR service, runtime store and conversation context. Enrolled Calendar capabilities do not redirect app records into a device proposal. "
       : "";
   const canonicalNotesGuidance =
     canonicalNotes && notesRecords === "runtime"
-      ? " Ordinary app Notes use the canonical NOTES service and owner-scoped runtime store. Device note capabilities do not redirect ordinary Notes reads, creates, edits or deletions. "
+      ? phoneReview("notes")
+        ? " Phone-native Notes data uses the device Notes reviews. Other Notes requests, and a selected canonical Notes record, use the canonical NOTES service. "
+        : " Ordinary app Notes use the canonical NOTES service and owner-scoped runtime store. Device note capabilities do not redirect ordinary Notes reads, creates, edits or deletions. "
       : "";
   const specialized = runtime.actions.flatMap((action) => {
     if (!action.egress?.includes("owner-device")) return [];
@@ -280,12 +381,22 @@ export function deviceActionToolGuidance(
       (parameter) => parameter.name === "operation",
     )?.schema;
     const branches = schema?.anyOf;
-    if (!Array.isArray(branches) || branches.length !== 1) return [];
-    const types = branches[0]?.properties?.type?.enum;
-    return Array.isArray(types) &&
-      types.length === 1 &&
-      typeof types[0] === "string"
-      ? [{ name: action.name, operation: types[0] }]
+    if (!Array.isArray(branches) || branches.length === 0) return [];
+    // One operation, possibly in several capability-gated forms (camera
+    // capture with and without a lens).
+    const operations = new Set(
+      branches.map((branch) => {
+        const types = branch?.properties?.type?.enum;
+        return Array.isArray(types) &&
+          types.length === 1 &&
+          typeof types[0] === "string"
+          ? types[0]
+          : undefined;
+      }),
+    );
+    const [operation] = operations;
+    return operations.size === 1 && typeof operation === "string"
+      ? [{ name: action.name, operation }]
       : [];
   });
   const deviceActionTurn = getDeviceActionTurn();
@@ -293,15 +404,15 @@ export function deviceActionToolGuidance(
     .filter(
       (item) =>
         deviceOperationSupportedByCapabilities(item.operation, capabilities) &&
-        (!(
-          item.operation === "create_note" ||
-          item.operation.startsWith("notes_")
-        ) ||
+        (DEVICE_RECORD_ADMISSION[item.operation]?.selection !==
+          "canonical-notes-list" ||
+          admitted(item.operation)) &&
+        (DEVICE_RECORD_ADMISSION[item.operation]?.domain !== "notes" ||
           !canonicalNotes ||
-          notesRecords === "device") &&
-        (!isCalendarOperation({ type: item.operation }) ||
+          admitted(item.operation)) &&
+        (DEVICE_RECORD_ADMISSION[item.operation]?.domain !== "calendar" ||
           !canonicalCalendar ||
-          calendarRecords === "device") &&
+          admitted(item.operation)) &&
         (!isNotesOperation({ type: item.operation }) ||
           capabilities?.includes(NOTES_CAPABILITY)) &&
         (item.operation !== "notes_query" ||
@@ -334,7 +445,7 @@ export function deviceActionToolGuidance(
     .map((item) => item.name);
   if (current.length) {
     const namedNotesMutation =
-      notesRecords === "device" &&
+      admitted("notes_named") &&
       runtime.actions.some(
         (action) =>
           action.name === "PROPOSE_DEVICE_ACTION" &&
@@ -438,7 +549,7 @@ export async function deviceGmailRequestConsent(
     message.entityId !== original.entityId ||
     message.roomId !== original.roomId ||
     message.roomId !== current.replyConversation.roomId ||
-    message.entityId !== current.credential.subjectUserId ||
+    !isRequestOwner(current, message) ||
     message.content.text !== original.content.text ||
     !message.createdAt ||
     message.createdAt < current.startedAt ||
@@ -471,6 +582,17 @@ export async function deviceGmailRequestConsent(
   if (effect?.disposition === "deny") return "denied";
   return "review";
 }
+/** The credential subject is the auth identity; the message carries the
+ * mapped owner entity. Only the authenticated caller binding links the two. */
+function isRequestOwner(current: DeviceTurn, message: Memory): boolean {
+  const caller = current.requestCaller;
+  return (
+    !!caller &&
+    caller.subjectUserId === current.credential.subjectUserId &&
+    caller.role === "OWNER" &&
+    message.entityId === caller.entityId
+  );
+}
 /** Use only this active authenticated request's typed selection to select the
  * native store. A capability advertises a bridge; it does not migrate ownership. */
 export function currentReminderRecordSource(
@@ -488,7 +610,7 @@ export function currentReminderRecordSource(
   if (
     !message ||
     message.agentId !== runtime.agentId ||
-    message.entityId !== current.credential.subjectUserId
+    !isRequestOwner(current, message)
   )
     return "runtime";
   const context = turnObservation(message.content.metadata);
@@ -546,10 +668,7 @@ export function currentAppRecordSource(
   if (
     !message ||
     message.agentId !== runtime.agentId ||
-    !current.requestCaller ||
-    current.requestCaller.subjectUserId !== current.credential.subjectUserId ||
-    current.requestCaller.role !== "OWNER" ||
-    message.entityId !== current.requestCaller.entityId
+    !isRequestOwner(current, message)
   )
     return "unavailable";
   if (
@@ -604,8 +723,107 @@ export function currentAppRecordSource(
         kind === "canonical-calendar-event"
   )
     return "runtime";
-  return "unavailable";
+  // Another domain's selection (a reminder or the Clock sheet in Calendar) is no selection here.
+  const domainKind =
+    typeof kind === "string" &&
+    (domain === "notes"
+      ? /^(note|canonical-note|legacy-app-notes-)/.test(kind)
+      : /^(calendar-|canonical-calendar-|legacy-app-calendar-)/.test(kind));
+  return domainKind ? "unavailable" : "runtime";
 }
+
+/** Where each phone Notes/Calendar operation may be proposed. `none`: the phone
+ * resolves the record (an owner choice or a native lookup), so Home or the
+ * domain view admits it unless the turn selected a canonical record. `device`:
+ * the operation names an exact record or source, which the turn must select on
+ * the phone. The phone's own screen rules must admit no pair this table refuses. */
+export const DEVICE_RECORD_ADMISSION: Readonly<
+  Record<
+    string,
+    {
+      domain: "notes" | "calendar";
+      views: readonly string[] | "any";
+      selection: "none" | "device" | "canonical-notes-list";
+    }
+  >
+> = {
+  notes_list_filter: {
+    domain: "notes",
+    views: ["notes"],
+    selection: "canonical-notes-list",
+  },
+  notes_query: { domain: "notes", views: ["home", "notes"], selection: "none" },
+  notes_search: {
+    domain: "notes",
+    views: ["home", "notes"],
+    selection: "none",
+  },
+  notes_named: { domain: "notes", views: ["home", "notes"], selection: "none" },
+  create_note: { domain: "notes", views: ["notes"], selection: "device" },
+  read_selected_notes: {
+    domain: "notes",
+    views: ["notes"],
+    selection: "device",
+  },
+  notes_titles: { domain: "notes", views: ["notes"], selection: "device" },
+  notes_read_selected: {
+    domain: "notes",
+    views: ["notes"],
+    selection: "device",
+  },
+  notes_update: { domain: "notes", views: ["notes"], selection: "device" },
+  notes_delete: { domain: "notes", views: ["notes"], selection: "device" },
+  calendar_availability: {
+    domain: "calendar",
+    views: ["home", "calendar"],
+    selection: "none",
+  },
+  calendar_named: {
+    domain: "calendar",
+    views: ["home", "calendar"],
+    selection: "none",
+  },
+  // Native code fixes the window or the default calendar from any open screen.
+  // A host with a canonical CALENDAR action also needs a selected phone
+  // calendar, or the owner's words naming the phone's calendar, for the local
+  // create (see deviceAppRecordOperationAvailable).
+  calendar_read_next: { domain: "calendar", views: "any", selection: "none" },
+  calendar_create_local: {
+    domain: "calendar",
+    views: "any",
+    selection: "none",
+  },
+  read_calendar_range: {
+    domain: "calendar",
+    views: ["calendar"],
+    selection: "device",
+  },
+  calendar_create: {
+    domain: "calendar",
+    views: ["calendar"],
+    selection: "device",
+  },
+  calendar_read_selected: {
+    domain: "calendar",
+    views: ["calendar"],
+    selection: "device",
+  },
+  calendar_update: {
+    domain: "calendar",
+    views: ["calendar"],
+    selection: "device",
+  },
+  calendar_delete: {
+    domain: "calendar",
+    views: ["calendar"],
+    selection: "device",
+  },
+};
+
+// The owner names the phone's own calendar: "my phone's calendar", "the
+// calendar on this phone".
+const PHONE_CALENDAR_REQUEST =
+  /\b(?:phone|device|android|system|os)(?:['’]s)?\s+(?:own\s+)?calendar\b|\bcalendar\s+(?:app\s+)?on\s+(?:this|my|the)\s+(?:phone|device)\b/i;
 
 /** Availability is the same domain fence as enqueue; capability alone never owns records. */
 export function deviceAppRecordOperationAvailable(
@@ -618,35 +836,56 @@ export function deviceAppRecordOperationAvailable(
     return false;
   const type = Reflect.get(operation, "type");
   if (typeof type !== "string") return false;
-  const domain =
-    isNotesOperation(operation) ||
-    isNotesOrganizeOperation(operation) ||
-    isNativeNotesQuery({ type }) ||
-    [
-      "create_note",
-      "read_selected_notes",
-      "notes_named",
-      "notes_search",
-      "notes_titles",
-    ].includes(type)
-      ? "notes"
-      : isCalendarOperation(operation) ||
-          [
-            "read_calendar_range",
-            "calendar_availability",
-            "calendar_named",
-          ].includes(type)
-        ? "calendar"
-        : undefined;
-  if (!domain) return true;
+  const rule = Object.hasOwn(DEVICE_RECORD_ADMISSION, type)
+    ? DEVICE_RECORD_ADMISSION[type]
+    : undefined;
+  if (!rule) return true;
   const current = getDeviceActionTurn();
   // Workflow/system hosts outside an authenticated client turn keep their existing admission.
   if (!current || current.runtime !== runtime)
-    return options?.requestBound !== true;
+    return (
+      rule.selection !== "canonical-notes-list" &&
+      options?.requestBound !== true
+    );
+  if (!current.active || !current.isCurrent()) return false;
+  const source = currentAppRecordSource(runtime, rule.domain, message);
+  if (rule.selection === "device") return source === "device";
+  message ??= current.requestMessage?.message ?? current.replyContext?.message;
+  // A new event has one store per turn. With a canonical CALENDAR action it
+  // is the runtime calendar, so the phone's own create needs a selected phone
+  // calendar or the owner's own words naming the phone's calendar. Otherwise
+  // two create tools would write to different stores and a later read would
+  // miss the phone's copy.
+  if (
+    type === "calendar_create_local" &&
+    source !== "device" &&
+    runtime.actions.some((action) => action.name === "CALENDAR") &&
+    !PHONE_CALENDAR_REQUEST.test(message?.content.text ?? "")
+  )
+    return false;
+  if (
+    source === "unavailable" ||
+    !deviceOperationSupportedByCapabilities(
+      type,
+      current.credential.capabilities,
+    )
+  )
+    return false;
+  const context = message && turnObservation(message.content.metadata);
+  if (!context?.view) return false;
+  if (rule.selection === "canonical-notes-list")
+    return source === "runtime" && canonicalNotesListContextAllowed(context);
+  const kind = context.selectedObject
+    ? Reflect.get(context.selectedObject, "kind")
+    : undefined;
   return (
-    current.active &&
-    current.isCurrent() &&
-    currentAppRecordSource(runtime, domain, message) === "device"
+    (rule.views === "any" || rule.views.includes(context.view)) &&
+    !(
+      typeof kind === "string" &&
+      kind.startsWith(
+        rule.domain === "notes" ? "canonical-note" : "canonical-calendar",
+      )
+    )
   );
 }
 
@@ -667,10 +906,7 @@ export function setDeviceActionRequestMessage(
     typeof message.roomId !== "string" ||
     !message.roomId ||
     message.agentId !== runtime.agentId ||
-    !current.requestCaller ||
-    current.requestCaller.subjectUserId !== current.credential.subjectUserId ||
-    current.requestCaller.role !== "OWNER" ||
-    message.entityId !== current.requestCaller.entityId ||
+    !isRequestOwner(current, message) ||
     message.entityId === runtime.agentId ||
     message.content.role === "system" ||
     message.content.source === "voice_lifecycle" ||
@@ -736,9 +972,18 @@ export function setDeviceReadReplyContext(
 async function freshRequestedMessageId(
   runtime: IAgentRuntime,
   credential: DeviceCredential,
-  browserRequest = false,
+  options: { allowReviewed?: boolean; readText?: boolean } = {},
 ): Promise<
-  { messageId: string; requestText: string; assertCurrent(): void } | undefined
+  | {
+      messageId: string;
+      requestText: string;
+      /** Links of the Browser page this message carried, bound to its observation. */
+      pageLinks: readonly string[];
+      /** Why the phone withheld that page's text, when it did. */
+      pageWithheld?: ClientBrowserPageWithheldReason;
+      assertCurrent(): void;
+    }
+  | undefined
 > {
   const current = getDeviceActionTurn();
   const original = current?.replyContext?.message;
@@ -758,7 +1003,7 @@ async function freshRequestedMessageId(
     typeof original.createdAt !== "number" ||
     !Number.isFinite(original.createdAt) ||
     original.createdAt < current.startedAt ||
-    (!browserRequest &&
+    (!options.allowReviewed &&
       (!metadata ||
         typeof metadata !== "object" ||
         Array.isArray(metadata) ||
@@ -775,6 +1020,11 @@ async function freshRequestedMessageId(
       original.id
   )
     return;
+  // The chat host may hand the planner a prompt-only copy of the message
+  // (document excerpts around the owner's words). The words the owner sent
+  // are the host-bound persisted message's, never that envelope's.
+  const authoredText = hostAuthoredText(original);
+  if (authoredText === undefined) return;
   const signal = getStreamingContext()?.abortSignal;
   const subject = credential.subjectUserId,
     installation = credential.installationId;
@@ -823,7 +1073,7 @@ async function freshRequestedMessageId(
     typeof stored.createdAt !== "number" ||
     !Number.isFinite(stored.createdAt) ||
     stored.createdAt < current.startedAt ||
-    stored.content.text !== original.content.text ||
+    stored.content.text !== authoredText ||
     !storedMarker ||
     storedMarker.scope !== marker.scope ||
     storedMarker.clientMessageId !== marker.clientMessageId ||
@@ -833,13 +1083,105 @@ async function freshRequestedMessageId(
     getStreamingContext()?.abortSignal?.aborted
   )
     return;
+  const page = readClientBrowserPage(stored.content.metadata);
   return {
     messageId: originalId,
-    requestText: browserRequest
+    requestText: options.readText
       ? extractUserText(unwrapUserMessageText(stored))
       : "",
+    pageLinks: page?.links?.map((link) => link.url) ?? [],
+    ...(page?.withheld ? { pageWithheld: page.withheld } : {}),
     assertCurrent,
   };
+}
+
+/** Why the phone withheld the Browser page the current turn's stored message
+ * carried, if it did. A read only: it binds nothing to that message. */
+async function storedBrowserPageWithheld(
+  runtime: IAgentRuntime,
+): Promise<ClientBrowserPageWithheldReason | undefined> {
+  const turn = getDeviceActionTurn();
+  const id =
+    turn?.runtime === runtime ? turn.replyContext?.message.id : undefined;
+  if (!id) return;
+  const stored = await runtime.getMemoryById(id);
+  return readClientBrowserPage(stored?.content.metadata)?.withheld;
+}
+
+export function hasDeviceGmailComposer(): boolean {
+  return (
+    turn
+      .getStore()
+      ?.credential.capabilities?.includes("gmail.local-compose.v1") === true
+  );
+}
+
+/** Recover an explicit new draft when the first model call skips tools. */
+export function registerDeviceGmailDraftRouting(runtime: IAgentRuntime): void {
+  registerDirectActionRoutingRule(runtime, {
+    id: "device.gmail-draft",
+    actionNames: ["MESSAGE_DRAFT_FOLLOWUP"],
+    requiredActionTags: ["domain:messages", "capability:write"],
+    contexts: ["messaging", "email"],
+    matches: (text, message) => {
+      const current = getDeviceActionTurn();
+      if (
+        !message ||
+        current?.runtime !== runtime ||
+        !current.active ||
+        !current.isCurrent() ||
+        current.requestMessage?.message !== message ||
+        !isRequestOwner(current, message) ||
+        !hasDeviceGmailComposer() ||
+        message.content.source !== "client_chat" ||
+        !["DM", "VOICE_DM"].includes(String(message.content.channelType))
+      )
+        return false;
+
+      // Recognize the requested operation only. The planner owns arguments
+      // and ambiguous, conditional or combined delivery requests.
+      const request = text.trim();
+      return (
+        /^(?:(?:please|(?:can|could|would) you)\s+)*(?:(?:draft|compose)\s+(?:(?:me|us)\s+)?(?:(?:a|an|new)\s+)*(?:e-?mail|gmail(?:\s+message)?)(?!\s+(?:reply|response)\b)|(?:create|prepare|write)\s+(?:(?:a|an|new)\s+)*(?:e-?mail|gmail)\s+draft)\b/iu.test(
+          request,
+        ) &&
+        !/\b(?:if|unless|when|after|before|once|provided that|assuming that)\b/iu.test(
+          request,
+        ) &&
+        !/(?:[,;.!]\s*|\b(?:and|then|but)\s+)(?:please\s+)?(?:also\s+)?(?:send\b|(?:do not|don['’]t|never)\s+(?:draft|compose|create|prepare|write)\b)/iu.test(
+          request,
+        )
+      );
+    },
+  });
+}
+
+/** A compose handoff only fills a local editor, so it is valid with either owner action setting. */
+export async function currentGmailComposeOrigin(
+  runtime: IAgentRuntime,
+  message: Memory,
+) {
+  const current = turn.getStore();
+  if (!current || !hasDeviceGmailComposer()) return;
+  const original = current.replyContext?.message;
+  if (
+    !current.active ||
+    !current.isCurrent() ||
+    !original ||
+    original.id !== message.id ||
+    original.roomId !== message.roomId ||
+    original.entityId !== message.entityId ||
+    original.content.text !== message.content.text ||
+    !isRequestOwner(current, original)
+  )
+    throw new DeviceActionError("Reopen this email request on the phone.");
+  const origin = await freshRequestedMessageId(runtime, current.credential, {
+    allowReviewed: true,
+  });
+  if (!origin)
+    throw new DeviceActionError("Reopen this email request on the phone.");
+  origin.assertCurrent();
+  return origin.messageId;
 }
 
 export async function currentRequestedActionOrigin(
@@ -930,6 +1272,7 @@ export async function withDeviceActionTurn<T>(
     context.active = false;
   }
 }
+const UNRESOLVED_RECONCILIATION = "owner-acknowledged-unresolved";
 function digest(value: unknown): string {
   return createHash("sha256").update(stableStringify(value)).digest("hex");
 }
@@ -958,6 +1301,19 @@ function transactionRuntime(
     },
   });
 }
+/** An approved read may finish within ten minutes of its claim, and never
+ * later than thirty minutes after the proposal was created. */
+function readCompletionDeadline(request: ApprovalRequest): string {
+  const claimedAt = request.execution?.claimedAt.getTime();
+  return new Date(
+    claimedAt === undefined
+      ? request.expiresAt.getTime()
+      : Math.min(
+          claimedAt + 10 * 60_000,
+          request.createdAt.getTime() + 30 * 60_000,
+        ),
+  ).toISOString();
+}
 export function deviceProposalDigest(request: ApprovalRequest): string {
   return digest({
     id: request.id,
@@ -979,6 +1335,67 @@ const readReplyControllers = new WeakMap<
     }
   >
 >();
+/**
+ * Every capability a phone may advertise and this agent may offer. Enrollment,
+ * the request header allow-list and the Cloud capability route all read it, so
+ * they cannot drift apart.
+ */
+export const DEVICE_ACTION_CAPABILITIES: readonly string[] = [
+  "gmail.request-policy.v1",
+  "gmail.local-compose.v1",
+  CAMERA_CAPTURE_CAPABILITY,
+  "calendar.local-event.v1",
+  CALENDAR_CREATE_CAPABILITY,
+  CALENDAR_NEXT_CAPABILITY,
+  CALENDAR_AGENDA_CAPABILITY,
+  "notes.local-record.v1",
+  NOTES_QUERY_CAPABILITY,
+  NOTES_ORGANIZE_CAPABILITY,
+  NOTES_RECORD_CAPABILITY,
+  NOTES_LIST_FILTER_CAPABILITY,
+  NOTES_SEARCH_CAPABILITY,
+  CALENDAR_AVAILABILITY_CAPABILITY,
+  FILES_CAPABILITY,
+  NAMED_TARGET_CAPABILITY,
+  CALENDAR_NAMED_READ_CAPABILITY,
+  REMINDER_CAPABILITY,
+  REMINDER_TIMING_CAPABILITY,
+  REMINDER_CREATE_CAPABILITY,
+  CLOCK_CAPABILITY,
+  CLOCK_REPEAT_CAPABILITY,
+  CLOCK_ALARMS_CAPABILITY,
+  MAPS_CAPABILITY,
+  SMS_SEND_CAPABILITY,
+  PHONE_DIAL_CAPABILITY,
+  CONTACT_LOOKUP_CAPABILITY,
+  PHONE_CALL_CAPABILITY,
+  CONTACT_WRITE_CAPABILITY,
+  SMS_COMPOSE_CAPABILITY,
+  MESSAGES_READ_CAPABILITY,
+  SMS_LATEST_SENDER_CAPABILITY,
+  SMS_SENDER_ADDRESS_CAPABILITY,
+  VOICEMAIL_READ_CAPABILITY,
+  VOICEMAIL_DELETE_CAPABILITY,
+  PHOTO_LIBRARY_CAPABILITY,
+  PHOTOS_VIEW_CAPABILITY,
+  PHOTOS_SELECTED_CAPABILITY,
+  CAMERA_LENS_CAPABILITY,
+  CAMERA_LIBRARY_ID_CAPABILITY,
+  FILES_SHOWN_TARGET_CAPABILITY,
+  SMS_COMPOSE_TARGET_CAPABILITY,
+  CONTACT_UPDATE_VALUES_CAPABILITY,
+  CONTACT_SHOW_CAPABILITY,
+  CONTACT_READ_CAPABILITY,
+  PHONE_KEYPAD_CAPABILITY,
+  BROWSER_SEARCH_CAPABILITY,
+  BROWSER_TABS_CAPABILITY,
+  BROWSER_FIND_CAPABILITY,
+  BROWSER_HISTORY_CAPABILITY,
+  BROWSER_OPEN_NEW_TAB_CAPABILITY,
+  BROWSER_TABS_CLOSE_ALL_CAPABILITY,
+  BROWSER_TABS_SHOW_CAPABILITY,
+  TELEPHONY_VIEWS_CAPABILITY,
+];
 export class DeviceActionService {
   constructor(private readonly runtime: IAgentRuntime) {}
   private database(): TransactionDatabase {
@@ -1186,7 +1603,8 @@ export class DeviceActionService {
       binding.installationId !== c.installationId ||
       binding.enrollmentId !== row.enrollment_id ||
       binding.digest !== digest ||
-      binding.expiresAt !== request.expiresAt.toISOString() ||
+      (binding.expiresAt !== request.expiresAt.toISOString() &&
+        binding.expiresAt !== readCompletionDeadline(request)) ||
       binding.origin.original.agentId !== this.runtime.agentId ||
       binding.origin.hostContextRevision !==
         deviceReadHostContextRevision(this.runtime) ||
@@ -1202,7 +1620,7 @@ export class DeviceActionService {
     digest: string,
   ): Promise<NativeNotesReadReplyOrigin | undefined> {
     return this.access(c, async (q, row, tx) => {
-      await this.proposal(q, row, c, id, digest);
+      const request = await this.proposal(q, row, c, id, digest);
       const binding = await readDeviceCompletion(
         tx,
         this.runtime.agentId,
@@ -1213,7 +1631,7 @@ export class DeviceActionService {
         binding.state === "pending" &&
         binding.origin.hostContextRevision ===
           deviceReadHostContextRevision(this.runtime) &&
-        Date.parse(binding.expiresAt) > Date.now()
+        Date.parse(readCompletionDeadline(request)) > Date.now()
         ? completionOrigin(binding)
         : undefined;
     });
@@ -1238,7 +1656,7 @@ export class DeviceActionService {
       if (
         !bound ||
         !["pending", "prepared", "delivered"].includes(bound.binding.state) ||
-        Date.parse(bound.binding.expiresAt) <= Date.now()
+        Date.parse(readCompletionDeadline(bound.request)) <= Date.now()
       )
         return undefined;
       return completionHint(bound.binding, attemptId);
@@ -1264,7 +1682,7 @@ export class DeviceActionService {
         current.binding.origin.requestId !== hint.requestId ||
         current.binding.origin.conversationId !== hint.conversationId ||
         current.binding.origin.original.id !== hint.inReplyTo ||
-        Date.parse(current.binding.expiresAt) <= Date.now()
+        Date.parse(readCompletionDeadline(current.request)) <= Date.now()
       )
         throw new DeviceActionError("Original read room changed");
       return current.binding.origin.original.roomId;
@@ -1294,7 +1712,7 @@ export class DeviceActionService {
         bound.binding.origin.requestId !== hint.requestId ||
         bound.binding.origin.conversationId !== hint.conversationId ||
         bound.binding.origin.original.id !== hint.inReplyTo ||
-        Date.parse(bound.binding.expiresAt) <= Date.now()
+        Date.parse(readCompletionDeadline(bound.request)) <= Date.now()
       )
         throw new DeviceActionError(
           "Original read completion expired or changed",
@@ -1305,10 +1723,12 @@ export class DeviceActionService {
       if (binding.state !== "pending")
         throw new DeviceActionError("Original read completion already claimed");
       signal.throwIfAborted();
+      // The claim fixes the reply deadline that every later check reads.
       const next: DeviceReadCompletion = {
         ...binding,
         state: "claimed",
         attemptId: hint.attemptId,
+        expiresAt: readCompletionDeadline(bound.request),
       };
       await transitionDeviceCompletion(tx, binding, next);
       return { ...bound, binding: next, cached: false };
@@ -1351,7 +1771,7 @@ export class DeviceActionService {
         if (
           !current ||
           current.binding.state !== "claimed" ||
-          Date.parse(current.binding.expiresAt) <= Date.now()
+          Date.parse(readCompletionDeadline(current.request)) <= Date.now()
         )
           throw new DeviceActionError("Original read completion retired");
       });
@@ -1473,7 +1893,7 @@ export class DeviceActionService {
         if (
           !current ||
           current.binding.state !== "claimed" ||
-          Date.parse(current.binding.expiresAt) <= Date.now()
+          Date.parse(readCompletionDeadline(current.request)) <= Date.now()
         )
           throw new DeviceActionError("Original read completion retired");
         signal.throwIfAborted();
@@ -1506,7 +1926,9 @@ export class DeviceActionService {
                   ? "Original owner Notes edit after approved selected read"
                   : "Original owner Notes deletion after approved target lookup",
               idempotencyKey: mutationPlan.idempotencyKey,
-              expiresAt: existing?.expiresAt ?? new Date(binding.expiresAt),
+              // The follow-up review gets its own window, fixed when first created.
+              expiresAt:
+                existing?.expiresAt ?? new Date(Date.now() + 10 * 60_000),
             },
             tx,
           );
@@ -1659,7 +2081,7 @@ export class DeviceActionService {
         current.binding.origin.requestId !== hint.requestId ||
         current.binding.origin.conversationId !== hint.conversationId ||
         current.binding.origin.original.id !== hint.inReplyTo ||
-        Date.parse(current.binding.expiresAt) <= Date.now()
+        Date.parse(readCompletionDeadline(current.request)) <= Date.now()
       )
         throw new DeviceActionError("Original read completion retired");
       signal.throwIfAborted();
@@ -1693,7 +2115,7 @@ export class DeviceActionService {
       if (
         !current ||
         !["prepared", "delivered"].includes(current.binding.state) ||
-        Date.parse(current.binding.expiresAt) <= Date.now()
+        Date.parse(readCompletionDeadline(current.request)) <= Date.now()
       )
         throw new DeviceActionError("Original read completion retired");
       signal.throwIfAborted();
@@ -1733,7 +2155,7 @@ export class DeviceActionService {
   async register(
     c: DeviceCredential,
     label: string,
-    workflowProtocol: 0 | 1 | 2 = 0,
+    workflowProtocol: number = 0,
     workflowOwnerId: string = c.subjectUserId,
   ): Promise<{
     installationId: string;
@@ -1764,33 +2186,7 @@ export class DeviceActionService {
         enrollmentId: String(row.enrollment_id),
         viewProfileVersion: 1 as const,
         userTextFormatVersion: 1 as const,
-        capabilities: [
-          "gmail.request-policy.v1",
-          CAMERA_CAPTURE_CAPABILITY,
-          "calendar.local-event.v1",
-          CALENDAR_CREATE_CAPABILITY,
-          CALENDAR_NEXT_CAPABILITY,
-          CALENDAR_AGENDA_CAPABILITY,
-          "notes.local-record.v1",
-          NOTES_QUERY_CAPABILITY,
-          NOTES_ORGANIZE_CAPABILITY,
-          NOTES_SEARCH_CAPABILITY,
-          CALENDAR_AVAILABILITY_CAPABILITY,
-          NAMED_TARGET_CAPABILITY,
-          CALENDAR_NAMED_READ_CAPABILITY,
-          REMINDER_CAPABILITY,
-          REMINDER_TIMING_CAPABILITY,
-          REMINDER_CREATE_CAPABILITY,
-          CLOCK_CAPABILITY,
-          CLOCK_REPEAT_CAPABILITY,
-          CLOCK_ALARMS_CAPABILITY,
-          MAPS_CAPABILITY,
-          SMS_SEND_CAPABILITY,
-          PHONE_DIAL_CAPABILITY,
-          CONTACT_LOOKUP_CAPABILITY,
-          PHOTO_LIBRARY_CAPABILITY,
-          PHOTOS_VIEW_CAPABILITY,
-        ],
+        capabilities: [...DEVICE_ACTION_CAPABILITIES],
       };
     });
     // Idempotent registration preserves the same lease. A committed replacement
@@ -1869,7 +2265,7 @@ export class DeviceActionService {
   }
   async viewProfile(c: DeviceCredential): Promise<DeviceViewProfile | null> {
     return this.access(c, async (_q, row) =>
-      storedDeviceViewProfile(row.view_profile),
+      storedDeviceViewProfile(row.view_profile, c.capabilities),
     );
   }
   async setViewProfile(
@@ -1887,8 +2283,18 @@ export class DeviceActionService {
     )
       throw new DeviceActionError("Unsupported view profile");
     const views = enabledDeviceViews(value.views);
+    // A phone enrolls only the views its capabilities cover.
+    if (
+      views.some(
+        (view) => !deviceViewsForCapabilities(c.capabilities).includes(view),
+      )
+    )
+      throw new DeviceActionError("Invalid enabled views");
     return this.access(c, async (_q, row, tx) => {
-      const previous = storedDeviceViewProfile(row.view_profile);
+      const previous = storedDeviceViewProfile(
+        row.view_profile,
+        c.capabilities,
+      );
       if ((previous?.revision ?? null) !== value.expectedRevision)
         throw new DeviceActionError("View profile changed");
       if (previous && JSON.stringify(previous.views) === JSON.stringify(views))
@@ -1906,11 +2312,12 @@ export class DeviceActionService {
     });
   }
   private assertViewProfile(
+    c: DeviceCredential,
     row: Record<string, unknown>,
     payload: DeviceActionPayload,
   ): void {
     if (payload.operation.type !== "open_view") return;
-    const profile = storedDeviceViewProfile(row.view_profile);
+    const profile = storedDeviceViewProfile(row.view_profile, c.capabilities);
     if (
       profile
         ? profile.revision !== payload.viewProfileRevision ||
@@ -1939,6 +2346,103 @@ export class DeviceActionService {
       )
         held.controller.abort(new Error("Original read enrollment revoked"));
     }
+  }
+  /** Resolve "them" from the preceding host-persisted reply and its delivered device read,
+   * not the model's proposed number or a second lookup after a newer SMS arrives. */
+  private async previousSmsSender(
+    c: DeviceCredential,
+    original: Memory,
+  ): Promise<{ number: string; threadId?: string }> {
+    const unavailable = () =>
+      new DeviceActionError(
+        "No current SMS sender for this reply. Ask who texted you or choose a recipient.",
+      );
+    const requestedAt = original.createdAt;
+    if (!original.id || !requestedAt) throw unavailable();
+    const messages = await this.runtime.getMemories({
+      tableName: "messages",
+      roomId: original.roomId,
+      agentId: this.runtime.agentId,
+      end: requestedAt,
+      count: 3,
+    });
+    const prior = messages
+      .filter(
+        (message) =>
+          message.id !== original.id &&
+          message.roomId === original.roomId &&
+          typeof message.createdAt === "number" &&
+          message.createdAt <= requestedAt,
+      )
+      .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+    const reply = prior[0];
+    if (
+      !reply?.id ||
+      reply.entityId !== this.runtime.agentId ||
+      reply.agentId !== this.runtime.agentId ||
+      prior[1]?.createdAt === reply.createdAt
+    )
+      throw unavailable();
+    const marker = (
+      reply.content.metadata as
+        | {
+            deviceReadCompletion?: {
+              proposalId?: unknown;
+              attemptId?: unknown;
+            };
+          }
+        | undefined
+    )?.deviceReadCompletion;
+    if (
+      typeof marker?.proposalId !== "string" ||
+      typeof marker.attemptId !== "string"
+    )
+      throw unavailable();
+    const { proposalId, attemptId } = marker;
+    return this.access(c, async (queue, row, tx) => {
+      const stored = await readDeviceCompletion(
+        tx,
+        this.runtime.agentId,
+        c.subjectUserId,
+        proposalId,
+      );
+      if (
+        !stored ||
+        stored.state !== "delivered" ||
+        stored.attemptId !== attemptId ||
+        !stored.reply ||
+        stored.reply.messageId !== reply.id ||
+        stored.origin.original.roomId !== original.roomId ||
+        stored.origin.original.entityId !== original.entityId ||
+        stored.reply.text !== reply.content.text ||
+        Date.parse(stored.expiresAt) <= Date.now()
+      )
+        throw unavailable();
+      const bound = await this.boundReadCompletion(
+        queue,
+        row,
+        tx,
+        c,
+        proposalId,
+        stored.digest,
+        attemptId,
+      );
+      if (!bound) throw unavailable();
+      const result = deviceReadResult(bound.request);
+      if (
+        !isObjectRecord(result) ||
+        result.kind !== "sms-latest-sender" ||
+        result.status !== "found" ||
+        typeof result.address !== "string"
+      )
+        throw unavailable();
+      return {
+        number: result.address,
+        ...(typeof result.threadId === "string"
+          ? { threadId: result.threadId }
+          : {}),
+      };
+    });
   }
   async propose(
     c: DeviceCredential,
@@ -1981,6 +2485,45 @@ export class DeviceActionService {
     },
   ): Promise<ApprovalEnqueueResult> {
     let validated = validateDeviceOperation(operation);
+    if (validated.type === "sms_compose" && "replyThreadId" in validated)
+      throw new DeviceActionError(
+        "Reply threads are resolved from the original sender lookup.",
+      );
+    // "Open wikipedia.org in a new tab" asks for that address, not an empty
+    // tab. The model still proposed browser_tab_new for it (v610, Pixel: the
+    // phone showed a blank New tab and "Opened a new tab."), so the owner's own
+    // words decide: the address opens with browser_navigate, in a new tab
+    // when the phone negotiated one. The destination is grounded below in the
+    // durable request text like any other open.
+    if (validated.type === "browser_tab_new" && validated.private !== true) {
+      const turn = getDeviceActionTurn();
+      const requested =
+        turn?.runtime === this.runtime ? turn.replyContext?.message : undefined;
+      const text = requested
+        ? extractUserText(unwrapUserMessageText(requested))
+        : undefined;
+      // A spoken hostname ("open example dot com in a new tab") is placed the
+      // same way. That open stays reviewed: it is never a direct request.
+      const opened =
+        text === undefined
+          ? undefined
+          : (directBrowserOpen(text, this.runtime.character.name) ??
+            spokenBrowserOpen(text, this.runtime.character.name));
+      if (opened?.newTab)
+        validated = {
+          type: "browser_navigate",
+          url: opened.href,
+          newTab: true,
+        };
+    }
+    // A new tab is where an address opens, not another effect: a phone that
+    // did not negotiate it opens the address as it always has.
+    if (
+      validated.type === "browser_navigate" &&
+      validated.newTab &&
+      !c.capabilities?.includes(BROWSER_OPEN_NEW_TAB_CAPABILITY)
+    )
+      validated = { type: validated.type, url: validated.url };
     if (!deviceAppRecordOperationAvailable(this.runtime, validated))
       throw new DeviceActionError(
         "Device Notes/Calendar record authority is not selected for this turn",
@@ -2015,7 +2558,21 @@ export class DeviceActionService {
           "The original owner request did not admit Notes deletion",
         );
     }
-    if (!deviceOperationSupportedByCapabilities(validated.type, c.capabilities))
+    // A phone that cannot close every tab is never asked to close only the one
+    // showing instead: the agent is told why, so it can say so and offer that.
+    if (
+      validated.type === "browser_tab_close" &&
+      validated.all &&
+      deviceOperationSupportedByCapabilities(validated.type, c.capabilities) &&
+      !deviceOperationFormSupported(validated, c.capabilities)
+    )
+      throw new DeviceActionError(
+        "This phone's Browser closes one tab at a time and cannot close all tabs at once. Nothing was closed. Tell the owner, and offer to close the tab that is showing or a tab they name.",
+      );
+    if (
+      !deviceOperationSupportedByCapabilities(validated.type, c.capabilities) ||
+      !deviceOperationFormSupported(validated, c.capabilities)
+    )
       throw new DeviceActionError("Device operation capability unavailable");
     if (
       isClockOperation(validated) &&
@@ -2027,6 +2584,11 @@ export class DeviceActionService {
       !phoneDialCapabilityAvailable(validated, c.capabilities)
     )
       throw new DeviceActionError("Dial capability unavailable");
+    if (
+      isTelephonyAction(validated) &&
+      !telephonyActionCapabilityAvailable(validated.type, c.capabilities)
+    )
+      throw new DeviceActionError("Telephony capability unavailable");
     if (isMapsOperation(validated)) {
       if (!c.capabilities?.includes(MAPS_CAPABILITY))
         throw new DeviceActionError("Maps capability unavailable");
@@ -2067,6 +2629,7 @@ export class DeviceActionService {
         "camera_capture_photo",
         "sms_send",
         "phone_dial",
+        ...TELEPHONY_ACTION_OPERATION_TYPES,
         "clock_handoff",
         "clock_alarm",
         "create_note",
@@ -2086,6 +2649,7 @@ export class DeviceActionService {
         "reminder_cancel",
         "open_view",
         "browser_navigate",
+        ...BROWSER_CONTROL_TYPES,
         "calendar_create_local",
         "calendar_read_next",
         "read_calendar_range",
@@ -2094,26 +2658,363 @@ export class DeviceActionService {
         "calendar_update",
         "calendar_delete",
         ...PHOTOS_VIEW_TYPES,
+        ...LIBRARY_OPERATION_TYPES,
         ...FOREGROUND_REVIEW_TYPES,
       ].includes(validated.type)
     )
       throw new DeviceActionError("Workflow read requires bound dispatcher");
-    const browserRequest = validated.type === "browser_navigate";
-    const requestOrigin = await freshRequestedMessageId(
-      this.runtime,
-      c,
-      browserRequest,
-    );
-    requestOrigin?.assertCurrent();
+    // A destination and a search are both built from the owner's own words.
+    const browserRequest =
+      validated.type === "browser_navigate" ||
+      validated.type === "browser_search";
+    const smsDraftOrRead = [
+      "sms_reply_selected",
+      "sms_compose",
+      "sms_send",
+      "sms_latest_sender",
+    ].includes(validated.type);
+    // A model-planned call, dial, text or keypad prefill names its recipient
+    // from the owner's own words in this message (telephony-target-grounding).
+    // Without a model turn (host code, tests) there is no model recipient.
+    // An empty keypad names nobody, so it needs no words to ground in: with no
+    // bound request it keeps its review card (keypad-direct), never a refusal.
+    const telephonyTarget =
+      namesTelephonyTarget(validated) &&
+      !(validated.type === "phone_keypad" && validated.number === undefined) &&
+      getDeviceActionTurn()?.runtime === this.runtime;
+    const foregroundTurn =
+      isPhotosViewOperation(validated) ||
+      isLibraryOperation(validated) ||
+      isFilesOperation(validated)
+        ? getDeviceActionTurn()
+        : undefined;
+    const signal = foregroundTurn && getStreamingContext()?.abortSignal;
+    const cameraCapture = validated.type === "camera_capture_photo";
+    const browserReload =
+      validated.type === "browser_history" && validated.action === "reload";
+    const requestOrigin = await freshRequestedMessageId(this.runtime, c, {
+      allowReviewed:
+        browserRequest ||
+        cameraCapture ||
+        selectedTelephonyView(validated) !== undefined ||
+        telephonyTarget ||
+        smsDraftOrRead,
+      // A tab word and find text are compared with the owner's words too.
+      readText:
+        smsDraftOrRead ||
+        browserRequest ||
+        browserReload ||
+        cameraCapture ||
+        telephonyTarget ||
+        validated.type === "browser_tab_switch" ||
+        validated.type === "browser_find",
+    });
+    // A reload is checked against the page this message carried and the
+    // owner's words, reviewed or direct. A reviewed reload is bound to its
+    // message only when that page was withheld; on a readable page it stays
+    // unbound, as before.
+    let reloadOrigin = browserReload ? requestOrigin : undefined;
+    let reloadPageWithheld = reloadOrigin?.pageWithheld;
+    if (browserReload && !reloadOrigin) {
+      reloadPageWithheld = await storedBrowserPageWithheld(this.runtime);
+      if (reloadPageWithheld) {
+        reloadOrigin = await freshRequestedMessageId(this.runtime, c, {
+          allowReviewed: true,
+          readText: true,
+        });
+        if (reloadOrigin) reloadPageWithheld = reloadOrigin.pageWithheld;
+      }
+    }
+    let deliveredSenderDraft: typeof validated | undefined;
+    // A draft the service built from the owner's own addressing clause names
+    // the recipient the owner wrote, so it is not grounded a second time. The
+    // whole-message reading would take "to four one five ..." as a spoken
+    // "two" and hand a different number through.
+    let addressedSmsDraft: typeof validated | undefined;
+    let telephonyReason: string | undefined;
+    if (validated.type === "sms_latest_sender") {
+      const scope = requestOrigin
+        ? smsSenderDisclosure(requestOrigin.requestText)
+        : "last-four";
+      if (scope === "clarify")
+        throw new DeviceActionError(
+          "Would you like the last four digits of the SMS sender’s number? Other partial numbers are unavailable.",
+        );
+      const full =
+        scope === "address" &&
+        c.capabilities?.includes(SMS_SENDER_ADDRESS_CAPABILITY);
+      validated = full
+        ? { type: "sms_latest_sender", includeAddress: true }
+        : { type: "sms_latest_sender" };
+    }
+    if (
+      requestOrigin &&
+      (validated.type === "sms_compose" ||
+        validated.type === "sms_send" ||
+        validated.type === "sms_reply_selected")
+    ) {
+      const requested = requestedSmsDraftRecipient(requestOrigin.requestText);
+      // "Write a text to Mom ... and send it" asks for a send: the model's
+      // reviewed operation stays when it goes to the recipient the owner
+      // addressed, and that recipient is grounded as usual. A send to anyone
+      // else is still made the addressed draft, never sent elsewhere.
+      const sends =
+        (requested?.kind === "contact" || requested?.kind === "number") &&
+        validated.type !== "sms_reply_selected" &&
+        smsDraftRequestAlsoSends(requestOrigin.requestText) &&
+        proposesRequestedRecipient(validated, requested);
+      const recipient =
+        sends ||
+        (validated.type === "sms_reply_selected" &&
+          (requested?.kind === "previous-sender" ||
+            requested?.kind === "unaddressed"))
+          ? undefined
+          : requested;
+      if (recipient?.kind === "ambiguous" || recipient?.kind === "unaddressed")
+        throw new DeviceActionError(
+          "Which person should receive this draft? Give one recipient.",
+        );
+      const targets =
+        c.capabilities?.includes(SMS_COMPOSE_CAPABILITY) === true &&
+        c.capabilities.includes(SMS_COMPOSE_TARGET_CAPABILITY);
+      if (recipient) {
+        if (!targets)
+          throw new DeviceActionError(
+            "An addressed Messages draft is unavailable on this phone.",
+          );
+        const body = validated.body;
+        telephonyReason = "Draft a text to the requested recipient.";
+        if (recipient.kind === "previous-sender") {
+          requestOrigin.assertCurrent();
+          const original = getDeviceActionTurn()?.replyContext?.message;
+          if (
+            !original ||
+            !c.capabilities?.includes(SMS_SENDER_ADDRESS_CAPABILITY)
+          )
+            throw new DeviceActionError(
+              "No current SMS sender. Ask who last texted you or give one recipient.",
+            );
+          const sender = await this.previousSmsSender(c, original);
+          requestOrigin.assertCurrent();
+          deliveredSenderDraft = validateDeviceOperation({
+            type: "sms_compose",
+            target: { kind: "number", number: sender.number },
+            ...(sender.threadId ? { replyThreadId: sender.threadId } : {}),
+            body,
+            draft: true,
+          });
+          validated = deliveredSenderDraft;
+        } else {
+          addressedSmsDraft = validateDeviceOperation({
+            type: "sms_compose",
+            target: recipient,
+            body,
+            draft: true,
+          });
+          validated = addressedSmsDraft;
+        }
+      }
+    }
+    // The final operation decides whether the proposal stays bound to the
+    // owner's open item.
+    const selectedTelephony = selectedTelephonyView(validated) !== undefined;
+    // Reviewed Photos, library and Files proposals retain their foreground owner
+    // even without a direct-request message binding.
+    const assertCurrent =
+      foregroundTurn?.runtime === this.runtime
+        ? () => {
+            if (
+              getDeviceActionTurn() !== foregroundTurn ||
+              foregroundTurn.credential !== c ||
+              !foregroundTurn.isCurrent() ||
+              !deviceOperationSupportedByCapabilities(
+                validated.type,
+                c.capabilities,
+              ) ||
+              signal?.aborted ||
+              getStreamingContext()?.abortSignal?.aborted
+            )
+              throw new DeviceActionError(
+                "Original foreground request ended; proposal cancelled",
+              );
+            requestOrigin?.assertCurrent();
+          }
+        : requestOrigin?.assertCurrent;
+    assertCurrent?.();
+    // Held, not thrown: re-proposing the exact operation of an existing
+    // record only retrieves it (a historical receipt, the same review) and
+    // never creates a new one. Anything else is refused before enqueue.
+    let telephonyRefusal: DeviceTelephonyTargetNotRequestedError | undefined;
+    // A reply thread is assigned only by the verified sender receipt above.
+    // All other model-chosen targets must be grounded in the owner's words.
+    if (
+      telephonyTarget &&
+      !(validated.type === "sms_compose" && "replyThreadId" in validated)
+    ) {
+      const proposed = validated;
+      try {
+        // No durable original request means no words to ground a recipient in.
+        if (!requestOrigin)
+          throw new DeviceTelephonyTargetNotRequestedError(
+            validated.type === "sms_compose" && "query" in validated
+              ? "contact"
+              : "number",
+          );
+        const resolved = deliveredSenderDraft ?? addressedSmsDraft;
+        const grounded = resolved
+          ? { operation: resolved, handedThrough: false }
+          : groundTelephonyTarget(
+              validated,
+              requestOrigin.requestText,
+              // The owner's numbers the planner saw only as contact references.
+              swappedPhoneReferences(
+                getTrajectoryContext()?.secretSwapSession?.entries,
+                requestOrigin.requestText,
+              ),
+            );
+        // A handed-through recipient may need a form the model's did not (a
+        // contact lookup in place of a number): the phone must have it.
+        if (
+          !deviceOperationSupportedByCapabilities(
+            grounded.operation.type,
+            c.capabilities,
+          ) ||
+          !deviceOperationFormSupported(grounded.operation, c.capabilities) ||
+          (isPhoneDial(grounded.operation) &&
+            !phoneDialCapabilityAvailable(grounded.operation, c.capabilities))
+        )
+          // An emergency keypad this phone cannot open tells the owner to
+          // dial their local emergency number, never to name a recipient.
+          throw new DeviceTelephonyTargetNotRequestedError(
+            grounded.emergency ? "emergency" : "form",
+          );
+        validated = grounded.operation;
+        if (grounded.emergency)
+          telephonyReason =
+            "Open the keypad so the owner can dial their local emergency number.";
+        // The review shows the owner's recipient; the model's reason may
+        // still name the number it invented.
+        if (grounded.handedThrough)
+          telephonyReason =
+            validated.type === "sms_compose" || validated.type === "sms_send"
+              ? "Text the recipient the owner wrote."
+              : "Call the recipient the owner wrote.";
+      } catch (error) {
+        if (!(error instanceof DeviceTelephonyTargetNotRequestedError))
+          throw error;
+        telephonyRefusal = error;
+        validated = proposed;
+      }
+    }
     if (validated.type === "browser_navigate") {
       // The durable original request owns the destination: the user's typed
-      // address, never the model's spelling of it.
+      // address, never the model's spelling of it, or else a link of the page
+      // that request carried, exactly as the page gave it. A page link is
+      // never a direct request, so the owner reviews it.
       const destination =
         requestOrigin &&
-        groundBrowserDestination(requestOrigin.requestText, validated.url);
+        groundBrowserDestination(
+          requestOrigin.requestText,
+          validated.url,
+          this.runtime.character.name,
+          requestOrigin.pageLinks,
+        );
       if (!destination) throw new DeviceBrowserNotRequestedError();
-      validated = { ...validated, url: destination };
+      // "Open x.com in a new tab" (or "can you open x.com in a new tab?") is
+      // the owner's own placement, like the address: the page opens in a tab
+      // of its own even when the model left newTab out, on a phone that
+      // negotiated it (newTab was dropped above for one that did not). Without
+      // it the phone may reuse its own tab.
+      const opened = directBrowserOpen(
+        requestOrigin?.requestText ?? "",
+        this.runtime.character.name,
+      );
+      const newTab =
+        validated.newTab === true ||
+        (opened?.newTab === true &&
+          opened.href === destination &&
+          c.capabilities?.includes(BROWSER_OPEN_NEW_TAB_CAPABILITY) === true);
+      validated = {
+        type: "browser_navigate",
+        url: destination,
+        ...(newTab ? { newTab: true as const } : {}),
+      };
     }
+    if (validated.type === "browser_search") {
+      // The same holds for a search: the words the user typed, never the
+      // model's wording of them.
+      const query =
+        requestOrigin &&
+        groundBrowserSearchQuery(requestOrigin.requestText, validated.query);
+      if (!query) throw new DeviceBrowserNotRequestedError("search");
+      validated = { ...validated, query };
+    }
+    // A page the phone withheld stays withheld after a reload, and a reload can
+    // resubmit a form: one the owner's own message did not ask for never runs.
+    // A withheld page whose message cannot be bound has no owner words that
+    // ask for a reload: refused.
+    const withheldReload =
+      browserReload &&
+      withheldBrowserPageReloadRefusal(
+        { withheld: reloadPageWithheld },
+        reloadOrigin?.requestText ?? "",
+      );
+    if (withheldReload)
+      throw new DeviceBrowserPageWithheldError(withheldReload);
+    // A photo runs without its Take photo card only when the owner's own
+    // message asks for one now ("take a picture", "can you take a selfie?").
+    // A capture the model proposed for any other message ("summarize the page
+    // I have open", "don't take a photo", or text it read in a page or email)
+    // keeps the card. The camera the owner named is the one that shoots,
+    // whichever tool proposed it and whatever lens the model chose; with no
+    // camera named, the phone uses the one showing.
+    const requestedCamera =
+      validated.type === "camera_capture_photo" && requestOrigin
+        ? requestedCameraCapture(
+            requestOrigin.requestText,
+            this.runtime.character.name,
+          )
+        : undefined;
+    if (
+      validated.type === "camera_capture_photo" &&
+      requestedCamera &&
+      c.capabilities?.includes(CAMERA_LENS_CAPABILITY)
+    )
+      validated = {
+        type: "camera_capture_photo",
+        ...(requestedCamera.lens ? { lens: requestedCamera.lens } : {}),
+      };
+    const reviewedCamera =
+      validated.type === "camera_capture_photo" && !requestedCamera;
+    // An open or a search runs without a review only when the whole message
+    // is that direct request. Any other typed address or query is reviewed.
+    // A tab word or find text runs without a review only when the owner typed
+    // it in this message: the phone's answer to a word the model chose would
+    // tell the agent about the owner's tabs or page.
+    const assistantName = this.runtime.character.name;
+    const typedWords = (words: string) =>
+      groundBrowserSearchQuery(requestOrigin?.requestText ?? "", words) !==
+      undefined;
+    const reviewedBrowserRequest =
+      validated.type === "browser_navigate"
+        ? !browserDestinationMatches(
+            validated,
+            directBrowserDestination(
+              requestOrigin?.requestText ?? "",
+              assistantName,
+            ),
+          )
+        : validated.type === "browser_search"
+          ? !browserSearchQueryMatches(
+              validated.query,
+              directBrowserSearchQuery(
+                requestOrigin?.requestText ?? "",
+                assistantName,
+              ),
+            )
+          : (validated.type === "browser_tab_switch" &&
+              !typedWords(validated.target)) ||
+            (validated.type === "browser_find" && !typedWords(validated.text));
     const originMessageId = requestOrigin?.messageId;
     if (
       agenda &&
@@ -2127,12 +3028,16 @@ export class DeviceActionService {
     const result = await this.access(
       c,
       async (queue, row, tx) => {
-        requestOrigin?.assertCurrent();
-        const viewProfile = storedDeviceViewProfile(row.view_profile);
+        assertCurrent?.();
+        const viewProfile = storedDeviceViewProfile(
+          row.view_profile,
+          c.capabilities,
+        );
         if (
           validated.type === "open_view" &&
-          viewProfile &&
-          !viewProfile.views.includes(validated.view)
+          (viewProfile
+            ? !viewProfile.views.includes(validated.view)
+            : PROFILE_ONLY_DEVICE_VIEWS.includes(validated.view))
         )
           throw new DeviceActionError("View unavailable on this installation");
         const turn = getDeviceActionTurn();
@@ -2144,9 +3049,11 @@ export class DeviceActionService {
           !Array.isArray(metadata) &&
           "agentActionMode" in metadata &&
           metadata.agentActionMode === "direct-request-v1";
-        const requestingMessage = directRequest
-          ? requestOrigin?.messageId
-          : undefined;
+        const requestingMessage =
+          (directRequest && !reviewedBrowserRequest && !reviewedCamera) ||
+          selectedTelephony
+            ? requestOrigin?.messageId
+            : undefined;
         const payload: DeviceActionPayload = {
           action: "device_action",
           version: 1,
@@ -2163,12 +3070,62 @@ export class DeviceActionService {
             ? { viewProfileRevision: viewProfile.revision }
             : {}),
         };
+        // A direct open is the owner's whole message asking for one address:
+        // another proposal of the same open in that turn (an empty tab the
+        // model proposed for it, turned into this open above, beside its
+        // routed open) is that same open, never a second tab.
+        const requestKey = identifier(operationKey);
+        const directOpen =
+          payload.requestMessageId !== undefined &&
+          validated.type === "browser_navigate";
+        // A requested photo is one photo: a second capture proposed in the
+        // same turn (the routed tool beside PROPOSE_DEVICE_ACTION, each with
+        // its own key) is that same capture, never a second shot.
+        const directCapture =
+          payload.requestMessageId !== undefined &&
+          validated.type === "camera_capture_photo";
+        const queuedReason = directOpen
+          ? "Open the address the owner typed."
+          : directCapture
+            ? "Take the photo the owner asked for."
+            : (telephonyReason ?? text(reason, 1000));
         // This is the canonical queue's transaction API: no notification or effect before commit.
-        const idempotencyKey = `device:${digest([c.subjectUserId, c.installationId, identifier(operationKey)])}`;
+        // A direct request binds its key to that message: a key reused in a later turn is a new review.
+        const idempotencyKey = `device:${digest([
+          c.subjectUserId,
+          c.installationId,
+          ...(payload.requestMessageId ? [payload.requestMessageId] : []),
+          directOpen
+            ? { browserOpen: payload.operation }
+            : directCapture
+              ? { cameraCapture: payload.operation }
+              : requestKey,
+        ])}`;
         const existing = await queue.byIdempotencyKey(
           idempotencyKey,
           c.subjectUserId,
         );
+        if (telephonyRefusal) {
+          const prior = existing
+            ? validateDevicePayload(existing.payload)
+            : undefined;
+          if (
+            prior?.installationId !== payload.installationId ||
+            prior.enrollmentId !== payload.enrollmentId ||
+            stableStringify(prior.operation) !==
+              stableStringify(payload.operation)
+          )
+            throw telephonyRefusal;
+        }
+        // A lapsed review can never run: close it here rather than offer it again under the same key.
+        if (
+          existing?.state === "pending" &&
+          existing.expiresAt.getTime() <= Date.now()
+        )
+          return {
+            request: await queue.markExpired(existing.id, c.subjectUserId),
+            reused: true,
+          };
         if (isClockOperation(validated)) {
           const receipt = existing?.execution?.providerReceipt;
           const priorPayload = existing
@@ -2229,7 +3186,7 @@ export class DeviceActionService {
             }
           }
         }
-        requestOrigin?.assertCurrent();
+        assertCurrent?.();
         if (!deviceAppRecordOperationAvailable(this.runtime, validated))
           throw new DeviceActionError(
             "Device Notes/Calendar record authority changed before enqueue",
@@ -2241,14 +3198,14 @@ export class DeviceActionService {
             action: "device_action",
             payload,
             channel: "phone",
-            reason: text(reason, 1000),
+            reason: queuedReason,
             idempotencyKey,
             expiresAt:
               existing?.expiresAt ?? new Date(Date.now() + 10 * 60_000),
           },
           tx,
         );
-        requestOrigin?.assertCurrent();
+        assertCurrent?.();
         deferredRead = await this.bindNewReadCompletion(
           tx,
           row,
@@ -2268,14 +3225,14 @@ export class DeviceActionService {
               ? availabilityReview.request
               : undefined,
         );
-        requestOrigin?.assertCurrent();
+        assertCurrent?.();
         return result;
       },
-      requestOrigin?.assertCurrent,
+      assertCurrent,
     );
     // Retain authority only after the proposal and original context committed.
     if (deferredRead) {
-      requestOrigin?.assertCurrent();
+      assertCurrent?.();
       getDeviceActionTurn()?.retainNotesRead?.(deferredRead);
     }
     return result;
@@ -2283,6 +3240,7 @@ export class DeviceActionService {
   private async requireActiveWorkflow(
     tx: TransactionalDb,
     binding: WorkflowDeviceBinding,
+    calendarProtocol?: number,
   ): Promise<void> {
     const rows = await executeRawSqlTx(
       tx,
@@ -2301,6 +3259,29 @@ export class DeviceActionService {
       throw new DeviceActionError(
         "Workflow is no longer accepting device decisions",
       );
+    const relativeProtocol =
+      execution.calendarAnchorAt === undefined
+        ? 4
+        : PHONE_WORKFLOW_CALENDAR_ANCHOR_PROTOCOL;
+    if (calendarProtocol !== undefined && calendarProtocol < relativeProtocol) {
+      // A peer can downgrade after queueing or approval. Recheck its ability
+      // to review the pinned relative spec before decision and claim.
+      const versions = await executeRawSqlTx(
+        tx,
+        `SELECT workflow FROM workflow.embedded_workflows WHERE agent_id = ${sqlText(this.runtime.agentId)} AND id = ${sqlText(binding.workflowId)} AND version_id = ${sqlText(binding.versionId)} UNION ALL SELECT workflow FROM workflow.workflow_revisions WHERE agent_id = ${sqlText(this.runtime.agentId)} AND workflow_id = ${sqlText(binding.workflowId)} AND version_id = ${sqlText(binding.versionId)}`,
+      );
+      const metadata = object(object(versions[0]?.workflow).metadata);
+      if (typeof metadata.elizaPhoneWorkflowSpec !== "string")
+        throw new DeviceActionError("Workflow specification unavailable");
+      const spec = object(JSON.parse(metadata.elizaPhoneWorkflowSpec));
+      const step = object(
+        (Array.isArray(spec.steps) ? spec.steps : []).find(
+          (raw) => object(raw).id === binding.stepId,
+        ),
+      );
+      if ("days" in validatePhoneCalendarRange(step.range))
+        throw new DeviceActionError("Workflow device protocol unavailable");
+    }
   }
   async validateWorkflowTarget(
     subjectUserId: string,
@@ -2327,7 +3308,15 @@ export class DeviceActionService {
     dispatch: WorkflowDeviceDispatch,
   ): Promise<ApprovalRequest> {
     const binding = validateWorkflowBinding(dispatch.binding);
-    const operation = validateDeviceOperation(dispatch.operation);
+    const { type, ...scope } = object(dispatch.operation);
+    const relative =
+      type === "read_calendar_range" && "days" in scope
+        ? validatePhoneCalendarRange(scope)
+        : undefined;
+    const absolute = relative
+      ? undefined
+      : validateDeviceOperation(dispatch.operation);
+    const operationType = absolute?.type ?? "read_calendar_range";
     return this.database().transaction(async (tx) => {
       const rows = await executeRawSqlTx(
         tx,
@@ -2337,7 +3326,7 @@ export class DeviceActionService {
         rows.length !== 1 ||
         rows[0]?.revoked !== false ||
         Number(rows[0]?.workflow_protocol) <
-          workflowOperationProtocol(operation.type) ||
+          workflowOperationProtocol(operationType) ||
         rows[0]?.enrollment_id !== dispatch.target.enrollmentId
       )
         throw new DeviceActionError("Workflow device enrollment unavailable");
@@ -2386,6 +3375,76 @@ export class DeviceActionService {
       const step = object(
         steps.find((raw) => object(raw).id === binding.stepId),
       );
+      // Workflow ownership stays canonical. The proposal belongs to the authenticated device subject.
+      const deviceSubjectUserId = text(rows[0].subject_user_id, 256);
+      const queue = new PgApprovalQueue(transactionRuntime(this.runtime, tx), {
+        agentId: this.runtime.agentId,
+      });
+      const idempotencyKey = `workflow-device:${digest([subjectUserId, binding.runId, binding.stepId])}`;
+      const existing = await queue.byIdempotencyKey(
+        idempotencyKey,
+        deviceSubjectUserId,
+      );
+      let operation = absolute;
+      if (operationType === "read_calendar_range") {
+        if (step.kind !== "Read" || step.operation !== "calendar_range")
+          throw new DeviceActionError("Workflow Calendar scope changed");
+        const range = validatePhoneCalendarRange(step.range);
+        if (relative && stableStringify(relative) !== stableStringify(range))
+          throw new DeviceActionError("Workflow Calendar scope changed");
+        if ("days" in range) {
+          const anchor = execution.calendarAnchorAt;
+          const required =
+            anchor === undefined ? 4 : PHONE_WORKFLOW_CALENDAR_ANCHOR_PROTOCOL;
+          if (Number(rows[0]?.workflow_protocol) < required)
+            throw new DeviceActionError("Workflow device protocol unavailable");
+          if (anchor === undefined) {
+            // Before the run clock was stored, a queued proposal was the only
+            // durable record of the date the owner was shown.
+            if (!existing)
+              throw new DeviceActionError(
+                "Workflow Calendar run time unavailable",
+              );
+            const retained = validateDevicePayload(existing.payload).operation;
+            if (
+              retained.type !== "read_calendar_range" ||
+              !workflowCalendarReadMatches(
+                range,
+                retained,
+                Date.parse(retained.start),
+                0,
+              ) ||
+              (absolute &&
+                stableStringify(absolute) !== stableStringify(retained))
+            )
+              throw new DeviceActionError("Workflow Calendar scope changed");
+            operation = retained;
+          } else {
+            const instant =
+              typeof anchor === "string" ? Date.parse(anchor) : NaN;
+            if (
+              !Number.isFinite(instant) ||
+              new Date(instant).toISOString() !== anchor
+            )
+              throw new DeviceActionError(
+                "Workflow Calendar run time unavailable",
+              );
+            const read = validateDeviceOperation({
+              type: "read_calendar_range",
+              ...resolvePhoneCalendarRange(range, instant),
+            });
+            if (absolute && stableStringify(absolute) !== stableStringify(read))
+              throw new DeviceActionError("Workflow Calendar scope changed");
+            operation = read;
+          }
+        } else if (
+          operation?.type !== "read_calendar_range" ||
+          !workflowCalendarReadMatches(range, operation)
+        )
+          throw new DeviceActionError("Workflow Calendar scope changed");
+      }
+      if (!operation)
+        throw new DeviceActionError("Invalid workflow device operation");
       if (operation.type === "create_note") {
         if (
           step.kind !== "Write" ||
@@ -2412,14 +3471,6 @@ export class DeviceActionService {
           throw new DeviceActionError(
             "Workflow reminder read names a day other than today",
           );
-      } else if (operation.type === "read_calendar_range") {
-        const { type: _type, ...range } = operation;
-        if (
-          step.kind !== "Read" ||
-          step.operation !== "calendar_range" ||
-          stableStringify(step.range) !== stableStringify(range)
-        )
-          throw new DeviceActionError("Workflow Calendar scope changed");
       } else if (operation.type === "post_notification") {
         if (
           step.kind !== "Notify" ||
@@ -2430,18 +3481,8 @@ export class DeviceActionService {
       } else if (operation.type === "speak_text") {
         if (step.kind !== "Speak" || step.operation !== "read_aloud")
           throw new DeviceActionError("Workflow speech scope changed");
-      } else
+      } else if (operation.type !== "read_calendar_range")
         throw new DeviceActionError("Unsupported workflow device operation");
-      // Workflow ownership stays canonical; phone approvals retain the authenticated device subject.
-      const deviceSubjectUserId = text(rows[0].subject_user_id, 256);
-      const queue = new PgApprovalQueue(transactionRuntime(this.runtime, tx), {
-        agentId: this.runtime.agentId,
-      });
-      const idempotencyKey = `workflow-device:${digest([subjectUserId, binding.runId, binding.stepId])}`;
-      const existing = await queue.byIdempotencyKey(
-        idempotencyKey,
-        deviceSubjectUserId,
-      );
       return (
         await queue.enqueueTransactional(
           {
@@ -2468,20 +3509,30 @@ export class DeviceActionService {
     });
   }
   /** Bounded durable outcomes; conversation/actor disclosure is checked by the context reader. */
-  async recentCompletedNotes(c: DeviceCredential): Promise<ApprovalRequest[]> {
+  async recentCompletedConversationActions(
+    c: DeviceCredential,
+  ): Promise<ApprovalRequest[]> {
+    const operationTypes = [
+      "create_note",
+      "notes_update",
+      "notes_delete",
+      "sms_send",
+    ];
     return this.access(c, async (queue, row) =>
       (
         await queue.list({
           subjectUserId: c.subjectUserId,
           state: "done",
           action: "device_action",
+          operationTypes,
           limit: 32,
         })
       ).filter((request) => {
         if (
           request.subjectUserId !== c.subjectUserId ||
           request.state !== "done" ||
-          request.payload.action !== "device_action"
+          request.payload.action !== "device_action" ||
+          request.execution?.providerReceipt?.outcome !== "applied"
         )
           return false;
         const payload = validateDevicePayload(request.payload);
@@ -2490,9 +3541,7 @@ export class DeviceActionService {
           payload.enrollmentId === row.enrollment_id &&
           !payload.workflow &&
           !!payload.requestMessageId &&
-          ["create_note", "notes_update", "notes_delete"].includes(
-            payload.operation.type,
-          ) &&
+          operationTypes.includes(payload.operation.type) &&
           deviceOperationSupportedByCapabilities(
             payload.operation.type,
             c.capabilities,
@@ -2502,30 +3551,76 @@ export class DeviceActionService {
     );
   }
   async list(c: DeviceCredential): Promise<ApprovalRequest[]> {
-    return this.access(c, async (queue, row) =>
-      (
-        await queue.list({
-          subjectUserId: c.subjectUserId,
-          state: null,
-          action: "device_action",
-        })
-      ).filter((request) => {
+    const row = await this.access(c, async (_queue, row) => row);
+    // Read after the device lock is released: open work plus a recent page of history.
+    const queue = new PgApprovalQueue(this.runtime, {
+      agentId: this.runtime.agentId,
+    });
+    const onInvalidRow = (id: string, error: unknown) =>
+      this.runtime.reportError?.("device-actions:list", error, {
+        proposalId: id,
+      });
+    const [open, recent] = await Promise.all([
+      queue.list({
+        subjectUserId: c.subjectUserId,
+        state: null,
+        states: [
+          "pending",
+          "approved",
+          "executing",
+          "retryable",
+          "reconciliation_required",
+        ],
+        action: "device_action",
+        onInvalidRow,
+      }),
+      queue.list({
+        subjectUserId: c.subjectUserId,
+        state: null,
+        states: ["done", "rejected", "expired"],
+        action: "device_action",
+        limit: 50,
+        onInvalidRow,
+      }),
+    ]);
+    return [...open, ...recent]
+      .sort(
+        (a, b) =>
+          b.createdAt.getTime() - a.createdAt.getTime() ||
+          (a.id < b.id ? 1 : a.id > b.id ? -1 : 0),
+      )
+      .filter((request) => {
         if (
           request.payload.action !== "device_action" ||
           request.payload.installationId !== c.installationId ||
           request.payload.enrollmentId !== row.enrollment_id
         )
           return false;
-        const operation = validateDevicePayload(request.payload).operation;
+        let operation: DeviceActionPayload["operation"];
+        try {
+          operation = validateDevicePayload(request.payload).operation;
+        } catch (error) {
+          onInvalidRow(request.id, error);
+          return false;
+        }
         const supported = deviceOperationSupportedByCapabilities(
           operation.type,
           c.capabilities,
         );
+        // A phone that did not negotiate this form cannot parse it.
+        if (
+          supported &&
+          !deviceOperationFormSupported(operation, c.capabilities)
+        )
+          return false;
         if (
           (isCameraCapture(operation) ||
             isNativeNotesQuery(operation) ||
             isNotesOrganizeOperation(operation) ||
             isPhotosViewOperation(operation) ||
+            isLibraryOperation(operation) ||
+            isBrowserControl(operation) ||
+            isFilesOperation(operation) ||
             isForegroundReviewOperation(operation) ||
             operation.type === "calendar_create_local" ||
             operation.type === "calendar_read_next") &&
@@ -2536,8 +3631,7 @@ export class DeviceActionService {
           deviceOperationSupportedByCapabilities("open_view", c.capabilities) ||
           supported
         );
-      }),
-    );
+      });
   }
   private async proposal(
     queue: PgApprovalQueue,
@@ -2561,7 +3655,8 @@ export class DeviceActionService {
       !deviceOperationSupportedByCapabilities(
         payload.operation.type,
         c.capabilities,
-      )
+      ) ||
+      !deviceOperationFormSupported(payload.operation, c.capabilities)
     )
       throw new DeviceActionError("Device operation capability unavailable");
     if (
@@ -2606,6 +3701,11 @@ export class DeviceActionService {
     )
       throw new DeviceActionError("Photos capability unavailable");
     if (
+      isLibraryOperation(payload.operation) &&
+      !c.capabilities?.includes(PHOTO_LIBRARY_CAPABILITY)
+    )
+      throw new DeviceActionError("Photo library capability unavailable");
+    if (
       isCalendarOperation(payload.operation) &&
       !calendarCapabilityAvailable(payload.operation.type, c.capabilities)
     )
@@ -2624,7 +3724,13 @@ export class DeviceActionService {
     )
       throw new DeviceActionError("Workflow device protocol unavailable");
     if (activeWorkflowTx && payload.workflow)
-      await this.requireActiveWorkflow(activeWorkflowTx, payload.workflow);
+      await this.requireActiveWorkflow(
+        activeWorkflowTx,
+        payload.workflow,
+        payload.operation.type === "read_calendar_range"
+          ? Number(row.workflow_protocol)
+          : undefined,
+      );
     return request;
   }
   async decide(
@@ -2636,12 +3742,16 @@ export class DeviceActionService {
     return this.access(c, async (q, row, tx) => {
       const request = await this.proposal(q, row, c, id, expectedDigest, tx);
       if (approve)
-        this.assertViewProfile(row, validateDevicePayload(request.payload));
+        this.assertViewProfile(c, row, validateDevicePayload(request.payload));
       const target = approve ? "approved" : "rejected";
       if (request.state === target) return request;
+      // An approval whose claim never arrived ran nothing; the owner can still close it.
+      const unclaimedApproval =
+        !approve && request.state === "approved" && !request.execution;
       if (
-        request.state !== "pending" ||
-        request.expiresAt.getTime() <= Date.now()
+        !unclaimedApproval &&
+        (request.state !== "pending" ||
+          request.expiresAt.getTime() <= Date.now())
       )
         throw new DeviceActionError("Proposal is no longer pending");
       return q[approve ? "approve" : "reject"](id, c.subjectUserId, {
@@ -2655,9 +3765,16 @@ export class DeviceActionService {
     id: string,
     expectedDigest: string,
   ): Promise<ApprovalRequest> {
-    return this.access(c, async (q, row, tx) => {
+    const result = await this.access(c, async (q, row, tx) => {
       const request = await this.proposal(q, row, c, id, expectedDigest, tx);
-      this.assertViewProfile(row, validateDevicePayload(request.payload));
+      this.assertViewProfile(c, row, validateDevicePayload(request.payload));
+      // A lapsed approval that was never claimed closes here, so it cannot sit in approved.
+      if (
+        request.state === "approved" &&
+        !request.execution &&
+        request.expiresAt.getTime() <= Date.now()
+      )
+        return q.markExpired(id, c.subjectUserId);
       if (
         request.state !== "approved" ||
         request.expiresAt.getTime() <= Date.now() ||
@@ -2683,6 +3800,9 @@ export class DeviceActionService {
         attemptId: claimed.execution.attemptId,
       });
     });
+    if (result.state === "expired")
+      throw new DeviceActionError("Proposal cannot be claimed");
+    return result;
   }
   async receipt(
     c: DeviceCredential,
@@ -2724,6 +3844,16 @@ export class DeviceActionService {
       )
         throw new DeviceActionError("Dial capability unavailable");
       if (
+        isTelephonyAction(payload.operation) &&
+        !telephonyActionCapabilityAvailable(
+          payload.operation.type,
+          c.capabilities,
+        )
+      )
+        throw new DeviceActionError("Telephony capability unavailable");
+      if (!deviceOperationFormSupported(payload.operation, c.capabilities))
+        throw new DeviceActionError("Device operation capability unavailable");
+      if (
         isCalendarOperation(payload.operation) &&
         !calendarCapabilityAvailable(payload.operation.type, c.capabilities)
       )
@@ -2764,11 +3894,23 @@ export class DeviceActionService {
         !photosViewCapabilityAvailable(c.capabilities)
       )
         throw new DeviceActionError("Photos capability unavailable");
+      if (
+        isLibraryOperation(payload.operation) &&
+        !c.capabilities?.includes(PHOTO_LIBRARY_CAPABILITY)
+      )
+        throw new DeviceActionError("Photo library capability unavailable");
       const read =
         payload.operation.type === "read_selected_notes" ||
         payload.operation.type === "read_calendar_range" ||
         payload.operation.type === "read_selected_reminders";
-      if (isSmsSend(payload.operation)) {
+      // The phone knows nothing was dispatched, so no typed result exists to check.
+      const notDispatched =
+        receipt.outcome === "failed" &&
+        receipt.code === "DEVICE_NOT_DISPATCHED" &&
+        value.result === undefined;
+      if (notDispatched) {
+        // Settled below without native evidence.
+      } else if (isSmsSend(payload.operation)) {
         if (receipt.operationId !== request.execution?.providerIdempotencyKey)
           throw new DeviceActionError(
             "SMS journal identity differs from execution claim",
@@ -2834,6 +3976,38 @@ export class DeviceActionService {
             receipt = { ...receipt, result };
           } catch {
             throw new DeviceActionError("Invalid dial receipt");
+          }
+        }
+      } else if (isTelephonyAction(payload.operation)) {
+        // The contact SMS shares the SIM send's journal identity, so a lost
+        // response reconciles against one native row and never sends twice.
+        if (
+          isSmsCompose(payload.operation) &&
+          receipt.operationId !== request.execution?.providerIdempotencyKey
+        )
+          throw new DeviceActionError(
+            "SMS journal identity differs from execution claim",
+          );
+        // Missing evidence can only preserve uncertainty. A typed result must
+        // agree with the outcome: no status claims a connected call, and an
+        // unknown SMS stays unknown rather than failed or retryable.
+        if (receipt.outcome !== "unknown" || value.result !== undefined) {
+          try {
+            const result = validateTelephonyActionResult(
+              payload.operation,
+              value.result,
+            );
+            const outcome = telephonyActionReceiptOutcome(result);
+            if (
+              receipt.outcome !== outcome &&
+              !(receipt.outcome === "not_applied" && outcome === "failed")
+            )
+              throw new DeviceActionError(
+                "Telephony receipt outcome conflicts with native evidence",
+              );
+            receipt = { ...receipt, result };
+          } catch {
+            throw new DeviceActionError("Invalid telephony receipt");
           }
         }
       } else if (isClockOperation(payload.operation)) {
@@ -2919,6 +4093,18 @@ export class DeviceActionService {
           };
         } catch {
           throw new DeviceActionError("Invalid Photos receipt");
+        }
+      } else if (
+        isLibraryOperation(payload.operation) &&
+        receipt.outcome === "applied"
+      ) {
+        try {
+          receipt = {
+            ...receipt,
+            result: validateLibraryResult(payload.operation, value.result),
+          };
+        } catch {
+          throw new DeviceActionError("Invalid photo library receipt");
         }
       } else if (
         isCalendarOperation(payload.operation) &&
@@ -2977,7 +4163,30 @@ export class DeviceActionService {
         attemptId,
         providerReceipt: receipt,
       };
-      return receipt.outcome === "applied"
+      // A cancelled or denied SMS submitted no PDU: that is a settled non-send, not an uncertainty.
+      const smsNotSubmitted =
+        isSmsSend(payload.operation) &&
+        receipt.outcome === "failed" &&
+        ["cancelled", "denied"].includes(
+          (receipt.result as { status?: unknown } | undefined)
+            ?.status as string,
+        );
+      // A contact SMS the owner dismissed, or whose contact or radio was
+      // missing, submitted nothing either. `unknown` never settles here.
+      const composeNotSubmitted =
+        isSmsCompose(payload.operation) &&
+        receipt.outcome === "failed" &&
+        smsComposeNotSubmitted(receipt.result);
+      // A reply draft that was not placed changed nothing and sends nothing.
+      const replyNotDrafted =
+        isSmsReply(payload.operation) &&
+        receipt.outcome === "failed" &&
+        smsReplyNotDrafted(receipt.result);
+      return receipt.outcome === "applied" ||
+        notDispatched ||
+        smsNotSubmitted ||
+        composeNotSubmitted ||
+        replyNotDrafted
         ? q.markDone(mutation)
         : q.markReconciliationRequired({
             ...mutation,
@@ -2995,6 +4204,36 @@ export class DeviceActionService {
   ): Promise<ApprovalRequest> {
     const value = object(raw);
     exactKeys(value, ["confirmed", "outcome", "operationId", "result"]);
+    if (
+      value.confirmed === true &&
+      value.outcome === "unresolved" &&
+      value.operationId === undefined &&
+      value.result === undefined
+    )
+      // The owner closes an outcome nobody can prove. The receipt keeps its
+      // uncertain outcome, so no reader takes this for an applied effect.
+      return this.access(c, async (q, row) => {
+        const request = await this.proposal(q, row, c, id, expectedDigest);
+        if (request.execution?.attemptId !== identifier(attemptId))
+          throw new DeviceActionError("Execution attempt mismatch");
+        if (
+          request.state === "done" &&
+          request.execution.reconciledBy === c.subjectUserId &&
+          request.execution.reconciliationReason === UNRESOLVED_RECONCILIATION
+        )
+          return request;
+        if (request.state !== "reconciliation_required")
+          throw new DeviceActionError("No uncertain outcome to reconcile");
+        return q.reconcileExecution({
+          requestId: id,
+          subjectUserId: c.subjectUserId,
+          attemptId,
+          // Closes the row as done; the stored receipt is left as it was.
+          outcome: "delivered",
+          reconciledBy: c.subjectUserId,
+          reconciliationReason: UNRESOLVED_RECONCILIATION,
+        });
+      });
     if (
       value.confirmed !== true ||
       (value.outcome !== "applied" && value.outcome !== "not_applied")
@@ -3023,6 +4262,16 @@ export class DeviceActionService {
         !phoneDialCapabilityAvailable(payload.operation, c.capabilities)
       )
         throw new DeviceActionError("Dial capability unavailable");
+      if (
+        isTelephonyAction(payload.operation) &&
+        !telephonyActionCapabilityAvailable(
+          payload.operation.type,
+          c.capabilities,
+        )
+      )
+        throw new DeviceActionError("Telephony capability unavailable");
+      if (!deviceOperationFormSupported(payload.operation, c.capabilities))
+        throw new DeviceActionError("Device operation capability unavailable");
       if (
         isCalendarOperation(payload.operation) &&
         !calendarCapabilityAvailable(payload.operation.type, c.capabilities)
@@ -3064,6 +4313,11 @@ export class DeviceActionService {
         !photosViewCapabilityAvailable(c.capabilities)
       )
         throw new DeviceActionError("Photos capability unavailable");
+      if (
+        isLibraryOperation(payload.operation) &&
+        !c.capabilities?.includes(PHOTO_LIBRARY_CAPABILITY)
+      )
+        throw new DeviceActionError("Photo library capability unavailable");
       if (isSmsSend(payload.operation)) {
         if (receipt.operationId !== request.execution?.providerIdempotencyKey)
           throw new DeviceActionError(
@@ -3130,6 +4384,38 @@ export class DeviceActionService {
             receipt = { ...receipt, result };
           } catch {
             throw new DeviceActionError("Invalid dial receipt");
+          }
+        }
+      } else if (isTelephonyAction(payload.operation)) {
+        // The contact SMS shares the SIM send's journal identity, so a lost
+        // response reconciles against one native row and never sends twice.
+        if (
+          isSmsCompose(payload.operation) &&
+          receipt.operationId !== request.execution?.providerIdempotencyKey
+        )
+          throw new DeviceActionError(
+            "SMS journal identity differs from execution claim",
+          );
+        // Missing evidence can only preserve uncertainty. A typed result must
+        // agree with the outcome: no status claims a connected call, and an
+        // unknown SMS stays unknown rather than failed or retryable.
+        if (receipt.outcome !== "unknown" || value.result !== undefined) {
+          try {
+            const result = validateTelephonyActionResult(
+              payload.operation,
+              value.result,
+            );
+            const outcome = telephonyActionReceiptOutcome(result);
+            if (
+              receipt.outcome !== outcome &&
+              !(receipt.outcome === "not_applied" && outcome === "failed")
+            )
+              throw new DeviceActionError(
+                "Telephony receipt outcome conflicts with native evidence",
+              );
+            receipt = { ...receipt, result };
+          } catch {
+            throw new DeviceActionError("Invalid telephony receipt");
           }
         }
       } else if (isClockOperation(payload.operation)) {
@@ -3215,6 +4501,18 @@ export class DeviceActionService {
           };
         } catch {
           throw new DeviceActionError("Invalid Photos receipt");
+        }
+      } else if (
+        isLibraryOperation(payload.operation) &&
+        receipt.outcome === "applied"
+      ) {
+        try {
+          receipt = {
+            ...receipt,
+            result: validateLibraryResult(payload.operation, value.result),
+          };
+        } catch {
+          throw new DeviceActionError("Invalid photo library receipt");
         }
       } else if (
         isCalendarOperation(payload.operation) &&

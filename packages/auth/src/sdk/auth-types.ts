@@ -457,6 +457,7 @@ export interface LoginProviders {
   google: boolean;
   /** Native Google challenge/verify is configured for an enabled app client. */
   googleNative?: boolean;
+  nativeGoogleApp?: { clientId: string; ready: boolean };
   discord: boolean;
   github: boolean;
   twitter: boolean;
@@ -473,7 +474,7 @@ export interface LoginProviders {
     enabled?: boolean;
     provider?: "turnstile" | "hcaptcha";
     siteKey?: string;
-    requiredFor?: Array<"email_otp" | "sms_otp">;
+    requiredFor?: Array<"email_otp" | "sms_otp" | "guest">;
   };
   /** List of all enabled OAuth provider names */
   oauth: string[];

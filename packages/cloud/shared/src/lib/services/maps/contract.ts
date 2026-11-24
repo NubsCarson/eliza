@@ -139,6 +139,7 @@ export interface MapsTilesDescriptor {
   mapType: "roadmap";
   minZoom: number;
   maxZoom: number;
+  /** Width of one tile on the map grid. An image may hold more pixels than this (high-DPI tiles). */
   tileSize: number;
   attribution: string;
 }
@@ -160,6 +161,10 @@ export interface MapsCoverage {
     placeDetails: true;
     geocode: true;
     reverseGeocode: true;
+    /** Map taps can ask for the nearest named place before address lookup. */
+    placeLookup?: boolean;
+    /** True when `search` accepts `rank: "distance"`; send it only then. */
+    distanceRank?: boolean;
     modes: MapsTravelMode[];
     alternatives: boolean;
     traffic: MapsTraffic;
@@ -235,11 +240,20 @@ export const mapsTextSearchRequestSchema = z
   .object({
     query: queryText,
     near: coordinateSchema.optional(),
+    /** With `near`: the closest places first, instead of the most relevant. */
+    rank: z.literal("distance").optional(),
     limit: z.number().int().min(1).max(20).optional(),
   })
-  .strict();
+  .strict()
+  .refine(({ near, rank }) => !rank || near, "Ranking by distance needs a near point");
 
-export const mapsReverseRequestSchema = z.object({ coordinate: coordinateSchema }).strict();
+export const mapsReverseRequestSchema = z
+  .object({
+    coordinate: coordinateSchema,
+    preferPlace: z.boolean().optional(),
+    radiusMeters: z.number().finite().positive().max(50_000).optional(),
+  })
+  .strict();
 
 /** An id the configured geocoder issued; each geocoder validates its own format. */
 export const mapsPlaceDetailsRequestSchema = z
@@ -326,15 +340,56 @@ export interface MapsRoutesResponse {
  * endpoints, enforce their own coverage and throw `MapsServiceError` for
  * unsupported regions, modes, missing routes and outages.
  */
+export interface MapsProviderPrice {
+  amountUsd: number;
+  sku: string;
+  priceVersion: string;
+}
+export type MapsPriceObserver = ((price: MapsProviderPrice) => void) & {
+  beforeRequest?: () => Promise<void>;
+  requestRejected?: () => void;
+};
 export interface MapsProviderAdapter {
+  /** Published provider unit price for a validated request; never includes platform markup. */
+  creditPrice?(operation: MapsOperation, request: unknown): MapsProviderPrice;
   coverage(): MapsCoverage;
-  geocode(request: MapsTextSearchRequest, signal?: AbortSignal): Promise<MapsPlace[]>;
-  reverse(request: MapsReverseRequest, signal?: AbortSignal): Promise<MapsPlace | null>;
-  search(request: MapsTextSearchRequest, signal?: AbortSignal): Promise<MapsPlace[]>;
-  details(request: MapsPlaceDetailsRequest, signal?: AbortSignal): Promise<MapsPlace | null>;
-  routes(request: MapsRoutesRequest, signal?: AbortSignal): Promise<MapsRoute[]>;
+  geocode(
+    request: MapsTextSearchRequest,
+    signal?: AbortSignal,
+    reportPrice?: MapsPriceObserver,
+  ): Promise<MapsPlace[]>;
+  reverse(
+    request: MapsReverseRequest,
+    signal?: AbortSignal,
+    reportPrice?: MapsPriceObserver,
+  ): Promise<MapsPlace | null>;
+  search(
+    request: MapsTextSearchRequest,
+    signal?: AbortSignal,
+    reportPrice?: MapsPriceObserver,
+  ): Promise<MapsPlace[]>;
+  details(
+    request: MapsPlaceDetailsRequest,
+    signal?: AbortSignal,
+    reportPrice?: MapsPriceObserver,
+  ): Promise<MapsPlace | null>;
+  routes(
+    request: MapsRoutesRequest,
+    signal?: AbortSignal,
+    reportPrice?: MapsPriceObserver,
+  ): Promise<MapsRoute[]>;
   /** Raster tile; only providers whose coverage carries `tiles` implement it. */
-  tile?(request: MapsTileRequest, signal?: AbortSignal): Promise<MapsTile>;
+  tile?(
+    request: MapsTileRequest,
+    signal?: AbortSignal,
+    reportPrice?: MapsPriceObserver,
+  ): Promise<MapsTile>;
+  /**
+   * Starts whatever a first tile must wait for (a provider tile session), so it
+   * can run beside admission. The promise never rejects; a host keeps the
+   * request alive until it settles.
+   */
+  prepareTiles?(): Promise<void>;
   /** Copyright for a visible area; only providers that serve tiles implement it. */
   viewport?(request: MapsViewportRequest, signal?: AbortSignal): Promise<MapsViewportResponse>;
 }

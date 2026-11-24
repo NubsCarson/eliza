@@ -1,10 +1,5 @@
 [
   {
-    "file": "packages/cloud/scripts/pages-native-auth-callbacks.ts",
-    "tokens": ["@elizaos/plugin-elizacloud"],
-    "reason": "The Pages deployment gate must validate callback origins against the same canonical environment domain contract as the deployed middleware; plugin discovery cannot define this fixed public authority."
-  },
-  {
     "file": "packages/cloud/scripts/shared/seed-local-dev.ts",
     "tokens": ["@elizaos/plugin-sql"],
     "reason": "Local Cloud seeding writes the canonical agent and entity tables owned by SQL; these fixed schema identities must come from the package root rather than plugin discovery or a duplicate schema."
@@ -185,26 +180,6 @@
     "reason": "curated fallback-art list for plugins with an elizaos.app surface but no committed hero.svg"
   },
   {
-    "file": "packages/scripts/lifeops/connector-paths.ts",
-    "tokens": ["plugins/plugin-github", "plugins/plugin-personal-assistant"],
-    "reason": "central LifeOps credential-path map for GitHub and personal-assistant connector live-validation lanes"
-  },
-  {
-    "file": "packages/scripts/lifeops/credential-probes.ts",
-    "tokens": ["plugins/plugin-github"],
-    "reason": "GitHub credential probe invokes the concrete plugin-github connector path for live validation"
-  },
-  {
-    "file": "packages/scripts/lifeops/hitl-credential-dashboard.ts",
-    "tokens": ["plugins/plugin-github"],
-    "reason": "HITL credential dashboard reports the concrete plugin-github credential lane used by operators"
-  },
-  {
-    "file": "packages/scripts/portable-linux-fused-inference.ts",
-    "tokens": ["plugins/plugin-local-inference"],
-    "reason": "the portable fused-inference builder is intentionally coupled to the local-inference native source tree and its tracked ABI verification files"
-  },
-  {
     "file": "packages/scripts/plugins/plugin-coding-tools/progressive-read-benchmark.ts",
     "tokens": ["plugins/plugin-coding-tools"],
     "reason": "Package-owned plugin-coding-tools tooling; relocation preserves its explicit source and test roots."
@@ -333,11 +308,6 @@
     "reason": "Package-owned local-inference tooling relocated into repository scripts."
   },
   {
-    "file": "packages/scripts/plugins/plugin-local-inference/local-inference-ablation.ts",
-    "tokens": ["plugins/plugin-local-inference"],
-    "reason": "Package-owned local-inference tooling relocated into repository scripts."
-  },
-  {
     "file": "packages/scripts/plugins/plugin-local-inference/real-robustness-asr.ts",
     "tokens": ["plugins/plugin-local-inference"],
     "reason": "Package-owned acoustic evidence tooling retains local-inference artifact paths; portable helpers live in @elizaos/voice."
@@ -426,21 +396,6 @@
     "file": "packages/scripts/plugins/plugin-native-bun-runtime/engine/engine-paths.ts",
     "tokens": ["plugins/plugin-native-bun-runtime"],
     "reason": "native engine tooling retains the plugin-owned C shim, patches, and artifact directory after relocation into canonical repository scripts"
-  },
-  {
-    "file": "packages/scripts/lib/progressive-content-production-targets.ts",
-    "tokens": ["plugins/plugin-coding-tools", "plugins/plugin-sql"],
-    "reason": "systemic coupling: the canonical progressive-content benchmark and evidence lanes bind fixed production target implementations and forbid caller-selected plugin modules"
-  },
-  {
-    "file": "packages/scripts/produce-content-context-deterministic.ts",
-    "tokens": ["plugins/plugin-coding-tools"],
-    "reason": "systemic coupling: the canonical deterministic evidence producer binds the fixed coding-tools production target so evidence cannot be substituted by caller-selected modules"
-  },
-  {
-    "file": "packages/scripts/produce-content-context-postgres.ts",
-    "tokens": ["plugins/plugin-coding-tools", "plugins/plugin-sql"],
-    "reason": "systemic coupling: the canonical PostgreSQL evidence producer binds fixed coding-tools and SQL implementations for its audited production boundary"
   },
   {
     "file": "packages/scripts/plugins/plugin-coding-tools/file-reference-read-child.ts",

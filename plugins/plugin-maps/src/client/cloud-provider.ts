@@ -104,6 +104,8 @@ export type CloudMapsOptions = Readonly<{
   serviceLimit?: (error: unknown, now: number) => CloudMapsServiceLimit | null;
   /** Fetches Cloud tiles; without it the provider reports no map plane even when Cloud serves tiles. */
   tileRequest?: () => CloudMapsTileRequest;
+  /** Whether a transport error means the device is offline; hosts may pass their connection classifier. */
+  isOffline?: (error: unknown) => boolean;
 }>;
 
 /** Human wait time for a retry, rounded up. */
@@ -113,6 +115,22 @@ export function retryWait(ms: number): string {
   const minutes = Math.ceil(secs / 60);
   if (minutes < 90) return `about ${minutes} minutes`;
   return `about ${Math.ceil(minutes / 60)} hours`;
+}
+
+/**
+ * Default offline test for a transport error. "Connection request failed" is
+ * what the native and browser connection transports reject with. A cancelled
+ * request is never offline.
+ */
+export function cloudMapsOffline(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (/cancel/i.test(error.message)) return false;
+  return (
+    error.message === "Connection request failed" ||
+    /network|offline|timed out|failed to fetch|load failed|internet/i.test(
+      error.message,
+    )
+  );
 }
 
 const DAY_MS = 86_400_000;
@@ -183,7 +201,7 @@ export function describeLocationRecipients(
       ),
   ];
   return targets.length
-    ? `Searches and route points are sent to ${targets.join(" and ")}.`
+    ? `Searches, search areas and route points are sent to ${targets.join(" and ")}.`
     : "";
 }
 
@@ -310,6 +328,7 @@ export function cloudMapsFailure(
   serviceLimit: NonNullable<
     CloudMapsOptions["serviceLimit"]
   > = cloudMapsServiceLimit,
+  isOffline: NonNullable<CloudMapsOptions["isOffline"]> = cloudMapsOffline,
 ): MapsFailure {
   if (error instanceof MapsFailure) return error;
   if (signal?.aborted)
@@ -344,6 +363,11 @@ export function cloudMapsFailure(
         "unconfigured",
         "Cloud Maps is not available yet.",
       );
+    if (code === "maps_funding_changed")
+      return new MapsFailure(
+        "unavailable",
+        "Your plan changed. Try the Maps request again.",
+      );
     if (
       code === "maps_admission_unknown" ||
       code === "maps_request_already_admitted" ||
@@ -354,6 +378,11 @@ export function cloudMapsFailure(
         "This Maps request could not be confirmed. It will not retry automatically.",
       );
     switch (failure.status) {
+      case 402:
+        return new MapsFailure(
+          "unauthorized",
+          "Add balance or choose a plan to use Maps.",
+        );
       case 401:
         return new MapsFailure("unauthorized", "Sign in to Cloud to use Maps.");
       // An authenticated 404 means this Cloud deployment does not serve Maps yet (#412).
@@ -425,12 +454,7 @@ export function cloudMapsFailure(
         );
     }
   }
-  if (
-    error instanceof Error &&
-    /network|offline|timed out|failed to fetch|load failed|internet/i.test(
-      error.message,
-    )
-  )
+  if (isOffline(error))
     return new MapsFailure(
       "offline",
       "Cloud Maps is unreachable. Check the connection.",
@@ -452,10 +476,12 @@ export function createCloudMaps(
   options: CloudMapsOptions = {},
 ) {
   const serviceLimit = options.serviceLimit ?? cloudMapsServiceLimit;
+  const isOffline = options.isOffline ?? cloudMapsOffline;
   let generation = 0;
   let coverage: CloudMapsCoverage | undefined;
   let tileFetch: CloudMapsTileRequest | undefined;
   let viewportRequest: CloudMapsRequest | undefined;
+  let cooldown: { until: number; error: unknown } | undefined;
   // Only a provider this instance installed is retired; another configured provider is left alone.
   let installed = false;
   const uninstall = () => {
@@ -474,7 +500,7 @@ export function createCloudMaps(
     try {
       return await request(route, signal, body);
     } catch (error) {
-      throw cloudMapsFailure(error, signal, serviceLimit);
+      throw cloudMapsFailure(error, signal, serviceLimit, isOffline);
     }
   }
   class CloudProvider implements MapsProvider {
@@ -495,14 +521,21 @@ export function createCloudMaps(
     async search(
       query: string,
       signal: AbortSignal,
+      options: Readonly<{ near?: Coordinate }> = {},
     ): Promise<readonly Place[]> {
       const text = query.trim();
       if (!text) return [];
       if (text.length > 300)
         throw new MapsFailure("unsupported", "Search text is too long.");
+      // `near` is a point already on the map; the caller never reads location for it.
+      const near = options.near ? coordinate(options.near) : undefined;
       return this.places(
-        (await call(this.send, "places/search", signal, { query: text }))
-          .places,
+        (
+          await call(this.send, "places/search", signal, {
+            query: text,
+            ...(near ? { near } : {}),
+          })
+        ).places,
       );
     }
     async detail(id: string, signal: AbortSignal): Promise<Place | null> {
@@ -573,16 +606,55 @@ export function createCloudMaps(
     diagnostic.message = "";
     try {
       const captured = captureRequest();
-      const request: CloudMapsRequest = async (route, signal, body) => {
+      // One server pause applies to every data request in this account, including tiles.
+      // Coverage can still restore the existing map while those requests wait.
+      const withCooldown = async <T>(
+        run: () => Promise<T>,
+        signal: AbortSignal,
+        metadata = false,
+      ): Promise<T> => {
         if (attempt !== generation)
           throw new MapsFailure("cancelled", "Maps connection changed.");
         signal.throwIfAborted();
-        const value = await captured(route, signal, body);
-        signal.throwIfAborted();
-        if (attempt !== generation)
-          throw new MapsFailure("cancelled", "Maps connection changed.");
-        return value;
+        if (!metadata && cooldown && Date.now() < cooldown.until)
+          throw cooldown.error;
+        try {
+          const value = await run();
+          signal.throwIfAborted();
+          if (attempt !== generation)
+            throw new MapsFailure("cancelled", "Maps connection changed.");
+          return value;
+        } catch (error) {
+          if (
+            attempt === generation &&
+            !signal.aborted &&
+            (error as { status?: number })?.status === 429
+          ) {
+            const now = Date.now(),
+              limit = serviceLimit(error, now);
+            const wait =
+              limit?.retryAfterMs ??
+              (limit?.resetsAt != null ? limit.resetsAt - now : null);
+            if (
+              wait != null &&
+              Number.isFinite(wait) &&
+              wait > 0 &&
+              wait <= MAX_PERIOD_RESET_MS
+            )
+              cooldown = {
+                until: Math.max(cooldown?.until ?? 0, now + wait),
+                error,
+              };
+          }
+          throw error;
+        }
       };
+      const request: CloudMapsRequest = (route, signal, body) =>
+        withCooldown(
+          () => captured(route, signal, body),
+          signal,
+          route === "capabilities",
+        );
       const meta = await call(request, "capabilities", signal);
       const caps = meta.capabilities as Record<string, unknown> | undefined;
       const regions = meta.regions;
@@ -627,8 +699,12 @@ export function createCloudMaps(
       const sources = sourcesOf(meta.sources),
         disclosure = disclosureOf(meta.disclosure),
         tiles = caps.map === true ? tilesOf(meta.tiles) : undefined;
-      tileFetch =
+      const tilesRequest =
         tiles && options.tileRequest ? options.tileRequest() : undefined;
+      tileFetch = tilesRequest
+        ? (z, x, y, signal) =>
+            withCooldown(() => tilesRequest(z, x, y, signal), signal)
+        : undefined;
       coverage = Object.freeze({
         providerId: meta.providerId,
         revision: meta.revision as string,
@@ -680,7 +756,7 @@ export function createCloudMaps(
       coverage = undefined;
       tileFetch = undefined;
       viewportRequest = undefined;
-      const refused = cloudMapsFailure(error, signal, serviceLimit);
+      const refused = cloudMapsFailure(error, signal, serviceLimit, isOffline);
       diagnostic.error = refused.code;
       diagnostic.message = refused.message;
     }
@@ -689,6 +765,7 @@ export function createCloudMaps(
     initializeCloudMaps,
     retireCloudMaps: () => {
       ++generation;
+      cooldown = undefined;
       coverage = undefined;
       tileFetch = undefined;
       viewportRequest = undefined;

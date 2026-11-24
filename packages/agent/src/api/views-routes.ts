@@ -63,6 +63,7 @@ import { normalizeWsClientId } from "./server-helpers-auth.ts";
 import { handleViewAssetRequest } from "./view-asset-routes.ts";
 import { assertRuntimeViewEntry } from "./view-installations.ts";
 import {
+  NAVIGATION_BUSY_WAIT_MS,
   type RendererViewInteractResult,
   viewInteractionHost,
 } from "./view-interaction-host.ts";
@@ -670,7 +671,7 @@ export async function handleViewsRoutes(
   // path would navigate unrelated browsers and devices.
   //
   // Optional body fields:
-  //   action: "pin-tab"    — tells the shell to add to desktop tab bar
+  //   action: "pin-tab"    — legacy desktop tab-bar hint; the shell navigates normally
   //   action: "open-window" — tells the shell to open in a new Electrobun window
   //   action: "close"      — tells the shell to close/hide the target view
   //   action: "close-all"  — tells the shell to close/hide all open views
@@ -909,8 +910,12 @@ export async function handleViewsRoutes(
               "viewType",
               "prepareOnly",
               "resolvedAlias",
+              "source",
             ].includes(key),
         ) ||
+        (body.source !== undefined &&
+          body.source !== "user" &&
+          body.source !== "agent") ||
         action ||
         subview ||
         alwaysOnTop ||
@@ -926,6 +931,8 @@ export async function handleViewsRoutes(
         );
         return true;
       }
+      // A renderer reports its own committed manual switch with source "user"
+      // so the settled state does not tell the model it navigated there.
       // The action may carry its already resolved alias. Re-resolve it against
       // this exact installed destination; arbitrary presentation text is ignored.
       const requestedAlias =
@@ -933,7 +940,16 @@ export async function handleViewsRoutes(
           ? resolveViewNavigationTargets([entry], body.resolvedAlias)[0]
               ?.resolvedAlias
           : undefined;
-      const preparedBase = currentViewState;
+      // A claimed navigation for this renderer must settle before another is
+      // prepared. Wait briefly for it (its claim lease bounds a lost one)
+      // instead of refusing a turn that arrives just after a renderer report.
+      await viewInteractionHost(viewRuntime, ctx.hostKey).navigationIdle(
+        originatingClientId,
+        ownerId,
+        NAVIGATION_BUSY_WAIT_MS,
+      );
+      // The settled navigation may have committed; prepare against fresh state.
+      const preparedBase = getCurrentViewState(viewRuntime, scope);
       let settled: Promise<ViewInteractResult>;
       try {
         settled = viewInteractionHost(viewRuntime, ctx.hostKey).waitFor(

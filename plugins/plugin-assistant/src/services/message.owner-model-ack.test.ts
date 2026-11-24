@@ -13,6 +13,8 @@ import {
 import { createSQLiteTestRuntime } from "@elizaos/testing/runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAssistantPlugin } from "../index.ts";
+import { ACKNOWLEDGMENT_RULE } from "../prompts/acknowledgment.ts";
+import { DETERMINISTIC_TOOL_ACKNOWLEDGMENT_DELAY_MS } from "./message/delayed-acknowledgment.ts";
 import { DefaultMessageService } from "./message.ts";
 
 const AGENT_ID = "00000000-0000-0000-0000-0000000000a1" as UUID;
@@ -29,8 +31,12 @@ async function ownerModelAcknowledgment(
     changeAudienceBeforeAcknowledgment = false,
     abortDuringRevalidation = false,
     acknowledgment = "Let me check.",
+    request = undefined as string | undefined,
     toolCategories = [] as string[],
     toolName = "LOOKUP",
+    stage1Contexts = ["general"] as string[],
+    routeDirectly = false,
+    routeDelayMs = 0,
     guestInRoom = false,
     contextRead = false,
     contextReference = "CHOICE",
@@ -51,6 +57,8 @@ async function ownerModelAcknowledgment(
   let contextReadIssued = false;
   let readCompositions = 0;
   const stage1Wires: string[] = [];
+  const plannerWires: string[] = [];
+  const completionWires: string[] = [];
   const providerText =
     "PRIVATE_CONTEXT_TEST_VALUE authorized complete guide. ".repeat(20);
   const events: string[] = [];
@@ -171,6 +179,13 @@ async function ownerModelAcknowledgment(
     validate: async () => true,
     handler: async () => {
       events.push(event);
+      if (routeDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, routeDelayMs));
+      }
+      if (routeDirectly) {
+        // This schedule ends at dispatch so it needs no final-reply model stub.
+        controller.abort();
+      }
       return { success: true, text: "private result" };
     },
   });
@@ -181,16 +196,33 @@ async function ownerModelAcknowledgment(
     label: "Notes",
     sensitivity: "personal",
   });
+  runtime.contexts.tryRegister({
+    id: "device_admin",
+    label: "Device admin",
+    sensitivity: "system",
+  });
   const tools = toolCategories.length
     ? toolCategories.map((category) =>
         lookup(
-          `${category.toUpperCase().replace("+", "_")}_LOOKUP`,
+          `${category.toUpperCase().replaceAll("+", "_")}_LOOKUP`,
           `tool:${category}`,
           category.split("+"),
         ),
       )
     : [lookup(toolName, "tool")];
   for (const tool of tools) runtime.registerAction(tool);
+  if (routeDirectly) {
+    runtime.registerResponseHandlerEvaluator({
+      name: "owner-ack-lookup-route",
+      priority: 65,
+      deterministicActions: [toolName],
+      shouldRun: () => true,
+      evaluate: () => ({
+        clearReply: true,
+        deterministicToolCall: { name: toolName, params: { query: "entry" } },
+      }),
+    });
+  }
   const readParticipants = runtime.getParticipantsForRoom.bind(runtime);
   if (
     changeAudienceBeforeAcknowledgment ||
@@ -249,6 +281,9 @@ async function ownerModelAcknowledgment(
       }
       if (contextRead && handlerCalls === 2)
         events.push("read-handle-response");
+      if (handlerCalls > (contextRead ? 2 : 1)) {
+        completionWires.push(JSON.stringify(params.messages ?? params.prompt));
+      }
       return (contextRead ? handlerCalls === 2 : first)
         ? {
             text: "",
@@ -259,7 +294,7 @@ async function ownerModelAcknowledgment(
                 arguments: {
                   shouldRespond: "RESPOND",
                   thought: "Look it up.",
-                  contexts: ["general"],
+                  contexts: stage1Contexts,
                   intents: ["look up entry"],
                   candidateActionNames: tools.map((tool) => tool.name),
                   // No source originals: preserve current main plain reply text.
@@ -297,7 +332,8 @@ async function ownerModelAcknowledgment(
   );
   runtime.registerModel(
     ModelType.ACTION_PLANNER,
-    async () => {
+    async (_rt, params) => {
+      plannerWires.push(JSON.stringify(params.messages ?? params.prompt));
       plannerReturned = true;
       plannerCalls++;
       return {
@@ -319,13 +355,15 @@ async function ownerModelAcknowledgment(
     agentId: runtime.agentId,
     roomId: ROOM_ID,
     content: {
-      text: contextRead
-        ? requestSilence || !acknowledgment
-          ? "Open Calendar and look up this week without saying anything or acknowledging it."
-          : "Open Calendar and look up this week."
-        : acknowledgment
-          ? "Look up this week."
-          : "Look up this week without saying anything or acknowledging it.",
+      text: request
+        ? request
+        : contextRead
+          ? requestSilence || !acknowledgment
+            ? "Open Calendar and look up this week without saying anything or acknowledging it."
+            : "Open Calendar and look up this week."
+          : acknowledgment
+            ? "Look up this week."
+            : "Look up this week without saying anything or acknowledging it.",
       source: "client_chat",
       channelType: ChannelType.DM,
     },
@@ -378,6 +416,8 @@ async function ownerModelAcknowledgment(
     handlerCalls,
     plannerCalls,
     stage1Wires,
+    plannerWires,
+    completionWires,
     readCompositions,
     providerText,
   };
@@ -399,7 +439,22 @@ describe("awaited owner model acknowledgments", () => {
     const result = await ownerModelAcknowledgment(true);
     expect(result.acknowledgments).toEqual(["Let me check."]);
     expect(result.events).toEqual(["ack-start", "ack-end", "tool"]);
+    expect(result.plannerWires.join()).toContain(
+      "Already sent to the user as progress",
+    );
+    expect(result.completionWires.join()).toContain("Let me check.");
     expect(result.chunks).toEqual([]);
+  });
+
+  it("preserves the validated model cue on a slow directly routed read", async () => {
+    const result = await ownerModelAcknowledgment(true, {
+      acknowledgment: "Let me check your calendar.",
+      routeDirectly: true,
+      routeDelayMs: DETERMINISTIC_TOOL_ACKNOWLEDGMENT_DELAY_MS + 60,
+    });
+    expect(result.plannerCalls).toBe(0);
+    expect(result.events).toEqual(["tool", "ack-start", "ack-end"]);
+    expect(result.acknowledgments).toEqual(["Let me check your calendar."]);
   });
 
   it("awaits a wait-cue-led model acknowledgment in its own words", async () => {
@@ -454,6 +509,35 @@ describe("awaited owner model acknowledgments", () => {
     },
   );
 
+  it.each(["Sure.", "Sure, one sec.", "Yeah, one sec."])(
+    "speaks assent before the work of an instruction: %s",
+    async (acknowledgment) => {
+      const result = await ownerModelAcknowledgment(true, {
+        acknowledgment,
+        request: "Text Sam that I'm running late",
+      });
+      expect(result.acknowledgments).toEqual([acknowledgment]);
+      expect(result.events).toEqual(["ack-start", "ack-end", "tool"]);
+    },
+  );
+
+  it.each([
+    ["Sure.", "Am I free Friday"],
+    ["Sure.", "Is the dentist on my calendar?"],
+    ["Sure, one sec.", "Can you text Sam that I'm running late"],
+    ["Yeah.", "Hey, what's on my calendar today"],
+  ])(
+    "keeps assent that would answer a question out of early progress: %s for %s",
+    async (acknowledgment, request) => {
+      const result = await ownerModelAcknowledgment(true, {
+        acknowledgment,
+        request,
+      });
+      expect(result.acknowledgments).toEqual([]);
+      expect(result.events).toEqual(["tool"]);
+    },
+  );
+
   it("still performs authorized tool work when the model supplies no acknowledgment", async () => {
     const result = await ownerModelAcknowledgment(true, { acknowledgment: "" });
     expect(result.acknowledgments).toEqual([]);
@@ -468,6 +552,12 @@ describe("awaited owner model acknowledgments", () => {
         changeAudienceBeforeAcknowledgment: true,
       });
       expect(result.acknowledgments).toEqual([]);
+      expect(result.plannerWires.join()).not.toContain(
+        "Already sent to the user as progress",
+      );
+      expect(result.completionWires.join()).not.toContain(
+        "Already sent to the user as progress",
+      );
     },
   );
 
@@ -505,6 +595,61 @@ describe("awaited owner model acknowledgments", () => {
       expect(result.acknowledgments).toEqual(["Let me check."]);
     },
   );
+
+  // Stage 1 already chose the turn's contexts: when exactly one labelled
+  // category of a multi-category action is among them, it names the activity.
+  it.each([
+    ["notes+calendar", ["calendar"], "Using Calendar"],
+    ["notes+calendar", ["general", "notes"], "Using Notes"],
+    ["notes+unregistered_app", ["notes", "unregistered_app"], "Using Notes"],
+    ["notes+calendar", ["notes", "calendar"], "Working"],
+    ["notes+calendar", ["web"], "Working"],
+    [
+      "notes+calendar+device_admin",
+      ["calendar", "device_admin"],
+      "Using Calendar",
+    ],
+    ["general+simple+notes+calendar", ["general", "simple"], "Working"],
+    ["calendar", ["notes"], "Using Calendar"],
+  ])(
+    "names a %s action from Stage 1 contexts %j as %s",
+    async (category, stage1Contexts, label) => {
+      const result = await ownerModelAcknowledgment(true, {
+        toolCategories: [category],
+        stage1Contexts,
+      });
+      expect(result.statuses).toEqual([
+        {
+          actionName: `${category.toUpperCase().replaceAll("+", "_")}_LOOKUP`,
+          label,
+        },
+      ]);
+      expect(result.acknowledgments).toEqual(["Let me check."]);
+    },
+  );
+
+  // The selected public category only names the status. Every declared
+  // category still decides publicity, so a shared room never sees it.
+  it("keeps a selected public category of a mixed-publicity action from a shared room", async () => {
+    const shared = await ownerModelAcknowledgment(false, {
+      toolCategories: ["web+calendar"],
+      stage1Contexts: ["web"],
+      guestInRoom: true,
+    });
+    expect(shared.events).toEqual([
+      "ack-start",
+      "ack-end",
+      "tool:web+calendar",
+    ]);
+    expect(shared.statuses).toEqual([]);
+    const owner = await ownerModelAcknowledgment(false, {
+      toolCategories: ["web+calendar"],
+      stage1Contexts: ["web"],
+    });
+    expect(owner.statuses).toEqual([
+      { actionName: "WEB_CALENDAR_LOOKUP", label: "Using Web" },
+    ]);
+  });
 
   // Catalog-derived actions retain all categories too; a mixed-domain tool
   // must not imply that its first category is the actual selected resource.
@@ -607,7 +752,13 @@ describe("awaited owner model acknowledgments", () => {
         expect(result.stage1Wires).toHaveLength(2);
         expect(result.stage1Wires[0]).toContain("READ_CONTEXT");
         expect(result.stage1Wires[0]).not.toContain(result.providerText.trim());
+        expect(result.stage1Wires[1]).toContain(
+          "Already sent to the user as progress",
+        );
+        expect(result.stage1Wires[1]).toContain(acknowledgment);
         expect(result.stage1Wires[1]).toContain(result.providerText.trim());
+        expect(result.plannerWires.join()).toContain(acknowledgment);
+        expect(result.completionWires.join()).toContain(acknowledgment);
         expect(result.events.indexOf("read-compose")).toBeLessThan(
           result.events.indexOf("ack-start"),
         );
@@ -642,7 +793,6 @@ describe("awaited owner model acknowledgments", () => {
       "Your event is at 3 PM.",
       "I renamed the event.",
       "I opened Calendar.",
-      "Let me open Messages.",
       "Let me open Reminders.",
       "Let me open the calendar.",
       "Let me open Calendar again.",
@@ -693,8 +843,9 @@ describe("awaited owner model acknowledgments", () => {
       expect(result.acknowledgments).toEqual([]);
       expect(result.readCompositions).toBe(1);
       expect(result.stage1Wires).toHaveLength(2);
+      // The wire is JSON, so the rule's quotes arrive escaped.
       expect(result.stage1Wires[0]).toContain(
-        "If the user requests silence or no acknowledgment",
+        JSON.stringify(ACKNOWLEDGMENT_RULE).slice(1, -1),
       );
       expect(result.events).toContain("tool");
       expect(result.handlerCalls).toBe(3);
@@ -711,8 +862,9 @@ describe("awaited owner model acknowledgments", () => {
       // This change reuses the existing text classifier; it does not add a
       // natural-language parser for the user's silence request. The normative
       // rule is present on the wire and remains the model's responsibility.
+      // The wire is JSON, so the rule's quotes arrive escaped.
       expect(result.stage1Wires[0]).toContain(
-        "If the user requests silence or no acknowledgment",
+        JSON.stringify(ACKNOWLEDGMENT_RULE).slice(1, -1),
       );
       expect(result.acknowledgments).toEqual([acknowledgment]);
       expect(result.handlerCalls).toBe(3);

@@ -34,6 +34,7 @@ import {
   logger,
   MAX_WELL_FORMED_DEPTH,
   MODEL_PROVIDER_ATTEMPTS,
+  MODEL_PROVIDER_RESENDS,
   ModelType,
   modelProviderErrorStatus,
   providerRetryAfterMs,
@@ -59,7 +60,7 @@ import {
   type UserContent,
 } from "ai";
 import { z } from "zod";
-import { createOpenAIClient } from "../providers";
+import { createOpenAIClient, isModelAttemptIdleTimeout } from "../providers";
 import type { TextStreamResult, TokenUsage } from "../types";
 import {
   cerebrasReasoningContent,
@@ -448,6 +449,19 @@ function resolveThinkingOffReasoningEffort(
 }
 
 /**
+ * Maps the `thinking: "low"` hint (bounded reasoning, not off) only for exact
+ * Cerebras model ids that accept `"low"`; other models keep their effort.
+ */
+function resolveThinkingLowReasoningEffort(
+  runtime: IAgentRuntime,
+  modelName: string | undefined
+): "low" | undefined {
+  if (!modelName || !isCerebrasMode(runtime)) return undefined;
+  const cerebrasId = normalizeCerebrasModelId(modelName);
+  return cerebrasId === "qwen-3.8-27b" || cerebrasId === "gpt-oss-120b" ? "low" : undefined;
+}
+
+/**
  * Per-model Cerebras reasoning default, restricted to models whose provider
  * documentation declares the field. `gemma-4-31b` has no documented reasoning
  * contract, so no default is emitted at all — an undocumented
@@ -525,6 +539,17 @@ function resolveProviderOptions(
     !(typeof configuredEffort === "string" && configuredEffort.trim().toLowerCase() === "none");
   const thinkingOffEffort =
     elizaThinking === "off" ? resolveThinkingOffReasoningEffort(runtime, modelName) : undefined;
+  // Bounded reasoning replaces only the provider default: an
+  // OPENAI_REASONING_EFFORT pin that resolveReasoningEffort honors still wins.
+  const configuredEffortNormalized =
+    typeof configuredEffort === "string" ? configuredEffort.trim().toLowerCase() : "";
+  const hostPinnedEffort =
+    (VALID_REASONING_EFFORTS as readonly string[]).includes(configuredEffortNormalized) ||
+    (configuredEffortNormalized === "none" && reasoningEffort === "none");
+  const thinkingLowEffort =
+    elizaThinking === "low" && !hostPinnedEffort
+      ? resolveThinkingLowReasoningEffort(runtime, modelName)
+      : undefined;
   // Reconciliation or direct-text planning may prefer reasoning on the verified
   // native-tool lane. Other endpoints/models retain their existing suppression.
   const thinkingOnEffort =
@@ -540,6 +565,7 @@ function resolveProviderOptions(
     (preferToolReasoning ? thinkingOnEffort : undefined) ??
     thinkingOffEffort ??
     thinkingOnEffort ??
+    thinkingLowEffort ??
     reasoningEffort;
 
   if (
@@ -2573,6 +2599,44 @@ function isSpuriousToolPairingRejection(error: unknown): boolean {
 }
 
 /**
+ * True when the provider's error body says it failed to parse a tool call out
+ * of the model's generation: Cerebras's flat
+ * `{"type":"generation_error","param":"tool_calls","code":"parser_error"}`,
+ * also inside an OpenAI `{"error":{...}}` envelope. Read structurally from the
+ * AI SDK's parsed `data` or the raw response body along a bounded `.cause`
+ * chain, so a change in the message wording cannot change the answer.
+ */
+function isProviderToolCallParseFailure(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  let node: unknown = error;
+  for (let depth = 0; depth < 5 && node && typeof node === "object" && !seen.has(node); depth++) {
+    seen.add(node);
+    const record = node as { data?: unknown; responseBody?: unknown; cause?: unknown };
+    let body: unknown;
+    if (typeof record.responseBody === "string") {
+      try {
+        body = JSON.parse(record.responseBody);
+      } catch {
+        // error-policy:J3 a body that is not JSON carries no structured fields to read.
+      }
+    }
+    for (const candidate of [record.data, body]) {
+      if (!candidate || typeof candidate !== "object") continue;
+      const envelope = (candidate as { error?: unknown }).error;
+      const fields = (envelope && typeof envelope === "object" ? envelope : candidate) as {
+        code?: unknown;
+        type?: unknown;
+        param?: unknown;
+      };
+      if (fields.code === "parser_error") return true;
+      if (fields.type === "generation_error" && fields.param === "tool_calls") return true;
+    }
+    node = record.cause;
+  }
+  return false;
+}
+
+/**
  * Per-model rate-limit cooldown shared by a runtime's text handlers. A
  * provider that answers with a per-minute-bucket 429 (`Retry-After` beyond the
  * transient lane's cap) will reject the same concrete model until the window
@@ -2581,7 +2645,11 @@ function isSpuriousToolPairingRejection(error: unknown): boolean {
  * bucket further and delays failover. A runtime never inherits another
  * runtime's cooldown. Endpoint, credential and model each retain independent
  * buckets, so interleaved credentials never erase another account's hold.
- * Entries expire at the provider's Retry-After and never block another model.
+ * Entries expire at the provider's Retry-After (on direct Cerebras, after
+ * {@link RATE_LIMIT_MAX_HOLD_MS} if that is sooner), and never block
+ * another model. A request refused by a hold still reports the provider's
+ * whole remaining delay, so background work scheduled from it waits for the
+ * window the provider stated.
  */
 const rateLimitCooldowns = new WeakMap<
   IAgentRuntime,
@@ -2599,6 +2667,25 @@ class ProviderRateLimitCooldownError extends Error {
     this.retryAfterMs = retryAfterMs;
   }
 }
+
+/**
+ * The longest a rate-limited model is held locally on the direct Cerebras route;
+ * every other route holds it for the provider's whole Retry-After, because a
+ * provider such as OpenAI counts refused requests against its limit. Cerebras's
+ * Retry-After is far longer than its limit needs. Cerebras
+ * refills a per-minute allowance all the time and does not charge a refused
+ * request: three requests it refused with Retry-After 59 were admitted 5, 14
+ * and 27 seconds later. Holding the model for the stated minute failed every
+ * request made in it, the runtime's own re-send included. The runtime waits at
+ * most 5 s before its one re-send of a refused chat request (core
+ * `TURN_RATE_LIMIT_RESEND_MAX_WAIT_MS`), so the hold ends before that re-send
+ * and the re-send reaches the provider. A call this lane already re-sent gets
+ * no such re-send (endResentRateLimit).
+ */
+export const RATE_LIMIT_MAX_HOLD_MS = 4_000;
+
+/** When each held model's provider window resets, as its Retry-After stated. */
+const providerWindowResets = new WeakMap<Map<string, number>, Map<string, number>>();
 
 function runtimeRateLimitCooldowns(
   runtime: IAgentRuntime,
@@ -2623,18 +2710,24 @@ function runtimeRateLimitCooldowns(
   for (const [model, until] of models) {
     if (until <= Date.now()) models.delete(model);
   }
+  const resets = providerWindowResets.get(models);
+  for (const [model, resetAt] of resets ?? []) {
+    if (resetAt <= Date.now()) resets?.delete(model);
+  }
   return models;
 }
 
 function assertModelNotCoolingDown(models: Map<string, number>, modelName: string): void {
   const until = models.get(modelName);
   if (until === undefined) return;
-  const remaining = until - Date.now();
+  const now = Date.now();
+  const remaining = until - now;
   if (remaining <= 0) {
     models.delete(modelName);
     return;
   }
-  throw new ProviderRateLimitCooldownError(modelName, remaining);
+  const resetAt = providerWindowResets.get(models)?.get(modelName) ?? until;
+  throw new ProviderRateLimitCooldownError(modelName, Math.max(remaining, resetAt - now));
 }
 
 function isModelCoolingDown(models: Map<string, number>, modelName: string): boolean {
@@ -2667,7 +2760,7 @@ function resolveFallbackModelName(
  * The concrete model a request should use: the primary unless it is cooling
  * down after a 429 and a distinct fallback is configured and not itself
  * cooling down. Every slot keeps its primary model; fallback applies only
- * for the duration of the provider's Retry-After.
+ * while the primary is held locally.
  */
 function selectRequestModelName(
   models: Map<string, number>,
@@ -2749,7 +2842,8 @@ function stampStreamError(
 function noteRateLimitCooldown(
   models: Map<string, number>,
   modelName: string,
-  error: unknown
+  error: unknown,
+  boundHold: boolean
 ): void {
   const status =
     (error as { statusCode?: number; status?: number } | undefined)?.statusCode ??
@@ -2757,28 +2851,42 @@ function noteRateLimitCooldown(
   if (status !== 429 || isPermanentQuotaError(error)) return;
   const retryAfterMs = providerRetryAfterMs(error);
   if (retryAfterMs === undefined || retryAfterMs <= TRANSIENT_LANE_MAX_BACKOFF_MS) return;
-  // The cooldown is a timestamp, not an awaited retry. Preserve the provider's
-  // whole delay so a later alias cannot resend before the stated reset.
-  const untilMs = Date.now() + retryAfterMs;
+  // The cooldown is a timestamp, not an awaited retry. It keeps a sibling or
+  // fallback alias from re-sending at once, and ends before the runtime's own
+  // re-send so a provider whose delay overstates its limit is asked again.
+  const holdMs = boundHold ? Math.min(retryAfterMs, RATE_LIMIT_MAX_HOLD_MS) : retryAfterMs;
+  const untilMs = Date.now() + holdMs;
   const existing = models.get(modelName) ?? 0;
   if (untilMs > existing) models.set(modelName, untilMs);
+  let resets = providerWindowResets.get(models);
+  if (!resets) {
+    resets = new Map();
+    providerWindowResets.set(models, resets);
+  }
+  const resetAt = Date.now() + retryAfterMs;
+  if (resetAt > (resets.get(modelName) ?? 0)) resets.set(modelName, resetAt);
   logger.warn(
     {
       src: "plugin:openai",
       model: modelName,
       retryAfterSeconds: retryAfterMs / 1000,
+      ...(holdMs < retryAfterMs ? { heldSeconds: holdMs / 1000 } : {}),
     },
-    "[OpenAI] provider rate limit reached; holding this model until the window resets"
+    "[OpenAI] provider rate limit reached; holding this model locally for a moment"
   );
 }
 
-/** Exhausted server/rate-limit retries shared only within the current model call. */
+/**
+ * Exhausted server/rate-limit retries, and a 429 ending a re-sent call
+ * (endResentRateLimit), shared only within the current model call.
+ */
 const exhaustedEndpointRetries = new WeakMap<object, WeakMap<object, Map<string, unknown>>>();
 
 function endpointRetryBudget(
   params: GenerateTextParams,
   endpointIdentity: object,
-  model: string
+  model: string,
+  heldFallback?: string
 ): (error: unknown) => void {
   const attempts = params[MODEL_PROVIDER_ATTEMPTS];
   if (!attempts) return () => undefined;
@@ -2793,6 +2901,7 @@ function endpointRetryBudget(
     endpoints.set(endpointIdentity, models);
   }
   if (models.has(model)) throw models.get(model);
+  if (heldFallback !== undefined && models.has(heldFallback)) throw models.get(heldFallback);
   return (error) => {
     const status =
       (error as { statusCode?: number; status?: number } | undefined)?.statusCode ??
@@ -2803,6 +2912,37 @@ function endpointRetryBudget(
       models.set(model, error);
     }
   };
+}
+
+/**
+ * Ends a model call on a 429 after its lane already re-sent the request
+ * (`resends` re-sends reached the provider). The error carries that count, so
+ * the turn's own re-send rule (core's turnRateLimitResendWaitMs) adds none:
+ * without it, one call Cerebras kept refusing with no wait hint went out 8
+ * times on the generate lane and 12 on the stream lanes. It is also recorded
+ * for this call when a long Retry-After ended the lane before its budget, so
+ * sibling tiers rethrow it rather than an unstamped cooldown refusal. A call
+ * whose only request was refused keeps the turn's re-send.
+ */
+function endResentRateLimit(
+  error: unknown,
+  resends: number,
+  recordForCall: (error: unknown) => void
+): void {
+  const status =
+    (error as { statusCode?: number; status?: number } | undefined)?.statusCode ??
+    (error as { status?: number } | undefined)?.status;
+  if (resends <= 0 || status !== 429) return;
+  // A frozen error stays unstamped (Reflect.set does not throw) and keeps one turn re-send.
+  Reflect.set(error as object, MODEL_PROVIDER_RESENDS, resends);
+  recordForCall(error);
+}
+
+/** The re-send count endResentRateLimit put on an error, or 0. */
+function resentCount(error: unknown): number {
+  if (typeof error !== "object" || error === null) return 0;
+  const resends = (error as { [MODEL_PROVIDER_RESENDS]?: unknown })[MODEL_PROVIDER_RESENDS];
+  return typeof resends === "number" && resends > 0 ? resends : 0;
 }
 
 /** Longest wait the transient lanes will spend on one retry (see waitForTransientRetry). */
@@ -2818,6 +2958,9 @@ function isTransientProviderError(error: unknown): boolean {
   // already-exhausted SDK retry envelope rather than multiply another owner's
   // attempts if a wrapped provider surfaces one.
   if (RetryError.isInstance(error)) return false;
+  // An attempt the provider left silent past its idle bound is not re-sent:
+  // the call fails now, so the turn ends with its normal failure reply.
+  if (isModelAttemptIdleTimeout(error)) return false;
   // A valid provider delay beyond this lane's wait budget must reach runtime
   // fallback immediately. Never shorten the delay and resend early.
   if (providerRetryOutlastsTransientLane(error)) return false;
@@ -2853,13 +2996,22 @@ function isTransientProviderError(error: unknown): boolean {
   // normalization makes structurally impossible, so it can only be a spurious
   // provider-side rejection worth retrying.
   if (status === 400) {
+    // The provider could not parse a tool call out of the model's own output.
+    // Never re-sent here, whatever its wording: the caller decides whether the
+    // call gets one more try, and a re-send in this lane would multiply it.
+    if (isProviderToolCallParseFailure(error)) return false;
     if (SPURIOUS_TOOL_PAIRING_400_RE.test(msg) || TRANSIENT_OPENROUTER_NO_MODELS_400_RE.test(msg)) {
       return true;
     }
     if (/invalid|unsupported|must be|required|malformed|not allowed|schema/.test(msg)) {
       return false;
     }
-    return /server error|try again|overload|capacity|temporarily|busy|rate/.test(msg);
+    // "rate" as a word, or rate limit in any spelling (rate_limit, ratelimit,
+    // tokens_rate_limit): the rate-limit wording this lane was written for, never
+    // the "rate" inside "generate".
+    return /server error|try again|overload|capacity|temporarily|busy|\brate\b|rate.?limit/.test(
+      msg
+    );
   }
   return false;
 }
@@ -3368,6 +3520,11 @@ async function generateTextByModelType(
         // error-policy:J4 the fallback's failure is the call's outcome; a 429
         // still reaches the OpenRouter lane below, and nothing is retried twice.
         error = fallbackError;
+        // The fallback model's refusal ends a call the primary lane may already
+        // have re-sent; it carries that count, or the turn re-sends the call.
+        if (resentCount(fallbackError) === 0) {
+          endResentRateLimit(fallbackError, resentCount(primaryError), () => undefined);
+        }
         // The fallback rejecting this identical request for length shows the
         // primary's 429 answered one oversized request, not a spent bucket.
         // Lift the hold it started so other calls keep the primary; a spent
@@ -3392,12 +3549,22 @@ async function generateTextByModelType(
       },
       "[OpenAI] Cerebras rate limited; retrying this model call through the configured OpenRouter fallback"
     );
-    return generateTextAtEndpoint(runtime, params, modelType, getModelFn, {
-      baseURL: getSetting(runtime, "OPENROUTER_BASE_URL")?.trim() || "https://openrouter.ai/api/v1",
-      apiKey,
-      modelName,
-      provider: "openrouter",
-    });
+    try {
+      return await generateTextAtEndpoint(runtime, params, modelType, getModelFn, {
+        baseURL:
+          getSetting(runtime, "OPENROUTER_BASE_URL")?.trim() || "https://openrouter.ai/api/v1",
+        apiKey,
+        modelName,
+        provider: "openrouter",
+      });
+    } catch (fallbackError) {
+      // The fallback's refusal ends a call the Cerebras lane may already have
+      // re-sent; it carries that count, or the turn re-sent the call.
+      if (resentCount(fallbackError) === 0) {
+        endResentRateLimit(fallbackError, resentCount(error), () => undefined);
+      }
+      throw fallbackError;
+    }
   }
 }
 
@@ -3434,9 +3601,32 @@ async function generateTextAtEndpoint(
       : undefined;
   const paramsWithAttachments = params as GenerateTextParamsWithOpenAIOptions;
   const route = resolveModelRoute(runtime, params, getModelFn, endpoint);
-  const { modelCooldowns, primaryModelName, modelName } = route;
+  const { modelCooldowns, primaryModelName, fallbackModelName, modelName } = route;
+  // Only direct Cerebras is measured to admit a refused request seconds later; other providers
+  // (OpenAI counts refused requests against the limit) keep the whole stated window.
+  const boundRateLimitHold = !endpoint && isCerebrasMode(runtime);
   const usageProvider = endpoint?.provider ?? getUsageProvider(runtime);
-  const onExhausted = endpointRetryBudget(params, modelCooldowns, modelName);
+  const onExhausted = endpointRetryBudget(
+    params,
+    modelCooldowns,
+    modelName,
+    // Both models on hold: the primary is selected only to be refused, so a
+    // sibling tier rethrows what the fallback model recorded for this call.
+    fallbackModelName !== undefined &&
+      modelName === primaryModelName &&
+      isModelCoolingDown(modelCooldowns, primaryModelName)
+      ? fallbackModelName
+      : undefined
+  );
+  // A 429 handed to the OpenRouter fallback ends this endpoint's part of the
+  // call: sibling tiers go straight to the fallback instead of re-sending here.
+  const yieldToFallback =
+    yieldRateLimit &&
+    ((error: unknown) => {
+      if (!yieldRateLimit(error)) return false;
+      onExhausted(error);
+      return true;
+    });
 
   if (modelName !== primaryModelName) {
     logger.info(
@@ -3850,7 +4040,7 @@ async function generateTextAtEndpoint(
           {
             model: modelName,
             retryState,
-            yieldRateLimit,
+            yieldRateLimit: yieldToFallback,
             maxRetries: toolArgumentEnvelope.enabled && toolArgumentEnvelope.hasEffectHooks ? 0 : 5,
             onExhausted,
             beforeAttempt: () => assertPreparedAttempt(details),
@@ -3861,8 +4051,10 @@ async function generateTextAtEndpoint(
             details.response = stalledOutput.text;
             stampStreamError(runtime, details, stalledOutput.error);
           }
-          noteRateLimitCooldown(modelCooldowns, modelName, error);
-          throw stalledOutput?.error ?? error;
+          noteRateLimitCooldown(modelCooldowns, modelName, error, boundRateLimitHold);
+          const thrown = stalledOutput?.error ?? error;
+          endResentRateLimit(thrown, retryState.retryCount, onExhausted);
+          throw thrown;
         });
         const text = restoreResponseText(result.text);
         const toolCalls = restoreRecordArgToolCalls(
@@ -3968,7 +4160,18 @@ async function generateTextAtEndpoint(
     let attemptTiming: StreamAttemptTiming | undefined;
     let attemptPrefix: unknown[] = [];
     for (let attempt = 0; ; attempt++) {
-      assertModelNotCoolingDown(modelCooldowns, modelName);
+      try {
+        assertModelNotCoolingDown(modelCooldowns, modelName);
+      } catch (error) {
+        // Another call can put the model on hold while this lane waits to
+        // re-send. That refusal ends a re-sent call like a provider 429 does;
+        // unstamped, the turn re-sent it with a fresh lane (3 + 6 requests).
+        // The hold refused this attempt's re-send, so it counts only the
+        // re-sends that reached the provider: a hold that refuses the first
+        // re-send leaves a call of one request, which keeps the turn's re-send.
+        endResentRateLimit(error, retryState.retryCount - 1, onExhausted);
+        throw error;
+      }
       capturedStreamError = undefined;
       attemptPrefix = [];
       assertPreparedAttempt(details);
@@ -3978,14 +4181,14 @@ async function generateTextAtEndpoint(
           ...generateParams,
           onError: ({ error }: { error: unknown }) => {
             capturedStreamError = error;
-            noteRateLimitCooldown(modelCooldowns, modelName, error);
+            noteRateLimitCooldown(modelCooldowns, modelName, error, boundRateLimitHold);
           },
           ...(attemptTiming ? { onChunk: attemptTiming.onChunk, includeRawChunks: true } : {}),
         });
       } catch (error) {
         // error-policy:J2 retain the provider failure and its cooldown even
         // when dispatch rejects before exposing an iterable or onError event.
-        noteRateLimitCooldown(modelCooldowns, modelName, error);
+        noteRateLimitCooldown(modelCooldowns, modelName, error, boundRateLimitHold);
         throw error;
       }
       // Companion promises can reject at the same instant as the first stream
@@ -4015,7 +4218,7 @@ async function generateTextAtEndpoint(
         // rethrown by the stream boundary when recovery is not permitted.
         firstItem = undefined;
         if (capturedStreamError === undefined) {
-          noteRateLimitCooldown(modelCooldowns, modelName, error);
+          noteRateLimitCooldown(modelCooldowns, modelName, error, boundRateLimitHold);
         }
         capturedStreamError ??= error;
       }
@@ -4047,7 +4250,7 @@ async function generateTextAtEndpoint(
         !failedBeforeFirstToken ||
         attempt >= (toolArgumentEnvelope.enabled && toolArgumentEnvelope.hasEffectHooks ? 0 : 5) ||
         abortSignal?.aborted ||
-        yieldRateLimit?.(capturedStreamError) ||
+        yieldToFallback?.(capturedStreamError) ||
         !isTransientProviderError(capturedStreamError)
       ) {
         break;
@@ -4090,6 +4293,7 @@ async function generateTextAtEndpoint(
           response: "",
           latencyMs: Math.max(0, Math.round(performance.now() - startedAt)),
         });
+        endResentRateLimit(capturedStreamError, retryState.retryCount, onExhausted);
         throw capturedStreamError;
       }
     }
@@ -4264,7 +4468,7 @@ async function generateTextAtEndpoint(
           // error so `finally` can finalize telemetry, then rethrow it below.
           streamIterationError = error;
           if (error !== capturedStreamError) {
-            noteRateLimitCooldown(modelCooldowns, modelName, error);
+            noteRateLimitCooldown(modelCooldowns, modelName, error, boundRateLimitHold);
           }
         } finally {
           await finalizeStreamingTelemetry(streamIterationError);
@@ -4276,8 +4480,9 @@ async function generateTextAtEndpoint(
             companionStreamError
         );
         if (streamError && !streamIterationError && !capturedStreamError) {
-          noteRateLimitCooldown(modelCooldowns, modelName, streamError);
+          noteRateLimitCooldown(modelCooldowns, modelName, streamError, boundRateLimitHold);
         }
+        endResentRateLimit(streamError, retryState.retryCount, onExhausted);
         settleStructuredText(streamError);
         if (streamError) throw streamError;
       })(),
@@ -4310,12 +4515,13 @@ async function generateTextAtEndpoint(
     const result = await generateTextWithTransientRetry(generateParams, {
       model: modelName,
       retryState,
-      yieldRateLimit,
+      yieldRateLimit: yieldToFallback,
       maxRetries: toolArgumentEnvelope.enabled && toolArgumentEnvelope.hasEffectHooks ? 0 : 3,
       onExhausted,
       beforeAttempt: () => assertPreparedAttempt(details),
     }).catch((error: unknown) => {
-      noteRateLimitCooldown(modelCooldowns, modelName, error);
+      noteRateLimitCooldown(modelCooldowns, modelName, error, boundRateLimitHold);
+      endResentRateLimit(error, retryState.retryCount, onExhausted);
       if (NoObjectGeneratedError.isInstance(error)) {
         // generateText parses `output` itself and throws before this lane sees
         // the result. The provider billed the answer anyway: report its usage,

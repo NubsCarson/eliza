@@ -12,6 +12,10 @@ import {
   RateLimitPresets,
   rateLimit,
 } from "@elizaos/cloud-shared/lib/middleware/rate-limit-hono-cloudflare";
+import {
+  appendServerTiming,
+  type ServerTimingMetric,
+} from "@elizaos/cloud-shared/lib/observability/http-telemetry";
 import { getCloudAwareEnv } from "@elizaos/cloud-shared/lib/runtime/cloud-bindings";
 import {
   admitAllMapsRequests,
@@ -32,6 +36,7 @@ import {
   MAPS_PROVIDER_SETTINGS,
   mapsProviderFromEnv,
 } from "@elizaos/cloud-shared/lib/services/maps/provider-registry";
+import { simplifyRouteGeometry } from "@elizaos/cloud-shared/lib/services/maps/route-geometry";
 import {
   consumePlanRequest,
   readPlanRequestLimitConfig,
@@ -53,8 +58,6 @@ import {
 } from "./maps-request-admission";
 
 const NO_STORE = { "Cache-Control": "no-store" } as const;
-/** Tiles are per-caller (authenticated) and change rarely. */
-const TILE_CACHE = "private, max-age=86400";
 
 export interface MapsRouteDependencies {
   authenticate(c: AppContext): Promise<MapsCaller>;
@@ -204,6 +207,7 @@ async function dispatch(
   provider: MapsProviderAdapter,
   c: AppContext,
   body: unknown,
+  completion?: MapsCompletion,
 ): Promise<Record<string, unknown>> {
   const signal = c.req.raw.signal;
   const { providerId, attribution } = provider.coverage();
@@ -217,6 +221,7 @@ async function dispatch(
         places: await provider.geocode(
           parsed(mapsTextSearchRequestSchema, body),
           signal,
+          completion?.recordProviderPrice,
         ),
       };
     case "search":
@@ -226,6 +231,7 @@ async function dispatch(
         places: await provider.search(
           parsed(mapsTextSearchRequestSchema, body),
           signal,
+          completion?.recordProviderPrice,
         ),
       };
     case "reverse":
@@ -235,6 +241,7 @@ async function dispatch(
         place: await provider.reverse(
           parsed(mapsReverseRequestSchema, body),
           signal,
+          completion?.recordProviderPrice,
         ),
       };
     case "details":
@@ -244,16 +251,24 @@ async function dispatch(
         place: await provider.details(
           parsed(mapsPlaceDetailsRequestSchema, body),
           signal,
+          completion?.recordProviderPrice,
         ),
       };
     case "routes":
       return {
         providerId,
         attribution,
-        routes: await provider.routes(
-          parsed(mapsRoutesRequestSchema, body),
-          signal,
-        ),
+        // Every provider's geometry is bounded here, before the response.
+        routes: (
+          await provider.routes(
+            parsed(mapsRoutesRequestSchema, body),
+            signal,
+            completion?.recordProviderPrice,
+          )
+        ).map((route) => ({
+          ...route,
+          geometry: simplifyRouteGeometry(route.geometry, route.steps),
+        })),
       };
     case "viewport": {
       const viewport = provider.viewport;
@@ -279,11 +294,29 @@ export function createMapsRoute(
   dependencies: MapsRouteDependencies = defaultMapsRouteDependencies,
 ): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
-  app.use("*", rateLimit(RateLimitPresets.STANDARD));
+  // A map needs many tile requests per gesture. Tiles retain the global ingress
+  // limiter, authentication and durable Maps allowance below, without consuming
+  // the shared 60-request API bucket used by interactive data operations.
+  if (operation !== "tiles") app.use("*", rateLimit(RateLimitPresets.STANDARD));
   const handler = async (c: AppContext) => {
+    // Where one Maps request spends its time, by phase. Names and durations
+    // only: a tile costs about one second in Cloud and nothing said which part.
+    const phases: ServerTimingMetric[] = [];
+    const phase = async <T>(name: string, work: () => Promise<T>) => {
+      const started = performance.now();
+      try {
+        return await work();
+      } finally {
+        phases.push({ name, durationMs: performance.now() - started });
+      }
+    };
+    const timed = (response: Response) => {
+      appendServerTiming(response.headers, phases);
+      return response;
+    };
     let user: MapsCaller;
     try {
-      user = await dependencies.authenticate(c);
+      user = await phase("maps_auth", () => dependencies.authenticate(c));
     } catch (error) {
       if (error instanceof ApiError)
         return c.json(
@@ -333,7 +366,7 @@ export function createMapsRoute(
           ? undefined
           : await readBody(c);
       if (operation !== "coverage" && operation !== "tiles")
-        parsed<unknown>(
+        body = parsed<unknown>(
           operation === "search" || operation === "geocode"
             ? mapsTextSearchRequestSchema
             : operation === "reverse"
@@ -349,23 +382,48 @@ export function createMapsRoute(
       if (error instanceof MapsServiceError) return failure(c, error);
       throw error;
     }
+    // A new isolate has no Google tile session. Start it now, beside admission,
+    // not after it; a failure here is reported by the tile fetch itself. The
+    // Worker keeps the request alive until the shared session settles.
+    if (operation === "tiles") {
+      const warm = provider.prepareTiles?.();
+      if (warm) getGenerativeExecutionContext(c)?.waitUntil(warm);
+    }
     let completion: MapsCompletion | undefined;
     if (dependencies.admitRequest) {
       try {
-        completion = await dependencies.admitRequest(c, user, operation);
+        const admit = dependencies.admitRequest;
+        completion = await phase("maps_admission", () =>
+          admit(c, user, operation, () =>
+            provider.creditPrice?.(operation, body),
+          ),
+        );
+        // The allowance gate call is inside the admission time.
+        if (completion.gateMs !== undefined)
+          phases.push({ name: "maps_gate", durationMs: completion.gateMs });
       } catch (error) {
-        if (error instanceof ApiError || error instanceof MapsAdmissionError)
+        if (error instanceof ApiError || error instanceof MapsAdmissionError) {
+          const retryAfterSeconds = error.details?.retryAfterSeconds;
+          const retry =
+            typeof retryAfterSeconds === "number" &&
+            Number.isFinite(retryAfterSeconds) &&
+            retryAfterSeconds > 0
+              ? Math.ceil(retryAfterSeconds)
+              : undefined;
+          // Like failure(): the header for HTTP clients, the body for native ones.
           return c.json(
             {
               error: error.message,
               code: error.code,
-              ...(error.details?.retryAfterSeconds
-                ? { retryAfterSeconds: error.details.retryAfterSeconds }
-                : {}),
+              ...(retry !== undefined ? { retryAfterSeconds: retry } : {}),
             },
-            error.status as 400 | 403 | 408 | 409 | 429 | 503,
-            NO_STORE,
+            error.status as 400 | 402 | 403 | 408 | 409 | 429 | 503,
+            {
+              ...NO_STORE,
+              ...(retry !== undefined ? { "Retry-After": String(retry) } : {}),
+            },
           );
+        }
         throw error;
       }
     } else {
@@ -441,7 +499,15 @@ export function createMapsRoute(
       if (operation === "tiles") {
         const tileFor = provider.tile;
         if (!tileFor || !tile) throw new Error("Tile provider disappeared");
-        result = await tileFor.call(provider, tile, c.req.raw.signal);
+        const wanted = tile;
+        result = await phase("maps_provider", () =>
+          tileFor.call(
+            provider,
+            wanted,
+            c.req.raw.signal,
+            completion?.recordProviderPrice,
+          ),
+        );
         if (c.req.header("accept") === "application/json") {
           const image = result as MapsTile;
           if (
@@ -463,7 +529,10 @@ export function createMapsRoute(
             data: Buffer.from(image.body).toString("base64"),
           };
         }
-      } else result = await dispatch(operation, provider, c, body);
+      } else
+        result = await phase("maps_provider", () =>
+          dispatch(operation, provider, c, body, completion),
+        );
       if (c.req.raw.signal.aborted) {
         await record("cancelled");
         return c.json(
@@ -476,18 +545,20 @@ export function createMapsRoute(
       if (!getGenerativeExecutionContext(c)) await outcome;
       if (operation === "tiles") {
         if (tileJson)
-          return c.json(tileJson, 200, { ...NO_STORE, Vary: "Accept" });
+          return timed(c.json(tileJson, 200, { ...NO_STORE, Vary: "Accept" }));
         const image = result as MapsTile;
-        return new Response(image.body, {
-          status: 200,
-          headers: {
-            "Content-Type": image.contentType,
-            "Cache-Control": TILE_CACHE,
-            Vary: "Accept",
-          },
-        });
+        return timed(
+          new Response(image.body, {
+            status: 200,
+            headers: {
+              "Content-Type": image.contentType,
+              ...NO_STORE,
+              Vary: "Accept",
+            },
+          }),
+        );
       }
-      return c.json(result as Record<string, unknown>, 200, NO_STORE);
+      return timed(c.json(result as Record<string, unknown>, 200, NO_STORE));
     } catch (error) {
       // Every admitted request gets an outcome. A failure the provider raises
       // after admission (an id the geocoder cannot use, a misconfigured

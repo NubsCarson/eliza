@@ -19,7 +19,7 @@ import java.util.UUID;
  * The only native surfaces that display or export a secret. Both run on the main thread, are
  * user-initiated from the vault UI, and never pass the value back to the caller.
  */
-final class SecretSurfaces {
+public final class SecretSurfaces {
   private SecretSurfaces() {}
   static final long REVEAL_MILLIS = 30_000, CLIPBOARD_MILLIS = 45_000;
   private static AlertDialog current;
@@ -33,6 +33,7 @@ final class SecretSurfaces {
     value.setText(secret);
     value.setTypeface(Typeface.MONOSPACE);
     value.setTextIsSelectable(false);
+    value.setSaveEnabled(false); value.setSaveFromParentEnabled(false);
     value.setTextSize(20);
     int pad = PasswordSheet.dp(activity, 24);
     value.setPadding(pad, pad / 2, pad, 0);
@@ -47,6 +48,27 @@ final class SecretSurfaces {
     REVEAL_TIMER.after(REVEAL_MILLIS, SecretSurfaces::dismiss);
   }
 
+  /** Native-only reuse for another protected credential; no secret is returned to a renderer.
+   * The caller supplies its current foreground/unlocked owner guard and closes its own handle on
+   * retirement. An old handle cannot close a later secret surface. */
+  public static AutoCloseable revealOwned(Activity activity, String title, String secret,
+      java.util.function.BooleanSupplier ownerCurrent) {
+    if (Looper.myLooper() != Looper.getMainLooper() || !ownerCurrent.getAsBoolean())
+      throw new SecurityException("Credential reveal owner unavailable");
+    reveal(activity, title, secret);
+    AlertDialog owned = current;
+    long started = android.os.SystemClock.elapsedRealtime();
+    REVEAL_TIMER.watch(() -> {
+      long elapsed = android.os.SystemClock.elapsedRealtime() - started;
+      return ownerCurrent.getAsBoolean() && elapsed >= 0 && elapsed < REVEAL_MILLIS
+          ? Math.min(250, REVEAL_MILLIS - elapsed) : 0;
+    }, () -> { if (current == owned) dismiss(); });
+    return () -> {
+      Runnable close = () -> { if (current == owned) dismiss(); };
+      if (Looper.myLooper() == Looper.getMainLooper()) close.run(); else MAIN.post(close);
+    };
+  }
+
   /** Hide, the timer and every host close end the surface here or in the dismiss listener, whichever is first. */
   static void dismiss() {
     REVEAL_TIMER.cancel();
@@ -55,15 +77,10 @@ final class SecretSurfaces {
     if (surface != null) surface.close();
   }
 
-  private static String clipLabel;
-  private static long clipExpiresAt;
+  private static final PasswordClipboard CLIPBOARD = new PasswordClipboard();
 
-  /** Marks the clip sensitive (hidden from clipboard previews on Android 13+) and clears it after
-   * {@link #CLIPBOARD_MILLIS}. When Android lets this app read the clip description (it has input
-   * focus), a clip that is no longer ours is left alone. If Android hides the description,
-   * defer clearing until resume; unknown ownership never authorizes deleting another clip. */
   static void copy(Activity activity, String secret) {
-    ClipboardManager clipboard = activity.getSystemService(ClipboardManager.class);
+    ClipboardManager clipboard = activity.getApplicationContext().getSystemService(ClipboardManager.class);
     if (clipboard == null) throw new IllegalStateException("Clipboard unavailable");
     String label = "eliza-passwords-" + UUID.randomUUID();
     ClipData clip = ClipData.newPlainText(label, secret);
@@ -71,26 +88,23 @@ final class SecretSurfaces {
     extras.putBoolean(Build.VERSION.SDK_INT >= 33 ? ClipDescription.EXTRA_IS_SENSITIVE : "android.content.extra.IS_SENSITIVE", true);
     clip.getDescription().setExtras(extras);
     clipboard.setPrimaryClip(clip);
-    clipLabel = label; clipExpiresAt = android.os.SystemClock.elapsedRealtime() + CLIPBOARD_MILLIS;
-    MAIN.postDelayed(() -> clearIfOurs(clipboard, label), CLIPBOARD_MILLIS);
+    PasswordClipboard.Lease lease = CLIPBOARD.copied(new PasswordClipboard.Platform() {
+      @Override public CharSequence currentLabel() {
+        ClipDescription description = clipboard.getPrimaryClipDescription();
+        if (description == null) return null;
+        return description.getLabel() == null ? "" : description.getLabel();
+      }
+      @Override public void clear() { clipboard.clearPrimaryClip(); }
+    }, label, android.os.SystemClock.elapsedRealtime() + CLIPBOARD_MILLIS);
+    MAIN.postDelayed(() -> CLIPBOARD.clearIfDue(lease, android.os.SystemClock.elapsedRealtime()), CLIPBOARD_MILLIS);
   }
 
-  static void clearIfOurs(ClipboardManager clipboard, String label) {
-    if (!label.equals(clipLabel)) return; // Already cleared, or superseded by a newer copy.
-    try {
-      ClipDescription description = clipboard.getPrimaryClipDescription();
-      if (description == null) return;
-      boolean ours = label.contentEquals(description.getLabel() == null ? "" : description.getLabel());
-      if (ours) clipboard.clearPrimaryClip();
-    } catch (RuntimeException unavailable) { /* Retried on the next resume. */ return; }
-    clipLabel = null;
+  static void retireClipboard() {
+    PasswordClipboard.Lease lease = CLIPBOARD.current();
+    if (lease == null) return;
+    Runnable work = () -> CLIPBOARD.retire(lease, android.os.SystemClock.elapsedRealtime());
+    if (Looper.myLooper() == Looper.getMainLooper()) work.run(); else MAIN.post(work);
   }
 
-  /** Called on resume: runs a clear that came due while the timer could not (a frozen process). */
-  static void resume(Activity activity) {
-    String label = clipLabel;
-    if (label == null || android.os.SystemClock.elapsedRealtime() < clipExpiresAt) return;
-    ClipboardManager clipboard = activity.getSystemService(ClipboardManager.class);
-    if (clipboard != null) MAIN.post(() -> clearIfOurs(clipboard, label));
-  }
+  static void focused() { CLIPBOARD.clearIfDue(CLIPBOARD.current(), android.os.SystemClock.elapsedRealtime()); }
 }

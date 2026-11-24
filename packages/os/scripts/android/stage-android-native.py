@@ -167,6 +167,15 @@ def verify_runtime(archive, runtime_names, profile='native', target='stallion', 
     if not isinstance(records, list) or not 1 <= len(records) <= limit:
         raise ValueError('Invalid runtime file inventory')
     seen = set()
+    # A release APK may select one ABI from a producer that recorded both. Only
+    # absent runtime libraries of another supported target may be omitted.
+    other_runtime = {
+        'lib/' + runtime_layout(other, admission)['abi'] + '/' + name
+        for other in TARGETS if other != target
+        for name in runtime_layout(other, admission)['modes']
+    }
+    packaged = set(archive.namelist())
+    omitted_abi_files = 0
     for item in records:
         name, expected = item['path'], item['sha256']
         if (name in seen or not re.fullmatch(r'(assets/agent/|lib/)[A-Za-z0-9_.+/-]+', name)
@@ -176,6 +185,9 @@ def verify_runtime(archive, runtime_names, profile='native', target='stallion', 
         seen.add(name)
         if not isinstance(item.get('size_bytes'), int) or isinstance(item['size_bytes'], bool) or not (0 if admission['source'].get('kind') == 'aosp-build' else 1) <= item['size_bytes'] <= 1024 ** 3:
             raise ValueError('Invalid runtime size: ' + name)
+        if name in other_runtime and name not in packaged:
+            omitted_abi_files += 1
+            continue
         if profile == 'cloud' and name == CLOUD_OMITTED_MODEL['path']:
             if expected != CLOUD_OMITTED_MODEL['sha256'] or name in archive.namelist():
                 raise ValueError('Cloud model omission differs from original provenance')
@@ -218,7 +230,7 @@ def verify_runtime(archive, runtime_names, profile='native', target='stallion', 
             raise ValueError('Runtime policy binding differs: ' + entry)
     worker_contract = admission.get('worker')
     if worker_contract is None:
-        return {'runtimeFilesVerified': len(records), 'workerFilesVerified': 0,
+        return {'runtimeFilesVerified': len(records) - omitted_abi_files, 'workerFilesVerified': 0,
                 'sourceCommit': source_commit, 'bunVersion': bun['version'],
                 'runtimeProfile': profile, 'omittedLocalModels': []}
     prefix = worker_contract['prefix']
@@ -257,7 +269,7 @@ def verify_runtime(archive, runtime_names, profile='native', target='stallion', 
     index = archive.read(prefix + 'files.sha256').decode().splitlines()
     if len(index) != len(index_files) or set(index) != {digest + '\t' + name for name, digest in index_files.items()}:
         raise ValueError('Workflow extraction index mismatch')
-    return {'runtimeFilesVerified': len(records), 'workerFilesVerified': len(files),
+    return {'runtimeFilesVerified': len(records) - omitted_abi_files, 'workerFilesVerified': len(files),
             'sourceCommit': source_commit, 'bunVersion': bun['version'],
             'runtimeProfile': profile, 'omittedLocalModels': [CLOUD_OMITTED_MODEL] if profile == 'cloud' else []}
 
@@ -297,6 +309,10 @@ def stage(apk, output, module, target='stallion', admission=None):
                    '    preprocessed: true,\n    product_specific: true,\n'
                    '    dex_preopt: { enabled: false },\n}\n')
     expected_bp = (admission or {}).get('launcherBlueprint', expected_bp)
+    # Only a launcher whose reviewed descriptor names privileged permissions is a priv-app.
+    privileged = (admission or {}).get('launcherPrivileged') is True
+    if ('    privileged: true,\n' in expected_bp) != privileged:
+        raise ValueError('Launcher privilege differs from its admitted blueprint')
     if ((output / 'Android.bp').read_text() != expected_bp
             or any((output / name).exists() for name in ['Android.mk', 'config.fs', 'native-libraries.json'])):
         raise ValueError('Expected a fresh, exact upstream launcher overlay')
@@ -306,7 +322,7 @@ def stage(apk, output, module, target='stallion', admission=None):
     records = []
     for index, (name, data) in enumerate(payloads):
         (native / name).write_bytes(data)
-        destination = f'app/{module}/lib/{arch}'
+        destination = f'{"priv-app" if privileged else "app"}/{module}/lib/{arch}'
         records.append({'apkEntry': prefix + name,
                         'path': native_name + '/' + name,
                         'installPath': '/product/' + destination + '/' + name,
@@ -324,7 +340,8 @@ def stage(apk, output, module, target='stallion', admission=None):
         f'LOCAL_MODULE := {module}\n' +
         'LOCAL_MODULE_CLASS := APPS\nLOCAL_MODULE_SUFFIX := .apk\n'
         'LOCAL_SRC_FILES := Launcher.apk\nLOCAL_CERTIFICATE := PRESIGNED\n'
-        'LOCAL_SDK_VERSION := 36\nLOCAL_PRODUCT_MODULE := true\n'
+        'LOCAL_SDK_VERSION := 36\nLOCAL_PRODUCT_MODULE := true\n' +
+        ('LOCAL_PRIVILEGED_MODULE := true\n' if privileged else '') +
         f'LOCAL_MULTILIB := 64\nLOCAL_MODULE_TARGET_ARCH := {arch}\n'
         'LOCAL_DEX_PREOPT := false\nLOCAL_PREBUILT_JNI_LIBS := ' +
         ' '.join(native_name + '/' + name for name, _ in payloads) +
@@ -338,19 +355,22 @@ def stage(apk, output, module, target='stallion', admission=None):
     return report
 
 
-def finalize_soong(output, module, report, remaining_blueprint=""):
+def finalize_soong(output, module, report, remaining_blueprint="", privileged=False):
     # Shared admission remains authoritative. Adapt only its legacy install rules
     # for image products that ignore Android.mk; never alter admitted payloads.
     if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', module) or report.get('moduleName') != module:
         raise ValueError('Native module identity changed')
     arch = TARGETS[report['target']]['arch']
+    # Both fixed-directory rules come from the reviewed soong-app-native patch.
+    # AOSP reserves prebuilt_priv_app for generated rules, not Android.bp files.
+    directory, rule = ('priv-app', 'prebuilt_priv_app_native') if privileged else ('app', 'prebuilt_app_native')
     if (output / 'Android.bp').read_text() != '// The launcher is defined in Android.mk for bundled JNI installation.\n' + remaining_blueprint:
         raise ValueError('Unexpected shared launcher blueprint')
     if hashlib.sha256((output / 'Launcher.apk').read_bytes()).hexdigest() != report['apkSha256']:
         raise ValueError('Admitted launcher bytes changed')
     for record in report['libraries']:
         name = Path(record['path']).name
-        if not re.fullmatch(r'lib[A-Za-z0-9_.+-]+\.so', name) or record['path'] != f'native-{arch}/{name}' or record['installPath'] != f'/product/app/{module}/lib/{arch}/{name}':
+        if not re.fullmatch(r'lib[A-Za-z0-9_.+-]+\.so', name) or record['path'] != f'native-{arch}/{name}' or record['installPath'] != f'/product/{directory}/{module}/lib/{arch}/{name}':
             raise ValueError('Native installation path changed')
         source = output / record['path']
         if source.is_symlink() or hashlib.sha256(source.read_bytes()).hexdigest() != record['sha256']:
@@ -365,12 +385,13 @@ def finalize_soong(output, module, report, remaining_blueprint=""):
     blueprint = ('// Generated from a hash- and signer-verified downstream launcher.\n'
         'android_app_import {\n' + f'    name: "{module}",\n' +
         '    apk: "Launcher.apk",\n    presigned: true,\n'
-        '    preprocessed: true,\n    product_specific: true,\n' +
+        '    preprocessed: true,\n' + ('    privileged: true,\n' if privileged else '') +
+        '    product_specific: true,\n' +
         '    required: ' + json.dumps(native_modules) + ',\n' +
         '    dex_preopt: { enabled: false },\n}\n')
     for name, record in zip(native_modules, records):
-        relative = Path(record['installPath']).relative_to('/product/app')
-        blueprint += ('\nprebuilt_app_native {\n' + f'    name: "{name}",\n' +
+        relative = Path(record['installPath']).relative_to('/product/' + directory)
+        blueprint += ('\n' + rule + ' {\n' + f'    name: "{name}",\n' +
             f'    src: "{record["path"]}",\n    filename: "{relative.name}",\n' +
             f'    relative_install_path: "{relative.parent}",\n' +
             '    product_specific: true,\n}\n')
@@ -391,7 +412,8 @@ if __name__ == '__main__':
     admission = json.loads(args.admission.read_text(), object_pairs_hook=unique_object) if args.admission else None
     if args.finalize_soong:
         report = json.loads((args.output / 'native-libraries.json').read_text(), object_pairs_hook=unique_object)
-        result = finalize_soong(args.output, args.module, report, (admission or {}).get('remainingBlueprint', ''))
+        result = finalize_soong(args.output, args.module, report, (admission or {}).get('remainingBlueprint', ''),
+                                (admission or {}).get('launcherPrivileged') is True)
     else:
         result = stage(args.apk, args.output, args.module, args.target, admission)
     print(json.dumps(result, indent=2))

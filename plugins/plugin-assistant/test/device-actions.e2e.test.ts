@@ -9,6 +9,7 @@ import {
   actionGateFailure,
   activeCommittedEffectReceipts,
   beginRequestOperationIssuer,
+  bindIncomingMessagePersistence,
   bindTaskExtractionContext,
   ChannelType,
   type ContextObject,
@@ -16,6 +17,7 @@ import {
   conversationClientUserMemoryId,
   executePlannedToolCall,
   type IAgentRuntime,
+  inheritIncomingMessagePersistence,
   type Memory,
   ModelType,
   projectDeferredProviders,
@@ -30,6 +32,7 @@ import { renderContextObject } from "@elizaos/core/protocol";
 import { expect, test, vi } from "vitest";
 import { viewsAction } from "../../../packages/agent/src/actions/views.ts";
 import { handleApprovalRoute } from "../../../packages/agent/src/api/approval-routes.ts";
+import { maybeAugmentChatMessageWithDocuments } from "../../../packages/agent/src/api/chat-augmentation.ts";
 import { readChatRequestPayload } from "../../../packages/agent/src/api/chat-routes.ts";
 import {
   deviceRequestCredential,
@@ -87,6 +90,7 @@ import {
 } from "../src/services/approval/service.ts";
 import { proposeDeviceAction } from "../src/services/device-actions/action.ts";
 import { deviceActionEffectReceipts } from "../src/services/device-actions/effect-receipts.ts";
+import { deviceReadResult } from "../src/services/device-actions/read-completion.ts";
 import {
   DeviceActionService,
   deviceProposalDigest,
@@ -94,7 +98,10 @@ import {
   setDeviceReadReplyContext,
   setDeviceReadReplyConversation,
 } from "../src/services/device-actions/service.ts";
-import { deviceActionTools } from "../src/services/device-actions/tools.ts";
+import {
+  deviceActionTools,
+  registerDeviceCameraCaptureRouting,
+} from "../src/services/device-actions/tools.ts";
 import { createV5MessageContextObject } from "../src/services/message/context-assembly.ts";
 import {
   projectDiscoverableContext,
@@ -1231,6 +1238,603 @@ test("device approval REST lifecycle survives restart and never duplicates claim
       ).toThrow();
     }
     {
+      // Owner-approved calls, contact changes, contact SMS and open-item reads:
+      // one capability each, exact operations, and typed results that agree
+      // with the receipt outcome. Every receipt here is synthetic.
+      const service = new DeviceActionService(runtimeState.runtime);
+      const contact = {
+        displayName: "Ada Lovelace",
+        phoneNumbers: ["+15555550123"],
+        emailAddresses: ["ada@example.com"],
+      };
+      const thread = {
+        kind: "messages-read",
+        status: "read",
+        participant: "Ada Lovelace",
+        messages: [
+          { direction: "in", date: 1000, body: "Lunch?" },
+          { direction: "out", date: 2000, body: "Noon." },
+        ],
+        truncated: false,
+      };
+      const voicemail = {
+        kind: "voicemail-read",
+        status: "read",
+        caller: "Ada Lovelace",
+        date: 1000,
+        durationSeconds: 12,
+        transcriptState: "ready",
+        engine: "device",
+        transcript: "Call me back.",
+      };
+      const cases: Array<{
+        capability: string;
+        operation: Record<string, unknown>;
+        invalid: unknown[];
+        applied: Record<string, unknown>;
+        failed: Record<string, unknown>;
+        refused: Array<Record<string, unknown>>;
+        read?: boolean;
+        /** Changes only what a view shows: no effect receipt and no read result. */
+        view?: boolean;
+      }> = [
+        {
+          capability: "phone.call.v1",
+          operation: {
+            type: "phone_call",
+            target: { kind: "number", number: "+15555550123" },
+          },
+          invalid: [
+            { type: "phone_call", target: { kind: "number", number: "*#06#" } },
+            { type: "phone_call", target: { kind: "contact", query: "" } },
+            {
+              type: "phone_call",
+              target: { kind: "number", number: "+15555550123" },
+              speaker: true,
+            },
+          ],
+          applied: { kind: "phone-call", status: "placed", contact: false },
+          failed: { kind: "phone-call", status: "busy", contact: false },
+          refused: [
+            { kind: "phone-call", status: "connected", contact: false },
+            // A number call resolved no contact.
+            { kind: "phone-call", status: "placed", contact: true },
+            { kind: "phone-call", status: "not-found", contact: false },
+            {
+              kind: "phone-call",
+              status: "placed",
+              contact: false,
+              seconds: 4,
+            },
+            { kind: "phone-call", status: "cancelled", contact: false },
+          ],
+        },
+        {
+          capability: "contacts.write.v1",
+          operation: { type: "contact_create", contact },
+          invalid: [
+            { type: "contact_create", contact: { ...contact, id: "7" } },
+            {
+              type: "contact_create",
+              contact: { ...contact, phoneNumbers: ["555-1234"] },
+            },
+          ],
+          applied: { kind: "contact-write", status: "saved" },
+          failed: { kind: "contact-write", status: "cancelled" },
+          refused: [
+            { kind: "contact-write", status: "deleted" },
+            { kind: "contact-write", status: "stale" },
+            { kind: "contact-write", status: "not-found" },
+            { kind: "contact-write", status: "saved", contact },
+          ],
+        },
+        {
+          capability: "contacts.write.v1",
+          operation: {
+            type: "contact_update",
+            query: "Ada",
+            set: { phoneNumbers: ["+15555550199"] },
+          },
+          invalid: [
+            { type: "contact_update", query: "Ada", set: {} },
+            { type: "contact_update", query: "Ada", set: { id: "7" } },
+          ],
+          applied: { kind: "contact-write", status: "saved" },
+          failed: { kind: "contact-write", status: "stale" },
+          refused: [
+            { kind: "contact-write", status: "deleted" },
+            { kind: "contact-write", status: "not-found" },
+          ],
+        },
+        {
+          capability: "contacts.write.v1",
+          operation: { type: "contact_delete", query: "Ada" },
+          invalid: [{ type: "contact_delete", query: "Ada", contactId: "7" }],
+          applied: { kind: "contact-write", status: "deleted" },
+          failed: { kind: "contact-write", status: "not-found" },
+          refused: [
+            { kind: "contact-write", status: "saved" },
+            { kind: "contact-write", status: "cancelled" },
+          ],
+        },
+        {
+          capability: "contacts.show.v1",
+          operation: { type: "contact_show", query: "Ada" },
+          invalid: [
+            { type: "contact_show", query: "Ada", limit: 5 },
+            { type: "contact_show" },
+          ],
+          applied: { kind: "contact-show", status: "shown" },
+          failed: { kind: "contact-show", status: "not-found" },
+          refused: [
+            { kind: "contact-show", status: "not-found" },
+            { kind: "contact-show", status: "shown", count: 2 },
+            { kind: "contact-show", status: "shown", contact },
+          ],
+          view: true,
+        },
+        {
+          capability: "contacts.read.v1",
+          operation: { type: "contact_read_selected" },
+          invalid: [{ type: "contact_read_selected", query: "Ada" }],
+          applied: { kind: "contact-read", status: "read", contact },
+          failed: { kind: "contact-read", status: "none-selected" },
+          refused: [
+            { kind: "contact-read", status: "none-selected" },
+            { kind: "contact-read", status: "read", contacts: [contact] },
+            {
+              kind: "contact-read",
+              status: "read",
+              contact: { ...contact, id: "7" },
+            },
+          ],
+          read: true,
+        },
+        {
+          capability: "messages.read.v1",
+          operation: { type: "messages_read_selected" },
+          invalid: [{ type: "messages_read_selected", threadId: "4" }],
+          applied: thread,
+          failed: { kind: "messages-read", status: "none-selected" },
+          refused: [
+            { kind: "messages-read", status: "none-selected" },
+            { ...thread, messages: [...thread.messages].reverse() },
+            {
+              ...thread,
+              messages: Array.from({ length: 21 }, (_, date) => ({
+                direction: "in",
+                date,
+                body: "x",
+              })),
+            },
+            { ...thread, address: "+15555550123" },
+          ],
+          read: true,
+        },
+        {
+          capability: "voicemail.read.v1",
+          operation: { type: "voicemail_read_selected" },
+          invalid: [{ type: "voicemail_read_selected", id: "3" }],
+          applied: voicemail,
+          failed: { kind: "voicemail-read", status: "unavailable" },
+          refused: [
+            { kind: "voicemail-read", status: "none-selected" },
+            { ...voicemail, transcript: null },
+            { ...voicemail, engine: null },
+            { ...voicemail, transcriptState: "pending" },
+          ],
+          read: true,
+        },
+        {
+          capability: "voicemail.delete.v1",
+          operation: { type: "voicemail_delete_selected" },
+          invalid: [{ type: "voicemail_delete_selected", id: "3" }],
+          applied: { kind: "voicemail-delete", status: "deleted" },
+          failed: { kind: "voicemail-delete", status: "cancelled" },
+          refused: [
+            { kind: "voicemail-delete", status: "cancelled" },
+            { kind: "voicemail-delete", status: "deleted", count: 2 },
+          ],
+        },
+      ];
+      // add and remove are a negotiated extension: never sent to a phone without it.
+      const addEmail = {
+        type: "contact_update",
+        query: "Ada",
+        add: { emailAddresses: ["ada@work.example"] },
+      };
+      await expect(
+        service.propose(
+          { ...credentials, capabilities: ["contacts.write.v1"] },
+          addEmail,
+          "contact-add-no-v2",
+          "fixture",
+        ),
+      ).rejects.toThrow("capability");
+      expect(
+        (
+          await service.propose(
+            {
+              ...credentials,
+              capabilities: ["contacts.write.v1", "contacts.write.v2"],
+            },
+            addEmail,
+            "contact-add",
+            "fixture",
+          )
+        ).payload,
+      ).toMatchObject({ operation: addEmail });
+      const every = [...new Set(cases.map((item) => item.capability))];
+      for (const item of cases) {
+        const { capability, operation } = item;
+        const kind = String(operation.type);
+        const c = { ...credentials, capabilities: [capability] };
+        const send = (path: string, body?: unknown) =>
+          request(path, body, "a", deviceKey, capability);
+        // Neither the base phone nor every other telephony capability admits it.
+        for (const capabilities of [
+          credentials.capabilities,
+          ["phone.dial.v1", "contacts.lookup.v1", "sms.send.v1"],
+          [...every, "sms.compose.v1"].filter((other) => other !== capability),
+        ])
+          await expect(
+            service.propose(
+              { ...credentials, capabilities },
+              operation,
+              `${kind}-no-cap`,
+              "fixture",
+            ),
+          ).rejects.toThrow();
+        for (const bad of item.invalid)
+          await expect(
+            service.propose(c, bad, `${kind}-invalid`, "fixture"),
+          ).rejects.toThrow();
+        const claimed = async (key: string) => {
+          const proposal = await service.propose(c, operation, key, "fixture");
+          const found = (await send("/proposals")).body.proposals.find(
+            (p: any) => p.id === proposal.id,
+          );
+          expect(
+            (
+              await send(`/proposals/${found.id}/decision`, {
+                digest: found.digest,
+                decision: "approve",
+              })
+            ).status,
+          ).toBe(200);
+          const claim = await send(`/proposals/${found.id}/claim`, {
+            digest: found.digest,
+          });
+          expect(claim.status).toBe(200);
+          return {
+            id: found.id as string,
+            digest: found.digest as string,
+            attemptId: claim.body.proposal.execution.attemptId as string,
+            post: (receipt: unknown) =>
+              send(`/proposals/${found.id}/receipt`, {
+                digest: found.digest,
+                attemptId: claim.body.proposal.execution.attemptId,
+                receipt,
+              }),
+          };
+        };
+        const ok = await claimed(`${kind}-ok`);
+        // The phone lost this capability: no result is accepted for it.
+        expect(
+          (
+            await request(
+              `/proposals/${ok.id}/receipt`,
+              {
+                digest: ok.digest,
+                attemptId: ok.attemptId,
+                receipt: {
+                  outcome: "applied",
+                  operationId: ok.id,
+                  result: item.applied,
+                },
+              },
+              "a",
+              deviceKey,
+              "phone.dial.v1",
+            )
+          ).status,
+        ).toBe(409);
+        expect(
+          (await send("/proposals")).body.proposals.find(
+            (p: any) => p.id === ok.id,
+          ).state,
+        ).toBe("executing");
+        for (const result of item.refused)
+          expect(
+            (
+              await ok.post({
+                outcome: "applied",
+                operationId: ok.id,
+                result,
+              })
+            ).status,
+          ).toBe(409);
+        // An applied receipt needs its typed evidence, and the outcome must match it.
+        expect(
+          (await ok.post({ outcome: "applied", operationId: ok.id })).status,
+        ).toBe(409);
+        expect(
+          (
+            await ok.post({
+              outcome: "failed",
+              operationId: ok.id,
+              result: item.applied,
+            })
+          ).status,
+        ).toBe(409);
+        expect(
+          (
+            await ok.post({
+              outcome: "applied",
+              operationId: ok.id,
+              result: item.failed,
+            })
+          ).status,
+        ).toBe(409);
+        const recorded = await ok.post({
+          outcome: "applied",
+          operationId: ok.id,
+          result: item.applied,
+        });
+        expect(recorded.status).toBe(200);
+        expect(recorded.body.proposal.state).toBe("done");
+        // The same operation key returns the stored receipt; nothing is proposed again.
+        const replayed = await service.proposeWithOutcome(
+          c,
+          operation,
+          `${kind}-ok`,
+          "fixture",
+        );
+        expect(replayed.reused).toBe(true);
+        expect(replayed.request.id).toBe(ok.id);
+        expect(replayed.request.execution?.providerReceipt?.result).toEqual(
+          item.applied,
+        );
+        const receipts = activeCommittedEffectReceipts(
+          deviceActionEffectReceipts(replayed),
+        );
+        expect(receipts).toHaveLength(item.read || item.view ? 0 : 1);
+        if (!item.read && !item.view)
+          expect(receipts[0].operation).toBe(`device.${kind}`);
+        // The original-request reply reads the stored item, never the phone again.
+        if (item.read)
+          expect(deviceReadResult(replayed.request)).toEqual(item.applied);
+        else expect(() => deviceReadResult(replayed.request)).toThrow();
+        // A stored result naming no effect is never replayed as applied.
+        const stored = replayed.request.execution!;
+        expect(() =>
+          deviceActionEffectReceipts({
+            ...replayed,
+            request: {
+              ...replayed.request,
+              execution: {
+                ...stored,
+                providerReceipt: {
+                  ...stored.providerReceipt!,
+                  result: item.failed,
+                },
+              },
+            },
+          }),
+        ).toThrow();
+        const refused = await claimed(`${kind}-failed`);
+        const failed = await refused.post({
+          outcome: "failed",
+          operationId: refused.id,
+          result: item.failed,
+        });
+        expect(failed.status).toBe(200);
+        expect(failed.body.proposal.state).toBe("reconciliation_required");
+        expect(
+          activeCommittedEffectReceipts(
+            deviceActionEffectReceipts(
+              await service.proposeWithOutcome(
+                c,
+                operation,
+                `${kind}-failed`,
+                "fixture",
+              ),
+            ),
+          ),
+        ).toHaveLength(0);
+      }
+      // The contact SMS keeps the SIM send's rules: the journal identity is the
+      // execution claim, and an unknown outcome is neither failed nor retried.
+      const capability = "sms.compose.v1";
+      const c = { ...credentials, capabilities: [capability] };
+      const operation = { type: "sms_compose", query: "Ada", body: "Late." };
+      const send = (path: string, body?: unknown) =>
+        request(path, body, "a", deviceKey, capability);
+      await expect(
+        service.propose(
+          { ...credentials, capabilities: ["sms.send.v1"] },
+          operation,
+          "compose-no-cap",
+          "fixture",
+        ),
+      ).rejects.toThrow();
+      for (const bad of [
+        { ...operation, body: "" },
+        { ...operation, body: "x".repeat(1601) },
+        { ...operation, recipients: ["+15555550123"] },
+        { ...operation, subscriptionId: 3 },
+      ])
+        await expect(
+          service.propose(c, bad, "compose-invalid", "fixture"),
+        ).rejects.toThrow();
+      for (const [status, outcome, state] of [
+        ["drafted", "applied", "done"],
+        ["submitted", "applied", "done"],
+        ["sent", "applied", "done"],
+        ["delivered", "applied", "done"],
+        ["unknown", "unknown", "reconciliation_required"],
+        ["failed", "failed", "reconciliation_required"],
+        ["cancelled", "failed", "done"],
+        ["not-found", "failed", "done"],
+        ["unavailable", "failed", "done"],
+      ] as const) {
+        const key = `compose-${status}`;
+        const proposal = await service.propose(c, operation, key, "fixture");
+        const item = (await send("/proposals")).body.proposals.find(
+          (p: any) => p.id === proposal.id,
+        );
+        expect(
+          (
+            await send(`/proposals/${item.id}/decision`, {
+              digest: item.digest,
+              decision: "approve",
+            })
+          ).status,
+        ).toBe(200);
+        const claim = await send(`/proposals/${item.id}/claim`, {
+          digest: item.digest,
+        });
+        const post = (receipt: unknown) =>
+          send(`/proposals/${item.id}/receipt`, {
+            digest: item.digest,
+            attemptId: claim.body.proposal.execution.attemptId,
+            receipt,
+          });
+        const result = { kind: "sms-compose", status };
+        for (const wrong of [
+          { outcome, operationId: "another-journal-row", result },
+          {
+            outcome: outcome === "applied" ? "unknown" : "applied",
+            operationId: item.id,
+            result,
+          },
+          {
+            outcome,
+            operationId: item.id,
+            result: { ...result, recipient: "+15555550123" },
+          },
+        ])
+          expect((await post(wrong)).status).toBe(409);
+        const recorded = await post({ outcome, operationId: item.id, result });
+        expect(recorded.status).toBe(200);
+        expect(recorded.body.proposal.state).toBe(state);
+        const replayed = await service.proposeWithOutcome(
+          c,
+          operation,
+          key,
+          "fixture",
+        );
+        expect(replayed.reused).toBe(true);
+        expect(replayed.request.id).toBe(item.id);
+        const effects = deviceActionEffectReceipts(replayed);
+        expect(activeCommittedEffectReceipts(effects)).toHaveLength(
+          outcome === "applied" ? 1 : 0,
+        );
+        if (status === "unknown")
+          expect(effects[0]).toMatchObject({
+            outcome: "failed",
+            failure: { retryable: false, acceptance: "unknown" },
+          });
+        // No second review is offered for a settled or uncertain send.
+        expect(
+          (await send("/proposals")).body.proposals.filter(
+            (p: any) => p.id === item.id,
+          ),
+        ).toHaveLength(1);
+        expect(
+          (await send(`/proposals/${item.id}/claim`, { digest: item.digest }))
+            .status,
+        ).toBe(409);
+      }
+      // A reply draft shares the capability and names no recipient. It is
+      // placed or the conversation is left as it was: both settle, and no
+      // status claims a send.
+      const reply = { type: "sms_reply_selected", body: "Late." };
+      await expect(
+        service.propose(
+          { ...credentials, capabilities: ["sms.send.v1", "messages.read.v1"] },
+          reply,
+          "reply-no-cap",
+          "fixture",
+        ),
+      ).rejects.toThrow();
+      for (const bad of [
+        { ...reply, body: "" },
+        { ...reply, body: "x".repeat(1601) },
+        { ...reply, query: "Ada" },
+        { ...reply, recipients: ["+15555550123"] },
+        { ...reply, threadId: "4" },
+      ])
+        await expect(
+          service.propose(c, bad, "reply-invalid", "fixture"),
+        ).rejects.toThrow();
+      for (const [status, outcome] of [
+        ["drafted", "applied"],
+        ["none-selected", "failed"],
+        ["occupied", "failed"],
+        ["unavailable", "failed"],
+      ] as const) {
+        const key = `reply-${status}`;
+        const proposal = await service.propose(c, reply, key, "fixture");
+        const item = (await send("/proposals")).body.proposals.find(
+          (p: any) => p.id === proposal.id,
+        );
+        expect(
+          (
+            await send(`/proposals/${item.id}/decision`, {
+              digest: item.digest,
+              decision: "approve",
+            })
+          ).status,
+        ).toBe(200);
+        const claim = await send(`/proposals/${item.id}/claim`, {
+          digest: item.digest,
+        });
+        const post = (receipt: unknown) =>
+          send(`/proposals/${item.id}/receipt`, {
+            digest: item.digest,
+            attemptId: claim.body.proposal.execution.attemptId,
+            receipt,
+          });
+        const result = { kind: "sms-reply", status };
+        for (const wrong of [
+          {
+            outcome: outcome === "applied" ? "failed" : "applied",
+            operationId: item.id,
+            result,
+          },
+          { outcome: "unknown", operationId: item.id, result },
+          {
+            outcome: "applied",
+            operationId: item.id,
+            result: { kind: "sms-compose", status: "sent" },
+          },
+          {
+            outcome,
+            operationId: item.id,
+            result: { ...result, recipient: "+15555550123" },
+          },
+        ])
+          expect((await post(wrong)).status).toBe(409);
+        const recorded = await post({ outcome, operationId: item.id, result });
+        expect(recorded.status).toBe(200);
+        expect(recorded.body.proposal.state).toBe("done");
+        const replayed = await service.proposeWithOutcome(
+          c,
+          reply,
+          key,
+          "fixture",
+        );
+        expect(replayed.reused).toBe(true);
+        const receipts = activeCommittedEffectReceipts(
+          deviceActionEffectReceipts(replayed),
+        );
+        expect(receipts).toHaveLength(outcome === "applied" ? 1 : 0);
+        if (outcome === "applied")
+          expect(receipts[0].operation).toBe("device.sms_reply_selected");
+      }
+    }
+    {
       // Real authenticated HTTP, durable SQL claims and immutable typed SMS receipts.
       // The transport receipt is synthetic; no SIM operation or delivery is asserted.
       const service = new DeviceActionService(runtimeState.runtime);
@@ -1377,8 +1981,11 @@ test("device approval REST lifecycle survives restart and never duplicates claim
         ).toBe(409);
         const recorded = await post(receipt);
         expect(recorded.status).toBe(200);
+        // A cancelled or denied SMS submitted nothing, so it settles without review.
         expect(recorded.body.proposal.state).toBe(
-          applied ? "done" : "reconciliation_required",
+          applied || ["cancelled", "denied"].includes(status)
+            ? "done"
+            : "reconciliation_required",
         );
         expect((await post(receipt)).status).toBe(200);
         if (status === "unknown" || status === "failed") {
@@ -1444,14 +2051,20 @@ test("device approval REST lifecycle survives restart and never duplicates claim
       expect([...enrolled.body.capabilities].sort()).toEqual(
         [
           ...allCapabilities.split(","),
+          "gmail.local-compose.v1",
           "calendar.create.v1",
           "calendar.next-read.v1",
           "calendar.agenda-read.v1",
           "calendar.named-read.v1",
           "notes.query.v1",
           "notes.organize.v1",
+          "notes.list-filter.v1",
+          "notes.record.v1",
           "photos.library.v1",
           "photos.view.v1",
+          "photos.view-selected.v1",
+          "files.browser.v1",
+          "files.shown-target.v1",
           "reminders.local-record.v2",
           "reminders.create.v1",
           "clock.handoff.v2",
@@ -1459,6 +2072,29 @@ test("device approval REST lifecycle survives restart and never duplicates claim
           "sms.send.v1",
           "phone.dial.v1",
           "contacts.lookup.v1",
+          "phone.call.v1",
+          "contacts.write.v1",
+          "sms.compose.v1",
+          "sms.compose.v2",
+          "sms.latest-sender.v1",
+          "sms.latest-sender.v2",
+          "contacts.write.v2",
+          "contacts.show.v1",
+          "contacts.read.v1",
+          "phone.keypad.v1",
+          "camera.capture-lens.v1",
+          "camera.capture-library-id.v1",
+          "browser.search.v1",
+          "browser.tabs.v1",
+          "browser.tabs.close-all.v1",
+          "browser.tabs.show.v1",
+          "browser.find.v1",
+          "browser.history.v1",
+          "browser.open-new-tab.v1",
+          "views.telephony.v1",
+          "messages.read.v1",
+          "voicemail.read.v1",
+          "voicemail.delete.v1",
           "notes.search.v1",
           "calendar.availability-read.v1",
           "device.named-target.v1",
@@ -3512,7 +4148,34 @@ test("device approval REST lifecycle survives restart and never duplicates claim
         status: 200,
         body: { version: 1, profile: null },
       });
+      // Phone, Messages and Contacts are listed and enrolled only for a
+      // phone that advertises views.telephony.v1; an older client never
+      // enrolls a view it cannot open.
       expect(discovery.body.supportedViews).toContain("workflows");
+      for (const view of ["phone", "messages", "contacts"])
+        expect(discovery.body.supportedViews).not.toContain(view);
+      expect(
+        (
+          await request("/view-profile", {
+            version: 1,
+            views: ["notes", "phone"],
+            expectedRevision: null,
+          })
+        ).status,
+      ).toBe(409);
+      expect(
+        (
+          await request(
+            "/view-profile",
+            undefined,
+            "a",
+            deviceKey,
+            "notes.local-record.v1,views.telephony.v1",
+          )
+        ).body.supportedViews,
+      ).toEqual(
+        expect.arrayContaining(["workflows", "phone", "messages", "contacts"]),
+      );
       expect(
         (await request("/register", { label: "Profile fixture" })).body
           .viewProfileVersion,
@@ -3597,6 +4260,8 @@ test("device approval REST lifecycle survives restart and never duplicates claim
         "workflows",
       ]);
       expect(branch(contexts[1]).properties.view.enum).toContain("browser");
+      // A profile-only view is never offered to an installation without one.
+      expect(branch(contexts[1]).properties.view.enum).not.toContain("phone");
       expect(JSON.stringify(proposeDeviceAction.parameters)).toBe(
         globalParameters,
       );
@@ -3837,7 +4502,7 @@ test.each([
     opened: openedUrl,
   }) => {
     const fixture = await createRealTestRuntime({
-      characterName: "DirectBrowserOpenFixture",
+      characterName: "Eliza",
     });
     const runtime = fixture.runtime;
     const owner = resolveOwnerEntityIdOrDefault(runtime);
@@ -3968,6 +4633,257 @@ test.each([
           operation: { type: "browser_navigate", url: openedUrl },
         },
       });
+      useModel.mockRestore();
+    } finally {
+      await fixture.cleanup();
+    }
+  },
+);
+
+// v610: "take a photo" in direct-request mode persisted camera_capture_photo
+// without requestMessageId, so the phone showed a review card and the reply
+// was the review text. The owner's own whole-message photo command is bound
+// to that message exactly like a typed address.
+test.each([
+  {
+    stage1: "routed view-only plan",
+    contexts: ["general"],
+    intents: ["capture a photo"],
+    candidateActionNames: ["VIEWS_SHOW"],
+    replyText: "Let me open Camera for you.",
+    request: "take a picture",
+    augmented: false,
+  },
+  {
+    stage1: "camera tool plan",
+    contexts: ["media", "general"],
+    intents: ["take a picture"],
+    candidateActionNames: ["DEVICE_CAMERA_CAPTURE"],
+    replyText: "Let me take that for you.",
+    request: "take a photo",
+    augmented: false,
+  },
+  // The v610 phone: "take" is half of the request's lexical terms and the
+  // bundled FAQ says "Take the interactive tutorial", so the chat route sent
+  // the planner a document-augmented copy of the message. Its text is the
+  // prompt envelope, not the stored words, and the origin check refused it.
+  {
+    stage1: "document-augmented camera tool plan",
+    contexts: ["media", "general"],
+    intents: ["take a picture"],
+    candidateActionNames: ["DEVICE_CAMERA_CAPTURE"],
+    replyText: "Let me take that for you.",
+    request: "take a photo",
+    augmented: true,
+  },
+  {
+    stage1: "document-augmented view-only plan",
+    contexts: ["general"],
+    intents: ["capture a photo"],
+    candidateActionNames: ["VIEWS_SHOW"],
+    replyText: "Let me open Camera for you.",
+    request: "take a picture",
+    augmented: true,
+  },
+  // The augmented copy still carries the lens the owner named.
+  {
+    stage1: "document-augmented selfie camera tool plan",
+    contexts: ["media", "general"],
+    intents: ["take a selfie"],
+    candidateActionNames: ["DEVICE_CAMERA_CAPTURE"],
+    replyText: "Let me take that for you.",
+    request: "take a selfie",
+    augmented: true,
+    operation: { type: "camera_capture_photo", lens: "front" },
+  },
+])(
+  "direct-request photo binds the owner's message on the real route ($stage1)",
+  async ({
+    contexts,
+    intents,
+    candidateActionNames,
+    replyText,
+    request,
+    augmented,
+    operation = { type: "camera_capture_photo" },
+  }: {
+    stage1: string;
+    contexts: string[];
+    intents: string[];
+    candidateActionNames: string[];
+    replyText: string;
+    request: string;
+    augmented: boolean;
+    operation?: { type: string; lens?: string };
+  }) => {
+    const fixture = await createRealTestRuntime({
+      characterName: "Eliza",
+    });
+    const runtime = fixture.runtime;
+    const owner = resolveOwnerEntityIdOrDefault(runtime);
+    const credential = {
+      subjectUserId: owner,
+      installationId: randomUUID(),
+      deviceKey: "c".repeat(64),
+      capabilities: ["camera.capture-photo.v1", "camera.capture-lens.v1"],
+    };
+    const service = new DeviceActionService(runtime);
+    try {
+      await service.register(credential, "Direct camera fixture");
+      runtime.registerAction(
+        deviceActionTools.find(({ name }) => name === "DEVICE_CAMERA_CAPTURE")!,
+      );
+      registerDeviceCameraCaptureRouting(runtime);
+      const roomId = randomUUID() as UUID,
+        nonce = randomUUID(),
+        scope = JSON.stringify([runtime.agentId, roomId, owner]);
+      const outputs: unknown[] = [
+        stage1Response({
+          contexts,
+          intents,
+          candidateActionNames,
+          replyText,
+          extra: { replyEffectStatus: "pending" },
+        }),
+        {
+          text: "",
+          toolCalls: [
+            {
+              id: "take-photo",
+              name: "DEVICE_CAMERA_CAPTURE",
+              arguments: {
+                operation: { type: "camera_capture_photo", lens: "back" },
+                operationKey: "camera-capture-photo",
+                reason: "User asked to take a picture.",
+                eliza_turn_scope: "final",
+              },
+            },
+          ],
+        },
+      ];
+      const calls: string[] = [];
+      const useModel = vi
+        .spyOn(runtime, "useModel")
+        .mockImplementation(async (type) => {
+          // The augmentation warms the clean request's recall embedding.
+          if (type === ModelType.TEXT_EMBEDDING)
+            return new Array(384).fill(0) as never;
+          calls.push(type);
+          if (!outputs.length)
+            throw new Error(`Unexpected model call: ${type}`);
+          return outputs.shift() as never;
+        });
+      // The v610 phone's metadata for "take a photo".
+      const message: Memory = {
+        id: conversationClientUserMemoryId(scope, nonce),
+        agentId: runtime.agentId,
+        entityId: owner as UUID,
+        roomId,
+        content: {
+          text: request,
+          source: "client_chat",
+          role: "user",
+          channelType: ChannelType.DM,
+          chatIdempotency: {
+            version: 1,
+            scope,
+            clientMessageId: nonce,
+            fingerprint: "e".repeat(64),
+          },
+          metadata: {
+            uiView: "chat",
+            uiViewPath: "/chat",
+            uiTimeZone: "America/New_York",
+            clientDevice: {
+              context: {
+                view: "home",
+                revision: 8,
+                timeZone: "America/New_York",
+                sensitive: false,
+              },
+            },
+            viewClientId: randomUUID(),
+            viewDelivery: "completed-action",
+            userTextFormat: "plain-v1",
+            agentActionMode: "direct-request-v1",
+            uiViewActionNames: [],
+            uiViewCapabilities: [],
+          },
+        },
+      };
+      if (!(await runtime.getEntityById(owner as UUID)))
+        await runtime.createEntity({
+          id: owner as UUID,
+          names: ["Synthetic camera owner"],
+          metadata: {},
+        });
+      await registerOwnerRoom(runtime, message);
+      if (augmented) {
+        const getService = runtime.getService.bind(runtime);
+        vi.spyOn(runtime, "getService").mockImplementation(((type: string) =>
+          type === "documents"
+            ? {
+                countMemories: async () => 1,
+                searchDocuments: async () => [
+                  {
+                    id: randomUUID(),
+                    content: {
+                      text: 'Q: I just opened Eliza — what do I do first?\nA: Take the interactive tutorial: type "start tutorial" in the chat.',
+                    },
+                    similarity: 1,
+                    metadata: { title: "Getting started" },
+                  },
+                ],
+              }
+            : getService(type)) as typeof runtime.getService);
+      }
+      const taken = await withOwnerDeviceActionTurn(
+        runtime,
+        credential,
+        async () => {
+          message.createdAt = Date.now();
+          await runtime.createMemory(message, "messages");
+          setDeviceReadReplyConversation(runtime, randomUUID(), roomId);
+          // The chat route's ingress: bind the stored message, then hand the
+          // planner the same prompt-only augmentation the phone's turn got.
+          bindIncomingMessagePersistence(message, structuredClone(message));
+          const routed = await maybeAugmentChatMessageWithDocuments(
+            runtime as never,
+            message as never,
+          );
+          inheritIncomingMessagePersistence(message, routed);
+          expect(routed.content.text !== request).toBe(augmented);
+          return runV5MessageRuntimeStage1({
+            runtime,
+            message: routed,
+            state: {
+              values: { availableContexts: "general" },
+              data: {},
+              text: "",
+            },
+            responseId: randomUUID() as UUID,
+          });
+        },
+      );
+      expect(calls.at(-1)).toBe(ModelType.ACTION_PLANNER);
+      expect(taken.kind).toBe("planned_reply");
+      if (taken.kind === "planned_reply")
+        expect(
+          taken.result.responseContent?.text,
+          JSON.stringify(taken.result.actionResults),
+        ).toBe("Opening Camera to take the photo.");
+      const proposals = await service.list(credential);
+      expect(proposals).toHaveLength(1);
+      expect(proposals[0]).toMatchObject({
+        state: "pending",
+        payload: {
+          requestMessageId: message.id,
+        },
+      });
+      // The owner's whole-message command owns the lens, not the model.
+      expect(
+        (proposals[0].payload as { operation: unknown }).operation,
+      ).toEqual(operation);
       useModel.mockRestore();
     } finally {
       await fixture.cleanup();
@@ -4121,6 +5037,21 @@ test("Clock-only enrollment scopes actual planner discovery and preserves pendin
     expect(proposals).toHaveLength(1);
     expect(proposals[0].state).toBe("pending");
     expect(proposals[0].execution).toBeNull();
+    // A paused review turn names the proposal it created in its own action
+    // results: the requesting phone tells this turn's reviews apart from
+    // pending reviews of earlier turns by this receipt (it is no approval).
+    if (pending.kind === "planned_reply")
+      expect(
+        (pending.result.actionResults ?? []).flatMap(
+          (result) => result.effectReceipts ?? [],
+        ),
+      ).toContainEqual(
+        expect.objectContaining({
+          operation: "device.clock_handoff",
+          outcome: "preview",
+          resource: { kind: "device.approval", id: proposals[0].id },
+        }),
+      );
     const plannerCalls = calls.filter(
       ({ type }) => type === ModelType.ACTION_PLANNER,
     );
@@ -5341,6 +6272,27 @@ test("camera capture receipts bind a saved photo to one claimed operation withou
         "Take a photo",
       ),
     ).rejects.toThrow("capability");
+    // A lens is a negotiated extension: never sent to a phone without it.
+    const selfie = { type: "camera_capture_photo", lens: "front" };
+    await expect(
+      service.propose(credential, selfie, "selfie-no-lens", "Take a selfie"),
+    ).rejects.toThrow("capability");
+    expect(
+      (
+        await service.propose(
+          {
+            ...credential,
+            capabilities: [
+              ...credential.capabilities,
+              "camera.capture-lens.v1",
+            ],
+          },
+          selfie,
+          "selfie",
+          "Take a selfie",
+        )
+      ).payload,
+    ).toMatchObject({ operation: selfie });
     const proposal = await service.propose(
       credential,
       { type: "camera_capture_photo" },

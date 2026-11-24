@@ -24,9 +24,12 @@ import {
   type MapsCoverage,
   type MapsCoverageRegion,
   type MapsManeuver,
+  type MapsOperation,
   type MapsPlace,
   type MapsPlaceDetailsRequest,
+  type MapsPriceObserver,
   type MapsProviderAdapter,
+  type MapsProviderPrice,
   type MapsReverseRequest,
   type MapsRoute,
   type MapsRouteStep,
@@ -57,6 +60,7 @@ const GOOGLE_OPERATOR = "Google";
 const PLACES_URL = "https://places.googleapis.com/v1/";
 /** Absolute: a relative `places:searchText` would parse `places:` as a URL scheme. */
 const SEARCH_TEXT_URL = "https://places.googleapis.com/v1/places:searchText";
+const SEARCH_NEARBY_URL = "https://places.googleapis.com/v1/places:searchNearby";
 const GEOCODE_URL = "https://maps.googleapis.com/maps/api/geocode/json";
 const ROUTES_URL = "https://routes.googleapis.com/directions/v2:computeRoutes";
 const TILES_URL = "https://tile.googleapis.com/v1/";
@@ -87,6 +91,19 @@ const TRAVEL_MODES: Record<MapsTravelMode, string> = {
 const GOOGLE_PLACE_ID = /^[A-Za-z0-9_-]{10,255}$/;
 /** Search bias radius around `near` (the Places API maximum). */
 const NEAR_RADIUS_METERS = 50_000;
+/** The most places one Text Search request returns. */
+const MAX_SEARCH_PAGE = 20;
+
+/** Great-circle distance in metres between two points on the Earth. */
+function metersBetween(a: MapsCoordinate, b: MapsCoordinate): number {
+  const rad = Math.PI / 180;
+  const h =
+    Math.sin(((b.latitude - a.latitude) * rad) / 2) ** 2 +
+    Math.cos(a.latitude * rad) *
+      Math.cos(b.latitude * rad) *
+      Math.sin(((b.longitude - a.longitude) * rad) / 2) ** 2;
+  return 2 * 6_371_000 * Math.asin(Math.sqrt(h));
+}
 /** Renew a tile session this long before Google says it expires. */
 const SESSION_RENEW_MARGIN_MS = 60 * 60 * 1000;
 
@@ -153,6 +170,45 @@ function durationSeconds(value: unknown): number | undefined {
   if (typeof value !== "string") return undefined;
   const match = /^(\d+(?:\.\d+)?)s$/.exec(value);
   return match ? Number(match[1]) : undefined;
+}
+
+/**
+ * Google's 400 for a place details request. Only details carries a caller
+ * value Google can refuse (the place id; Cloud builds every other Google
+ * request from inputs it has already validated), so only here is a 400 the
+ * caller's fault, and only when Google refuses the argument itself: an
+ * INVALID_ARGUMENT error with no ErrorInfo reason, as for "Not a valid Place
+ * ID". Google also answers 400 INVALID_ARGUMENT for an invalid or expired API
+ * key (reason API_KEY_INVALID, API_KEY_EXPIRED) and other configuration
+ * faults; any stated reason, or an unreadable body, stays a provider fault.
+ * https://cloud.google.com/apis/design/errors#error_info
+ */
+async function refusedPlaceId(response: Response): Promise<MapsServiceError> {
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    return invalidResponse(response.status);
+  }
+  const error = body && typeof body === "object" ? (body as { error?: unknown }).error : undefined;
+  if (!error || typeof error !== "object") return invalidResponse(response.status);
+  const { status, details } = error as { status?: unknown; details?: unknown };
+  if (status !== "INVALID_ARGUMENT") return invalidResponse(response.status);
+  if (details !== undefined) {
+    if (!Array.isArray(details)) return invalidResponse(response.status);
+    const reasoned = details.some(
+      (detail) =>
+        !detail ||
+        typeof detail !== "object" ||
+        "reason" in detail ||
+        String((detail as { "@type"?: unknown })["@type"] ?? "").endsWith("ErrorInfo"),
+    );
+    if (reasoned) return invalidResponse(response.status);
+  }
+  return new MapsServiceError(
+    "invalid_request",
+    "The maps provider refused this place id as invalid.",
+  );
 }
 
 function latLng(value: unknown): MapsCoordinate | undefined {
@@ -299,6 +355,68 @@ export class GoogleMapsProvider implements MapsProviderAdapter {
     this.now = config.now ?? Date.now;
   }
 
+  creditPrice(operation: MapsOperation, request: unknown): MapsProviderPrice {
+    // Google global first paid tier, USD per request, retrieved 2026-11-13.
+    // Account-wide free caps and volume discounts are invoice reconciliation inputs.
+    // https://developers.google.com/maps/billing-and-pricing/pricing
+    if (operation === "reverse" && (request as MapsReverseRequest).preferPlace)
+      return {
+        amountUsd: 0.037,
+        sku: "99F9-A108-83A6+BAC8-4E68-E261",
+        priceVersion: "google-global-2026-11-13",
+      };
+    const prices = {
+      search: [0.032, "4FDA-34B1-A910"],
+      details: [0.02, "2D9A-3DE0-3766"],
+      geocode: [0.005, "BAC8-4E68-E261"],
+      reverse: [0.005, "BAC8-4E68-E261"],
+      tiles: [0.0006, "0164-F76D-680A"],
+      coverage: [0, "metadata"],
+      viewport: [0, "metadata"],
+    } as const;
+    const traffic =
+      operation === "routes" && this.traffic && (request as MapsRoutesRequest).mode === "drive";
+    const [amountUsd, sku]: readonly [number, string] =
+      operation === "routes"
+        ? traffic
+          ? [0.01, "02F7-1B55-DC90"]
+          : [0.005, "9EFF-679A-9B16"]
+        : prices[operation];
+    return { amountUsd, sku, priceVersion: "google-global-2026-11-13" };
+  }
+
+  private billableFetch(
+    url: URL,
+    init: RequestInit,
+    signal: AbortSignal | undefined,
+    observer: MapsPriceObserver | undefined,
+    price: MapsProviderPrice | undefined,
+    accept?: readonly number[],
+  ): Promise<Response> {
+    const fetchImpl = observer
+      ? new Proxy(this.fetchImpl ?? fetch, {
+          async apply(target, receiver, args) {
+            await observer.beforeRequest?.();
+            const response: Response = await Reflect.apply(target, receiver, args);
+            // Google bills successful no-result/unknown-place responses too.
+            // Authentication, quota and server errors are not billable; a 400
+            // can be billable or not, so leave an unclassified result unknown.
+            // https://developers.google.com/maps/reporting-and-monitoring/reporting
+            if ((response.status === 200 || response.status === 404) && price) observer(price);
+            else if (
+              response.status === 401 ||
+              response.status === 403 ||
+              response.status === 429 ||
+              response.status >= 500
+            )
+              observer.requestRejected?.();
+            return response;
+          },
+        })
+      : this.fetchImpl;
+    return upstreamFetch(url, init, signal, fetchImpl, accept);
+  }
+
   coverage(): MapsCoverage {
     return {
       providerId: this.providerId,
@@ -325,6 +443,8 @@ export class GoogleMapsProvider implements MapsProviderAdapter {
         placeDetails: true,
         geocode: true,
         reverseGeocode: true,
+        placeLookup: true,
+        distanceRank: true,
         modes: this.transit
           ? ["drive", "walk", "bicycle", "transit"]
           : ["drive", "walk", "bicycle"],
@@ -348,11 +468,19 @@ export class GoogleMapsProvider implements MapsProviderAdapter {
     };
   }
 
-  async search(request: MapsTextSearchRequest, signal?: AbortSignal): Promise<MapsPlace[]> {
+  async search(
+    request: MapsTextSearchRequest,
+    signal?: AbortSignal,
+    reportPrice?: MapsPriceObserver,
+  ): Promise<MapsPlace[]> {
     if (request.near) this.requireCovered(request.near);
+    const limit = request.limit ?? 10;
+    // Text Search orders by relevance inside the bias circle. For the closest
+    // places Cloud reads the largest page (same price) and orders it by distance.
+    const nearest = request.rank === "distance" ? request.near : undefined;
     const body: Record<string, unknown> = {
       textQuery: request.query,
-      pageSize: request.limit ?? 10,
+      pageSize: nearest ? MAX_SEARCH_PAGE : limit,
       ...(this.language ? { languageCode: this.language } : {}),
       ...(this.region ? { regionCode: this.region } : {}),
       ...(request.near
@@ -366,7 +494,7 @@ export class GoogleMapsProvider implements MapsProviderAdapter {
           }
         : {}),
     };
-    const response = await upstreamFetch(
+    const response = await this.billableFetch(
       new URL(SEARCH_TEXT_URL),
       {
         method: "POST",
@@ -374,7 +502,8 @@ export class GoogleMapsProvider implements MapsProviderAdapter {
         body: JSON.stringify(body),
       },
       signal,
-      this.fetchImpl,
+      reportPrice,
+      this.creditPrice("search", request),
     );
     if (response.status !== 200) throw invalidResponse(response.status);
     const json = await responseJson(response);
@@ -382,10 +511,17 @@ export class GoogleMapsProvider implements MapsProviderAdapter {
     const places = (json as { places?: unknown }).places;
     if (places === undefined) return [];
     if (!Array.isArray(places)) throw invalidResponse();
-    return this.covered(places.map((entry) => this.placeCandidate(entry)));
+    const found = this.covered(places.map((entry) => this.placeCandidate(entry)));
+    if (!nearest) return found;
+    const away = new Map(found.map((place) => [place, metersBetween(nearest, place.coordinate)]));
+    return found.sort((a, b) => (away.get(a) ?? 0) - (away.get(b) ?? 0)).slice(0, limit);
   }
 
-  async geocode(request: MapsTextSearchRequest, signal?: AbortSignal): Promise<MapsPlace[]> {
+  async geocode(
+    request: MapsTextSearchRequest,
+    signal?: AbortSignal,
+    reportPrice?: MapsPriceObserver,
+  ): Promise<MapsPlace[]> {
     if (request.near) this.requireCovered(request.near);
     const url = new URL(GEOCODE_URL);
     url.searchParams.set("address", request.query);
@@ -398,36 +534,79 @@ export class GoogleMapsProvider implements MapsProviderAdapter {
       const east = Math.min(180, longitude + 0.25);
       url.searchParams.set("bounds", `${south},${west}|${north},${east}`);
     }
-    const results = await this.geocoding(url, signal);
+    const results = await this.geocoding(url, signal, reportPrice);
     return this.covered(results.slice(0, request.limit ?? 10));
   }
 
-  async reverse(request: MapsReverseRequest, signal?: AbortSignal): Promise<MapsPlace | null> {
+  async reverse(
+    request: MapsReverseRequest,
+    signal?: AbortSignal,
+    reportPrice?: MapsPriceObserver,
+  ): Promise<MapsPlace | null> {
     this.requireCovered(request.coordinate);
+    if (request.preferPlace) {
+      const response = await this.billableFetch(
+        new URL(SEARCH_NEARBY_URL),
+        {
+          method: "POST",
+          headers: this.googleHeaders(SEARCH_FIELDS, { "content-type": "application/json" }),
+          body: JSON.stringify({
+            maxResultCount: 1,
+            rankPreference: "DISTANCE",
+            locationRestriction: {
+              circle: { center: request.coordinate, radius: request.radiusMeters ?? 60 },
+            },
+            ...(this.language ? { languageCode: this.language } : {}),
+            ...(this.region ? { regionCode: this.region } : {}),
+          }),
+        },
+        signal,
+        reportPrice,
+        { amountUsd: 0.032, sku: "99F9-A108-83A6", priceVersion: "google-global-2026-11-13" },
+      );
+      if (response.status !== 200) throw invalidResponse(response.status);
+
+      const body = await responseJson(response);
+      if (!body || typeof body !== "object" || Array.isArray(body)) throw invalidResponse();
+      const places = (body as { places?: unknown }).places;
+      if (places !== undefined && (!Array.isArray(places) || places.length > 1))
+        throw invalidResponse();
+      const [nearest] = this.covered((places ?? []).map((entry) => this.placeCandidate(entry)));
+      if (nearest) {
+        return nearest;
+      }
+    }
     const url = new URL(GEOCODE_URL);
     url.searchParams.set(
       "latlng",
       `${request.coordinate.latitude},${request.coordinate.longitude}`,
     );
-    const [first] = await this.geocoding(url, signal);
+    const [first] = await this.geocoding(url, signal, reportPrice);
     return first ? this.place(first) : null;
   }
 
-  async details(request: MapsPlaceDetailsRequest, signal?: AbortSignal): Promise<MapsPlace | null> {
+  async details(
+    request: MapsPlaceDetailsRequest,
+    signal?: AbortSignal,
+    reportPrice?: MapsPriceObserver,
+  ): Promise<MapsPlace | null> {
     if (!GOOGLE_PLACE_ID.test(request.id))
       throw new MapsServiceError("invalid_request", "The place id is not valid for this provider.");
     const url = new URL(`places/${encodeURIComponent(request.id)}`, PLACES_URL);
     if (this.language) url.searchParams.set("languageCode", this.language);
     if (this.region) url.searchParams.set("regionCode", this.region);
-    const response = await upstreamFetch(
+    const response = await this.billableFetch(
       url,
       { method: "GET", headers: this.googleHeaders(DETAILS_FIELDS) },
       signal,
-      this.fetchImpl,
+      reportPrice,
+      this.creditPrice("details", request),
       [200, 400, 404],
     );
-    // A place id Google no longer knows (or never issued) has no details.
+    // A place id Google no longer knows has no details; one it refuses as an
+    // invalid argument is the request's fault (see refusedPlaceId).
     if (response.status === 404) return null;
+    if (response.status === 400) throw await refusedPlaceId(response);
     if (response.status !== 200) throw invalidResponse(response.status);
     const candidate = this.placeCandidate(await responseJson(response), true);
     // Like search, details serves covered places only.
@@ -435,7 +614,11 @@ export class GoogleMapsProvider implements MapsProviderAdapter {
     return this.place(candidate);
   }
 
-  async routes(request: MapsRoutesRequest, signal?: AbortSignal): Promise<MapsRoute[]> {
+  async routes(
+    request: MapsRoutesRequest,
+    signal?: AbortSignal,
+    reportPrice?: MapsPriceObserver,
+  ): Promise<MapsRoute[]> {
     if (request.mode === "transit" && !this.transit)
       throw new MapsServiceError(
         "unsupported_mode",
@@ -465,7 +648,7 @@ export class GoogleMapsProvider implements MapsProviderAdapter {
     const waypoint = (point: MapsCoordinate) => ({
       location: { latLng: { latitude: point.latitude, longitude: point.longitude } },
     });
-    const response = await upstreamFetch(
+    const response = await this.billableFetch(
       new URL(ROUTES_URL),
       {
         method: "POST",
@@ -487,7 +670,8 @@ export class GoogleMapsProvider implements MapsProviderAdapter {
         }),
       },
       signal,
-      this.fetchImpl,
+      reportPrice,
+      this.creditPrice("routes", request),
     );
     if (response.status !== 200) throw invalidResponse(response.status);
     const json = await responseJson(response);
@@ -499,7 +683,11 @@ export class GoogleMapsProvider implements MapsProviderAdapter {
     const fetchedAt = this.now();
     return Promise.all(
       routes.slice(0, alternatives ? 3 : 1).map(async (entry, index) => {
-        const { staticSeconds, ...candidate } = this.routeCandidate(entry, request.to);
+        const { staticSeconds, ...candidate } = this.routeCandidate(
+          entry,
+          request.from,
+          request.to,
+        );
         return {
           providerId: this.providerId,
           id: await routeId(
@@ -531,16 +719,30 @@ export class GoogleMapsProvider implements MapsProviderAdapter {
     );
   }
 
-  async tile(request: MapsTileRequest, signal?: AbortSignal): Promise<MapsTile> {
+  async tile(
+    request: MapsTileRequest,
+    signal?: AbortSignal,
+    reportPrice?: MapsPriceObserver,
+  ): Promise<MapsTile> {
     if (!this.tiles)
       throw new MapsServiceError("maps_not_configured", "Map tiles are not configured.");
     let session = await this.tileSession(signal);
-    let response = await this.fetchTile(request, session, signal);
+    let response = await this.fetchTile(request, session, signal, reportPrice);
     if (response.status === 401 || response.status === 403) {
       // A revoked or expired session is renewed once; a second refusal is a configuration fault.
-      tileSessions.delete(this.tileSessionKey());
+      // Only the session that was refused is dropped: another tile may already hold its renewal.
+      const key = this.tileSessionKey();
+      const held = tileSessions.get(key);
+      const current =
+        held &&
+        (await untilAborted(held, signal).catch((error) => {
+          // This caller's own cancellation is not a session failure.
+          if (signal?.aborted) throw error;
+          return undefined;
+        }));
+      if (current === session && tileSessions.get(key) === held) tileSessions.delete(key);
       session = await this.tileSession(signal);
-      response = await this.fetchTile(request, session, signal);
+      response = await this.fetchTile(request, session, signal, reportPrice);
     }
     if (response.status === 404)
       throw new MapsServiceError("unsupported_region", "No map tile is available here.");
@@ -587,8 +789,7 @@ export class GoogleMapsProvider implements MapsProviderAdapter {
       maxZoomRects?: unknown;
     } | null;
     const copyright = boundedText(json?.copyright, 500);
-    if (copyright === undefined && json?.copyright !== undefined && json.copyright !== "")
-      throw invalidResponse();
+    if (!copyright) throw invalidResponse();
     const maxZoom = Array.isArray(json?.maxZoomRects)
       ? json.maxZoomRects.reduce<number | undefined>((best, rect) => {
           const zoom = finiteNumber((rect as { maxZoom?: unknown } | null)?.maxZoom);
@@ -597,7 +798,7 @@ export class GoogleMapsProvider implements MapsProviderAdapter {
       : undefined;
     return {
       providerId: this.providerId,
-      copyright: copyright ?? TILE_ATTRIBUTION,
+      copyright,
       ...(maxZoom !== undefined ? { maxZoom } : {}),
     };
   }
@@ -606,11 +807,20 @@ export class GoogleMapsProvider implements MapsProviderAdapter {
     request: MapsTileRequest,
     session: TileSession,
     signal?: AbortSignal,
+    reportPrice?: MapsPriceObserver,
   ): Promise<Response> {
     const url = new URL(`2dtiles/${request.z}/${request.x}/${request.y}`, TILES_URL);
     url.searchParams.set("session", session.token);
     url.searchParams.set("key", this.apiKey);
-    return upstreamFetch(url, { method: "GET" }, signal, this.fetchImpl, [200, 401, 403, 404]);
+    // Fetch the current tile without retaining provider content in an HTTP cache.
+    return this.billableFetch(
+      url,
+      { method: "GET", cache: "no-store" },
+      signal,
+      reportPrice,
+      this.creditPrice("tiles", request),
+      [200, 401, 403, 404],
+    );
   }
 
   private tileSessionKey(): string {
@@ -619,25 +829,44 @@ export class GoogleMapsProvider implements MapsProviderAdapter {
 
   private async tileSession(signal?: AbortSignal): Promise<TileSession> {
     const key = this.tileSessionKey();
-    const cached = tileSessions.get(key);
-    if (cached) {
+    // Twice: the session this caller found may have failed or expired while
+    // another tile already started its replacement, which this caller then shares.
+    for (let pass = 0; pass < 2; pass++) {
+      const held = tileSessions.get(key);
+      if (!held) break;
       try {
-        const session = await cached;
+        const session = await untilAborted(held, signal);
         if (session.expiresAt - SESSION_RENEW_MARGIN_MS > this.now()) return session;
-      } catch {
+      } catch (error) {
+        // This caller's own cancellation is not a session failure.
+        if (signal?.aborted) throw error;
         // error-policy:J4 a failed session creation is retried by the next request.
       }
-      if (tileSessions.get(key) === cached) tileSessions.delete(key);
+      if (tileSessions.get(key) === held) {
+        tileSessions.delete(key);
+        break;
+      }
     }
-    const created = this.createTileSession(signal);
+    // The session is shared by every tile of this isolate, so one caller's
+    // cancellation must not fail it for the others; each caller stops waiting on its own signal.
+    const created = this.createTileSession();
     tileSessions.set(key, created);
     created.catch(() => {
       if (tileSessions.get(key) === created) tileSessions.delete(key);
     });
-    return created;
+    return untilAborted(created, signal);
   }
 
-  private async createTileSession(signal?: AbortSignal): Promise<TileSession> {
+  prepareTiles(): Promise<void> {
+    return this.tiles
+      ? this.tileSession().then(
+          () => undefined,
+          () => undefined,
+        )
+      : Promise.resolve();
+  }
+
+  private async createTileSession(): Promise<TileSession> {
     const url = new URL("createSession", TILES_URL);
     url.searchParams.set("key", this.apiKey);
     const response = await upstreamFetch(
@@ -649,9 +878,14 @@ export class GoogleMapsProvider implements MapsProviderAdapter {
           mapType: "roadmap",
           language: this.language ?? "en-US",
           region: this.region ?? "US",
+          // Two image pixels per map pixel on the same 256-unit grid. Without it
+          // a phone screen (2.6 device pixels per unit) stretches each tile.
+          // `highDpi` doubles the image; `scaleFactor2x` keeps labels readable at that size.
+          scale: "scaleFactor2x",
+          highDpi: true,
         }),
       },
-      signal,
+      undefined,
       this.fetchImpl,
       [200, 400, 401, 403],
     );
@@ -670,27 +904,38 @@ export class GoogleMapsProvider implements MapsProviderAdapter {
     };
   }
 
-  private async geocoding(url: URL, signal?: AbortSignal): Promise<MapsPlaceCandidate[]> {
+  private async geocoding(
+    url: URL,
+    signal?: AbortSignal,
+    reportPrice?: MapsPriceObserver,
+  ): Promise<MapsPlaceCandidate[]> {
     url.searchParams.set("key", this.apiKey);
     if (this.language) url.searchParams.set("language", this.language);
     if (this.region) url.searchParams.set("region", this.region.toLowerCase());
-    const response = await upstreamFetch(
+    const response = await this.billableFetch(
       url,
       { method: "GET", headers: { accept: "application/json" } },
       signal,
-      this.fetchImpl,
+      reportPrice,
+      undefined,
+      [200, 400, 404],
     );
-    if (response.status !== 200) throw invalidResponse(response.status);
     const json = (await responseJson(response)) as { status?: unknown; results?: unknown } | null;
     switch (json?.status) {
       case "OK":
+        if (response.status !== 200) throw invalidResponse(response.status);
+        reportPrice?.(this.creditPrice("geocode", {}));
         break;
       case "ZERO_RESULTS":
+        if (response.status !== 200 && response.status !== 404)
+          throw invalidResponse(response.status);
+        reportPrice?.(this.creditPrice("geocode", {}));
         return [];
       case "OVER_QUERY_LIMIT":
       case "OVER_DAILY_LIMIT":
       case "REQUEST_DENIED":
       case "UNKNOWN_ERROR":
+        reportPrice?.requestRejected?.();
         throw unavailable(json.status);
       default:
         throw invalidResponse(typeof json?.status === "string" ? json.status : undefined);
@@ -741,18 +986,28 @@ export class GoogleMapsProvider implements MapsProviderAdapter {
 
   private routeCandidate(
     value: unknown,
+    origin: MapsCoordinate,
     destination: MapsCoordinate,
   ): Pick<MapsRoute, "geometry" | "distanceMeters" | "durationSeconds" | "steps"> & {
     staticSeconds?: number;
   } {
     if (!value || typeof value !== "object") throw invalidResponse();
     const route = value as Record<string, unknown>;
-    const distanceMeters = finiteNumber(route.distanceMeters);
+    // Routes answers in proto3 JSON, which omits a zero distance: a route
+    // whose endpoints coincide has no distanceMeters and at most one point.
+    const distanceMeters =
+      route.distanceMeters === undefined ? 0 : finiteNumber(route.distanceMeters);
     const seconds = durationSeconds(route.duration);
     const encoded = (route.polyline as { encodedPolyline?: unknown } | undefined)?.encodedPolyline;
     if (distanceMeters === undefined || seconds === undefined || typeof encoded !== "string")
       throw invalidResponse();
-    const geometry = decodePolyline(encoded, 1e5);
+    const decoded = decodePolyline(encoded, 1e5);
+    const geometry =
+      decoded.length >= 2 || distanceMeters > 0
+        ? decoded
+        : decoded.length === 1
+          ? [decoded[0], decoded[0]]
+          : [origin, destination];
     if (geometry.length < 2) throw invalidResponse();
     const legs = route.legs;
     if (!Array.isArray(legs)) throw invalidResponse();
@@ -829,6 +1084,17 @@ export class GoogleMapsProvider implements MapsProviderAdapter {
         "This location is outside the supported Maps regions.",
       );
   }
+}
+
+/** The value of a shared promise, or this caller's own cancellation, whichever comes first. */
+function untilAborted<T>(shared: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return shared;
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    shared.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
 }
 
 async function routeId(parts: string): Promise<string> {

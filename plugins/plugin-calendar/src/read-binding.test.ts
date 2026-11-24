@@ -7,6 +7,7 @@ import {
   type Memory,
   type MessageHandlerResult,
   promoteSubactionsToActions,
+  type ResponseHandlerResult,
   runResponseHandlerEvaluators,
   runWithStreamingContext,
   stringToUuid,
@@ -25,6 +26,7 @@ import {
 } from "./read-binding.js";
 import {
   bindFilterEvidence,
+  boundCalendarSearchDate,
   calendarMutationPrerequisites,
   calendarSearchFilterQueries,
 } from "./search-filter-evidence.js";
@@ -42,6 +44,7 @@ describe("Calendar operation bindings", () => {
       "execution",
       "purpose",
       "filterEvidence",
+      "singleDaySearchDate",
     ]);
     const context = {} as Parameters<
       NonNullable<typeof calendarReadBindingField.parse>
@@ -101,7 +104,17 @@ describe("Calendar operation bindings", () => {
       },
     ]);
     if (!value) throw new Error("Bare intent number rejected");
-    const parsed = { intents: [text], calendarReadBindings: value };
+    const parsed: ResponseHandlerResult = {
+      shouldRespond: "RESPOND",
+      contexts: ["calendar"],
+      intents: [text],
+      candidateActionNames: [],
+      calendarReadBindings: value,
+      replyText: "",
+      facts: [],
+      relationships: [],
+      addressedTo: [],
+    };
     const effect = await calendarReadBindingField.handle?.({
       ...context,
       parsed,
@@ -110,6 +123,55 @@ describe("Calendar operation bindings", () => {
     effect?.mutateResult?.(parsed);
     const bindings = parsed.calendarReadBindings as CalendarReadBinding[];
     expect(bindings.map(({ intentId }) => intentId)).toEqual(["intent:1"]);
+    const literalReference = calendarReadBindingField.parse?.(
+      [{ intentId: text, operation: "propose_times", execution: "required" }],
+      context,
+    );
+    if (!literalReference) throw new Error("Declared intent text rejected");
+    const literalResult = { ...parsed, calendarReadBindings: literalReference };
+    const literalEffect = await calendarReadBindingField.handle?.({
+      ...context,
+      parsed: literalResult,
+      value: literalReference,
+    });
+    literalEffect?.mutateResult?.(literalResult);
+    expect(literalResult.calendarReadBindings).toEqual(bindings);
+
+    const slot = {
+      intentId: "0",
+      source: "builtin",
+      operation: "propose_times",
+      execution: "required",
+      purpose: "requested_read",
+      filterEvidence: [],
+    };
+    const zeroBasedSlot = calendarReadBindingField.parse?.([slot], context);
+    if (!zeroBasedSlot) throw new Error("Singleton slot reference was dropped");
+    for (const intents of [[text], [text, "Read my note"]]) {
+      const result = {
+        ...parsed,
+        intents,
+        calendarReadBindings: zeroBasedSlot,
+      };
+      const effect = await calendarReadBindingField.handle?.({
+        ...context,
+        parsed: result,
+        value: zeroBasedSlot,
+      });
+      effect?.mutateResult?.(result);
+      expect(result.calendarReadBindings).toEqual(
+        intents.length === 1
+          ? [
+              expect.objectContaining({
+                intentId: "intent:1",
+                source: "builtin",
+              }),
+            ]
+          : [],
+      );
+    }
+    expect(calendarReadBindingField.parse?.([slot, slot], context)).toBeNull();
+
     const handler: MessageHandlerResult = {
       processMessage: "RESPOND",
       thought: "",
@@ -148,6 +210,481 @@ describe("Calendar operation bindings", () => {
           context,
         ),
       ).toBeNull();
+  });
+  it("routes only an unqualified single built-in next-event request directly", async () => {
+    const runtime = new AgentRuntime({
+      character: { name: "Next event fixture", bio: [] },
+      logLevel: "fatal",
+    });
+    const text = "What is the next event on my built-in calendar?";
+    const message: Memory = {
+      id: stringToUuid("plain-next"),
+      agentId: runtime.agentId,
+      entityId: stringToUuid("owner"),
+      roomId: stringToUuid("room"),
+      createdAt: 1000,
+      content: { text },
+    };
+    const state = { values: {}, data: {}, text: "" };
+    const route = async (
+      intents: string[],
+      plainNextEvent?: true,
+      intentId = "int:1",
+    ) => {
+      const context = {
+        runtime,
+        message,
+        state,
+        senderRole: "OWNER" as const,
+        turnSignal: new AbortController().signal,
+      };
+      const bindings = calendarReadBindingField.parse?.(
+        JSON.stringify([
+          {
+            intentId,
+            operation: "next_event",
+            execution: "required",
+            source: "builtin",
+            plainNextEvent,
+          },
+        ]),
+        context,
+      );
+      if (!bindings) throw Error("The serialized read binding was rejected.");
+      const parsed: ResponseHandlerResult = {
+        shouldRespond: "RESPOND",
+        contexts: ["calendar"],
+        intents,
+        candidateActionNames: [],
+        replyText: "",
+        facts: [],
+        relationships: [],
+        addressedTo: [],
+      };
+      const effect = await calendarReadBindingField.handle?.({
+        ...context,
+        parsed,
+        value: bindings,
+      });
+      effect?.mutateResult?.(parsed);
+      const handler: MessageHandlerResult = {
+        processMessage: "RESPOND",
+        thought: "",
+        plan: {
+          contexts: ["calendar"],
+          intents,
+          calendarReadBindings:
+            parsed.calendarReadBindings as CalendarReadBinding[],
+        },
+      };
+      await runResponseHandlerEvaluators({
+        runtime,
+        message,
+        state,
+        messageHandler: handler,
+        availableContexts: [],
+        userRoles: ["OWNER"],
+        evaluators: [calendarReadBindingEvaluator],
+      });
+      return handler.plan.deterministicToolCall;
+    };
+    expect(await route([text], true)).toEqual({
+      name: "CALENDAR_NEXT_EVENT",
+      params: { grantId: "eliza-calendar", calendarId: "primary" },
+    });
+    expect(await route(["next_event"], true, "next_event")).toEqual({
+      name: "CALENDAR_NEXT_EVENT",
+      params: { grantId: "eliza-calendar", calendarId: "primary" },
+    });
+    expect(await route([text], true, "other_event")).toBeUndefined();
+    expect(await route([text])).toBeUndefined();
+    expect(await route([text, "Send it to my coworker"], true)).toBeUndefined();
+  });
+  it("routes one literal built-in slot request without asking the planner for the same window", async () => {
+    const runtime = new AgentRuntime({
+      character: { name: "Calendar slot fixture", bio: [] },
+      logLevel: "fatal",
+    });
+    const route = async (
+      text: string,
+      options: {
+        source?: "builtin";
+        execution?: "required" | "conditional";
+        userRoles?: ["OWNER"] | [];
+        extraIntent?: string;
+        extraContext?: string;
+        missingBinding?: boolean;
+        timeZone?: string;
+      } = { source: "builtin" },
+    ) => {
+      const message: Memory = {
+        id: stringToUuid("scoped-slot"),
+        agentId: runtime.agentId,
+        entityId: stringToUuid("owner"),
+        roomId: stringToUuid("slot-room"),
+        createdAt: Date.parse("2026-11-20T19:00:00Z"),
+        content: {
+          text,
+          metadata: {
+            uiTimeZone: options.timeZone ?? "America/Los_Angeles",
+          },
+        },
+      };
+      const handler: MessageHandlerResult = {
+        processMessage: "RESPOND",
+        thought: "",
+        plan: {
+          contexts: [
+            "calendar",
+            ...(options.extraContext ? [options.extraContext] : []),
+          ],
+          intents: [
+            text,
+            ...(options.extraIntent ? [options.extraIntent] : []),
+          ],
+          calendarReadBindings: options.missingBinding
+            ? []
+            : [
+                {
+                  intentId: "intent:1",
+                  operation: "propose_times",
+                  execution: options.execution ?? "required",
+                  ...(options.source ? { source: options.source } : {}),
+                  sourceMessageId: message.id as NonNullable<Memory["id"]>,
+                  roomId: message.roomId,
+                  actorId: message.entityId,
+                  requestedAt: message.createdAt as number,
+                },
+              ],
+        },
+      };
+      await runResponseHandlerEvaluators({
+        runtime,
+        message,
+        state: { values: {}, data: {}, text: "" },
+        messageHandler: handler,
+        availableContexts: [],
+        userRoles: options.userRoles ?? ["OWNER"],
+        evaluators: [calendarReadBindingEvaluator],
+      });
+      return handler.plan.deterministicToolCall;
+    };
+    const text =
+      "Find a twenty-minute slot for groceries tomorrow between noon and five on my built-in Eliza calendar.";
+    const expected = {
+      name: "CALENDAR_PROPOSE_TIMES",
+      params: {
+        grantId: "eliza-calendar",
+        calendarId: "primary",
+        windowStart: "2026-11-21T20:00:00.000Z",
+        windowEnd: "2026-11-22T01:00:00.000Z",
+        durationMinutes: 20,
+        timeZone: "America/Los_Angeles",
+      },
+    };
+    expect(await route(text)).toEqual(expected);
+    const unscoped =
+      "Find a thirty-minute opening tomorrow between noon and five p.m. for a grocery run.";
+    const exactWindow = {
+      name: "CALENDAR_PROPOSE_TIMES",
+      params: {
+        windowStart: "2026-11-21T20:00:00.000Z",
+        windowEnd: "2026-11-22T01:00:00.000Z",
+        durationMinutes: 30,
+        timeZone: "America/Los_Angeles",
+      },
+    };
+    expect(await route(unscoped, {})).toEqual(exactWindow);
+    expect(
+      await route(
+        "Find me half an hour free tomorrow afternoon to get groceries.",
+        {},
+      ),
+    ).toEqual(exactWindow);
+    expect(
+      await route(
+        "Find me a free half-hour tomorrow between noon and five p.m.",
+        {},
+      ),
+    ).toEqual(exactWindow);
+    expect(
+      await route(
+        "Find me half an hour free tomorrow afternoon to get groceries, then send a text.",
+        {},
+      ),
+    ).toBeUndefined();
+
+    expect(await route(unscoped)).toEqual(exactWindow);
+    expect(
+      await route(unscoped, {
+        missingBinding: true,
+        extraContext: "notes",
+        extraIntent: "Search the calendar",
+      }),
+    ).toEqual(exactWindow);
+    expect(
+      await route(unscoped, { missingBinding: true, userRoles: [] }),
+    ).toBeUndefined();
+    for (const request of [
+      "Can you find me a free hour tomorrow afternoon?",
+      "Cool. Can you find me a free hour tomorrow sometime where I could actually go pick up those groceries in the afternoon?",
+      "Can you find a free hour tomorrow afternoon where I can actually go pick up these groceries?",
+    ]) {
+      expect(await route(request, {})).toEqual({
+        name: "CALENDAR_PROPOSE_TIMES",
+        params: {
+          windowStart: "2026-11-21T20:00:00.000Z",
+          windowEnd: "2026-11-22T01:00:00.000Z",
+          durationMinutes: 60,
+          timeZone: "America/Los_Angeles",
+        },
+      });
+    }
+    for (const nonliteral of [
+      "Find a 30-minute opening tomorrow between noon and five p.m. on my Google calendar.",
+      "Find a 30-minute opening tomorrow between noon and five p.m. for a grocery run, then book it.",
+      "Find a 30-minute opening tomorrow between noon and five p.m. for when Maya is free.",
+      "Find a 30-minute opening tomorrow between noon and five p.m. for a run after work.",
+      "Find me a free hour tomorrow when I can pick up groceries with Carson in the afternoon.",
+      "Find me a free hour tomorrow afternoon, then book it.",
+      "Can you find a free hour tomorrow afternoon where I can pick up these groceries and create an event?",
+    ]) {
+      expect(await route(nonliteral, {})).toBeUndefined();
+    }
+    expect(
+      await route(
+        "Find a 20 minute slot for groceries tomorrow between noon and 5 on my built in Eliza calendar.",
+        { source: "builtin", extraContext: "simple" },
+      ),
+    ).toEqual(expected);
+    expect(
+      await route(text, { source: "builtin", extraContext: "notes" }),
+    ).toBeUndefined();
+    expect(
+      await route(
+        "Find me a 20 minute slot between noon and 5 tomorrow on my built in Eliza calendar.",
+      ),
+    ).toEqual(expected);
+    for (const unsafe of [
+      "Find a 20-minute slot tomorrow between one and four on my built-in calendar.",
+      "Find a 20-minute slot tomorrow from 5 pm to noon on my built-in calendar.",
+      "Find a 20-minute slot today from 8 am to noon on my built-in calendar.",
+      "Find a 20-minute slot tomorrow between noon and 12:10 pm on my built-in calendar.",
+      "Find a 20-minute slot 2027-03-14 from 2 am to 4 am on my built-in calendar.",
+      "Find a 20-minute slot 2027-11-07 from 1 am to 4 am on my built-in calendar.",
+      "Find a 20-minute slot 2026-11-31 between noon and five on my built-in calendar.",
+      "Find a 20-minute slot tomorrow between noon and five on my Google calendar.",
+      "Find a 20-minute slot for groceries tomorrow between noon and five on my built-in calendar, then book it.",
+      "Find a 20-minute slot for after work tomorrow between noon and five on my built-in calendar.",
+    ])
+      expect(await route(unsafe)).toBeUndefined();
+    expect(await route(text, {})).toBeUndefined();
+    expect(
+      await route(text, { source: "builtin", execution: "conditional" }),
+    ).toBeUndefined();
+    expect(
+      await route(text, { source: "builtin", userRoles: [] }),
+    ).toBeUndefined();
+    expect(
+      await route(text, { source: "builtin", extraIntent: "Send it" }),
+    ).toBeUndefined();
+    expect(
+      await route(text, { source: "builtin", timeZone: "invalid" }),
+    ).toBeUndefined();
+  });
+  it("retains a fully specified slot when the model labels its literal purpose as a filter", () => {
+    const runtime = new AgentRuntime({
+      character: { name: "Calendar purpose fixture", bio: [] },
+      logLevel: "fatal",
+    });
+    const request =
+      "Find a 20 minute slot for groceries tomorrow between noon and 5 on my built in Eliza calendar.";
+    const message: Memory = {
+      id: stringToUuid("slot-purpose"),
+      agentId: runtime.agentId,
+      entityId: stringToUuid("owner"),
+      roomId: stringToUuid("slot-room"),
+      createdAt: Date.parse("2026-11-20T19:00:00Z"),
+      content: {
+        text: request,
+        metadata: { uiTimeZone: "America/Los_Angeles" },
+      },
+    };
+    const ctx = {
+      runtime,
+      message,
+      state: { values: {}, data: {}, text: "" },
+      senderRole: "OWNER" as const,
+      turnSignal: new AbortController().signal,
+    };
+    const binding = {
+      intentId: "1",
+      operation: "propose_times",
+      source: "builtin",
+      execution: "required",
+      purpose: "requested_read",
+    };
+    const purpose = {
+      query: "groceries",
+      quote: "groceries",
+      origin: "current",
+    };
+    expect(
+      calendarReadBindingField.parse?.(
+        [{ ...binding, filterEvidence: [purpose] }],
+        ctx,
+      ),
+    ).toEqual([
+      expect.objectContaining({ intentId: "intent:1", filterEvidence: [] }),
+    ]);
+    for (const filterEvidence of [
+      [{ ...purpose, query: "doctor" }],
+      [{ ...purpose, origin: "referent" }],
+      [purpose, purpose],
+    ]) {
+      expect(
+        calendarReadBindingField.parse?.([{ ...binding, filterEvidence }], ctx),
+      ).toBeNull();
+    }
+    expect(
+      calendarReadBindingField.parse?.(
+        [{ ...binding, filterEvidence: [purpose] }],
+        {
+          ...ctx,
+          message: {
+            ...message,
+            content: {
+              ...message.content,
+              text: `${request} Then schedule it.`,
+            },
+          },
+        },
+      ),
+    ).toBeNull();
+  });
+
+  it("routes the sole built-in title lookup with a literal local date", async () => {
+    const title = "Calendar latency check";
+    const text = `What time does ${title} start today?`;
+    const runtime = new AgentRuntime({
+      character: { name: "Named Calendar fixture", bio: [] },
+      logLevel: "fatal",
+    });
+    const message: Memory = {
+      id: stringToUuid("dated-calendar-title"),
+      agentId: runtime.agentId,
+      entityId: stringToUuid("owner"),
+      roomId: stringToUuid("room"),
+      createdAt: Date.parse("2026-11-20T09:15:00Z"),
+      content: { text },
+    };
+    const state = { values: {}, data: {}, text: "" };
+    const route = async (
+      day: string,
+      intents = [text],
+      query = title,
+      operation: "search_events" | "next_event" = "search_events",
+    ) => {
+      const turnSignal = new AbortController().signal;
+      return runWithStreamingContext({ abortSignal: turnSignal }, async () => {
+        const context = {
+          runtime,
+          message,
+          state,
+          senderRole: "OWNER" as const,
+          turnSignal,
+        };
+        const value = calendarReadBindingField.parse?.(
+          [
+            {
+              intentId: "intent:1",
+              operation,
+              source: "builtin",
+              execution: "required",
+              purpose: "requested_read",
+              filterEvidence: [
+                { query, quote: message.content.text, origin: "current" },
+              ],
+              singleDaySearchDate: day,
+            },
+          ],
+          context,
+        );
+        if (!value) throw Error("Expected parsed search binding");
+        const parsed: ResponseHandlerResult = {
+          shouldRespond: "RESPOND",
+          contexts: ["calendar"],
+          intents,
+          candidateActionNames: [],
+          replyText: "",
+          facts: [],
+          relationships: [],
+          addressedTo: [],
+        };
+        const effect = await calendarReadBindingField.handle?.({
+          ...context,
+          parsed,
+          value,
+        });
+        effect?.mutateResult?.(parsed);
+        const handler: MessageHandlerResult = {
+          processMessage: "RESPOND",
+          thought: "",
+          plan: {
+            contexts: ["calendar"],
+            intents,
+            calendarReadBindings:
+              parsed.calendarReadBindings as CalendarReadBinding[],
+          },
+        };
+        await runResponseHandlerEvaluators({
+          runtime,
+          message,
+          state,
+          messageHandler: handler,
+          availableContexts: [],
+          userRoles: ["OWNER"],
+          evaluators: [calendarReadBindingEvaluator],
+        });
+        const owned = getStreamingContext()?.actionConstraints;
+        return {
+          call: handler.plan.deterministicToolCall,
+          day: boundCalendarSearchDate(owned, message, String(runtime.agentId)),
+        };
+      });
+    };
+    const wholeDay = await route("today");
+    expect(wholeDay).toEqual({
+      day: "today",
+      call: {
+        name: "CALENDAR_SEARCH_EVENTS",
+        params: {
+          grantId: "eliza-calendar",
+          calendarId: "primary",
+          query: title,
+        },
+      },
+    });
+    expect(await route("today", [text], title, "next_event")).toEqual(wholeDay);
+    for (const result of [
+      await route("tomorrow"),
+      await route("today", [text, "Send it to a coworker"]),
+      await route("today", [text], "Calendar latency chec"),
+    ])
+      expect(result).toEqual({ day: undefined, call: undefined });
+    for (const [suffix, proposedDay] of [
+      ["today after 4 PM", "today"],
+      ["today or tomorrow", "today"],
+      ["today or tomorrow", "today or tomorrow"],
+      ["tomorrow morning", "tomorrow"],
+    ]) {
+      const request = `Find ${title} ${suffix}`;
+      message.content.text = request;
+      expect(await route(proposedDay, [request])).toEqual({
+        day: undefined,
+        call: undefined,
+      });
+    }
   });
   it.each([
     { intentId: "intent:1", execution: "required", bound: true },

@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { calendarReadBindingEvaluator } from "../../plugin-calendar/src/read-binding.ts";
+import { withCalendarSearchAuthorization } from "../../plugin-calendar/src/search-filter-evidence.ts";
 /**
  * Drives the registered CALENDAR action through the canonical executor over
  * real PGlite calendar, task, and approval stores. Only the remote ICS and
@@ -22,8 +24,10 @@ import {
   executePlannedToolCall,
   isObjectRecord,
   type Memory,
+  type MessageHandlerResult,
   ModelType,
   promoteSubactionsToActions,
+  runResponseHandlerEvaluators,
   type UUID,
 } from "@elizaos/core";
 import { SECRETS_SERVICE_TYPE } from "@elizaos/plugin-assistant";
@@ -154,26 +158,49 @@ async function invoke(
   replyOwner?: "planner",
 ): Promise<{ delivered: Content[]; result: ActionResult }> {
   const delivered: Content[] = [];
-  const result = await executePlannedToolCall(
-    runtime,
-    {
-      message: actor,
-      replyOwner,
-      userRoles: ["OWNER"],
-      activeContexts: ["calendar"],
-      callback: async (content) => {
-        delivered.push(content);
-        return [];
+  const execute = () =>
+    executePlannedToolCall(
+      runtime,
+      {
+        message: actor,
+        replyOwner,
+        userRoles: ["OWNER"],
+        activeContexts: ["calendar"],
+        callback: async (content) => {
+          delivered.push(content);
+          return [];
+        },
       },
-    },
-    { name: actionName, params },
-    {
-      actions: promoteSubactionsToActions(
-        calendarAction,
-        calendarActionPromotionOptions,
-      ).filter((action) => action.name === actionName),
-    },
-  );
+      { name: actionName, params },
+      {
+        actions: promoteSubactionsToActions(
+          calendarAction,
+          calendarActionPromotionOptions,
+        ).filter((action) => action.name === actionName),
+      },
+    );
+  const query = typeof params.query === "string" ? params.query : "";
+  const text = String(actor.content.text ?? "");
+  const at = query ? text.toLowerCase().indexOf(query.toLowerCase()) : -1;
+  const result =
+    actionName === "CALENDAR_SEARCH_EVENTS" && at >= 0
+      ? await withCalendarSearchAuthorization(
+          {
+            current: actor,
+            agentId: String(runtime.agentId),
+            recent: [],
+            filterEvidence: [
+              {
+                query: text.slice(at, at + query.length),
+                quote: text.slice(at, at + query.length),
+                origin: "current",
+              },
+            ],
+            signal: new AbortController().signal,
+          },
+          execute,
+        )
+      : await execute();
   if (directReply) {
     expect(delivered, JSON.stringify(result)).toHaveLength(1);
     expect(delivered[0]).toMatchObject({
@@ -725,6 +752,8 @@ describe("registered CALENDAR strict settlement — real PGlite", () => {
         title: "Tomorrow upcoming event",
         startAt: "2028-09-25T18:00:00.000Z",
       });
+      expect(JSON.stringify(next.promptData)).toContain("11:00 AM");
+      expect(JSON.stringify(next.promptData)).toContain("PDT");
       expect(next.effectReceipts?.[0]?.operation).not.toBe(
         "calendar.feed.read",
       );
@@ -769,13 +798,16 @@ describe("registered CALENDAR strict settlement — real PGlite", () => {
         false,
         actionName,
       );
-      expect(result.success).toBe(true);
+      expect(result.success, JSON.stringify(result)).toBe(true);
       expect(result.effectReceipts?.[0]).toMatchObject({
         outcome: "noop",
         resource: { kind: "calendar.feed" },
       });
       expect(JSON.stringify(result.data)).toContain("School planning meeting");
       expect(JSON.stringify(result.data)).toContain(EVENT_START);
+      expect(result.promptDataMode).toBe("replace-data");
+      expect(JSON.stringify(result.promptData)).toContain("displayTime");
+      expect(JSON.stringify(result.promptData)).toContain("5:00 PM");
     },
   );
 
@@ -798,6 +830,49 @@ describe("registered CALENDAR strict settlement — real PGlite", () => {
     expect(result.data).toMatchObject({
       windowStart: "2027-01-18T14:00:00.250Z",
       windowEnd: "2027-01-18T17:00:00.250Z",
+    });
+  });
+
+  it("executes a literal Calendar slot request with the registered LifeOps duration schema", async () => {
+    const request = "Find me a 30-minute slot tomorrow between 9 AM and noon.";
+    const actor = message("00000000-0000-0000-0000-000000009986", request);
+    actor.createdAt = Date.parse("2027-01-17T14:00:00Z");
+    actor.content.metadata = { uiTimeZone: "America/New_York" };
+    const messageHandler: MessageHandlerResult = {
+      processMessage: "RESPOND",
+      thought: "",
+      plan: { contexts: ["calendar"], intents: [request] },
+    };
+
+    await runResponseHandlerEvaluators({
+      runtime,
+      message: actor,
+      state: { values: {}, data: {}, text: "" },
+      messageHandler,
+      availableContexts: [],
+      userRoles: ["OWNER"],
+      evaluators: [calendarReadBindingEvaluator],
+    });
+
+    const call = messageHandler.plan.deterministicToolCall;
+    expect(call).toEqual({
+      name: "CALENDAR_PROPOSE_TIMES",
+      params: {
+        duration: { minutes: 30 },
+        windowStart: "2027-01-18T14:00:00.000Z",
+        windowEnd: "2027-01-18T17:00:00.000Z",
+        timeZone: "America/New_York",
+      },
+    });
+    if (!call)
+      throw new Error("The literal request did not produce a tool call");
+
+    const { result } = await invoke(actor, call.params, true, call.name);
+    expect(result.success, JSON.stringify(result)).toBe(true);
+    expect(result.data).toMatchObject({ durationMinutes: 30 });
+    expect(result.effectReceipts?.[0]).toMatchObject({
+      operation: "calendar.propose_times.preview",
+      outcome: "preview",
     });
   });
 
@@ -1143,6 +1218,7 @@ describe("registered CALENDAR strict settlement — real PGlite", () => {
           });
           return {
             text: JSON.stringify({
+              reviewBeforeCreate: false,
               requiresInput,
               grantId: ELIZA_CALENDAR_GRANT_ID,
               calendarId: ELIZA_CALENDAR_ID,
@@ -1503,6 +1579,7 @@ describe("registered CALENDAR strict settlement — real PGlite", () => {
                     : null,
           };
           return JSON.stringify({
+            reviewBeforeCreate: false,
             requiresInput: mode === "missing-clock",
             clarification: mode === "missing-clock" ? "What exact time?" : null,
             guestIntent: { state: "none", evidence, guests: [] },
@@ -2165,6 +2242,7 @@ it("grounds the observed relative-create reply against the real CalendarService 
       String(params?.prompt).includes("Extract calendar event creation fields")
     )
       return JSON.stringify({
+        reviewBeforeCreate: false,
         requiresInput: false,
         clarification: null,
         guestIntent: { state: "none", evidence, guests: [] },

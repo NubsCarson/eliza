@@ -8,7 +8,15 @@ import {
 } from "./runtime/assistant-reasoning.ts";
 import { BUILTIN_RESPONSE_HANDLER_FIELD_EVALUATORS } from "./runtime/builtin-field-evaluators.ts";
 import { DEFAULT_CONTEXT_DEFINITIONS } from "./runtime/default-contexts.ts";
-import { registerDeviceBrowserOpenRouting } from "./services/device-actions/tools.ts";
+import { registerDeviceGmailDraftRouting } from "./services/device-actions/service.ts";
+import {
+  phoneMessageIntentField,
+  registerDeviceBrowserOpenRouting,
+  registerDeviceBrowserTabListRouting,
+  registerDeviceCameraCaptureRouting,
+  registerDeviceKeypadRouting,
+  registerDeviceTelephonyRouting,
+} from "./services/device-actions/tools.ts";
 import {
   PLANNER_CONTINUATION_TASK,
   registerPlannerContinuationWorker,
@@ -24,6 +32,7 @@ export function createAssistantPlugin(): Plugin {
       "Conversational planning, response generation, memory and assistant capabilities.",
     responseHandlerFieldEvaluators: [
       ...BUILTIN_RESPONSE_HANDLER_FIELD_EVALUATORS,
+      phoneMessageIntentField,
     ],
     async init(config, runtime) {
       if (runtime.messageService)
@@ -33,6 +42,11 @@ export function createAssistantPlugin(): Plugin {
       runtime.messageService = new DefaultMessageService();
       registerCoreShouldRespondRiskHook(runtime);
       registerDeviceBrowserOpenRouting(runtime);
+      registerDeviceBrowserTabListRouting(runtime);
+      registerDeviceCameraCaptureRouting(runtime);
+      registerDeviceGmailDraftRouting(runtime);
+      registerDeviceTelephonyRouting(runtime);
+      registerDeviceKeypadRouting(runtime);
       // Registered once per runtime, after storage is ready: recovery reads the
       // persisted continuation tasks left by a previous process.
       void runtime.initPromise
@@ -254,6 +268,15 @@ export {
   secretsManagerPlugin,
 } from "./features/secrets/index.ts";
 export * from "./features/sub-agent-credentials/index.ts";
+export {
+  type CreateTrajectoryRecorderOptions,
+  createTrajectoryRecorder,
+} from "./features/trajectories/recorded-trajectories.ts";
+export { annotateStageCost } from "./features/trajectories/store/recorded-trajectory.ts";
+export {
+  isTrajectoryMarkdownReviewEnabled,
+  resolveTrajectoryDir,
+} from "./features/trajectories/store/recorded-trajectory-files.ts";
 export * from "./plugins/native-features.ts";
 export { plannerTemplate } from "./prompts/planner.ts";
 export * from "./runtime/action-catalog.js";
@@ -272,6 +295,7 @@ export {
   type V5MessageHandlerOutput,
 } from "./runtime/message-handler.ts";
 export * from "./runtime/model-pricing";
+export * from "./runtime/native-owned-domains.ts";
 export {
   FAILED_TOOL_FALLBACK_MESSAGE,
   runPlannerLoop,
@@ -285,7 +309,6 @@ export {
   renderProviderOriginalMessages,
 } from "./runtime/provider-originals.ts";
 export * from "./runtime/sub-planner.ts";
-export * from "./runtime/trajectory-recorder";
 export { verifyTypedReadEgressReceipt } from "./runtime/typed-read-reply";
 export * from "./services/approval/index.ts";
 export { proposeDeviceAction } from "./services/device-actions/action.ts";
@@ -293,8 +316,11 @@ export { registerLocalCalendarUpdatePlanner } from "./services/device-actions/ca
 export {
   DEVICE_VIEWS,
   DeviceActionError,
+  deviceOperationSupportedByCapabilities,
+  deviceViewsForCapabilities,
   validateDeviceOperation,
 } from "./services/device-actions/contract.ts";
+export { FILES_CAPABILITY } from "./services/device-actions/files-browser-contract.ts";
 export type { DeviceReadCompletionHint } from "./services/device-actions/read-completion.ts";
 export {
   readableReminderOperationSchema,
@@ -304,6 +330,7 @@ export {
   bindDeviceRequestedActionPolicy,
   currentAppRecordSource,
   currentRequestedActionOrigin,
+  DEVICE_ACTION_CAPABILITIES,
   DeviceActionService,
   type DeviceCredential,
   deviceProposalDigest,

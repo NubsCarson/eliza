@@ -187,6 +187,10 @@ function exactInferenceRoute(
   };
 }
 const INFERENCE_ROUTES: readonly InferenceRouteSpec[] = [
+  exactInferenceRoute(
+    "/api/v1/inference/warm",
+    () => import("../v1/inference/warm/route"),
+  ),
   {
     key: "/api/v1/voice/speech",
     mountPath: "/api/v1/voice/speech",
@@ -955,7 +959,9 @@ function isFrontendAliasBackendPath(url: URL): boolean {
     url.pathname === "/.well-known/openid-configuration" ||
     url.pathname === "/.well-known/oidc/jwks.json" ||
     // Android App Link verification for native sign-in redirects on this host.
-    url.pathname === "/.well-known/assetlinks.json"
+    url.pathname === "/.well-known/assetlinks.json" ||
+    url.pathname.endsWith("/auth/callback") ||
+    url.pathname.endsWith("/billing/return")
   );
 }
 export function getFrontendAliasApiProxyTarget(url: URL): URL | null {

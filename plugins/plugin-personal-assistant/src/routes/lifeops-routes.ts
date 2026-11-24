@@ -1210,6 +1210,16 @@ export async function handleLifeOpsRoutes(
           mutationGateway().update(requestUrl, request),
         cancel: (requestUrl, request) =>
           mutationGateway().cancel(requestUrl, request),
+        respond: (requestUrl, request) => {
+          const gateway = mutationGateway();
+          if (!gateway.respond) {
+            throw new LifeOpsServiceError(
+              501,
+              "The calendar gateway does not support invitation responses.",
+            );
+          }
+          return gateway.respond(requestUrl, request);
+        },
         linkCalendar: (requestUrl, request) =>
           mutationGateway().linkCalendar(requestUrl, request),
         updateLinkedCalendarControl: (requestUrl, request) =>
@@ -1264,24 +1274,13 @@ export async function handleLifeOpsRoutes(
     if (!body) {
       return true;
     }
-    const { getFeatureFlagRegistry } = await import(
-      "../lifeops/registries/feature-flag-registry.js"
+    const { ALL_FEATURE_KEYS, isLifeOpsFeatureKey } = await import(
+      "../lifeops/feature-flags.types.js"
     );
-    const featureFlagRegistry = getFeatureFlagRegistry(runtime);
-    if (!featureFlagRegistry) {
-      ctx.error(res, "feature flag registry not initialized", 503);
-      return true;
-    }
-    if (
-      typeof body.featureKey !== "string" ||
-      !featureFlagRegistry.has(body.featureKey)
-    ) {
+    if (!isLifeOpsFeatureKey(body.featureKey)) {
       ctx.error(
         res,
-        `featureKey must be a registered feature flag (one of: ${featureFlagRegistry
-          .list()
-          .map((c) => c.key)
-          .join(", ")})`,
+        `featureKey must be a registered feature flag (one of: ${ALL_FEATURE_KEYS.join(", ")})`,
         400,
       );
       return true;

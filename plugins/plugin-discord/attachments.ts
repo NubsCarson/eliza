@@ -4,6 +4,7 @@
  * Media. Processed entries are cached by attachment id in a bounded TTL map
  * that does not retain extracted transcript text.
  */
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -399,11 +400,17 @@ export class AttachmentManager {
 	 */
 	private async extractAudioFromVideo(videoData: Uint8Array): Promise<Buffer> {
 		const tmpDir = os.tmpdir();
-		const timestamp = Date.now();
+		// Concurrent turns extract video attachments in parallel, and a
+		// timestamp alone collides when two extractions start in the same
+		// millisecond: the second write overwrites the first file, and the
+		// first cleanup deletes files the second still needs, so one turn
+		// transcribes the other's audio or fails outright. A UUID suffix
+		// keeps every extraction on its own temp files.
+		const unique = `${Date.now()}-${randomUUID()}`;
 		// No extension: ffmpeg probes the container from its contents, so one
 		// path serves mp4, mov, webm and the other video/* types.
-		const tempVideoFile = path.join(tmpDir, `discord_video_${timestamp}`);
-		const tempAudioFile = path.join(tmpDir, `discord_audio_${timestamp}.mp3`);
+		const tempVideoFile = path.join(tmpDir, `discord_video_${unique}`);
+		const tempAudioFile = path.join(tmpDir, `discord_audio_${unique}.mp3`);
 
 		try {
 			fs.writeFileSync(tempVideoFile, videoData);
