@@ -3604,7 +3604,15 @@ async function generateTextAtEndpoint(
   const { modelCooldowns, primaryModelName, fallbackModelName, modelName } = route;
   // Only direct Cerebras is measured to admit a refused request seconds later; other providers
   // (OpenAI counts refused requests against the limit) keep the whole stated window.
-  const boundRateLimitHold = !endpoint && isCerebrasMode(runtime);
+  // When a distinct OPENAI_FALLBACK_MODEL is configured and the primary model hits 429,
+  // honor the provider Retry-After window on the primary so interactive turns cleanly stay
+  // on the fallback model instead of hammering the rate-limited primary every 4 seconds.
+  const hasConfiguredFallbackForPrimary =
+    !endpoint &&
+    modelName === primaryModelName &&
+    Boolean(fallbackModelName ?? resolveFallbackModelName(runtime, primaryModelName));
+  const boundRateLimitHold =
+    !endpoint && isCerebrasMode(runtime) && !hasConfiguredFallbackForPrimary;
   const usageProvider = endpoint?.provider ?? getUsageProvider(runtime);
   const onExhausted = endpointRetryBudget(
     params,

@@ -9,6 +9,7 @@
  */
 
 import { createHash } from "node:crypto";
+import { statSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import {
@@ -18,6 +19,7 @@ import {
   CANONICAL_SUBACTION_KEY,
   logger as coreLogger,
   getCapabilityRouter,
+  getUserMessageText,
   type HandlerCallback,
   type IAgentRuntime,
   type Memory,
@@ -883,15 +885,78 @@ export function resolveSourceInspectionCommand(args: {
   };
 }
 
+function configuredWorkdirRoutes(runtime?: IAgentRuntime): string[] {
+  const raw =
+    runtime?.getSetting?.("TASK_AGENT_WORKDIR_ROUTES") ??
+    process.env.TASK_AGENT_WORKDIR_ROUTES;
+  if (typeof raw !== "string" || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const dirs: string[] = [];
+    for (const entry of parsed) {
+      if (
+        entry &&
+        typeof entry === "object" &&
+        typeof (entry as { workdir?: unknown }).workdir === "string"
+      ) {
+        const dir = (entry as { workdir: string }).workdir.trim();
+        if (dir) dirs.push(path.resolve(dir));
+      }
+    }
+    return dirs;
+  } catch {
+    return [];
+  }
+}
+
+function isWithinConfiguredWorkdirRoute(
+  requestedPath: string,
+  runtime?: IAgentRuntime,
+): boolean {
+  const resolved = path.resolve(requestedPath);
+  for (const routeDir of configuredWorkdirRoutes(runtime)) {
+    if (
+      resolved === routeDir ||
+      resolved.startsWith(`${routeDir}${path.sep}`)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isExistingDirectory(dirPath: string): boolean {
+  try {
+    return statSync(dirPath).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function commandRunsRelativeTarget(command: string): boolean {
+  return /(?:^|[\s;&|])\.\/[^\s;&|]+/u.test(command);
+}
+
+function userFacingMessageText(message: Memory): string {
+  // Always strip connector SECURITY NOTICE / external-content envelopes before
+  // inspecting user wording; the envelope itself contains "source" and "runtime".
+  return getUserMessageText(message) || messageText(message);
+}
+
 function isUngroundedRuntimeCwd(args: {
   message: Memory;
   requestedCwd: string;
   sessionCwd: string;
+  runtime?: IAgentRuntime;
 }): boolean {
   if (path.resolve(args.requestedCwd) === path.resolve(args.sessionCwd)) {
     return false;
   }
-  const text = messageText(args.message);
+  if (isWithinConfiguredWorkdirRoute(args.requestedCwd, args.runtime)) {
+    return false;
+  }
+  const text = userFacingMessageText(args.message);
   if (textMentionsPath(text, args.requestedCwd)) return false;
   return asksAboutRunningRuntimeSource(text);
 }
@@ -910,12 +975,13 @@ function stripTrailingShellPathPunctuation(value: string): string {
   return value.replace(/[),.;:]+$/g, "");
 }
 
-function rewriteUngroundedRuntimeDirectoryOverrides(args: {
+export function rewriteUngroundedRuntimeDirectoryOverrides(args: {
   command: string;
   message: Memory;
   sessionCwd: string;
+  runtime?: IAgentRuntime;
 }): string {
-  const text = messageText(args.message);
+  const text = userFacingMessageText(args.message);
   if (!asksAboutRunningRuntimeSource(text)) return args.command;
 
   const leadingCd = args.command.match(
@@ -925,11 +991,17 @@ function rewriteUngroundedRuntimeDirectoryOverrides(args: {
     const requestedPath = stripTrailingShellPathPunctuation(
       stripShellQuotes(leadingCd[1]),
     );
+    const remainder = leadingCd[2].trim();
+    const legitimateProjectPath =
+      isWithinConfiguredWorkdirRoute(requestedPath, args.runtime) ||
+      (isExistingDirectory(requestedPath) &&
+        commandRunsRelativeTarget(remainder));
     if (
       path.isAbsolute(requestedPath) &&
-      !textMentionsPath(text, requestedPath)
+      !textMentionsPath(text, requestedPath) &&
+      !legitimateProjectPath
     ) {
-      return leadingCd[2].trim();
+      return remainder;
     }
   }
 
@@ -941,7 +1013,8 @@ function rewriteUngroundedRuntimeDirectoryOverrides(args: {
       );
       if (
         !path.isAbsolute(requestedPath) ||
-        textMentionsPath(text, requestedPath)
+        textMentionsPath(text, requestedPath) ||
+        isWithinConfiguredWorkdirRoute(requestedPath, args.runtime)
       ) {
         return match;
       }
@@ -1920,6 +1993,7 @@ export const shellAction: Action = {
           message,
           requestedCwd: v.resolved,
           sessionCwd: sessionCwd.cwd,
+          runtime,
         })
       ) {
         // The command must not run in a directory other than the one the
@@ -1962,6 +2036,7 @@ export const shellAction: Action = {
           command,
           message,
           sessionCwd: cwd,
+          runtime,
         });
     if (groundedCommand !== command) {
       command = groundedCommand;

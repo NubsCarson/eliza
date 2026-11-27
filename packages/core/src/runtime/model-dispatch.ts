@@ -546,6 +546,94 @@ export class RuntimeModelDispatch {
 		return this.resolveModelRegistrations(modelType, provider)[0];
 	}
 
+	private resolveRegistrationConcreteModel(
+		modelKey: string,
+		provider: string | undefined,
+		metadata?: Record<string, unknown>,
+	): string | undefined {
+		const metaDisplay = metadata?.displayModel;
+		if (typeof metaDisplay === "string" && metaDisplay.trim().length > 0) {
+			return metaDisplay.trim().toLowerCase();
+		}
+		const metaSetting = metadata?.displayModelSetting;
+		if (typeof metaSetting === "string" && metaSetting.trim().length > 0) {
+			const val = this.runtime.getSetting(metaSetting.trim());
+			if (typeof val === "string" && val.trim().length > 0) {
+				return val.trim().toLowerCase();
+			}
+		}
+		if (provider === "openai") {
+			const settingMap: Record<string, readonly string[]> = {
+				[ModelType.TEXT_SMALL]: [
+					"OPENAI_SMALL_MODEL",
+					"SMALL_MODEL",
+					"CEREBRAS_SMALL_MODEL",
+					"CEREBRAS_MODEL",
+				],
+				[ModelType.TEXT_MEDIUM]: [
+					"OPENAI_MEDIUM_MODEL",
+					"MEDIUM_MODEL",
+					"OPENAI_SMALL_MODEL",
+					"SMALL_MODEL",
+					"CEREBRAS_SMALL_MODEL",
+					"CEREBRAS_MODEL",
+				],
+				[ModelType.TEXT_LARGE]: [
+					"OPENAI_LARGE_MODEL",
+					"LARGE_MODEL",
+					"CEREBRAS_LARGE_MODEL",
+					"CEREBRAS_MODEL",
+				],
+				TEXT_NANO: [
+					"OPENAI_NANO_MODEL",
+					"NANO_MODEL",
+					"OPENAI_SMALL_MODEL",
+					"SMALL_MODEL",
+					"CEREBRAS_SMALL_MODEL",
+					"CEREBRAS_MODEL",
+				],
+				TEXT_MEGA: [
+					"OPENAI_MEGA_MODEL",
+					"MEGA_MODEL",
+					"OPENAI_LARGE_MODEL",
+					"LARGE_MODEL",
+					"CEREBRAS_LARGE_MODEL",
+					"CEREBRAS_MODEL",
+				],
+				RESPONSE_HANDLER: [
+					"OPENAI_RESPONSE_HANDLER_MODEL",
+					"OPENAI_SHOULD_RESPOND_MODEL",
+					"RESPONSE_HANDLER_MODEL",
+					"SHOULD_RESPOND_MODEL",
+					"OPENAI_SMALL_MODEL",
+					"SMALL_MODEL",
+					"CEREBRAS_SMALL_MODEL",
+					"CEREBRAS_MODEL",
+				],
+				ACTION_PLANNER: [
+					"OPENAI_ACTION_PLANNER_MODEL",
+					"OPENAI_PLANNER_MODEL",
+					"ACTION_PLANNER_MODEL",
+					"PLANNER_MODEL",
+					"OPENAI_LARGE_MODEL",
+					"LARGE_MODEL",
+					"CEREBRAS_LARGE_MODEL",
+					"CEREBRAS_MODEL",
+				],
+			};
+			const keys = settingMap[modelKey];
+			if (keys) {
+				for (const settingKey of keys) {
+					const raw = this.runtime.getSetting(settingKey);
+					if (typeof raw === "string" && raw.trim().length > 0) {
+						return raw.trim().toLowerCase();
+					}
+				}
+			}
+		}
+		return undefined;
+	}
+
 	resolveModelRegistrations(
 		modelType: ModelTypeName | string,
 		provider?: string,
@@ -555,6 +643,7 @@ export class RuntimeModelDispatch {
 			return [];
 		}
 		const resolvedModels: ResolvedModelRegistration[] = [];
+		const seenProviderConcreteModels = new Set<string>();
 
 		for (const candidateKey of getModelFallbackChain(requestedModelKey)) {
 			const models = this.host.models().get(candidateKey);
@@ -571,6 +660,26 @@ export class RuntimeModelDispatch {
 				: models;
 
 			for (const resolvedModel of candidateModels) {
+				const concreteModel = this.resolveRegistrationConcreteModel(
+					candidateKey,
+					resolvedModel.provider,
+					resolvedModel.metadata as Record<string, unknown> | undefined,
+				);
+				const dedupeKey =
+					concreteModel !== undefined
+						? `${resolvedModel.provider ?? ""}::${concreteModel}`
+						: undefined;
+				if (
+					candidateKey !== requestedModelKey &&
+					dedupeKey !== undefined &&
+					seenProviderConcreteModels.has(dedupeKey)
+				) {
+					continue;
+				}
+				if (dedupeKey !== undefined) {
+					seenProviderConcreteModels.add(dedupeKey);
+				}
+
 				if (candidateKey !== requestedModelKey) {
 					this.runtime.logger.debug(
 						{
