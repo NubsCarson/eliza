@@ -41,7 +41,7 @@ import {
 } from "./models/text";
 import { handleTokenizerDecode, handleTokenizerEncode } from "./models/tokenizer";
 import type { ImageGenerationResult, TextStreamResult } from "./types";
-import { getApiKey, getAuthHeader, getBaseURL, getSetting, isCerebrasMode } from "./utils/config";
+import { getApiKey, getAuthHeader, getBaseURL, getSetting, isCerebrasMode, supportsCerebrasImageDescription } from "./utils/config";
 
 const env = process.env;
 (globalThis as Record<string, unknown>).AI_SDK_LOG_WARNINGS ??= false;
@@ -186,21 +186,22 @@ const mediaModels: NonNullable<Plugin["models"]> = {
   },
 };
 
-// Cerebras serves text models only: vision chat completions, /audio/transcriptions,
-// /audio/speech, and /images/generations all fail against its endpoint. Mirror the
-// embedding endpoint availability gate (models/embedding.ts): in Cerebras
-// mode these capabilities stay unregistered unless an explicit per-capability
-// override points them at an endpoint that serves them, so consumers (e.g.
-// core's isImageDescriptionEnabled) skip gracefully instead of failing
-// on every attachment.
+// Cerebras does not serve /audio/transcriptions, /audio/speech, or
+// /images/generations, and only serves multimodal vision chat completions on
+// supported multimodal models (such as qwen-3.8-27b). Mirror the embedding
+// endpoint availability gate (models/embedding.ts): in Cerebras mode, skip
+// unsupported capabilities unless an explicit per-capability override points
+// them at an endpoint that serves them, while registering IMAGE_DESCRIPTION
+// when a multimodal Cerebras model is active.
 export function registerMediaModels(runtime: IAgentRuntime): void {
   const cerebras = isCerebrasMode(runtime);
+  const cerebrasVision = cerebras && supportsCerebrasImageDescription(runtime);
   const registrations: Array<Parameters<typeof registerProviderModels>[2][number]> = [];
   for (const [modelType, handler] of Object.entries(mediaModels)) {
-    if (
-      cerebras &&
-      !hasExplicitCapabilityOverride(runtime, mediaModelOverrideKeys[modelType] ?? [])
-    ) {
+    const allowedInCerebrasMode =
+      hasExplicitCapabilityOverride(runtime, mediaModelOverrideKeys[modelType] ?? []) ||
+      (modelType === ModelType.IMAGE_DESCRIPTION && cerebrasVision);
+    if (cerebras && !allowedInCerebrasMode) {
       logger.info(`[OpenAI] Not registering ${modelType}: the Cerebras endpoint does not serve it`);
       continue;
     }

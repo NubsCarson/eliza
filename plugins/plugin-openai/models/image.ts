@@ -9,7 +9,7 @@ import type {
   ImageGenerationParams,
   RecordLlmCallDetails,
 } from "@elizaos/core";
-import { ElizaError, logger, ModelType, recordLlmCall } from "@elizaos/core";
+import { ElizaError, fetchWithSsrfGuard, type GuardedFetchOptions, logger, ModelType, recordLlmCall } from "@elizaos/core";
 import type {
   ImageDescriptionResult,
   ImageGenerationResult,
@@ -26,6 +26,7 @@ import {
   getImageDescriptionBaseURL,
   getImageDescriptionModel,
   getImageModel,
+  isCerebrasBaseURL,
 } from "../utils/config";
 import { emitModelUsageEvent } from "../utils/events";
 
@@ -40,6 +41,71 @@ const DEFAULT_IMAGE_DESCRIPTION_PROMPT =
 const IMAGE_GENERATION_TIMEOUT_MS = 120_000;
 
 const IMAGE_DESCRIPTION_TIMEOUT_MS = 45_000;
+
+const MAX_INLINE_IMAGE_BYTES = 15 * 1024 * 1024;
+
+function inferImageMimeType(url: string, contentTypeHeader: string | null): string {
+  const headerMime = contentTypeHeader?.split(";")[0]?.trim().toLowerCase();
+  if (headerMime && headerMime.startsWith("image/")) {
+    return headerMime;
+  }
+  const cleanUrl = url.split("?")[0]?.split("#")[0]?.toLowerCase() ?? "";
+  if (cleanUrl.endsWith(".jpg") || cleanUrl.endsWith(".jpeg")) return "image/jpeg";
+  if (cleanUrl.endsWith(".webp")) return "image/webp";
+  if (cleanUrl.endsWith(".gif")) return "image/gif";
+  return "image/png";
+}
+
+/**
+ * Cerebras multimodal vision endpoints expect inline base64 data URIs rather
+ * than fetching third-party URLs (such as signed Discord CDN links).
+ */
+export async function resolveImageUrlForRequest(
+  imageUrl: string,
+  baseURL: string,
+  signal: AbortSignal,
+  inlineRemote = isCerebrasBaseURL(baseURL),
+  guardOptions?: Pick<GuardedFetchOptions, "policy" | "fetchImpl" | "lookupFn">,
+): Promise<string> {
+  const trimmed = imageUrl.trim();
+  if (!inlineRemote || trimmed.startsWith("data:") || !/^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  const guarded = await fetchWithSsrfGuard({
+    url: trimmed,
+    signal,
+    init: { method: "GET" },
+    ...guardOptions,
+  });
+  try {
+    const { response } = guarded;
+    if (!response.ok) {
+      throw new Error(
+        `Failed to fetch remote image for vision analysis: ${response.status} ${response.statusText}`,
+      );
+    }
+    const contentLength = Number(response.headers.get("content-length") ?? "0");
+    if (Number.isFinite(contentLength) && contentLength > MAX_INLINE_IMAGE_BYTES) {
+      throw new Error(
+        `Remote image exceeds ${MAX_INLINE_IMAGE_BYTES} byte inline vision limit`,
+      );
+    }
+    const arrayBuffer = await response.arrayBuffer();
+    if (arrayBuffer.byteLength === 0) {
+      throw new Error("Remote image returned empty body");
+    }
+    if (arrayBuffer.byteLength > MAX_INLINE_IMAGE_BYTES) {
+      throw new Error(
+        `Remote image exceeds ${MAX_INLINE_IMAGE_BYTES} byte inline vision limit`,
+      );
+    }
+    const mimeType = inferImageMimeType(trimmed, response.headers.get("content-type"));
+    const base64 = Buffer.from(arrayBuffer).toString("base64");
+    return `data:${mimeType};base64,${base64}`;
+  } finally {
+    await guarded.release();
+  }
+}
 
 export async function handleImageGeneration(
   runtime: IAgentRuntime,
@@ -201,6 +267,7 @@ export async function handleImageDescription(
       ? AbortSignal.any([params.signal, timeoutSignal])
       : timeoutSignal;
 
+  const resolvedImageUrl = await resolveImageUrlForRequest(imageUrl, baseURL, signal);
   const requestBody = {
     model: modelName,
     messages: [
@@ -208,7 +275,7 @@ export async function handleImageDescription(
         role: "user",
         content: [
           { type: "text", text: promptText },
-          { type: "image_url", image_url: { url: imageUrl } },
+          { type: "image_url", image_url: { url: resolvedImageUrl } },
         ],
       },
     ],
@@ -237,8 +304,11 @@ export async function handleImageDescription(
 
     if (!response.ok) {
       const errorText = await response.text().catch(() => "Unknown error");
-      throw new Error(
-        `OpenAI image description failed: ${response.status} ${response.statusText} - ${errorText}`
+      throw Object.assign(
+        new Error(
+          `OpenAI image description failed: ${response.status} ${response.statusText} - ${errorText}`
+        ),
+        { status: response.status },
       );
     }
 

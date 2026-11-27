@@ -350,8 +350,47 @@ export function getActionPlannerModel(runtime: IAgentRuntime): string {
 export function getEmbeddingModel(runtime: IAgentRuntime): string {
   return getSetting(runtime, "OPENAI_EMBEDDING_MODEL") ?? "text-embedding-3-small";
 }
+export function isCerebrasBaseURL(url: string | undefined): boolean {
+  return Boolean(url && /(^|\.)cerebras\.ai(\/|$)/i.test(url));
+}
+
+export function isCerebrasMultimodalModel(modelName: string | undefined): boolean {
+  if (!modelName) return false;
+  const normalized = modelName.trim().replace(/^cerebras[:/]/i, "");
+  return /^qwen[-_.]?3\.8\b/i.test(normalized);
+}
+
 export function getImageDescriptionModel(runtime: IAgentRuntime): string {
-  return getSetting(runtime, "OPENAI_IMAGE_DESCRIPTION_MODEL") ?? "gpt-5-mini";
+  const explicit = getSetting(runtime, "OPENAI_IMAGE_DESCRIPTION_MODEL");
+  if (explicit && explicit.trim().length > 0) {
+    return explicit.trim();
+  }
+  const imageDescriptionURL = getSetting(runtime, "OPENAI_IMAGE_DESCRIPTION_BASE_URL");
+  const targetIsCerebras = imageDescriptionURL
+    ? isCerebrasBaseURL(imageDescriptionURL)
+    : isCerebrasMode(runtime);
+  if (targetIsCerebras) {
+    const cerebrasModel =
+      getSetting(runtime, "CEREBRAS_LARGE_MODEL") ??
+      getSetting(runtime, "CEREBRAS_MODEL") ??
+      getSetting(runtime, "OPENAI_LARGE_MODEL") ??
+      getSetting(runtime, "CEREBRAS_SMALL_MODEL") ??
+      getSetting(runtime, "OPENAI_SMALL_MODEL") ??
+      DEFAULT_CEREBRAS_TEXT_MODEL;
+    if (isCerebrasMultimodalModel(cerebrasModel)) {
+      return cerebrasModel;
+    }
+  }
+  return "gpt-5-mini";
+}
+
+export function supportsCerebrasImageDescription(runtime: IAgentRuntime): boolean {
+  if (!isCerebrasMode(runtime)) return false;
+  const imageDescriptionURL = getSetting(runtime, "OPENAI_IMAGE_DESCRIPTION_BASE_URL");
+  if (imageDescriptionURL && !isCerebrasBaseURL(imageDescriptionURL)) {
+    return true;
+  }
+  return isCerebrasMultimodalModel(getImageDescriptionModel(runtime));
 }
 export function getTranscriptionModel(runtime: IAgentRuntime): string {
   return getSetting(runtime, "OPENAI_TRANSCRIPTION_MODEL") ?? "gpt-5-mini-transcribe";
