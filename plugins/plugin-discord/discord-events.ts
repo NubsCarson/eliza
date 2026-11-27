@@ -210,6 +210,15 @@ function emitServiceEvent(
  * Returns the created debouncers so the caller can store them on the service
  * instance (they must be destroyed on stop).
  */
+/** Format a non-anchor debouncer message as a single line so folded context never contains internal blank lines. */
+export function formatDebouncedContextLine(
+	speaker: string,
+	content: string,
+): string {
+	const singleLine = content.replace(/[\r\n]+/g, " ").trim();
+	return `${speaker}: ${singleLine}`;
+}
+
 export function setupDiscordEventListeners(service: DiscordServiceInternals): {
 	channelDebouncer: ChannelDebouncer;
 } {
@@ -280,9 +289,14 @@ export function setupDiscordEventListeners(service: DiscordServiceInternals): {
 			} else {
 				const contextLines = messages
 					.filter((message) => message.id !== anchor?.id)
-					.map(
-						(message) =>
-							`${message.member?.displayName ?? message.author.globalName ?? message.author.displayName ?? message.author.username}: ${message.content}`,
+					.map((message) =>
+						formatDebouncedContextLine(
+							message.member?.displayName ??
+								message.author.globalName ??
+								message.author.displayName ??
+								message.author.username,
+							message.content ?? "",
+						),
 					);
 				const combinedText =
 					contextLines.length > 0

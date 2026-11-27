@@ -252,15 +252,19 @@ export async function handleImageDescription(
           response = fallbackResponse;
           break;
         }
-        if (fallbackResponse) {
+        if (
+          fallbackResponse &&
+          (fallbackResponse.status === 401 ||
+            fallbackResponse.status === 402 ||
+            fallbackResponse.status === 403)
+        ) {
           response = fallbackResponse;
-          if (
-            fallbackResponse.status !== 503 &&
-            fallbackResponse.status !== 502 &&
-            fallbackResponse.status !== 504
-          ) {
-            break;
-          }
+          break;
+        }
+        if (fallbackResponse) {
+          logger.warn(
+            `[ELIZAOS_CLOUD] Fallback vision model ${fallbackModel} returned status ${fallbackResponse.status}; continuing fallback chain`
+          );
         }
       }
     }
