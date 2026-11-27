@@ -128,6 +128,9 @@ function replyWebReads(memory: Memory) {
 
 /** Attachment metadata shown beside a message's text, without URLs. Only
  * authorized cross-room history keeps the complete attachment text. */
+const MAX_ATTACHMENT_SEARCH_TEXT_PER_ITEM = 8_000;
+const MAX_ATTACHMENT_SEARCH_TEXT_PER_MESSAGE = 16_000;
+
 function attachmentSummary(memory: Memory, includeText = false): string {
   return (memory.content.attachments ?? [])
     .map((attachment) => {
@@ -143,6 +146,34 @@ function attachmentSummary(memory: Memory, includeText = false): string {
       return `[attachment ${attachment.id}${title ? `: ${title}` : ""}${mediaType ? `; ${mediaType}` : ""}${readable ? `; ${readable}` : ""}]`;
     })
     .join(" ");
+}
+
+function attachmentSearchText(memory: Memory): string | undefined {
+  const attachments = memory.content.attachments;
+  if (!Array.isArray(attachments) || attachments.length === 0) {
+    return undefined;
+  }
+  const parts: string[] = [];
+  let total = 0;
+  for (const attachment of attachments) {
+    const rawText =
+      typeof attachment?.text === "string" ? attachment.text.trim() : "";
+    if (!rawText) continue;
+    const title = attachment.filename ?? attachment.title;
+    const header = title ? `[${title}] ` : "";
+    const cappedItem =
+      rawText.length > MAX_ATTACHMENT_SEARCH_TEXT_PER_ITEM
+        ? rawText.slice(0, MAX_ATTACHMENT_SEARCH_TEXT_PER_ITEM)
+        : rawText;
+    const chunk = `${header}${cappedItem}`;
+    const remaining = MAX_ATTACHMENT_SEARCH_TEXT_PER_MESSAGE - total;
+    if (remaining <= 0) break;
+    const boundedChunk =
+      chunk.length > remaining ? chunk.slice(0, remaining) : chunk;
+    parts.push(boundedChunk);
+    total += boundedChunk.length + 1;
+  }
+  return parts.length > 0 ? parts.join("\n") : undefined;
 }
 
 /** The unaugmented original behind a rendered dialogue segment. */
@@ -377,6 +408,7 @@ export function appendPriorDialogueEvents(
       priorDialogueOriginalText(memory) ?? getUserMessageText(memory);
     // History discovery strips this exact suffix to recover the quotable text.
     const summary = attachmentSummary(memory);
+    const searchableAttachments = attachmentSearchText(memory);
     // An attachment-only message (e.g. a generated image with no caption) is
     // still part of the dialogue.
     if (text ? looksLikePriorDialogueArtifact(text) : !summary) continue;
@@ -416,6 +448,9 @@ export function appendPriorDialogueEvents(
           speakerName: speakerName ?? (isOwnReply ? "assistant" : "user"),
           ...(sourceReplyReferences ? { sourceReplyReferences } : {}),
           ...(summary ? { attachmentSummary: summary } : {}),
+          ...(searchableAttachments
+            ? { attachmentSearchText: searchableAttachments }
+            : {}),
           ...(originalText !== undefined
             ? { originalTextSha256: sourceReplyTextHash(originalText) }
             : {}),

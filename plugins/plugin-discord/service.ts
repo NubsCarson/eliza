@@ -4168,6 +4168,13 @@ export class DiscordService extends Service implements IDiscordService {
 		let user: User | null = null;
 		if (DISCORD_SNOWFLAKE_PATTERN.test(lookup)) {
 			user = await client.users.fetch(lookup).catch(() => null);
+		} else {
+			const resolvedSnowflake = await this.resolveDiscordTargetUserId(
+				lookup,
+			).catch(() => null);
+			if (resolvedSnowflake) {
+				user = await client.users.fetch(resolvedSnowflake).catch(() => null);
+			}
 		}
 		if (!user) {
 			const normalized = normalizeDiscordConnectorQuery(lookup);

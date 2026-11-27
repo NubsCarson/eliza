@@ -5792,6 +5792,111 @@ async function handleManageServer(
 // op=get_user
 // ---------------------------------------------------------------------------
 
+const ENTITY_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function extractPlatformUserIdFromEntityMetadata(
+  metadata: unknown,
+  connectorSource: string,
+): string | undefined {
+  if (!metadata || typeof metadata !== "object") return undefined;
+  const record = metadata as Record<string, unknown>;
+  const sourceKey = connectorSource.trim().toLowerCase();
+  const sourceMeta =
+    record[sourceKey] && typeof record[sourceKey] === "object"
+      ? (record[sourceKey] as Record<string, unknown>)
+      : undefined;
+  for (const candidate of [
+    sourceMeta?.userId,
+    sourceMeta?.id,
+    record.originalId,
+    record.platformUserId,
+    record.userId,
+  ]) {
+    if (
+      typeof candidate === "string" &&
+      candidate.trim() &&
+      !ENTITY_UUID_RE.test(candidate.trim())
+    ) {
+      return candidate.trim();
+    }
+  }
+  return undefined;
+}
+
+async function resolveGetUserLookupParams(
+  runtime: IAgentRuntime,
+  connectorSource: string,
+  lookup: { userId?: string; username?: string; handle?: string },
+): Promise<{ userId?: string; username?: string; handle?: string }> {
+  const { userId, username, handle } = lookup;
+  if (!userId || !ENTITY_UUID_RE.test(userId.trim())) {
+    return lookup;
+  }
+  const entityUuid = userId.trim() as UUID;
+  let resolvedUserId: string | undefined;
+  let fallbackUsername = username;
+
+  const inspectEntity = (
+    entity: { metadata?: unknown; names?: unknown } | null | undefined,
+  ) => {
+    if (!entity) return;
+    if (!resolvedUserId) {
+      resolvedUserId = extractPlatformUserIdFromEntityMetadata(
+        entity.metadata,
+        connectorSource,
+      );
+    }
+    if (!fallbackUsername && !handle && Array.isArray(entity.names)) {
+      const firstName = entity.names.find(
+        (name: unknown): name is string =>
+          typeof name === "string" && name.trim().length > 0,
+      );
+      if (firstName) {
+        fallbackUsername = firstName.trim();
+      }
+    }
+  };
+
+  if (typeof runtime.getEntityById === "function") {
+    const entity = await runtime.getEntityById(entityUuid).catch(() => null);
+    inspectEntity(entity);
+  }
+
+  if (!resolvedUserId && typeof runtime.getRelationships === "function") {
+    const links = await runtime
+      .getRelationships({ entityIds: [entityUuid], tags: ["identity_link"] })
+      .catch(() => []);
+    for (const rel of links) {
+      const meta =
+        rel.metadata && typeof rel.metadata === "object"
+          ? (rel.metadata as Record<string, unknown>)
+          : null;
+      if (meta?.status !== "confirmed") continue;
+      const linkedId =
+        rel.sourceEntityId === entityUuid
+          ? rel.targetEntityId
+          : rel.targetEntityId === entityUuid
+            ? rel.sourceEntityId
+            : undefined;
+      if (!linkedId || linkedId === entityUuid) continue;
+      if (typeof runtime.getEntityById === "function") {
+        const linkedEntity = await runtime
+          .getEntityById(linkedId as UUID)
+          .catch(() => null);
+        inspectEntity(linkedEntity);
+        if (resolvedUserId) break;
+      }
+    }
+  }
+
+  return {
+    userId: resolvedUserId ?? userId,
+    username: fallbackUsername,
+    handle,
+  };
+}
+
 async function handleGetUser(
   runtime: IAgentRuntime,
   message: Memory,
@@ -5827,18 +5932,35 @@ async function handleGetUser(
         `User lookup is not supported for ${connector.label}.`,
       );
     }
-    const user = await getUserFn(runtime, {
-      userId,
-      username,
-      handle,
-    });
-    return opSuccess(
-      "get_user",
-      user
-        ? `Found user on ${connector.label}.`
-        : `No user found on ${connector.label}.`,
-      { source: connector.source, user },
+    const resolvedLookup = await resolveGetUserLookupParams(
+      runtime,
+      connector.source,
+      { userId, username, handle },
     );
+    const user = await getUserFn(runtime, resolvedLookup);
+    if (!user) {
+      return {
+        ...opFailure(
+          "get_user",
+          "USER_NOT_FOUND",
+          `No user found on ${connector.label}.`,
+        ),
+        data: {
+          actionName: "MESSAGE",
+          operation: "get_user",
+          errorCode: "USER_NOT_FOUND",
+          source: connector.source,
+          user: null,
+        },
+      };
+    }
+    return {
+      ...opSuccess("get_user", `Found user on ${connector.label}.`, {
+        source: connector.source,
+        user,
+      }),
+      effectReceipts: [],
+    };
   } catch (error) {
     // error-policy:J1 Connector failures become structured action failures.
     return opErrorWrap("get_user", error);
