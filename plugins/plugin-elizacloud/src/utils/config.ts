@@ -300,8 +300,37 @@ export function getResearchModel(_runtime: IAgentRuntime): never {
         severity: "fatal",
     });
 }
+export const DEFAULT_ELIZAOS_CLOUD_IMAGE_DESCRIPTION_FALLBACK_MODELS = [
+    "openai/gpt-5.4-mini",
+    "openai/gpt-4o-mini",
+    "google/gemini-2.5-flash",
+] as const;
+
 export function getImageDescriptionModel(runtime: IAgentRuntime): string {
     return getSetting(runtime, "ELIZAOS_CLOUD_IMAGE_DESCRIPTION_MODEL", "gpt-5.4-mini") as string;
+}
+
+export function getImageDescriptionFallbackModels(runtime: IAgentRuntime, primaryModel: string): string[] {
+    const raw = getSetting(runtime, "ELIZAOS_CLOUD_IMAGE_DESCRIPTION_FALLBACK_MODELS");
+    const primary = primaryModel.trim();
+    if (raw !== undefined) {
+        const trimmed = raw.trim();
+        const lower = trimmed.toLowerCase();
+        if (!trimmed || lower === "none" || lower === "false" || lower === "off") {
+            return [];
+        }
+        return Array.from(
+            new Set(
+                trimmed
+                    .split(",")
+                    .map((entry) => entry.trim())
+                    .filter((entry) => entry.length > 0 && entry !== primary),
+            ),
+        );
+    }
+    return DEFAULT_ELIZAOS_CLOUD_IMAGE_DESCRIPTION_FALLBACK_MODELS.filter(
+        (candidate) => candidate !== primary,
+    );
 }
 export function getImageGenerationModel(runtime: IAgentRuntime): string {
     // Must be a cloud SUPPORTED_IMAGE_MODELS id with an image:generation price;

@@ -526,20 +526,42 @@ export const generateMediaAction = {
     state?: State,
     options?: HandlerOptions,
   ) => {
-    const request = buildRequest(message, options);
-    if (!request) return false;
+    const params = readParams(options);
+    const explicitMediaType = normalizeMediaType(params.mediaType);
+    const request: MediaGenerationRequest = buildRequest(message, options) ?? {
+      mediaType: explicitMediaType ?? "image",
+      prompt: "media",
+    };
     const service = runtime.getService<IMediaGenerationService>(
       ServiceType.MEDIA_GENERATION,
     );
-    const canGenerate =
-      (service && (await service.canGenerateMedia(request))) ||
-      (request.mediaType === "image" && hasImageGenerationModel(runtime)) ||
-      (request.mediaType === "video" && hasVideoGenerationModel(runtime)) ||
-      (request.mediaType === "audio" &&
-        request.audioKind === "tts" &&
-        hasSpeechGenerationModel(runtime)) ||
-      (!normalizeMediaType(readParams(options).mediaType) &&
-        hasSpeechGenerationModel(runtime));
+    const canGenerate = explicitMediaType
+      ? (service && (await service.canGenerateMedia(request))) ||
+        (request.mediaType === "image" && hasImageGenerationModel(runtime)) ||
+        (request.mediaType === "video" && hasVideoGenerationModel(runtime)) ||
+        (request.mediaType === "audio" &&
+          request.audioKind === "tts" &&
+          hasSpeechGenerationModel(runtime))
+      : Boolean(
+          hasImageGenerationModel(runtime) ||
+            hasVideoGenerationModel(runtime) ||
+            hasSpeechGenerationModel(runtime) ||
+            (service &&
+              ((await service.canGenerateMedia({
+                mediaType: "image",
+              })) ||
+                (await service.canGenerateMedia({
+                  mediaType: "video",
+                })) ||
+                (await service.canGenerateMedia({
+                  mediaType: "audio",
+                  audioKind: "music",
+                })) ||
+                (await service.canGenerateMedia({
+                  mediaType: "audio",
+                  audioKind: "tts",
+                })))),
+        );
     if (!canGenerate) {
       logger.debug(
         {
@@ -548,23 +570,13 @@ export const generateMediaAction = {
           mediaType: request.mediaType,
           hasService: Boolean(service),
         },
-        "GENERATE_MEDIA validate rejected — no provider configured",
+        "GENERATE_MEDIA validate rejected: no provider configured",
       );
       return false;
     }
 
-    const params = readParams(options);
-    if (normalizeMediaType(params.mediaType)) return true;
+    if (explicitMediaType) return true;
 
-    // An explicit natural-language generation ask is self-selecting: with a
-    // working generator (canGenerate above) it must not additionally require
-    // a pre-selected media/files context. Requiring one meant a fresh image
-    // ask that Stage-1 classified into "simple"/"general" was dropped from
-    // the catalog entirely, and the model then honestly denied a capability
-    // it has — the same box generated an image an hour earlier only because
-    // that turn already carried a media context (matrix F35,
-    // tj-ec2962758e6a13 vs the 13:27 lighthouse). The context gate still
-    // governs the incidental case (no explicit ask) below.
     if (looksLikeExplicitMediaGenerationRequest(messageText(message))) {
       return true;
     }

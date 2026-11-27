@@ -656,28 +656,83 @@ export class AttachmentManager {
 			);
 		}
 
+		const toImageMedia = (result: {
+			description?: string;
+			title?: string;
+		}): Media => ({
+			id: attachment.id,
+			url: attachment.url,
+			title: result.title || "Image Attachment",
+			source: "Image",
+			contentType: ContentType.IMAGE,
+			description: result.description || "An image attachment",
+			text: result.description || "",
+		});
+
 		try {
-			const { description, title } = await this.runtime.useModel(
+			const result = await this.runtime.useModel(
 				ModelType.IMAGE_DESCRIPTION,
 				attachment.url,
 			);
-			return {
-				id: attachment.id,
-				url: attachment.url,
-				title: title || "Image Attachment",
-				source: "Image",
-				contentType: ContentType.IMAGE,
-				description: description || "An image attachment",
-				text: description || "",
-			};
+			return toImageMedia(result);
 		} catch (error) {
+			const status =
+				(error as { status?: number; statusCode?: number } | undefined)
+					?.status ??
+				(error as { statusCode?: number } | undefined)?.statusCode;
+			const errorText = error instanceof Error ? error.message : String(error);
+			const isUnavailable =
+				status === 503 ||
+				/\b503\b|service_unavailable|temporarily unavailable/i.test(errorText);
+			const fallbackProviderRaw =
+				this.runtime.getSetting("DISCORD_IMAGE_DESCRIPTION_FALLBACK_PROVIDER") ??
+				this.runtime.getSetting("IMAGE_DESCRIPTION_FALLBACK_PROVIDER");
+			const fallbackProvider =
+				typeof fallbackProviderRaw === "string"
+					? fallbackProviderRaw.trim()
+					: "";
+			if (isUnavailable && fallbackProvider) {
+				this.runtime.logger.warn(
+					{
+						src: "plugin:discord",
+						agentId: this.runtime.agentId,
+						attachmentId: attachment.id,
+						fallbackProvider,
+						error: errorText,
+					},
+					"Primary image description unavailable (503); retrying with configured fallback provider",
+				);
+				try {
+					const fallbackResult = await this.runtime.useModel(
+						ModelType.IMAGE_DESCRIPTION,
+						attachment.url,
+						fallbackProvider,
+					);
+					return toImageMedia(fallbackResult);
+				} catch (fallbackError) {
+					this.runtime.logger.error(
+						{
+							src: "plugin:discord",
+							agentId: this.runtime.agentId,
+							attachmentId: attachment.id,
+							fallbackProvider,
+							error:
+								fallbackError instanceof Error
+									? fallbackError.message
+									: String(fallbackError),
+						},
+						"Fallback image description provider failed",
+					);
+				}
+			}
+
 			this.runtime.logger.error(
 				{
 					src: "plugin:discord",
 					agentId: this.runtime.agentId,
 					attachmentId: attachment.id,
 					contentType: attachment.contentType,
-					error: error instanceof Error ? error.message : String(error),
+					error: errorText,
 				},
 				"Error processing image attachment",
 			);

@@ -10,6 +10,7 @@ import { ElizaError, logger, ModelType, sleepWithAbort } from "@elizaos/core";
 import { resolveCloudBillingUrl } from "../cloud/base-url";
 import {
   getBaseURL,
+  getImageDescriptionFallbackModels,
   getImageDescriptionModel,
   getImageGenerationModel,
   getNativeApplicationSlot,
@@ -135,21 +136,19 @@ export async function handleImageDescription(
   const selectedFundingSlot = getNativeApplicationSlot(runtime);
   const operationHeaders = nativeApplicationOperationHeaders(runtime);
 
-  try {
+  const requestForModel = async (
+    candidateModel: string,
+    maxWarmingRetries: number,
+  ): Promise<Response | null> => {
     // No output cap: the model's own maximum bounds a description.
     const requestBody: Record<string, unknown> = {
-      model: modelName,
+      model: candidateModel,
       messages: messages,
     };
 
-    // On 429, honour the upstream's `retryAfter` instead of retrying on a
-    // hardcoded backoff. Hardcoded retries inside the rate-limit window add
-    // wasted requests to the same bucket and make the problem worse — see
-    // #7374's billing render-loop fix and S33's dashboard 429-aware UX.
-    // Strategy: only retry once, only if the upstream signals a short wait
-    // (≤5s, i.e. transient burst). Anything longer, bail immediately and let
-    // the caller fail fast.
-    let response: Response | null = null;
+    // On 429, honour the upstream's retryAfter instead of retrying on a
+    // hardcoded backoff. Only retry once if upstream signals a short wait (<=5s).
+    let candidateResponse: Response | null = null;
     let attemptedRetry = false;
     let warmingRetries = 0;
     for (let attempt = 0; attempt < 4; attempt++) {
@@ -164,13 +163,12 @@ export async function handleImageDescription(
       if (!attemptResponse) {
         continue;
       }
-      response = attemptResponse;
+      candidateResponse = attemptResponse;
       if (attemptResponse.ok) break;
 
-      // A typed transient 503 (`type: service_unavailable`: the admission
-      // Durable Object or primary was briefly unreachable) gets two short
-      // retries. The 429 branch below stays a single retry.
-      if (attemptResponse.status === 503 && warmingRetries < 2) {
+      // A typed transient 503 (type: service_unavailable) gets short retries
+      // before trying fallback vision models.
+      if (attemptResponse.status === 503 && warmingRetries < maxWarmingRetries) {
         let warming = false;
         let warmingWait = 1;
         try {
@@ -188,12 +186,12 @@ export async function handleImageDescription(
             warmingWait = Math.min(ra, 3);
           }
         } catch {
-          // Body wasn't JSON — treat a bare 503 as non-warming, fail fast.
+          // Body was not JSON; treat a bare 503 as non-warming and fail fast.
         }
         if (warming) {
           warmingRetries++;
           logger.warn(
-            `[ELIZAOS_CLOUD] Image analysis transient unavailability (503), retry ${warmingRetries}/2 after ${warmingWait}s...`
+            `[ELIZAOS_CLOUD] Image analysis transient unavailability (503), retry ${warmingRetries}/${maxWarmingRetries} after ${warmingWait}s...`
           );
           await sleepWithAbort(warmingWait * 1000, signal);
           continue;
@@ -202,9 +200,6 @@ export async function handleImageDescription(
 
       if (attemptResponse.status !== 429 || attemptedRetry) break;
 
-      // `Number(null) === 0`, so guard against a missing header before
-      // calling `Number(...)` — otherwise the header path always wins with a
-      // bogus `0` and the body fallback becomes unreachable.
       const headerValue = attemptResponse.headers.get("retry-after");
       const headerRetryAfter =
         headerValue !== null && Number.isFinite(Number(headerValue))
@@ -220,7 +215,7 @@ export async function handleImageDescription(
             ? peek.retryAfter
             : undefined;
       } catch {
-        // Body wasn't JSON — fall through to header value.
+        // Body was not JSON; fall through to header value.
       }
       const retryAfter = headerRetryAfter ?? bodyRetryAfter ?? 0;
 
@@ -232,11 +227,42 @@ export async function handleImageDescription(
         attemptedRetry = true;
         continue;
       }
-      // Long rate-limit window: don't burn another bucket slot retrying inside it.
       logger.warn(
-        `[ELIZAOS_CLOUD] Image analysis rate-limited (429); upstream retryAfter=${retryAfter || "unknown"}s — failing fast`
+        `[ELIZAOS_CLOUD] Image analysis rate-limited (429); upstream retryAfter=${retryAfter || "unknown"}s - failing fast`
       );
       break;
+    }
+    return candidateResponse;
+  };
+
+  try {
+    let response = await requestForModel(modelName, 2);
+
+    // When the primary vision model returns 503 service_unavailable after its
+    // retries, try configured fallback vision models before failing closed.
+    if (response && response.status === 503) {
+      const fallbackModels = getImageDescriptionFallbackModels(runtime, modelName);
+      for (const fallbackModel of fallbackModels) {
+        signal?.throwIfAborted();
+        logger.warn(
+          `[ELIZAOS_CLOUD] Image analysis 503 on ${modelName}; trying fallback vision model ${fallbackModel}`
+        );
+        const fallbackResponse = await requestForModel(fallbackModel, 0);
+        if (fallbackResponse?.ok) {
+          response = fallbackResponse;
+          break;
+        }
+        if (fallbackResponse) {
+          response = fallbackResponse;
+          if (
+            fallbackResponse.status !== 503 &&
+            fallbackResponse.status !== 502 &&
+            fallbackResponse.status !== 504
+          ) {
+            break;
+          }
+        }
+      }
     }
 
     if (!response) {

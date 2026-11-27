@@ -417,6 +417,19 @@ export function createPlannerToolDiscoveryAction(
           intents,
           contexts: searchContexts,
         });
+        if (
+          query === undefined &&
+          scopedContexts !== undefined &&
+          scopedActions.length > 0 &&
+          selection.actions.length === 0
+        ) {
+          selection = retrieveContextualPlannerActions({
+            actions: scopedActions,
+            query: "",
+            intents,
+            contexts: searchContexts,
+          });
+        }
         // A search without explicit contexts that selects only exposed tools
         // searches the hidden operations of the exposed families it selected.
         // When none of them matches, it ranks the whole catalog once by its
