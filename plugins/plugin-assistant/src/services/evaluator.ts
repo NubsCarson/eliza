@@ -32,6 +32,7 @@ import {
   providerRateLimitRetryAt,
   type RegisteredEvaluator,
   renderStoredEnvelopesForPrompt,
+  resolveSetting,
   runWithTrajectoryContext,
   type Service,
   type State,
@@ -337,7 +338,23 @@ function buildPrompt(params: {
   // second, plainer copy (live 2026-09-06: three copies per call, 107K tokens,
   // the provider limit reachable as the room grows).
   const providerConversationRendered = hasProviderConversationBlock(state);
-  // The merged evaluator prompt uses complete model projections while the
+  const maxResultChars = resolvePostTurnEvaluatorResultMaxChars(runtime);
+  const maxTotalActionResultsChars = Math.max(
+    maxResultChars,
+    maxResultChars * 3,
+  );
+  const renderedActionResults = Array.isArray(actionResults)
+    ? renderActionResultsForModel(actionResults as ActionResult[], {
+        maxResultChars,
+        maxTotalChars: maxTotalActionResultsChars,
+      }).text
+    : (() => {
+        const raw = stringifyForPrompt(actionResults ?? []);
+        if (raw.length <= maxTotalActionResultsChars) return raw;
+        const marker = `... [truncated; ${raw.length} chars total]`;
+        return `${truncateWellFormed(raw, Math.max(0, maxTotalActionResultsChars - marker.length))}${marker}`;
+      })();
+  // The merged evaluator prompt uses bounded model projections while the
   // complete ActionResults remain available on state for evaluator code.
   const sharedParts = {
     referenceContext: params.referenceContext ?? "",
@@ -346,9 +363,7 @@ function buildPrompt(params: {
       : "complete, oldest first",
     latestMessage,
     responseTexts,
-    actionResults: Array.isArray(actionResults)
-      ? renderActionResultsForModel(actionResults as ActionResult[]).text
-      : stringifyForPrompt(actionResults ?? []),
+    actionResults: renderedActionResults,
     providerContext,
     // Rendered once here; sections refer to it instead of embedding their
     // own copy (live 2026-09-05: five copies of the room history per call).
@@ -649,9 +664,24 @@ function renderEvaluatorInput(
     },
   };
 }
+export const DEFAULT_POST_TURN_EVALUATOR_RESULT_MAX_CHARS = 6_000;
+
+export function resolvePostTurnEvaluatorResultMaxChars(
+  runtime: IAgentRuntime,
+): number {
+  const raw = resolveSetting(runtime, "POST_TURN_EVALUATOR_RESULT_MAX_CHARS");
+  if (raw !== undefined) {
+    const parsed = Number.parseInt(String(raw).trim(), 10);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return parsed;
+    }
+  }
+  return DEFAULT_POST_TURN_EVALUATOR_RESULT_MAX_CHARS;
+}
+
 // Schema-SPECIFIC rejection tokens: a HIGH-CONFIDENCE signal that the provider
 // STRUCTURALLY rejects schema-constrained output (vs a generic/transient HTTP
-// 400 that merely says "bad request" — rate-limit, malformed prompt, context
+// 400 that merely says "bad request": rate-limit, malformed prompt, context
 // length, gateway blip). Single source of truth so the immediate-arm set can
 // never silently drift from the broader fallback set below.
 const SCHEMA_SPECIFIC_REJECTION_TOKENS = [
@@ -660,26 +690,117 @@ const SCHEMA_SPECIFIC_REJECTION_TOKENS = [
   "json_schema",
   "structured output",
 ] as const;
-function errorMessageText(error: unknown): string {
-  return (error instanceof Error ? error.message : String(error ?? ""))
-    .toLowerCase()
-    .trim();
+
+// Non-schema provider failures (context overflow, token limits, rate limits,
+// transient upstream failures) must NEVER be misclassified as schema rejection
+// or disable schema-constrained output globally for the runtime.
+const NON_SCHEMA_ERROR_TOKENS = [
+  "reduce the length",
+  "context length",
+  "context_length",
+  "maximum context",
+  "token limit",
+  "while limit is",
+  "too many tokens",
+  "prompt is too long",
+  "input is too long",
+  "exceeds the maximum",
+  "exceeds maximum",
+  "rate limit",
+  "rate_limit",
+  "tokens per minute",
+  "requests per minute",
+  "too many requests",
+  "insufficient_quota",
+  "quota exceeded",
+  "overloaded",
+  "temporarily unavailable",
+  "service unavailable",
+  "timed out",
+  "timeout",
+] as const;
+
+function errorHttpStatus(error: unknown): number | undefined {
+  if (!error || typeof error !== "object") return undefined;
+  const record = error as {
+    statusCode?: unknown;
+    status?: unknown;
+    cause?: { statusCode?: unknown; status?: unknown };
+  };
+  for (const candidate of [
+    record.statusCode,
+    record.status,
+    record.cause?.statusCode,
+    record.cause?.status,
+  ]) {
+    if (typeof candidate === "number" && Number.isFinite(candidate)) {
+      return candidate;
+    }
+  }
+  return undefined;
 }
+
+function errorMessageText(error: unknown): string {
+  const parts: string[] = [];
+  if (error instanceof Error) {
+    if (error.message) parts.push(error.message);
+  } else if (error !== undefined && error !== null) {
+    parts.push(String(error));
+  }
+  if (error && typeof error === "object") {
+    const record = error as {
+      responseBody?: unknown;
+      data?: unknown;
+      cause?: unknown;
+    };
+    if (typeof record.responseBody === "string" && record.responseBody) {
+      parts.push(record.responseBody);
+    }
+    if (record.data !== undefined) {
+      if (typeof record.data === "string") {
+        parts.push(record.data);
+      } else {
+        try {
+          parts.push(JSON.stringify(record.data));
+        } catch {
+          // ignore unserializable error data
+        }
+      }
+    }
+    if (record.cause instanceof Error && record.cause.message) {
+      parts.push(record.cause.message);
+    } else if (typeof record.cause === "string" && record.cause) {
+      parts.push(record.cause);
+    }
+  }
+  return parts.join(" ").toLowerCase().trim();
+}
+
+function isNonSchemaProviderError(error: unknown): boolean {
+  const status = errorHttpStatus(error);
+  if (status === 429 || (status !== undefined && status >= 500)) {
+    return true;
+  }
+  const message = errorMessageText(error);
+  if (!message) return false;
+  return NON_SCHEMA_ERROR_TOKENS.some((token) => message.includes(token));
+}
+
 // Only a schema-specific rejection should arm the lifetime memo on its own; a
 // bare "bad request" still falls back for the turn but is re-attempted next turn
 // (gated by a streak below) so a one-off blip cannot permanently downgrade a
 // schema-capable provider.
 function schemaRejectionLooksPersistent(error: unknown): boolean {
+  if (isNonSchemaProviderError(error)) return false;
   const message = errorMessageText(error);
   return SCHEMA_SPECIFIC_REJECTION_TOKENS.some((token) =>
     message.includes(token),
   );
 }
-// Generic "bad request" is intentionally broad here (it drives the per-turn
-// json_object fallback). Deriving this from schemaRejectionLooksPersistent
-// guarantees the immediate-arm token set stays a strict subset of the fallback
-// set — add a schema token in one place and both predicates pick it up.
-function schemaRequestLooksUnsupported(error: unknown): boolean {
+// Generic "bad request" drives per-turn json_object fallback, but NEVER for
+// context-length / token-overflow / rate-limit errors.
+export function schemaRequestLooksUnsupported(error: unknown): boolean {
+  if (isNonSchemaProviderError(error)) return false;
   const message = errorMessageText(error);
   if (!message) return false;
   return (

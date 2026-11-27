@@ -6,11 +6,13 @@
 import {
   type ActionParameterSchema,
   getRecentMessagesData,
+  getUserMessageText,
   type IAgentRuntime,
   logger,
   type Memory,
   ModelType,
   type State,
+  truncateWellFormed,
 } from "@elizaos/core";
 import { parseJSONObjectFromText } from "@elizaos/core/protocol";
 import { composePrompt } from "../text/template-rendering.js";
@@ -96,9 +98,17 @@ export async function extractActionParamsViaLlm<
   if (missing.length === 0) {
     return existingParams;
   }
+  const rawCurrentText =
+    getUserMessageText(message) ||
+    (typeof message.content.text === "string" ? message.content.text.trim() : "");
   const currentMessageText =
-    typeof message.content.text === "string" ? message.content.text.trim() : "";
-  const recentConversation = collectRecentConversation(state);
+    rawCurrentText.length > MAX_EXTRACT_CURRENT_MESSAGE_CHARS
+      ? `${truncateWellFormed(rawCurrentText, MAX_EXTRACT_CURRENT_MESSAGE_CHARS)}...`
+      : rawCurrentText;
+  const recentConversation = collectRecentConversation(
+    state,
+    args.recentMessagesLimit,
+  );
   const prompt = buildExtractionPrompt({
     actionName,
     actionDescription,
@@ -141,22 +151,58 @@ export async function extractActionParamsViaLlm<
   }
   return merged as Partial<T>;
 }
-function collectRecentConversation(state: State | undefined): string {
+const MAX_EXTRACT_RECENT_MESSAGES = 15;
+const MAX_EXTRACT_MESSAGE_CHARS = 500;
+const MAX_EXTRACT_CONVERSATION_CHARS = 8_000;
+const MAX_EXTRACT_CURRENT_MESSAGE_CHARS = 2_000;
+
+function collectRecentConversation(
+  state: State | undefined,
+  recentMessagesLimit?: number,
+): string {
   if (!state) return "";
   const messages = getRecentMessagesData(state);
   if (messages.length === 0) return "";
-  return messages
-    .map((m) => {
-      const content =
-        m.content && typeof m.content === "object"
-          ? (m.content as Record<string, unknown>)
-          : null;
-      const text = typeof content?.text === "string" ? content.text.trim() : "";
-      const speaker = getMemorySpeakerName(m);
-      return text ? `${speaker}: ${text}` : null;
-    })
-    .filter((line): line is string => line !== null)
-    .join("\n");
+  const maxCount =
+    typeof recentMessagesLimit === "number" &&
+    Number.isFinite(recentMessagesLimit) &&
+    recentMessagesLimit > 0
+      ? Math.min(Math.floor(recentMessagesLimit), MAX_EXTRACT_RECENT_MESSAGES)
+      : MAX_EXTRACT_RECENT_MESSAGES;
+  const recent = messages.slice(-maxCount);
+  const lines: string[] = [];
+  for (const m of recent) {
+    const content =
+      m.content && typeof m.content === "object"
+        ? (m.content as Record<string, unknown>)
+        : null;
+    const rawText =
+      getUserMessageText(m) ||
+      (typeof content?.text === "string" ? content.text.trim() : "");
+    if (!rawText) continue;
+    const boundedText =
+      rawText.length > MAX_EXTRACT_MESSAGE_CHARS
+        ? `${truncateWellFormed(rawText, MAX_EXTRACT_MESSAGE_CHARS)}...`
+        : rawText;
+    const speaker = getMemorySpeakerName(m);
+    lines.push(`${speaker}: ${boundedText}`);
+  }
+  const kept: string[] = [];
+  let totalChars = 0;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    const nextSize = totalChars + line.length + (kept.length > 0 ? 1 : 0);
+    if (nextSize > MAX_EXTRACT_CONVERSATION_CHARS && kept.length > 0) {
+      break;
+    }
+    kept.push(
+      line.length > MAX_EXTRACT_CONVERSATION_CHARS
+        ? `${truncateWellFormed(line, MAX_EXTRACT_CONVERSATION_CHARS)}...`
+        : line,
+    );
+    totalChars = nextSize;
+  }
+  return kept.reverse().join("\n");
 }
 function getMemorySpeakerName(memory: Memory): string {
   const metadata = memory.metadata;

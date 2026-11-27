@@ -25,6 +25,7 @@ import {
   projectCompleteToolValueForModel,
   stringifyForModel,
   type ToolDiagnosticTextRedactor,
+  truncateWellFormed,
 } from "@elizaos/core";
 import {
   buildProviderCachePlan,
@@ -89,6 +90,8 @@ export function renderActionResultsForModel(
   options: {
     header?: string;
     redactText?: ToolDiagnosticTextRedactor;
+    maxResultChars?: number;
+    maxTotalChars?: number;
   } = {},
 ): RenderedActionResultsForModel {
   if (results.length === 0) {
@@ -103,8 +106,27 @@ export function renderActionResultsForModel(
     };
   }
   let pagesIncluded = 0;
+  let pagesOmitted = 0;
+  const omissionReasons: Record<string, number> = {};
   const redactText = options.redactText ?? composeToolDiagnosticRedactor();
-  const rendered = results.map((result, index) => {
+  const maxResultChars =
+    typeof options.maxResultChars === "number" &&
+    Number.isFinite(options.maxResultChars) &&
+    options.maxResultChars > 0
+      ? Math.floor(options.maxResultChars)
+      : undefined;
+  const maxTotalChars =
+    typeof options.maxTotalChars === "number" &&
+    Number.isFinite(options.maxTotalChars) &&
+    options.maxTotalChars > 0
+      ? Math.floor(options.maxTotalChars)
+      : undefined;
+  const header = options.header ?? "# Current Chain Action Results";
+  const rendered: string[] = [];
+  let totalChars = header ? header.length : 0;
+
+  for (let index = 0; index < results.length; index++) {
+    const result = results[index];
     const safeResult = projectCompleteToolValueForModel(
       result,
       redactText,
@@ -115,19 +137,48 @@ export function renderActionResultsForModel(
     ) {
       pagesIncluded++;
     }
-    const body = toolMessageContent(safeResult);
+    const rawBody = JSON.stringify(JSON.parse(toolMessageContent(safeResult)));
+    let body = rawBody;
+    if (maxResultChars !== undefined && body.length > maxResultChars) {
+      const marker = `... [truncated; ${rawBody.length} chars total]`;
+      const keep = Math.max(0, maxResultChars - marker.length);
+      body = `${truncateWellFormed(rawBody, keep)}${marker}`;
+      pagesOmitted++;
+      omissionReasons.result_truncated =
+        (omissionReasons.result_truncated ?? 0) + 1;
+    }
     const status = result.success === false ? "failed" : "succeeded";
-    return `${index + 1}. ${getActionResultActionName(result)} - ${status}\n${JSON.stringify(JSON.parse(body))}`;
-  });
+    let entry = `${index + 1}. ${getActionResultActionName(result)} - ${status}\n${body}`;
+    if (maxTotalChars !== undefined && totalChars + 2 + entry.length > maxTotalChars) {
+      const remainingBudget = maxTotalChars - totalChars - 2;
+      if (rendered.length === 0 && remainingBudget > 40) {
+        const marker = `... [truncated; ${entry.length} chars total]`;
+        entry = `${truncateWellFormed(entry, Math.max(0, remainingBudget - marker.length))}${marker}`;
+        rendered.push(entry);
+        totalChars += 2 + entry.length;
+      }
+      const omittedCount = results.length - rendered.length;
+      if (omittedCount > 0) {
+        rendered.push(
+          `[${omittedCount} additional action result(s) truncated to stay within ${maxTotalChars} chars]`,
+        );
+        pagesOmitted += omittedCount;
+        omissionReasons.total_budget_exceeded =
+          (omissionReasons.total_budget_exceeded ?? 0) + omittedCount;
+      }
+      break;
+    }
+    rendered.push(entry);
+    totalChars += 2 + entry.length;
+  }
+
   return {
-    text: [options.header ?? "# Current Chain Action Results", ...rendered]
-      .filter(Boolean)
-      .join("\n\n"),
+    text: [header, ...rendered].filter(Boolean).join("\n\n"),
     stats: {
       resultCount: results.length,
       pagesIncluded,
-      pagesOmitted: 0,
-      omissionReasons: {},
+      pagesOmitted,
+      omissionReasons,
     },
   };
 }

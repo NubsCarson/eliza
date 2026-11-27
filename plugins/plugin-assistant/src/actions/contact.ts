@@ -44,10 +44,12 @@ import {
   describeUserReference,
   ElizaError,
   FOLLOW_UP_CAPABLE_ACTION_TAG,
+  getUserMessageText,
   logger,
   requireConfirmation,
   stringToUuid,
   toWellFormedUnicode,
+  truncateWellFormed,
 } from "@elizaos/core";
 import { findEntityByName, getEntityDetails } from "../entities.ts";
 import type {
@@ -405,19 +407,56 @@ export function createContactActions(dependencies: ContactActionDependencies): {
     }
 
     if (detail.recentConversations.length > 0) {
+      const MAX_ROOMS = 3;
+      const MAX_MESSAGES_PER_ROOM = 15;
+      const MAX_MESSAGE_CHARS = 300;
+      const MAX_TOTAL_CONVO_CHARS = 4000;
       sections.push("\n## Recent Conversations");
-      for (const convo of detail.recentConversations) {
-        sections.push(
-          `### ${convo.roomName} (${convo.lastActivityAt?.slice(0, 10) ?? "?"})`,
+      let usedChars = 0;
+      const rooms = detail.recentConversations.slice(0, MAX_ROOMS);
+      let truncatedAny = detail.recentConversations.length > MAX_ROOMS;
+      for (const convo of rooms) {
+        if (usedChars >= MAX_TOTAL_CONVO_CHARS) {
+          truncatedAny = true;
+          break;
+        }
+        const roomHeader = `### ${convo.roomName} (${convo.lastActivityAt?.slice(0, 10) ?? "?"})`;
+        sections.push(roomHeader);
+        usedChars += roomHeader.length + 1;
+        const omittedInRoom = Math.max(
+          0,
+          convo.messages.length - MAX_MESSAGES_PER_ROOM,
         );
-        for (const msg of convo.messages) {
+        if (omittedInRoom > 0) {
+          const note = `  ... [${omittedInRoom} older messages omitted]`;
+          sections.push(note);
+          usedChars += note.length + 1;
+        }
+        const recentMessages = convo.messages.slice(-MAX_MESSAGES_PER_ROOM);
+        for (const msg of recentMessages) {
+          if (usedChars >= MAX_TOTAL_CONVO_CHARS) {
+            truncatedAny = true;
+            break;
+          }
           const ts = msg.createdAt
             ? new Date(msg.createdAt).toISOString().slice(0, 19)
             : "";
-          sections.push(
-            `  ${ts} ${msg.speaker}: ${toWellFormedUnicode(msg.text)}`,
-          );
+          const rawText = toWellFormedUnicode(
+            getUserMessageText({ content: { text: msg.text } }) || msg.text,
+          )
+            .replace(/\s+/g, " ")
+            .trim();
+          const boundedText =
+            rawText.length > MAX_MESSAGE_CHARS
+              ? `${truncateWellFormed(rawText, MAX_MESSAGE_CHARS)}...`
+              : rawText;
+          const line = `  ${ts} ${msg.speaker}: ${boundedText}`;
+          sections.push(line);
+          usedChars += line.length + 1;
         }
+      }
+      if (truncatedAny) {
+        sections.push("  ... [additional conversation history truncated]");
       }
     }
 
@@ -674,17 +713,22 @@ export function createContactActions(dependencies: ContactActionDependencies): {
     state: State | undefined,
     params: ContactParams,
   ): Promise<ActionResult> {
-    const enriched = (await extractActionParamsViaLlm<ContactParams>({
-      runtime,
-      message,
-      state,
-      actionName: CONTACT_ACTION,
-      actionDescription:
-        "Read full details about a person: identity, all facts, recent conversations, and relationships.",
-      paramSchema: contactAction.parameters ?? [],
-      existingParams: params,
-      requiredFields: ["name"],
-    })) as ContactParams;
+    const existingEntityId = readString(params.entityId);
+    const existingName = readString(params.name) ?? readString(params.query);
+    const enriched: ContactParams =
+      existingEntityId || existingName
+        ? params
+        : ((await extractActionParamsViaLlm<ContactParams>({
+            runtime,
+            message,
+            state,
+            actionName: CONTACT_ACTION,
+            actionDescription:
+              "Read full details about a person: identity, all facts, recent conversations, and relationships.",
+            paramSchema: contactAction.parameters ?? [],
+            existingParams: params,
+            requiredFields: ["name"],
+          })) as ContactParams);
 
     const entityId = readString(enriched.entityId);
     const name = readString(enriched.name) ?? readString(enriched.query);

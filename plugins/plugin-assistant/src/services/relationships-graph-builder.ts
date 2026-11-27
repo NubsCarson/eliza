@@ -1830,27 +1830,38 @@ async function buildRecentConversations(
     entityNameCache.set(entityId, name);
     return name;
   };
+  const MAX_RECENT_MESSAGES_PER_ROOM = 20;
+  const MAX_RECENT_MESSAGE_CHARS = 500;
+  const MAX_RECENT_CONVERSATION_ROOMS = 5;
   const snippets = await Promise.all(
     roomIds.map(
       async (roomId): Promise<RelationshipsConversationSnippet | null> => {
         const messages = await runtime.getMemories({
           tableName: "messages",
           roomId,
+          count: MAX_RECENT_MESSAGES_PER_ROOM,
         });
         if (messages.length === 0) {
           return null;
         }
-        const sortedMessages = [...messages].sort(
-          (left, right) => (left.createdAt ?? 0) - (right.createdAt ?? 0),
-        );
+        const sortedMessages = [...messages]
+          .sort((left, right) => (left.createdAt ?? 0) - (right.createdAt ?? 0))
+          .slice(-MAX_RECENT_MESSAGES_PER_ROOM);
         const snippetMessages = await Promise.all(
-          sortedMessages.map(async (message) => ({
-            id: message.id ?? `${roomId}:${message.createdAt ?? 0}`,
-            entityId: message.entityId,
-            speaker: await resolveSpeaker(message.entityId),
-            text: asString(message.content.text) ?? "",
-            createdAt: message.createdAt,
-          })),
+          sortedMessages.map(async (message) => {
+            const rawText = asString(message.content.text) ?? "";
+            const boundedText =
+              rawText.length > MAX_RECENT_MESSAGE_CHARS
+                ? `${rawText.slice(0, MAX_RECENT_MESSAGE_CHARS)}...`
+                : rawText;
+            return {
+              id: message.id ?? `${roomId}:${message.createdAt ?? 0}`,
+              entityId: message.entityId,
+              speaker: await resolveSpeaker(message.entityId),
+              text: boundedText,
+              createdAt: message.createdAt,
+            };
+          }),
         );
         const latest = sortedMessages[sortedMessages.length - 1];
         return {
@@ -1878,7 +1889,8 @@ async function buildRecentConversations(
       const rightSafe = Number.isFinite(rightTime) ? rightTime : 0;
       if (rightSafe !== leftSafe) return rightSafe - leftSafe;
       return left.roomId.localeCompare(right.roomId);
-    });
+    })
+    .slice(0, MAX_RECENT_CONVERSATION_ROOMS);
 }
 async function buildRelevantMemories(
   runtime: IAgentRuntime,
