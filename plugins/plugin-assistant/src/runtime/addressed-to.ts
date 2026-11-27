@@ -7,7 +7,7 @@
  */
 
 import type { Entity, IAgentRuntime, Memory, UUID } from "@elizaos/core";
-import { getUserMessageText } from "@elizaos/core";
+import { extractUserText, getUserMessageText } from "@elizaos/core";
 import type { RelationshipsService } from "../services/relationships.ts";
 
 /**
@@ -27,6 +27,42 @@ const UUID_PATTERN =
 
 const ADDRESSED_RELATIONSHIP_TAGS = ["addressed", "addressed:auto"] as const;
 const ADDRESSED_METADATA_SOURCE = "message_handler_addressedTo";
+const RECENT_CHANNEL_CONTEXT_HEADER = "[Recent channel context]\n";
+
+/**
+ * Strip a leading debouncer-prepended "[Recent channel context]" block so
+ * addressee corroboration and vocative detection inspect only the anchor
+ * sender's own message, never earlier participants' folded lines.
+ */
+export function stripRecentChannelContextPrefix(text: string): string {
+  const trimmedStart = text.trimStart();
+  if (!trimmedStart.startsWith(RECENT_CHANNEL_CONTEXT_HEADER)) {
+    return text;
+  }
+  const sep = trimmedStart.indexOf("\n\n");
+  if (sep === -1) {
+    return "";
+  }
+  return trimmedStart.slice(sep + 2);
+}
+
+/**
+ * Return the anchor message text used for addressee checks. Prefers explicit
+ * connector-supplied addressingContent (for example Discord's debouncer
+ * __discordAddressingContent) and strips any leading folded channel context.
+ */
+export function getAddressingMessageText(message: Memory): string {
+  const content =
+    message?.content && typeof message.content === "object"
+      ? (message.content as Record<string, unknown>)
+      : null;
+  if (typeof content?.addressingContent === "string") {
+    return stripRecentChannelContextPrefix(
+      extractUserText(content.addressingContent),
+    );
+  }
+  return stripRecentChannelContextPrefix(getUserMessageText(message));
+}
 
 export interface ApplyAddressedToArgs {
   runtime: IAgentRuntime;
@@ -216,9 +252,9 @@ export async function messageAddressedToOtherParticipant(
   // text never names (live 2026-08-22: "nubilio whats the setting …" tagged
   // as addressed to shaw) — must never convert a turn into silence.
   const participants = await runtime.getEntitiesForRoom(message.roomId);
-  // The user's own words, never a connector's external-content envelope whose
-  // header names the sender and server (see humanDirectlyAddressesAgent).
-  const text = getUserMessageText(message);
+  // The anchor sender's own words, never a connector's external-content
+  // envelope or debouncer-folded [Recent channel context] from other users.
+  const text = getAddressingMessageText(message);
   const othersSet = new Set(others);
   const corroborated = participants.some((participant) => {
     if (!participant.id || !othersSet.has(participant.id)) return false;
@@ -345,9 +381,9 @@ export async function messageVocativelyAddressesOtherParticipant(args: {
   message: Memory;
 }): Promise<boolean> {
   const { runtime, message } = args;
-  // The user's own words, never a connector's external-content envelope whose
-  // header names the sender and server (see humanDirectlyAddressesAgent).
-  const text = getUserMessageText(message);
+  // The anchor sender's own words, never a connector's external-content
+  // envelope or debouncer-folded [Recent channel context] from other users.
+  const text = getAddressingMessageText(message);
   if (!text.trim()) return false;
 
   const normalize = (value: string) =>

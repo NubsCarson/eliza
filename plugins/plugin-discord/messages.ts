@@ -1838,6 +1838,19 @@ export class MessageManager {
 			let { processedContent, attachments } =
 				await this.processMessage(message);
 			const currentMessageText = processedContent;
+			const hasDebouncedAddressingContent =
+				(message as DiscordMessageWithCoalescedMetadata)
+					.__discordAddressingContent !== undefined;
+			const addressingContent = (() => {
+				if (!hasDebouncedAddressingContent) return undefined;
+				if (currentMessageText.startsWith("[Recent channel context]\n")) {
+					const sep = currentMessageText.indexOf("\n\n");
+					if (sep !== -1) {
+						return currentMessageText.slice(sep + 2);
+					}
+				}
+				return getAddressingContent(message);
+			})();
 			// Audio attachments already processed in processMessage via attachmentManager
 
 			if (this.envelopeEnabled && processedContent) {
@@ -1873,6 +1886,7 @@ export class MessageManager {
 					processedAttachments: attachments,
 					extraContent: {
 						currentMessageText,
+						...(addressingContent !== undefined ? { addressingContent } : {}),
 						...(editedAt ? { editedAt } : {}),
 						mentionContext: {
 							isMention: isBotPlatformMentioned,
