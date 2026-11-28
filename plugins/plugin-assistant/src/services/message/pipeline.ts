@@ -172,6 +172,13 @@ import {
   isUnusableStage1Reply,
 } from "./reply-quality.ts";
 import {
+  clearRoomStopCooldown,
+  DEFAULT_ROOM_STOP_COOLDOWN_MS,
+  isRoomStopCooldownActive,
+  recordRoomStopCooldown,
+  shouldBypassRoomStopCooldown,
+} from "./room-stop-cooldown.ts";
+import {
   withActionResultsForPrompt,
   withContextRoutingValues,
 } from "./response-state.ts";
@@ -264,6 +271,50 @@ export async function runV5MessageRuntimeStage1(
       },
     );
   }
+  const directMessageChannel =
+    args.message.content?.channelType === ChannelType.DM ||
+    args.message.content?.channelType === ChannelType.VOICE_DM ||
+    args.message.content?.channelType === ChannelType.API ||
+    args.message.content?.channelType === ChannelType.SELF;
+  if (
+    !directMessageChannel &&
+    args.message.roomId &&
+    isRoomStopCooldownActive(args.runtime, args.message.roomId)
+  ) {
+    if (shouldBypassRoomStopCooldown(args.message)) {
+      clearRoomStopCooldown(args.runtime, args.message.roomId);
+    } else {
+      args.runtime.logger?.info?.(
+        {
+          src: "service:message",
+          roomId: args.message.roomId,
+        },
+        "[message] Suppressing ambient turn during active room STOP cooldown",
+      );
+      const cooledDownHandler: MessageHandlerResult = {
+        processMessage: "IGNORE",
+        thought: "Room is muted by a recent STOP decision.",
+        plan: {
+          contexts: ["simple"],
+          intents: [],
+          actions: ["IGNORE"],
+        },
+      };
+      return args.stage1DecisionOnly
+        ? {
+            kind: "decision",
+            action: "IGNORE",
+            messageHandler: cooledDownHandler,
+            state: args.state,
+          }
+        : {
+            kind: "terminal",
+            action: "IGNORE",
+            messageHandler: cooledDownHandler,
+            state: args.state,
+          };
+    }
+  }
   const senderRole =
     getTrajectoryContext()?.userRole ??
     (await timeInferenceSpan("message:stage1:sender-role", () =>
@@ -277,11 +328,6 @@ export async function runV5MessageRuntimeStage1(
     args.state,
     senderRole,
   );
-  const directMessageChannel =
-    args.message.content?.channelType === ChannelType.DM ||
-    args.message.content?.channelType === ChannelType.VOICE_DM ||
-    args.message.content?.channelType === ChannelType.API ||
-    args.message.content?.channelType === ChannelType.SELF;
   const progressiveContextChannel =
     isProgressiveContextChannel(args.message.content?.channelType) &&
     !args.codingMode;
@@ -827,6 +873,21 @@ export async function runV5MessageRuntimeStage1(
       };
     }
     if (route.type === "ignored" || route.type === "stopped") {
+      if (
+        route.type === "stopped" &&
+        args.message.roomId &&
+        !directMessageChannel
+      ) {
+        recordRoomStopCooldown(args.runtime, args.message.roomId);
+        args.runtime.logger?.warn?.(
+          {
+            src: "service:message",
+            roomId: args.message.roomId,
+            cooldownMs: DEFAULT_ROOM_STOP_COOLDOWN_MS,
+          },
+          "[message] Room muted by STOP decision",
+        );
+      }
       return {
         kind: "terminal",
         action: route.type === "stopped" ? "STOP" : "IGNORE",
