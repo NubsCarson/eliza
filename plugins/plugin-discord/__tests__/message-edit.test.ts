@@ -598,3 +598,127 @@ describe("Discord message edits", () => {
 		expect(h.errors).toEqual([]);
 	});
 });
+
+describe("Discord post-reply guild message edits", () => {
+	function makeGuildHarness(replies: Array<string | null>) {
+		const h = makeHarness(replies);
+		const guildSends: string[] = [];
+		const guildChannel = {
+			id: "777000000000000999",
+			type: DiscordChannelType.GuildText,
+			name: "general",
+			guild: {
+				id: "111000000000000999",
+				members: {
+					me: { roles: { botRole: null } },
+					cache: new Map([[BOT_USER_ID, { id: BOT_USER_ID }]]),
+				},
+			},
+			sendTyping: async () => {},
+			client: { user: { id: BOT_USER_ID } },
+			isThread: () => false,
+			permissionsFor: () => ({ has: () => true }),
+			send: async (options: string | { content?: string }) => {
+				const content =
+					typeof options === "string" ? options : (options.content ?? "");
+				guildSends.push(content);
+				h.sends.push(content);
+				return {
+					id: `99100000000000000${guildSends.length}`,
+					content,
+					url: `https://discord.com/channels/111000000000000999/777000000000000999/9910${guildSends.length}`,
+					createdTimestamp: Date.now(),
+					attachments: { size: 0 },
+				};
+			},
+		};
+		const makeGuildMessage = (
+			content: string,
+			overrides: Record<string, unknown> = {},
+		): DiscordMessage =>
+			makeMessage(content, {
+				channel: guildChannel,
+				channelId: guildChannel.id,
+				guild: guildChannel.guild,
+				url: `https://discord.com/channels/111000000000000999/${guildChannel.id}/${MESSAGE_ID}`,
+				mentions: {
+					users: new Map([[BOT_USER_ID, { id: BOT_USER_ID, username: "eliza" }]]),
+					roles: new Map(),
+					repliedUser: undefined,
+				},
+				...overrides,
+			});
+		return { ...h, guildSends, guildChannel, makeGuildMessage };
+	}
+
+	it("updates stored memory without posting a duplicate reply when a guild message is edited after reply", async () => {
+		const h = makeGuildHarness(["first reply", "duplicate reply should never send"]);
+		const message = h.makeGuildMessage(`<@${BOT_USER_ID}> typo messge`);
+
+		await h.manager.handleMessage(message);
+		expect(h.sends).toEqual(["first reply"]);
+		expect(h.turns).toHaveLength(1);
+
+		await h.manager.handleMessageEdit(
+			edit(message, `<@${BOT_USER_ID}> typo message`, EDITED_AT),
+		);
+
+		expect(h.sends).toEqual(["first reply"]);
+		expect(h.turns).toHaveLength(1);
+		expect(h.stored()?.memory.content.currentMessageText).toBe(
+			`<@${BOT_USER_ID}> typo message`,
+		);
+		expect(h.stored()?.memory.content.editedFrom).toContain("typo messge");
+		expect(h.stored()?.memory.content.editedAt).toBe(
+			new Date(EDITED_AT).toISOString(),
+		);
+		expect(h.errors).toEqual([]);
+	});
+
+	it("still answers a pre-reply guild edit when the original turn is cancelled before replying", async () => {
+		const h = makeGuildHarness(["stale reply", "clean reply to edit"]);
+		const hold = h.holdTurns();
+		const message = h.makeGuildMessage(`<@${BOT_USER_ID}> original text`);
+
+		const original = h.manager.handleMessage(message);
+		await hold.started;
+
+		const edited = h.manager.handleMessageEdit(
+			edit(message, `<@${BOT_USER_ID}> corrected text`, EDITED_AT),
+		);
+		hold.release();
+		await Promise.all([original, edited]);
+
+		expect(h.sends).toEqual(["clean reply to edit"]);
+		expect(h.stored()?.memory.content.currentMessageText).toContain(
+			"corrected text",
+		);
+		expect(h.errors).toEqual([]);
+	});
+
+	it("skips duplicate guild reply when durable discord turn state is already REPLIED", async () => {
+		const h = makeGuildHarness(["only reply", "should never send"]);
+		const message = h.makeGuildMessage(`<@${BOT_USER_ID}> check status`);
+
+		await h.manager.handleMessage(message);
+		expect(h.sends).toEqual(["only reply"]);
+
+		// Remove outbound reply memories so only the durable REPLIED turn record remains.
+		for (const [id, entry] of [...h.rows.entries()]) {
+			if (entry.table === "messages" && entry.memory.content.inReplyTo) {
+				h.rows.delete(id);
+			}
+		}
+
+		await h.manager.handleMessageEdit(
+			edit(message, `<@${BOT_USER_ID}> check status please`, EDITED_AT),
+		);
+
+		expect(h.sends).toEqual(["only reply"]);
+		expect(h.turns).toHaveLength(1);
+		expect(h.stored()?.memory.content.currentMessageText).toBe(
+			`<@${BOT_USER_ID}> check status please`,
+		);
+		expect(h.errors).toEqual([]);
+	});
+});

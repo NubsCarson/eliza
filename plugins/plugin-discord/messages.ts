@@ -112,6 +112,7 @@ import {
 	claimDiscordTurn,
 	type DiscordTurnRecord,
 	decideResume,
+	discordTurnId,
 	findDeliveredReply,
 	markDiscordTurnDispatched,
 	markDiscordTurnFailed,
@@ -1575,6 +1576,55 @@ export class MessageManager {
 						storedEditedAt >= editedAt)
 				) {
 					return;
+				}
+				const isDM = message.channel.type === DiscordChannelType.DM;
+				if (!isDM && !this.editCancelledTurns.has(message.id)) {
+					const roomId = createUniqueUuid(this.runtime, message.channel.id);
+					const messageUuid = createUniqueUuid(this.runtime, message.id);
+					const [existingReplyId, priorTurnRow] = await Promise.all([
+						findDeliveredReply(this.runtime, roomId, messageUuid),
+						this.runtime.getMemoryById(discordTurnId(this.runtime, message.id)),
+					]);
+					const priorTurnState = (
+						priorTurnRow?.content?.data as { state?: string } | undefined
+					)?.state;
+					if (existingReplyId !== null || priorTurnState === "REPLIED") {
+						if (
+							stored &&
+							!(stored.metadata as DiscordMessageMetadata | undefined)
+								?.coalescedDiscordMessageIds
+						) {
+							const previousText =
+								stored.content.currentMessageText ?? stored.content.text;
+							const nextText = scrubIncomingMessageTextForStorage(
+								message.content ?? "",
+							);
+							await replaceStoredMessageContent(this.runtime, messageUuid, {
+								...stored.content,
+								text: nextText,
+								currentMessageText: nextText,
+								...(editedAt ? { editedAt } : {}),
+								...(typeof previousText === "string"
+									? {
+											editedFrom:
+												scrubIncomingMessageTextForStorage(previousText),
+										}
+									: {}),
+							});
+						}
+						this.runtime.logger.debug(
+							{
+								src: "plugin:discord",
+								agentId: this.runtime.agentId,
+								channelId: message.channel.id,
+								messageId: message.id,
+								existingReplyId,
+								priorTurnState,
+							},
+							"Skipping reply for edited guild message; reply already delivered",
+						);
+						return;
+					}
 				}
 				this.releaseMessageProcessing(message.id);
 				await this.runMessageTurn(message);
