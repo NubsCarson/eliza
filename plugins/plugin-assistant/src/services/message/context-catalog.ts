@@ -11,6 +11,7 @@ import type {
 } from "@elizaos/core";
 import {
   normalizeContextId,
+  resolveActionRolePolicyRole,
   resolveProviderContextGate,
   satisfiesContextGate,
   satisfiesRoleGate,
@@ -64,7 +65,10 @@ export async function listAvailableContextsForTurn(
   });
   for (const action of actions) {
     const gate = action.contextGate;
-    const required = gate?.allOf ?? [];
+    const policyRole = resolveActionRolePolicyRole(action);
+    const effectiveGate =
+      policyRole && gate?.roleGate ? { ...gate, roleGate: undefined } : gate;
+    const required = effectiveGate?.allOf ?? [];
     if (
       required.some(
         (context) => !permittedContexts.has(normalizeContextId(context)),
@@ -72,11 +76,21 @@ export async function listAvailableContextsForTurn(
     )
       continue;
     const declared = actionDiscoveryContexts(action);
-    for (const context of declared.length ? declared : ["general"]) {
+    const candidateContexts = declared.length ? [...declared] : ["general"];
+    const normalizedActionName = action.name.trim().toUpperCase();
+    if (
+      (normalizedActionName === "WEB_SEARCH" ||
+        normalizedActionName === "WEB_FETCH") &&
+      !candidateContexts.some((ctx) => normalizeContextId(ctx) === "web")
+    ) {
+      candidateContexts.push("web");
+    }
+    for (const context of candidateContexts) {
       const normalized = normalizeContextId(context);
       if (
         permittedContexts.has(normalized) &&
-        satisfiesContextGate([normalized, ...required], gate, [role])
+        (policyRole !== undefined ||
+          satisfiesContextGate([normalized, ...required], effectiveGate, [role]))
       )
         supported.add(normalized);
     }

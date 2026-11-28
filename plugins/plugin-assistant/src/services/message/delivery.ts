@@ -62,6 +62,73 @@ export const INTERMEDIATE_CALLBACK_METADATA_KEYS = new Set([
   "transcriptVisibility",
 ]);
 
+const NO_EM_DASH_STYLE_RE = /\b(?:no|never\s+use)\s+em[- ]?dash/i;
+const PROTECTED_SPAN_RE = /(```[\s\S]*?```|`[^`\n]+`|https?:\/\/\S+)/g;
+
+/**
+ * Return whether the character explicitly forbids em-dashes in its style or
+ * system directions. This inspects static operator config only.
+ */
+export function characterForbidsEmDashes(
+  character: IAgentRuntime["character"] | undefined,
+): boolean {
+  if (!character) return false;
+  const sources: string[] = [];
+  if (typeof character.system === "string") {
+    sources.push(character.system);
+  }
+  const style = character.style;
+  if (style && typeof style === "object") {
+    for (const list of [style.all, style.chat, style.post]) {
+      if (Array.isArray(list)) {
+        for (const item of list) {
+          if (typeof item === "string") sources.push(item);
+        }
+      }
+    }
+  }
+  return sources.some((entry) => NO_EM_DASH_STYLE_RE.test(entry));
+}
+
+/**
+ * Strip Unicode em-dashes and en-dashes from prose outside code spans and URLs
+ * when the character's declared style rules forbid them (guards fallback models
+ * such as gpt-oss-120b that occasionally ignore style prompts).
+ */
+export function enforceCharacterNoDashStyle(
+  text: string,
+  character: IAgentRuntime["character"] | undefined,
+): string {
+  if (!text || (!text.includes("\u2014") && !text.includes("\u2013"))) {
+    return text;
+  }
+  if (!characterForbidsEmDashes(character)) {
+    return text;
+  }
+  return text
+    .split(PROTECTED_SPAN_RE)
+    .map((segment, index) => {
+      if (index % 2 === 1) return segment;
+      return segment
+        .replace(/\s*[\u2014\u2013]\s*/g, (match, offset: number, full: string) => {
+          const prev = offset > 0 ? full[offset - 1] : "";
+          const next = offset + match.length < full.length ? full[offset + match.length] : "";
+          if (/\d/.test(prev) && /\d/.test(next) && match.includes("\u2013")) {
+            return "-";
+          }
+          if (offset === 0 || prev === "\n") {
+            return "- ";
+          }
+          if (/[.,:;!?]/.test(prev)) {
+            return " ";
+          }
+          return ", ";
+        })
+        .replace(/,\s*,/g, ",");
+    })
+    .join("");
+}
+
 export function hasIntermediateCallbackPayload(content: Content): boolean {
   return Object.entries(content).some(([key, value]) => {
     if (key === "text" || INTERMEDIATE_CALLBACK_METADATA_KEYS.has(key)) {
@@ -207,9 +274,12 @@ export function wrapSingleTurnVisibleCallback(
         const restoredText = trajectoryContext?.piiSwapSession
           ? trajectoryContext.piiSwapSession.restoreInValue(textBeforeEgress)
           : textBeforeEgress;
-        const egressText = secretSession
+        const redactedText = secretSession
           ? secretSession.redactRestoredSecretValues(restoredText)
           : restoredText;
+        const egressText = sourceReply
+          ? redactedText
+          : enforceCharacterNoDashStyle(redactedText, runtime.character);
         if (egressText !== textBeforeEgress) {
           response = { ...response, text: egressText };
         }

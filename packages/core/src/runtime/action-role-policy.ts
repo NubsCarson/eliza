@@ -33,6 +33,7 @@ import { normalizeGateRole, roleRank } from "./context-gates";
  */
 
 let cachedActionRolePolicy: ReadonlyMap<string, RoleGateRole> | undefined;
+let cachedActionRolePolicyRaw: string | undefined;
 
 const ACTION_ROLE_POLICY_ROLES = new Set<RoleGateRole>([
 	"NONE",
@@ -51,12 +52,16 @@ function parseActionRolePolicyRole(value: unknown): RoleGateRole | undefined {
 }
 
 function readActionRolePolicy(): ReadonlyMap<string, RoleGateRole> {
-	if (cachedActionRolePolicy !== undefined) {
+	const raw = process.env.ACTION_ROLE_POLICY;
+	if (
+		cachedActionRolePolicy !== undefined &&
+		cachedActionRolePolicyRaw === raw
+	) {
 		return cachedActionRolePolicy;
 	}
-	const raw = process.env.ACTION_ROLE_POLICY;
 	if (!raw) {
 		cachedActionRolePolicy = new Map();
+		cachedActionRolePolicyRaw = raw;
 		return cachedActionRolePolicy;
 	}
 	let parsed: unknown;
@@ -87,6 +92,7 @@ function readActionRolePolicy(): ReadonlyMap<string, RoleGateRole> {
 		policy.set(actionName, role);
 	}
 	cachedActionRolePolicy = policy;
+	cachedActionRolePolicyRaw = raw;
 	return policy;
 }
 
@@ -196,4 +202,5 @@ export function warnOnUnmatchedActionRolePolicyKeys(
 /** Test seam — clears the cached `ACTION_ROLE_POLICY` parse. */
 export function _resetActionRolePolicyCacheForTests(): void {
 	cachedActionRolePolicy = undefined;
+	cachedActionRolePolicyRaw = undefined;
 }
